@@ -19,7 +19,8 @@ decoder="random_no_lookahead" samples in random order with the lookahead off, so
 teams (issue #358); decoder="species_first_corrected_t" samples in species-first order and tells each pass the corrected t;
 decoder="confidence" fills each team's most confident masked field each pass (confidence_order84.py); decoder="entropy_init"
 fills the field with the highest entropy first, at temperature 1.5, then follows confidence order (entropy-guided
-initialization, entropy_init84.py). A row may name its own try cap per cell (max_tries) and seed base (seed0).
+initialization, entropy_init84.py); decoder="species_first_no_tables" samples in species-first order with the legal
+Pokémon construction tables off, so only Showdown's validator stops illegal teams (issue #438). A row may name its own try cap per cell (max_tries) and seed base (seed0).
 
 Cell seed s draws with torch.manual_seed(seed0 + s) (grid_seeds.py): a stored grid keeps the base its file records,
 7300 for every grid before 2026-11-15; a new grid gets a base from its own name, so it cannot replay another grid's teams.
@@ -126,6 +127,12 @@ MODELS["udlm_loglinear_gidd_lr"] = dict(MODELS["udlm_loglinear_nofilter"], check
                                         reader="Uniform, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED, max_tries=20_000)
 for _passes in (84, 128, 256):
     MODELS[f"udlm_loglinear_gidd_lr_k{_passes}"] = dict(MODELS["udlm_loglinear_gidd_lr"], passes=_passes)
+# Issue #438 draft log, masked side: the masked model trained without the legal Pokémon construction tables in the loss
+# (#451's table-free arm on the shared recipe), drawn with the tables off too, so that, as for Uniform, only Showdown's
+# validator stops illegal teams.
+MODELS["masked_tablefree_gidd_lr_tables_off"] = dict(
+    MODELS["shuffled_linear_filtered_gidd_lr"], checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80",
+    reader="Masked, no tables in training or sampling, shared recipe", decoder="species_first_no_tables", max_tries=20_000)
 MODEL = os.environ.get("AG84_MODEL", "gen84_all_ep21")
 
 
@@ -219,6 +226,7 @@ def load_sampler(w=None):
     if decoder in ("random", "species_then_random", "confidence", "entropy_init"):
         return S.Sampler84(w, decoder, lookahead=True)
     if decoder == "random_no_lookahead": return S.Sampler84(w, "random", lookahead=False)
+    if decoder == "species_first_no_tables": return S.Sampler84(w, "species_first", tables=False)
     raise ValueError(f"unknown decoder {decoder!r}")
 
 
