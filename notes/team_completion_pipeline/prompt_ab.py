@@ -38,9 +38,12 @@ def build_tasks(config, starts, seed):
 
 def attempt(config, method, meta, task):
     """Returns a record whose 'stage' says where a failed completion failed."""
-    record = {'arm': method['arm'], 'prompt': method['prompt'], 'max_tokens': method['max_tokens'],
+    record = {'arm': method['arm'], 'model': method.get('model'), 'prompt': method['prompt'],
+              'max_tokens': method['max_tokens'],
               'task_id': task['id'], 'source': task['source'],
               'task': task['task'], 'k': task['k']}
+    if method.get('reasoning') is not None:
+        record['reasoning'] = method['reasoning']
     request = {'format': config['format'], 'spread_system': config['spread_system'],
                'task': {key: task[key] for key in ('task', 'k', 'seed', 'slots')},
                'masked_team': task['masked_team'], 'meta_teams': meta, 'feedback': None}
@@ -49,12 +52,20 @@ def attempt(config, method, meta, task):
     try:
         response, metadata = P.generate(method, request, [], task['seed'], config['timeout_seconds'])
         record['usage'] = metadata.get('usage')
+        if metadata.get('provider'):
+            record['provider'] = metadata['provider']
+        if metadata.get('finish_reason'):
+            record['finish_reason'] = metadata['finish_reason']
     except (RuntimeError, OSError) as error:
         record.update(status='transport', stage='transport', error=str(error))
         return record
     except (ValueError, KeyError, TypeError, IndexError) as error:
         record.update(status='illegal', stage='json', error=f'{type(error).__name__}: {error}',
                       usage=getattr(error, 'usage', None))
+        if getattr(error, 'provider', None):
+            record['provider'] = error.provider
+        if getattr(error, 'finish_reason', None):
+            record['finish_reason'] = error.finish_reason
         return record
     finally:
         record['seconds'] = round(time.monotonic() - started, 1)
@@ -85,7 +96,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--config', default='benchmark.ling.json')
     ap.add_argument('--arms', default='baseline:4096,baseline:16384,regmb:16384',
-                    help='comma list of prompt:max_tokens')
+                    help='comma list of prompt:max_tokens[:reasoning_effort]')
     ap.add_argument('--teams', type=int, default=1, help='number of starting teams (54 masked tasks each)')
     ap.add_argument('--skip-teams', type=int, default=0, help='skip this many starting teams first')
     ap.add_argument('--reps', type=int, default=1, help='masks per task and k (config default is for the full grid)')
@@ -102,10 +113,20 @@ def main():
     base = config['methods'][0]
     arms = {}
     for spec in a.arms.split(','):
-        name, tokens = spec.split(':')
+        parts = spec.split(':')
+        if len(parts) not in (2, 3):
+            raise SystemExit(f'Invalid arm spec {spec}; expected prompt:max_tokens[:effort]')
+        name, tokens = parts[0], parts[1]
         if name not in P.PROMPTS:
             raise SystemExit(f'Unknown prompt {name}; known: {sorted(P.PROMPTS)}')
-        arms[f'{name}@{tokens}'] = dict(base, prompt=name, max_tokens=int(tokens), arm=f'{name}@{tokens}')
+        arm_method = dict(base, prompt=name, max_tokens=int(tokens))
+        if len(parts) == 3:
+            arm_method['reasoning'] = {'effort': parts[2]}
+            arm_label = f'{name}@{tokens}@{parts[2]}'
+        else:
+            arm_label = f'{name}@{tokens}'
+        arm_method['arm'] = arm_label
+        arms[arm_label] = arm_method
     meta_rows = P.load_teams(config['meta_teams'])
     meta = [row['team'] for row in meta_rows]
     starts = P.load_teams(config['starting_teams'])[a.skip_teams:a.skip_teams + a.teams]
