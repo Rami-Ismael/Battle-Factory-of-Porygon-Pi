@@ -159,7 +159,36 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(metadata['usage']['cost'], 0.01)
             body = json.loads(http.call_args.args[0].data)
             self.assertEqual(body['model'], 'test-model')
-            self.assertNotIn('original', json.loads(body['messages'][1]['content']))
+            self.assertNotIn('reasoning', body)
+            self.assertNotIn('top_p', body)
+            user_content = body['messages'][1]['content']
+            self.assertLess(user_content.index('"meta_teams"'), user_content.index('"masked_team"'))
+            self.assertNotIn('original', json.loads(user_content))
+
+    def test_openrouter_forwards_reasoning_and_sampling_and_preserves_empty_content_usage(self):
+        masked, slots = p.mask_team(example_team(), 'stats', 1, 4)
+        request = {'masked_team': masked, 'meta_teams': [],
+                   'task': {'masked_paths': p.masked_paths('stats', slots)}}
+        method = {'type': 'openrouter', 'model': 'thinkingmachines/inkling-2-mini',
+                  'temperature': 1.0, 'top_p': 1.0, 'max_tokens': 16384, 'json_mode': False,
+                  'reasoning': {'effort': 'medium'},
+                  'provider': {'order': ['Darkbloom'], 'allow_fallbacks': False}}
+        truncated = {'id': 'r1', 'model': 'thinkingmachines/inkling-2-mini', 'provider': 'Darkbloom',
+                     'usage': {'cost': 0.0005, 'completion_tokens': 16384},
+                     'choices': [{'finish_reason': 'length', 'message': {'content': None}}]}
+        with patch.dict('os.environ', {'OPENROUTER_API_KEY': 'test-key'}), \
+             patch.object(p.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(truncated).encode())) as http:
+            with self.assertRaises(ValueError) as ctx:
+                p.generate(method, request, [], 1, 30)
+            self.assertEqual(ctx.exception.usage['cost'], 0.0005)
+            self.assertEqual(ctx.exception.finish_reason, 'length')
+            self.assertEqual(ctx.exception.provider, 'Darkbloom')
+            body = json.loads(http.call_args.args[0].data)
+            self.assertEqual(body['temperature'], 1.0)
+            self.assertEqual(body['top_p'], 1.0)
+            self.assertEqual(body['reasoning'], {'effort': 'medium'})
+            self.assertEqual(body['provider'], {'order': ['Darkbloom'], 'allow_fallbacks': False})
+            self.assertNotIn('response_format', body)
 
 
 class ShowdownIntegrationTests(unittest.TestCase):

@@ -1,0 +1,31 @@
+{
+  "mode": "benchmark",
+  "format": "gen9championsvgc2026regmb",
+  "spread_system": "Champions Stat Points; use the allocation rules for the specified format.",
+  "showdown_runtime": "/Users/ramiismael/.local/share/vgc-pilot-runtime/validator-913da36",
+  "starting_teams": "data/starting-hps.json",
+  "meta_teams": "data/top50-meta.json",
+  "selection": "sample",
+  "team_limit": 50,
+  "seed": 20261001,
+  "mask_repetitions": 3,
+  "attempts": 2,
+  "timeout_seconds": 360,
+  "tasks": [{"task": "stats"}, {"task": "items"}, {"task": "moves"}, {"task": "pokemon"}, {"task": "abilities"}, {"task": "natures"}],
+  "methods": [
+    {
+      "name": "inkling-2-mini",
+      "type": "openrouter",
+      "model": "thinkingmachines/inkling-2-mini",
+      "prompt": "regmb",
+      "provider": {"order": ["darkbloom/nvfp4"], "allow_fallbacks": false},
+      "json_mode": false,
+      "temperature": 1.0,
+      "top_p": 1.0,
+      "max_tokens": 16384,
+      "reasoning": {"effort": "medium"}
+    }
+  ],
+  "battle": {"type": "external-behaviour-cloning", "scorer": "mask_lab_battle.py", "policy": "bc_100.zip on both sides", "seeds": [101]},
+  "output_dir": "runs/inkling-2-mini"
+}
