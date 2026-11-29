@@ -19,7 +19,8 @@ decoder="random_no_lookahead" samples in random order with the lookahead off, so
 teams (issue #358); decoder="species_first_corrected_t" samples in species-first order and tells each pass the corrected t;
 decoder="confidence" fills each team's most confident masked field each pass (confidence_order84.py); decoder="entropy_init"
 fills the field with the highest entropy first, at temperature 1.5, then follows confidence order (entropy-guided
-initialization, entropy_init84.py). A row may name its own try cap per cell (max_tries) and seed base (seed0).
+initialization, entropy_init84.py); decoder="species_first_no_tables" samples in species-first order with the legal
+Pokémon construction tables off, so only Showdown's validator stops illegal teams (issue #438). A row may name its own try cap per cell (max_tries) and seed base (seed0).
 
 Cell seed s draws with torch.manual_seed(seed0 + s) (grid_seeds.py): a stored grid keeps the base its file records,
 7300 for every grid before 2026-11-15; a new grid gets a base from its own name, so it cannot replay another grid's teams.
@@ -110,7 +111,7 @@ MODELS["linear_masked_filter"] = dict(checkpoint="stat84_shuffled_noise_linear_f
                                       labelled=True, decoder="species_first", table=DEFAULT_TABLE)
 # Map #270 / issue #275: paper-faithful UDLM (Schiff et al. 2024, alpha(t) = 1 - t, unconstrained sampling, Showdown checks after pass K).
 # passes=None until #277 locks K* in {84, 128, 256}: require AG84_PASSES explicitly so no grid silently runs at an unchosen K.
-MODELS["udlm_loglinear_nofilter"] = dict(checkpoint="stat84_udlm_loglinear_es3_cap80", reader="Uniform, no filter",
+MODELS["udlm_loglinear_nofilter"] = dict(checkpoint="stat84_udlm_loglinear_es3_cap80", reader="Uniform",
                                          epochs=dict(labelled_teams=80),
                                          stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
                                          labelled=True, decoder="uniform_nofilter", uniform=True, passes=None,
@@ -137,9 +138,15 @@ MODELS["foul_play_ridge_214k_gidd_lr_no_table_loss"] = dict(MODELS["linear_maske
                                                             stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
                                                             table="lossdata84_foul_play_ridge_214k.npz")
 MODELS["udlm_loglinear_gidd_lr"] = dict(MODELS["udlm_loglinear_nofilter"], checkpoint="stat84_udlm_loglinear_lr5e4_min5e5_es3_cap80",
-                                        reader="Uniform, no filter, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED, max_tries=20_000)
+                                        reader="Uniform, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED, max_tries=20_000)
 for _passes in (84, 128, 256):
     MODELS[f"udlm_loglinear_gidd_lr_k{_passes}"] = dict(MODELS["udlm_loglinear_gidd_lr"], passes=_passes)
+# Issue #438 draft log, masked side: the masked model trained without the legal Pokémon construction tables in the loss
+# (#451's table-free arm on the shared recipe), drawn with the tables off too, so that, as for Uniform, only Showdown's
+# validator stops illegal teams.
+MODELS["masked_tablefree_gidd_lr_tables_off"] = dict(
+    MODELS["shuffled_linear_filtered_gidd_lr"], checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80",
+    reader="Masked, no tables in training or sampling, shared recipe", decoder="species_first_no_tables", max_tries=20_000)
 MODEL = os.environ.get("AG84_MODEL", "gen84_all_ep21")
 
 
@@ -182,6 +189,9 @@ NUDGE_NUMERATORS, NUDGES = (6, 8, 10, 11, 12, 13, 14, 16), (0.0, 0.002, -0.002, 
 if SMOKE: OFF_GRID_ASKS, NUDGE_NUMERATORS, NUDGES = [0.3], (11,), (0.0, 0.002)
 RES = Path(os.environ.get("AG84_RESULTS_DIR", Path.home() / "vgc-data/results"))
 SEED_OVERRIDE = os.environ.get("AG84_SEED0")             # a redraw on other seeds, into its own file "..._seed<N>"
+# AG84_DRAFTS_LOG=path: append every draft, rejected ones included, as one JSON line (ask, seed, status, reason, paste),
+# so novelty can be measured before the validator filters. Off by default.
+DRAFTS_LOG = open(os.environ["AG84_DRAFTS_LOG"], "a", buffering=1) if os.environ.get("AG84_DRAFTS_LOG") else None
 OUT = RES / f"stat_points_84_{MODEL}{SUFFIX}{f'_seed{SEED_OVERRIDE}' if SEED_OVERRIDE else ''}{'_smoke' if SMOKE else ''}.json"
 SEED0 = int(SEED_OVERRIDE) if SEED_OVERRIDE else MODELS[MODEL].get("seed0") or grid_seeds.seed0(f"{MODEL}{SUFFIX}", OUT)   # stored grids keep 7300; new ones their own
 DATA = X.RES / OLDER_TABLE                               # training teams of the older-table models that remask84, nucleus84, trade84 and lineup_reference score
@@ -230,6 +240,7 @@ def load_sampler(w=None):
     if decoder in ("random", "species_then_random", "confidence", "entropy_init"):
         return S.Sampler84(w, decoder, lookahead=True)
     if decoder == "random_no_lookahead": return S.Sampler84(w, "random", lookahead=False)
+    if decoder == "species_first_no_tables": return S.Sampler84(w, "species_first", tables=False)
     raise ValueError(f"unknown decoder {decoder!r}")
 
 
@@ -277,6 +288,13 @@ def _attach_draw_meta(counts, records_refusals, refusals, tracker, all_revisions
         )
 
 
+def log_draft(ask, seed, paste, err):
+    """With AG84_DRAFTS_LOG set, append one draft and its fate (kept, held-out or rejected and why)."""
+    if DRAFTS_LOG is None: return
+    status = "rejected" if err is not None else "heldout" if HO.is_heldout_text(paste) else "kept"
+    DRAFTS_LOG.write(json.dumps(dict(ask=ask, seed=seed, status=status, reason=None if err is None else reason(err), paste=paste)) + "\n")
+
+
 def draw(w, ask, seed):
     """Sample until KEEP teams pass Showdown and are not held-out teams, counting every try and every rejection.
     An arm that keeps last_refusals also gives counts["refusals"]; a uniform sampler keeping last_revisions also gives
@@ -295,6 +313,7 @@ def draw(w, ask, seed):
                 if rev_records is not None: all_rev.append(rev_records[i])
                 p, slots = w.to_paste(r, repair=True)
                 err = val(p)
+                log_draft(ask, seed, p, err)
                 if err is not None: rejected += 1; reasons[reason(err)] += 1
                 elif HO.is_heldout_text(p): heldout += 1
                 else:
