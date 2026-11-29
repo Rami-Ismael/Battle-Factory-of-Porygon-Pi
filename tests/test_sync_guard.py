@@ -189,6 +189,24 @@ class SyncGuard(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.on_github("notes/plan.md"), "a\nb\nc\nd\ne laptop\n")
 
+    def test_blocks_common_api_tokens_without_false_positive_on_mask_hyphen(self):
+        write(self.vault / "plan.md", "uses mask-k-slots-and-resample in sampling\n")
+        ok = self.sync("--dry-run")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+        for label, token in [
+            ("openai", "sk-AbCdEfGhIjKlMnOpQrStUvWx"),
+            ("hf", "hf_AbCdEfGhIjKlMnOpQrStUvWx"),
+            ("modal", "ak-AbCdEfGhIjKlMnOpQr"),
+            ("wandb", "wandb_v1_AbCdEfGhIjKlMnOpQr"),
+            ("github_pat", "github_pat_AbCdEfGhIjKlMnOpQrStUv"),
+        ]:
+            with self.subTest(label=label):
+                write(self.vault / "plan.md", f"token = '{token}'\n")
+                res = self.sync("--dry-run")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("looks like it contains a secret", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

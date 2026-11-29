@@ -6,3 +6,9 @@ node_modules/
 verify-evidence/
 code/rust/*/target/
 wandb/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.scratch/
