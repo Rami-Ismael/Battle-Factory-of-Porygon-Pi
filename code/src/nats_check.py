@@ -76,6 +76,16 @@ MODELS = {
                                   grid=None, reader="Table-free 5e-4 recipe",
                                   note="no tables in the loss with the cosine learning rate, peak 5e-4 to 5e-5 (issue #451)",
                                   parents=("linear_filtered_gidd_lr", "no_table_loss")),
+    "foul_play_ridge_no_table_loss": dict(checkpoint="stat84_foul_play_ridge_linear_lr5e4_min5e5_no_table_loss_es3_cap80", role="new",
+                                          grid="foul_play_ridge_gidd_lr_no_table_loss",
+                                          reader="Full-corpus 450k ridge Foul Play labels, table-free 5e-4",
+                                          note="no tables in the loss, cosine learning rate 5e-4 to 5e-5, full 450k ridge-predicted Foul Play corpus (PR #471)",
+                                          parents=("no_table_loss_gidd_lr",)),
+    "foul_play_ridge_214k_no_table_loss": dict(checkpoint="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80", role="new",
+                                               grid="foul_play_ridge_214k_gidd_lr_no_table_loss",
+                                               reader="Matched-214k ridge Foul Play labels, table-free 5e-4",
+                                               note="no tables in the loss, cosine learning rate 5e-4 to 5e-5, exact 214,055/4,368 rows of shuffled_only labelled by ridge Foul Play (pure label ablation)",
+                                               parents=("no_table_loss_gidd_lr",)),
 }
 # Stored numbers the report sets each model against. `ours` names the measure of this check that is closest;
 # `same` says whether it is the same quantity on the same teams (then a rerun must reproduce it) or only a neighbour.
@@ -307,7 +317,12 @@ def held_out_check(info, picked, tables_folder):
     info = info or {}
     sha = info.get("data_sha256")
     if not sha: return dict(status="unverified", why="the run info names no training table")
-    table = next((p for p in sorted(Path(tables_folder).glob("lossdata84*.npz")) if hashlib.sha256(p.read_bytes()).hexdigest() == sha), None)
+    named = info.get("table")
+    candidate = Path(tables_folder) / named if named else None
+    if candidate is not None and candidate.exists() and hashlib.sha256(candidate.read_bytes()).hexdigest() == sha:
+        table = candidate
+    else:
+        table = next((p for p in sorted(Path(tables_folder).glob("lossdata84*.npz")) if hashlib.sha256(p.read_bytes()).hexdigest() == sha), None)
     if table is None: return dict(status="unverified", why=f"no table with SHA-256 {sha[:12]} in {tables_folder}")
     d = np.load(table)
     train = ~d["all_val"].astype(bool)
