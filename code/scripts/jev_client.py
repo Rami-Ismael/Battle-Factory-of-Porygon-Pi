@@ -14,6 +14,7 @@ Every call appends one line to the log: the question, the full answer with every
 the model name the server reports, its token usage and the time taken. The meta teams are left
 out of the log because they are the same in every request; the team and the asked field are kept.
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -96,10 +97,19 @@ class JevChooser:
 
     def _write(self, state: dict[str, Any], questions: dict[str, jev_fill.Question], answers: dict[str, jev_fill.Answer],
                model: str, usage: dict[str, Any], seconds: float) -> None:
-        record = {'time': time.strftime('%Y-%m-%dT%H:%M:%S'), 'model': model, 'seconds': round(seconds, 3), 'usage': usage,
-                  'asking_about': state.get('asking_about'), 'team': state.get('team'),
-                  'questions': {n: {'instructions': q['instructions'], 'options': list(q['criteria'])} for n, q in questions.items()},
-                  'answers': answers}
+        q_log = {}
+        for n, q in questions.items():
+            entry: dict[str, Any] = {'instructions': q['instructions'], 'options': list(q['criteria'])}
+            if any(isinstance(v, str) and v for v in q['criteria'].values()):
+                entry['criteria_sha1'] = {k: hashlib.sha1(str(v).encode()).hexdigest()[:10] for k, v in q['criteria'].items()}
+            q_log[n] = entry
+        record: dict[str, Any] = {'time': time.strftime('%Y-%m-%dT%H:%M:%S'), 'model': model, 'seconds': round(seconds, 3),
+                                  'usage': usage, 'asking_about': state.get('asking_about'), 'team': state.get('team'),
+                                  'questions': q_log, 'answers': answers}
+        if state.get('run_id'):
+            record['run_id'] = state['run_id']
+        if state.get('project'):
+            record['project_sha1'] = hashlib.sha1(str(state['project']).encode()).hexdigest()[:12]
         self.log.parent.mkdir(parents=True, exist_ok=True)
         with self.log.open('a') as f:
             f.write(json.dumps(record, ensure_ascii=False) + '\n')

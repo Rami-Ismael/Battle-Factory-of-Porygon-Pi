@@ -83,16 +83,8 @@
   "text": "Diffusion models have demonstrated remarkable success in modeling high-dimensional probability distributions within machine learning. Their potential for modeling search distributions in combinatorial optimization, however, remains largely unexplored. This paper bridges this gap by integrating diffusion models into Estimation of Distribution Algorithms (EDAs). We propose two novel EDAs: a diffusion-by-denoising EDA (Diff-EDA) and a diffusion-by-deblending EDA (DbD-EDA), both adapted for discrete optimization. Key adaptations include the use of Gumbel-Softmax for discrete variables, fitness-guided sampling, and tailored loss functions. Through extensive experiments on benchmark additive functions and combinatorial problem instances (SAT, Ising, UBQP), we validate the effectiveness of the proposed algorithms. Our results show that diffusion-based EDAs can outperform classical EDAs based on",
   "source": "semantic scholar"
  },
- "ua067ff9c8e": {
-  "text": "Guided-diffusion black-box optimization (BO) has shown strong empirical performance on structured design problems such as molecules and crystals, but its regret behavior remains poorly understood. Existing BO regret analyses typically rely on maximum information gain, non-pretrained surrogate models, or exact acquisition maximization -- assumptions that break down in modern diffusion -- BO pipelines, where pretrained diffusion models serve as powerful priors over valid structures and acquisition maximization is replaced by approximate sampling over astronomically large discrete spaces. We develop a first certificate-based expected simple-regret framework for guided-diffusion BO that avoids maximum-information-gain bounds, RKHS assumptions, and exact acquisition maximization. The central quantity in our analysis is mass lift: the increase in probability mass assigned to near-optimal desig",
-  "source": "arxiv abstract"
- },
  "u2771ea526f": {
   "text": "This paper pursues the insight that language models naturally enable an intelligent variation operator similar in spirit to evolutionary crossover. In particular, language models of sufficient scale demonstrate in-context learning, i.e. they can learn from associations between a small number of input patterns to generate outputs incorporating such associations (also called few-shot prompting). This ability can be leveraged to form a simple but powerful variation operator, i.e. to prompt a language model with a few text-based genotypes (such as code, plain-text sentences, or equations), and to parse its corresponding output as those genotypes' offspring. The promise of such language model crossover (which is simple to implement and can leverage many different open-source language models) is that it enables a simple mechanism to evolve semantically-rich text representations (with few domai",
-  "source": "arxiv abstract"
- },
- "u2cae1c3662": {
-  "text": "Generation and discovery are different problems. A generative model trained on valid artifacts reproduces a distribution, whereas discovery must produce artifacts that lie outside the observed corpus, satisfy hard structural constraints, and improve on established designs under evaluation that the model cannot influence. We introduce a diffusion-based discovery framework. Unlike conventional generative models that sample from learned distributions, it learns transition operators that transform existing artifacts into new candidates. Controlled partial re-noising followed by denoising defines a diffusion mutation kernel, a learned transition distribution that preserves the structural regularities of feasible designs while moving between regions of the design space. The learned model supplies feasibility structure only, and all correctness and performance judgments remain with external eng",
   "source": "arxiv abstract"
  },
  "uc006c26a16": {
@@ -187,10 +179,6 @@
   "text": "Denoising diffusion probabilistic models (DDPMs) (Ho et al. 2020) have shown impressive results on image and waveform generation in continuous state spaces. Here, we introduce Discrete Denoising Diffusion Probabilistic Models (D3PMs), diffusion-like generative models for discrete data that generalize the multinomial diffusion model of Hoogeboom et al. 2021, by going beyond corruption processes with uniform transition probabilities. This includes corruption with transition matrices that mimic Gaussian kernels in continuous space, matrices based on nearest neighbors in embedding space, and matrices that introduce absorbing states. The third allows us to draw a connection between diffusion models and autoregressive and mask-based generative models. We show that the choice of transition matrix is an important design decision that leads to improved results in image and text domains. We also i",
   "source": "semantic scholar"
  },
- "ue02a09ae43": {
-  "text": "While diffusion models excel at generating high-quality images, prior work reports a significant performance gap between diffusion and autoregressive (AR) methods in language modeling. In this work, we show that simple masked discrete diffusion is more performant than previously thought. We apply an effective training recipe that improves the performance of masked diffusion models and derive a simplified, Rao-Blackwellized objective that results in additional improvements. Our objective has a simple form -- it is a mixture of classical masked language modeling losses -- and can be used to train encoder-only language models that admit efficient samplers, including ones that can generate arbitrary lengths of text semi-autoregressively like a traditional language model. On language modeling benchmarks, a range of masked diffusion models trained with modern engineering practices achieves a n",
-  "source": "semantic scholar"
- },
  "ubc16a51877": {
   "text": "Despite their groundbreaking performance for many generative modeling tasks, diffusion models have fallen short on discrete data domains such as natural language. Crucially, standard diffusion models rely on the well-established theory of score matching, but efforts to generalize this to discrete structures have not yielded the same empirical gains. In this work, we bridge this gap by proposing score entropy, a novel loss that naturally extends score matching to discrete spaces, integrates seamlessly to build discrete diffusion models, and significantly boosts performance. Experimentally, we test our Score Entropy Discrete Diffusion models (SEDD) on standard language modeling tasks. For comparable model sizes, SEDD beats existing language diffusion paradigms (reducing perplexity by $25$-$75$\\%) and is competitive with autoregressive models, in particular outperforming GPT-2. Furthermore,",
   "source": "semantic scholar"
@@ -225,10 +213,6 @@
  },
  "u5f774a4748": {
   "text": "Discrete diffusion models enable parallel token sampling for faster inference than autoregressive approaches. However, prior diffusion models use a decoder-only architecture, which requires sampling algorithms that invoke the full network at every denoising step and incur high computational cost. Our key insight is that discrete diffusion models perform two types of computation: 1) representing clean tokens and 2) denoising corrupted tokens, which enables us to use separate modules for each task. We propose an encoder-decoder architecture to accelerate discrete diffusion inference, which relies on an encoder to represent clean tokens and a lightweight decoder to iteratively refine a noised sequence. We also show that this architecture enables faster training of block diffusion models, which partition sequences into blocks for better quality and are commonly used in diffusion language mod",
-  "source": "arxiv abstract"
- },
- "ucdbfda906d": {
-  "text": "Much work has been done on designing fast and accurate sampling for diffusion language models (dLLMs). However, these efforts have largely focused on the tradeoff between speed and quality of individual samples; how to additionally ensure diversity across samples remains less well understood. In this work, we show that diversity can be increased by using softened, tempered versions of familiar confidence-based remasking heuristics, retaining their computational benefits and offering simple implementations. We motivate this approach by introducing an idealized formal model of fork tokens and studying the impact of remasking on the expected entropy at the forks. Empirically, the proposed tempered heuristics close the exploration gap (pass@k) between existing confidence-based and autoregressive sampling, hence outperforming both when controlling for cost (pass@NFE). We further study how the",
   "source": "arxiv abstract"
  },
  "ufe514a428d": {
@@ -656,20 +640,20 @@
   "source": "arxiv abstract"
  },
  "uf107185728": {
-  "text": "",
-  "source": "unread: HTTPError"
+  "text": "Chapter 5. Understanding Generated Code: Review, Refine, Own You’ve learned how to prompt an AI to generate code, and by this point you’ve likely produced some code using these techniques. Now comes a critical phase: making sure that code is correct, safe, and maintainable. As a developer, you can’t just take the AI’s output and blithely ship it. You need to review it, test it, possibly improve it, and integrate it with the rest of your codebase. This chapter focuses on how to understand what the AI gave you, iteratively edit and debug it, and fully take ownership of the code as part of your project. This chapter covers: Interpreting the AI’s code in terms of your original intent The “majority solution” phenomenon, or why AI-generated code often looks like a common solution Techniques to review code for clarity and potential issues Debugging AI-written code when it doesn’t work as expect",
+  "source": "page"
  },
  "uf4eb3f226b": {
-  "text": "",
-  "source": "unread: HTTPError"
+  "text": "CHAPTER ONE Introduction Apprenticeship makes a difference because it instills a lifelong passion to master the craft. It instills a passion for perpetual learning and, in the process, enables the apprentice to become a great developer. Pete McBreen, Software Craftsmanship This book is written for software apprentices—for people who have had a taste of developing software and want to take it further, but need some guidance. Whether you have a college degree from a prestigious computer science program or are entirely self-taught, you recognize that there are great developers out there, and you aspire to achieve the same mastery that they possess. This book is written entirely for you—not for your boss, not for your team leader, not for your professor. There are many other books we would recommend for people in those roles, but this book is for people at the beginning of the journey. While",
+  "source": "page"
  },
  "ufd4bec44c2": {
   "text": "",
   "source": "unread: HTTPError"
  },
  "u216ec1cf88": {
-  "text": "",
-  "source": "unread: HTTPError"
+  "text": "An Updated Academic Workflow: Zotero & Obsidian August 2023 Last year, I wrote the post An Academic Workflow: Zotero & Obsidian setting out how I use both programs as part of my work as an academic …",
+  "source": "page"
  },
  "u6dc7340414": {
   "text": "Model collapse, the severe degradation of generative models when iteratively trained on their own outputs, has gained significant attention in recent years. This paper examines Chain of Diffusion, where a pretrained text-to-image diffusion model is finetuned on its own generated images. We demonstrate that severe image quality degradation was universal and identify CFG scale as the key factor impacting this model collapse. Drawing on an analogy between the Chain of Diffusion and biological evolution, we then introduce a novel theoretical analysis based on quantitative trait modeling from statistical genetics. Our theoretical analysis aligns with empirical observations of the generated images in the Chain of Diffusion. Finally, we propose Reusable Diffusion Finetuning (ReDiFine), a simple yet effective strategy inspired by genetic mutations. It operates robustly across various scenarios w",
@@ -736,8 +720,8 @@
   "source": "semantic scholar"
  },
  "u50d758c796": {
-  "text": "",
-  "source": "unread: HTTPError"
+  "text": "Talking to people about your designs might seem like a basic skill, but it can be difficult to do well. In many cases, how you communicate with stakeholders, clients, and other nondesigners may be more important than the designs themselves. Because if you can't get their support, your work will never see the light of day—no matter how good it is. This practical guide focuses on principles, tactics, and actionable methods for presenting your designs. Whether you design apps, websites, or products, you'll learn how to get support from people who have influence over the project with the goal of creating the best user experience. Walk through the process of preparing and presenting your designs Understand stakeholder perspectives and learn how to empathize with them Cultivate both implicit and explicit listening skills Learn tactics and strategies for expressing the most effective response t",
+  "source": "page"
  },
  "u4c7ee7c0ba": {
   "text": "Bayesian optimization is an approach to optimizing objective functions that take a long time (minutes or hours) to evaluate. It is best-suited for optimization over continuous domains of less than 20 dimensions, and tolerates stochastic noise in function evaluations. It builds a surrogate for the objective and quantifies the uncertainty in that surrogate using a Bayesian machine learning technique, Gaussian process regression, and then uses an acquisition function defined from this surrogate to decide where to sample. In this tutorial, we describe how Bayesian optimization works, including Gaussian process regression and three common acquisition functions: expected improvement, entropy search, and knowledge gradient. We then discuss more advanced techniques, including running multiple function evaluations in parallel, multi-fidelity and multi-information source optimization, expensive-to",
@@ -1113,7 +1097,7 @@
  },
  "u4bec733a68": {
   "text": "",
-  "source": "page"
+  "source": "unread: URLError"
  },
  "uf5002677ff": {
   "text": "The overall structure of this new edition is three-tier: Part I presents the basics, Part II is concerned with methodological issues, and Part III discusses advanced topics. In the second edition the authors have reorganized the material to focus on problems, how to represent them, and then how to choose and design algorithms for different representations. They also added a chapter on problems, reflecting the overall book focus on problem-solvers, a chapter on parameter tuning, which they combined with the parameter control and \"how-to\" chapters into a methodological part, and finally a chapter on evolutionary robotics with an outlook on possible exciting developments in this field.The book is suitable for undergraduate and graduate courses in artificial intelligence and computational intelligence, and for self-study by practitioners and researchers engaged with all aspects of bioinspire",
@@ -1161,7 +1145,7 @@
  },
  "u6df0d1eaf1": {
   "text": "",
-  "source": "page"
+  "source": "unread: URLError"
  },
  "ub8767eb60e": {
   "text": "This paper presents a parameterized schema for building memetic algorithms based on cross-entropy (CE) methods. This novel schema is general in nature, and features multiple probability mass functions and Lamarckian learning. The applicability of the approach is assessed by considering the Tool Switching Problem, a complex combinatorial problem in the field of Flexible Manufacturing Systems. An exhaustive evaluation (including techniques ranging from local search and evolutionary algorithms to constructive methods) provides evidence of the effectiveness of CE-based memetic algorithms.",
@@ -1249,7 +1233,7 @@
  },
  "ue87fa3c2b6": {
   "text": "",
-  "source": "page"
+  "source": "unread: URLError"
  },
  "ufe1c0ba6c6": {
   "text": "Stable diffusion revolutionized image creation from descriptive text. GPT-2 (ref. 1), GPT-3(.5) (ref. 2) and GPT-4 (ref. 3) demonstrated high performance across a variety of language tasks. ChatGPT introduced such language models to the public. It is now clear that generative artificial intelligence (AI) such as large language models (LLMs) is here to stay and will substantially change the ecosystem of online text and images. Here we consider what may happen to GPT-{n} once LLMs contribute much of the text found online. We find that indiscriminate use of model-generated content in training causes irreversible defects in the resulting models, in which tails of the original content distribution disappear. We refer to this effect as ‘model collapse’ and show that it can occur in LLMs as well as in variational autoencoders (VAEs) and Gaussian mixture models (GMMs). We build theoretical intui",
@@ -1277,7 +1261,7 @@
  },
  "u99c3a271b4": {
   "text": "",
-  "source": "page"
+  "source": "unread: OSError"
  },
  "ud4fe68d94d": {
   "text": "At the end of this (short, simple, illustrated) article, you should be able to reason about Jev from first principles.",
@@ -1289,7 +1273,7 @@
  },
  "uc266c73f3c": {
   "text": "",
-  "source": "page"
+  "source": "unread: URLError"
  },
  "ua291832c93": {
   "text": "",
@@ -1305,7 +1289,7 @@
  },
  "u3331acca67": {
   "text": "",
-  "source": "page"
+  "source": "unread: URLError"
  },
  "u577cba3cb9": {
   "text": "",
@@ -1333,7 +1317,7 @@
  },
  "uac463eb36d": {
   "text": "",
-  "source": "page"
+  "source": "unread: URLError"
  },
  "uc9d2a4188c": {
   "text": "",
@@ -1341,7 +1325,7 @@
  },
  "uac09dfb3c3": {
   "text": "",
-  "source": "page"
+  "source": "unread: URLError"
  },
  "u9c4510bdbc": {
   "text": "New blogpost on why guidance works better on looped LMs than on regular LLMs. Rough intuition: guidance is applied per token, but what you really want is to guide the whole sequence. The two roughly match when the earlier and final logits are close, and they’re much closer in looped models than in regular LLMs. We measured how close earlier and final logits are on GSM8K, and the gap between them is 2.8-14.1x smaller in Huginn and Ouro than in Qwen2.5 and Pythia. https://nicholas0228.github.io/blog/2026/10/guidance-in-looped-models/ It is so interesting that loop models are benefiting significantly from contrastive decoding as @WeihaoUIC has found! We are so intrigued by this phenomenon and share our thoughts in our blogpost. Tldr: Compared with non-loop models, loop models have more similar predictions across depths, which can make contrastive decoding (guidance) more closely approximate",
@@ -1404,7 +1388,7 @@
   "source": "page"
  },
  "uacecf19dfd": {
-  "text": "",
+  "text": "Enjoy the videos and music you love, upload original content, and share it all with friends, family, and the world on YouTube.",
   "source": "page"
  },
  "u4472f92677": {
@@ -1746,5 +1730,209 @@
  "u55190a74f7": {
   "text": "Citations 1. VGC-Bench Towards Mastering Diverse Team Strategies in Competitive Pokémon 2. Human-Level Competitive Pokémon via Scalable Offline Reinforcement Learning with Transformers 3. Dr. Aaron Traylor (https://www.youtube.com/@AaronTraylorPhD) made the best YouTube video I've found on competitive Pokémon — my favorite creator on the topic (e.g. \"Competitive Pokémon May Be Impossible To Explain\" (https://www.youtube.com/watch?v=wrR6MquGU6A); he also spoke at the PokeAgent NeurIPS 2025 workshop). He doesn't publish applied ML research on Pokémon, which makes me sad. Treat the video as conceptual, not implementable. 4. S. Jentzsch and K. Kersting, “ChatGPT is fun, but it is not funny! Humor is still challenging Large Language Models,” in Proceedings of the 13th Workshop on Computational Approaches to Subjectivity, Sentiment, & Social Media Analysis (WASSA) , Toronto, Canada, Jul. 2023,",
   "source": "page"
+ },
+ "u65ecb3945a": {
+  "text": "I present diffusion models as part of a family of machine learning techniques that withhold information from a model’s input and train it to guess the withheld information. I argue that diffusion",
+  "source": "page"
+ },
+ "u1d659b1d99": {
+  "text": "Bouncing between three advisors in my first year and a half, what I believe a good advisor should look like, and why I never lower my bar on character. https://x.com/i/article/2121071035948969984 My PhD Grind (3)：又是一年申请季，聊聊选导师",
+  "source": "page"
+ },
+ "u718c9c627d": {
+  "text": "AgentRun is an open-source platform that supercharges your agents. It adds self-improvement, durable execution and a control plane on top of your favorite agent harness. Your agents become smarter, more fault tolerant and use fewer tokens with every run.",
+  "source": "page"
+ },
+ "ud8da2629e7": {
+  "text": "maxxing the ability to run different LLMs on the smallest devices possible",
+  "source": "page"
+ },
+ "uaf1f4aefdd": {
+  "text": "New skill: /learn-taste Collects every design correction you made during a session and turns each one into a strict rule with reasoning, so that the next agent doesn’t make the same mistake. A great time saver if correct your agent often. https://aiforui.dev/skills/learn-taste",
+  "source": "page"
+ },
+ "u6d9c899168": {
+  "text": "With PyC, you can do research on interpretable deep learning models! Three different API levels: 🔹 Low-level API: design new interpretable modules such as layers, losses, and interventions. 🔹 Mid-level API: compose variables and layers to build new interpretable deep probabilistic models and query them with different inference engines. 🔹 High-level API: instantiate interpretable deep learning models out of the box, for benchmarking! In the images, what the same concept bottleneck model looks like in PyC, at the three API levels 👇 To know more about PyC, visit our GitHub (a ⭐️ helps us a lot!): • GitHub:⁠ https://github.com/pyc-team/pytorch_concepts •⁠ ⁠Docs: https://pytorch-concepts.readthedocs.io/en/latest/ •⁠ ⁠A research paper with all the details is on its way 📄 A big thanks to the PyC team: @GiovanniDeFeli9, Francesco De Santis, Arianna Casanova Flores, @mateoespinosaz, @CiraGabriele",
+  "source": "page"
+ },
+ "ub9983cbb2d": {
+  "text": "this skill is really good wow okay i made a quick skill to get the model to delete useless UI copy. surprisingly works quite well with opus. have fun! https://paste.rachel.systems/ukogokijaz.md",
+  "source": "page"
+ },
+ "u916e07f516": {
+  "text": "AI interfaces nowadays are still pretty much turn-based. In my PhD thesis, I thought about what interaction would look like if we could go beyond taking turns. One example is intra-turn interaction:",
+  "source": "page"
+ },
+ "u9bcb46d1f4": {
+  "text": "What I think so far about Spec Driven Development https://jeremydmiller.com/2026/11/11/what-i-think-so-far-about-spec-driven-development/",
+  "source": "page"
+ },
+ "uc9ef749caf": {
+  "text": "Today i finish @peholderrieth MIT 6.S184 course about flow matching and diffusion models. Even if you already knew the topic, watching his lectures provides and insane amount of intuition. The quality is outstanding. I can't believe this is free on youtube for anyone https://youtube.com/playlist?list=PL57nT7tSGAAXwjhDYcxEycx5W7YoSrZyt&si=vdg8uSh0qLd2Iy8P",
+  "source": "page"
+ },
+ "u74daeef721": {
+  "text": "The goal of Quality-Diversity Reinforcement Learning (QD-RL) is to find a population of high-performing policies that solve a decision-making problem in diverse ways. Despite recent progress, QD-RL methods predominantly rely on evolutionary operators--including black-box optimizers, mutations, and crossovers--to facilitate exploration and induce diversity. Scaling these methods becomes increasingly costly as policies and behavior spaces grow larger. Building on the Soft QD view of quality-diversity optimization, we introduce \\textbf{Re}pulsive \\textbf{P}opulation \\textbf{P}olicy \\textbf{O}ptimization (\\textbf{RePPO}), which adapts PPO to jointly optimize a compact population of diverse, high-quality policies using a population-dependent, dynamically shaped reward. On standard continuous-control tasks, RePPO achieves a strong quality-diversity tradeoff compared with state-of-the-art QD-RL",
+  "source": "arxiv abstract"
+ },
+ "u23a14dc736": {
+  "text": "Todo - You are right, if I can select a token that tell a lot of other choices and narrow choices then this hurt diversity as well. However, the main problem that random order always have higher randomness compare to other approaches. You are right, if I can select a token that tell a lot of other choices and narrow choices then this hurt diversity as well - a new order fills all six Pokémon's Stat Points first, then the species. Assume Stat Points are forks (many spreads possible) that tell little about the species. Would slot 1's species come out varied or narrow across 192 teams, and why? - During the socratic tutor mode, it asked me this question \"a new order fills all six Pokémon's Stat Points first, then the species. Assume Stat Points are forks (many spreads possible) that tell little about the species. Would slot 1's species come out varied or narrow across 192 teams, and why?\". ",
+  "source": "page"
+ },
+ "u3ad1226e0d": {
+  "text": "--- source/paper",
+  "source": "page"
+ },
+ "u6adcbc8ce3": {
+  "text": "Very excited about our work on \"Predicting Memorization Before Fine-Tuning Language Models\" getting accepted to EACL 2027 Main Conference! Joint work w/ amazing @niloofar_mire & David A. Smith! More details coming soon 👀",
+  "source": "page"
+ },
+ "u493533b1d0": {
+  "text": "Language models often produce high-quality individual samples but poor sets, with repeated samples clustering around the same semantic modes. We formalize diverse generation as sampling a size-$K$ subset of complete strings from a determinantal point process (DPP), where the likelihood encodes item quality, and the embedding geometry encodes repulsion between similar outputs. Exact inference over all strings is intractable, so we propose PoolDPP: draw a finite candidate pool from a tractable proposal, importance-weight the candidates toward the target quality, and run a $K$-DPP sampler on the induced pool kernel; a greedy MAP variant provides deterministic selection. We prove a finite-sample bound with an explicit constant: the KL divergence between the sampler's output and the target $K$-DPP decays as O(1/N) in the pool size. Empirically, PoolDPP extends the quality--diversity frontier ",
+  "source": "arxiv abstract"
+ },
+ "u7293eef440": {
+  "text": "博士生一旦搭建起科研体系，写论文就跟喝水一样！ 你是不是也有这种感受：每天忙得团团转，晚上一复盘，啥也没干出来。 早上到工位先刷半小时手机，文献没读两页，导师一条消息把你批得焦头烂额。 下午想写论文，思路卡成死机，东改一句西改一句，一天就没了。 晚上躺床上，明明觉得自己很努力，却说不清今天到底干了啥？？ 我太懂了，读博前两年我就是这样，每天在电脑前坐十小时，有效工作不到两小时。 不是不努力，是没有体系。体系不是鸡汤，是一套固定流程，每一步做什么清清楚楚，不用每次重新琢磨怎么起步。 后来我用一个暑假重构工作模式，搭起自己的科研体系，从那以后每天都清楚目标是什么。 今天拆开跟大家讲，我把自己从选题、开题、写作、研究方法到发表的全攻略： 一、文献体系，别让读过的文献白读 很多人读文献下载下来，从头读到尾，感觉收获不少，两周后记不清，一个月后忘了自己读过。这不是记性差，是没有管理。 我的文献体系就三件事： 用Zotero打标签，不打已读、未读，而是标注可用理论、可借鉴方法、待引用数据，下载时就标好。写论文时，点标签，相关文献全部调出来。 每篇只写三句话：核心观点是什么？和我的研究有什么关系？漏洞或延伸在哪里？写在笔记里，别写长篇大论，写完你也不会再看。 每周五下午花一小时复盘，补充标签、补全三句话，雷打不动，再忙也要做。 这样文献全部沉淀在Zotero，随时调取，读一篇算一篇，不做无用阅读。 二、写作体系，别对着空白文档内耗 写作痛苦的根源，是每次从零新建文档，光标闪烁大脑空白，然后刷手机、整理桌面、泡咖啡，就是不动笔。这不是懒，是没有流程。 我的写作体系分三步： 不从零写。建立写作碎片文件夹，论点、案例、数据描述、好句式，平时想到就扔进去。写论文时检索、提取、粘贴，写作从创作变成整合，难度直接砍半。 先搭框架再填内容。动笔前用要点列出全文框架，一句话概括每一段，框架定了再逐段扩写。你永远知道下一段写什么，写作变成填空。 卡壳就降级。写不出句子就写短语，写不出短语就写关键词，关键词也没有，就标注此处要论述什么，先留坑后面填，别被空白页吓住。 三、时间体系，别让精力乱跑 很多博士",
+  "source": "page"
+ },
+ "ufd1a06bcc1": {
+  "text": "are we at the point where I can just point my agent at https://arxiv.org/html/2610.29162v1 and politely ask it not to write slop?",
+  "source": "page"
+ },
+ "uf065cb94bc": {
+  "text": "It’s PhD / grad school application season again🌱 I’ve been getting reach out about SoPs, research fit, “should I do PhD at all??” Here's the dump of my honest thoughts from my application experience - what worked for me, and how I decided if a PhD was right for me. Wrote it last year, now updated with some new notes. Hope it helps 💙 Link in thread.",
+  "source": "page"
+ },
+ "u362c750b1a": {
+  "text": "总结下简中区与PhD相关理论： 1. 大 Bench 理论：https://x.com/vclee8/status/2120212679470268893 2. 大实习理论： https://x.com/vclee8/status/2108964342679183668 3. 大粉理论： https://x.com/collinzrj2001/status/2109310595690336566 4. 大日结理论：https://x.com/persdre/status/2117955709778403425 5. 大斜率理论：https://x.com/Selen7005717917/status/2115096138223342072 6. HR 理论：https://x.com/xzhang_billy/status/2117991393683750962 颇有百家争鸣的氛围 面对今年异常艰难的就业市场，AI PhD 或许更适合转行做 HR： 1. 深谙大粉理论，个人账号宣传效果拉满。 2. 懂技术，更能精准匹配候选人与实际业务需求。 3. 人脉直达目标群体，同门、同行遍地都是。 4. 熟练使用 AI 工具，招聘提效、候选人体验双提升。 5. 某种程度上，你就是招聘流程里的 SAC。",
+  "source": "page"
+ },
+ "u37cff081ab": {
+  "text": "2 What to write This chapter covers A simple litmus test for checking a topic’s potential A healthy list of topic ideas to get you started How to keep the topic ideas flowing Selecting a promising topic is the single most important task for creating an engineering blog post that gets read. A catchy title, eloquent sentences, solid code examples, even cool interactive elements—none of that matters if you’re not covering a topic that’s a good fit for both you and your readers. The flip side of that: if you provide an impressive level of technical insight on a topic your readers truly care about, slight imperfections (like a few rough sentences) will likely be forgiven. How do you find these perfect topics? They’re probably lurking all around ...",
+  "source": "page"
+ },
+ "u188a0eb125": {
+  "text": "Handbook of Metaheuristic Algorithms: From Fundamental Theories to Advanced Applications provides a brief introduction to metaheuristic algorithms from the ground up, including basic ideas and advanced solutions. Although readers may be able to find source code for some metaheuristic algorithms on the Internet, the coding styles and explanations are generally quite different, and thus requiring expanded knowledge between theory and implementation. This book can also help students and researchers construct an integrated perspective of metaheuristic and unsupervised algorithms for artificial intelligence research in computer science and applied engineering domains. Metaheuristic algorithms can be considered the epitome of unsupervised learning algorithms for the optimization of engineering and artificial intelligence problems, including simulated annealing (SA), tabu search (TS), genetic a",
+  "source": "page"
+ },
+ "u25d2797a53": {
+  "text": "Super excited to share what I've been working on with @thevineetjain: we develop a method to steer generative models for materials using tree search! We'll be presenting the paper at @NeurIPSConf in Sydney. ArXiv 🔗: https://arxiv.org/abs/2611.17462 The idea (🧵) :",
+  "source": "page"
+ },
+ "uc676808606": {
+  "text": "New skill: /ui-diff before/after screenshots for any PR that touches UI. it runs both branches, marks the pixels that changed and adds a short UX summary. review the UI, not just the code.",
+  "source": "page"
+ },
+ "ufa3d5ef9b4": {
+  "text": "a gold-mine for researchers out there. \"How-To\" series. Link : https://www.science.org/topic/tags/how",
+  "source": "page"
+ },
+ "ueaabfd3233": {
+  "text": "Because I'm hiring a bunch of new PhD students, I took some time to think about what it means to start a research career in the age of competent AI agents. And then I wrote another long blog post. I'm not pompous enough to call it an essay, but you may want to read it anyway.",
+  "source": "page"
+ },
+ "u406ba57b8f": {
+  "text": "How to measure the difference in performance of a masked schedule 1. Match compute by expected hidden tokens, not epochs, --- source/paper",
+  "source": "page"
+ },
+ "ub7d0c8384d": {
+  "text": "Uniform-state discrete diffusion models hold the promise of fast text generation due to their inherent ability to self-correct. However, they are typically outperformed by autoregressive models and masked diffusion models. In this work, we narrow this performance gap by leveraging a key insight: Uniform-state diffusion processes naturally emerge from an underlying Gaussian diffusion. Our method, Duo, transfers powerful techniques from Gaussian diffusion to improve both training and sampling. First, we introduce a curriculum learning strategy guided by the Gaussian process, doubling training speed by reducing variance. Models trained with curriculum learning surpass autoregressive models in zero-shot perplexity on 3 of 7 benchmarks. Second, we present Discrete Consistency Distillation, which adapts consistency distillation from the continuous to the discrete setting. This algorithm unlock",
+  "source": "arxiv abstract"
+ },
+ "ucc038e3cca": {
+  "text": "Diffusion ♥️ Self-Supervised Learning Diffusion models (FM, SM, etc.) are the go-to approach for generative modeling, while SSL excels at learning meaningful representations. Can we unify these two paradigms? 🔥🔥🔥🔥 We introduce EBReg, a new method that trains a diffusion model to estimate the entropy of learned (latent) representations and uses it to prevent representation collapse. Full thread 🧵👇 Score matching is widely used in diffusion models for generation. Can it also help us learn useful representations? We show that it can. Our method, EBReg, uses score matching in self-supervised learning to prevent collapse while aligning two views of the same image. 🧵",
+  "source": "page"
+ },
+ "u851a09bdf8": {
+  "text": "New lab blog post! How do you run complex semantic top-k queries on your unstructured text, accurately and at scale? E.g., \"which sales calls most clearly show a customer committing to buy?\" Common convention is to (1) use pairwise LLM comparisons for accuracy (e.g., \"does call A show more commitment to buy than call B?\"), since cosine similarity on off-the-shelf embeddings misses nuanced criteria, and (2) use small LLMs, so it's cheap at scale. Surprisingly, we find that just asking the small LLM to score each record and sorting (a \"pointwise\" approach) is just as accurate (if not more) on a few business-oriented top-k tasks, and up to 13x faster in our experiments.",
+  "source": "page"
+ },
+ "u80419f68a6": {
+  "text": "I am excited to share that I have started as an Assistant Professor at MIT. I'm building a lab focused on research questions around Generative AI. Examples include: algorithms for data-efficient learning, better sampling, multiagent systems, AI safety, and applications of GenAI in science. I'll be hiring motivated PhD students. If you're interested, feel free to reach out. A meta-thread with some of my recent works in these topics: 🧵",
+  "source": "page"
+ },
+ "u950321804d": {
+  "text": "60 篇获奖论文的写作规律，做成一个技能，424 星！ gulucaptain/Best-Paper-Writing-Skill 提炼 CVPR/ICCV/NeurIPS 获奖论文笔法，Claude 与 Codex 通用。 · 机制：git clone 仓库后按 SKILL.md 放进 agent 的技能目录，两个平台同格式 · 结果：一套技能两边都能用，不用为平台重写 · 机制：配图规划 v1.1 先出图像规划表，每张图承载哪个主张、放哪、要什么素材 · 结果：图先规划后画，不会写到一半发现缺图 · 机制：排版规则来自 44 篇获奖论文的配图统计 · 结果：图注怎么写、Figure 1 选哪种类型有据可查 谁该用：要投顶会、又没人带写作的人，省的是被审稿人挑格式的来回。 判断：写作规律能被统计出来就不该靠天赋，60 篇的样本摆在这里，省的是自己摸索的两年。 #论文写作 #科研 #ClaudeCode #开源 https://github.com/gulucaptain/Best-Paper-Writing-Skill",
+  "source": "page"
+ },
+ "u2ddfb87d32": {
+  "text": "LLM agents are increasingly used for open-ended tasks, very common in research scenarios where they are required to explore, investigate, or act curiously. At inference time, an LLM is a fixed map from context to next-token distribution, the pretrained weights determine the function, and only its conditioning changes as context accumulates. Mechanisms like temperature, best-of-N, tree search, or RAG vary how the distribution is sampled or what it is conditioned on, but do not update the agent's model of the environment. We argue that current LLM agents do not explore curiously; they explore stochastically. From how curiosity is understood in the RL literature, it requires a predictive structure over how the environment responds to the agent's actions, which improves online from current interaction, drives action selection through its predicted improvement, and persists beyond the context",
+  "source": "arxiv abstract"
+ },
+ "uf7279156d1": {
+  "text": "To understand the emergence of grammatical behavior in language models, we track circuits for subject-verb number agreement in pythia-1b and ten seeds of pythia-410m across training. We find that subject-verb agreement is learned early, and is initially handled by a diffuse collection of neurons. However, after agreement behavior has stabilized, the mechanisms responsible for it continue to reorganize. The attention heads which mediate agreement often shift during training: in the case of pythia-1b, behavior is controlled by two heads early in training but by a third (different) head later. Furthermore, the circuit shrinks over training, with pythia-1b's final circuit being strikingly sparse. We take these results to be informative about how linguistic knowledge emerges and is represented in a language model.",
+  "source": "arxiv abstract"
+ },
+ "uc9f8162868": {
+  "text": "Given an SFT dataset, we can predict exactly the LoRA size required to fit it.",
+  "source": "page"
+ },
+ "u66ddd4dcf9": {
+  "text": "The ability to learn and generalize from limited experience, or sample efficiency, is a cornerstone of intelligence. How can we build language models that turn a few user interactions, a few...",
+  "source": "page"
+ },
+ "ub3021d8bb3": {
+  "text": "Most AI slop is unclear writing. We break it into three faults and measure them: 78% of Claude Code reply sentences are unclear, vs 11% on Stack Overflow.",
+  "source": "page"
+ },
+ "uc7e06739cf": {
+  "text": "Research blogs get dismissed as less rigorous than research papers, but compared to something like arXiv preprints, they are not much worse at rigor and reproducibility. A real limitation is weaker record-keeping, but this is fixable. We should see blogs and papers as complementary ways of communicating research rather than replacements for each other, since blogs have some good, concrete, and distinct use cases.",
+  "source": "page"
+ },
+ "ua127ed0d45": {
+  "text": "\"remove the 75% of this UI that's agent slop.\"",
+  "source": "page"
+ },
+ "ua73733f9b6": {
+  "text": "Very fun academic paper: they turned the guessing game Twenty Questions into a test of how LLMs find research ideas. A model sees only the research problem from an ICML 2026 paper that came out after its training data. It must find the paper's core idea by asking up to 100 yes-or-no questions to a model that read the full paper. Every 10 questions, the first model writes its best guess, and LLM judges score it from 1 to 10. Other benchmarks grade one written idea, or mix ideas with coding and experiments, so it's hard to see where a model gets stuck. Some predictable outcome they had (One of my pleasures in reading papers recently is to predict the results myself before check what they write and see ig there is any surprise, and reading paper this way is fun😝!) : (1) Across six LLMs, almost all progress happens in the first 30 of 100 questions. Scores rise 1.3 to 3.2 points by question 1",
+  "source": "page"
+ },
+ "u5b7473801a": {
+  "text": "What if inside every Transformer, there was a smaller, faster, and better one? With Model Carving, we let gradient descent find it during training: up to 34% smaller, 1.6× faster decoding, and better than models trained with up to 1.7× the compute! 🧵 📝 Blog: https://kadenzheng.com/model-carving/ 📄 Paper: https://arxiv.org/abs/2611.27962 💻 Code: https://github.com/KadenZheng/model-carving w/ Pratyusha Sharma @pratyusha_PS!",
+  "source": "page"
+ },
+ "u4f32ae7ac8": {
+  "text": "we recently migrated the Claude Messages API from Python to Rust. in this new eng blog, we share how we used the Python API as an oracle, set up verification loops, and had a team of agents fix diffs until Rust matched production's observable behavior. https://www.anthropic.com/research/migrating-api-to-rust",
+  "source": "page"
+ },
+ "u366ceeca92": {
+  "text": "ModernELECTRA pre-training makes small encoders good at both classification and embeddings: EdgeCoder-31M reaches 86.0 on GLUE, ahead of encoders its size.",
+  "source": "page"
+ },
+ "u3bb67d5e6e": {
+  "text": "AI benchmarks are more realistic than ever. But they still have bugs (e.g., failing correct work) and mostly measure what's easy, not what matters. Here's my breakdown of 12 public evals: how they're built, where they break, and what to measure instead. https://eugeneyan.com/writing/public-evals",
+  "source": "page"
+ },
+ "u9f75be822c": {
+  "text": "Creativity is producing stimuli that are unfamiliar at first sight but quickly learnable from a few exposures. A Creator-Appraiser meta-learning loop lets a frozen diffusion model generate new concepts.",
+  "source": "page"
+ },
+ "u556e34b77e": {
+  "text": "--- source/paper",
+  "source": "page"
+ },
+ "u47b7d44226": {
+  "text": "A new entry in my technical blog: ❤️ ∀ .ai I spent some time deriving the most popular diffusion methods: continuous on the simplex, continuous over embeddings, discrete uniform, and discrete masked. I also reproduced an experiment (https://arxiv.org/pdf/2507.15857) that compares auto-regressive (AR) LLMs against masked diffusion, guided by @rishiiyer01 who is exceptionally inspiring -- a new star. Text diffusion papers should report results comparing to AR: samples, downstream benchmarks... Perplexity with a variational bound is not very useful. The race should be to beat AR, not to beat other diffusion methods !! https://love4all.ai/blog/a-tutorial-on-how-to-learn-to-transform-noise-to-anything/",
+  "source": "page"
+ },
+ "u75be30c6ca": {
+  "text": "If you use LLM-as-judge (autoraters) for text-as-data or to score evals, your CIs are probably too small. Our CIs usually ignore variation from judge model, scoring prompt/rubric, system prompt, harness, reasoning level, temp, infra noise, etc. This variance doesn't shrink w/ N so under-coverage will *worsen* with more data. I introduce a framework called TEE for proper CI estimation 🧵",
+  "source": "page"
+ },
+ "u2f51b17101": {
+  "text": "其实用 IKP（Incompressible Knowledge Probes）方法就能轻松推断 Jev 是 Qwen3.5 35B A3B 的后训练版本。 IKP 是根据事实知识测量模型指纹的方法，事实知识通常是在预训练阶段学到的，不同预训练模型知道的事实集合不同。所以根据模型知道什么不知道什么就能推出其 base 模型。 此方法对开源闭源模型都有效。我 4 月份发布在 arxiv 的初版就据此推出了 GPT 5.x 版本之间的亲缘关系。 We profiled Jev's latency across 9,984 prompts to find its backbone. Our answer: Qwen3.5-35B-A3B, an MoE > Qwen's tokenizer tracks Jev's latency better than Jev's own token counts > While self-identifying, Jev rejects DeepSeek and Gemma, but favors Qwen > Its throughput tracks the closest with Qwen3.5-35B-A3B",
+  "source": "page"
+ },
+ "u8b84a9c9d6": {
+  "text": "Part of the success of diffusion models stems from their ability to perform iterative refinement, i.e., repeatedly correcting outputs during generation. However, modern masked discrete diffusion lacks this capability: when a token is generated, it cannot be updated again, even when it introduces an error. Here, we address this limitation by introducing the remasking diffusion model (ReMDM) sampler, a method that can be applied to pretrained masked diffusion models in a principled way and that is derived from a discrete diffusion model with a custom remasking backward process. Most interestingly, ReMDM endows discrete diffusion with a form of inference-time compute scaling. By increasing the number of sampling steps, ReMDM generates natural language outputs that approach the quality of autoregressive models, whereas when the computation budget is limited, ReMDM better maintains quality. R",
+  "source": "semantic scholar"
+ },
+ "uef58a93188": {
+  "text": "Guided-diffusion black-box optimization (BO) has shown strong empirical performance on structured design problems such as molecules and crystals, but its regret behavior remains poorly understood. Existing BO regret analyses typically rely on maximum information gain, non-pretrained surrogate models, or exact acquisition maximization -- assumptions that break down in modern diffusion -- BO pipelines, where pretrained diffusion models serve as powerful priors over valid structures and acquisition maximization is replaced by approximate sampling over astronomically large discrete spaces. We develop a first certificate-based expected simple-regret framework for guided-diffusion BO that avoids maximum-information-gain bounds, RKHS assumptions, and exact acquisition maximization. The central quantity in our analysis is mass lift: the increase in probability mass assigned to near-optimal desig",
+  "source": "arxiv abstract"
+ },
+ "u6d9154c9ec": {
+  "text": "Looping, reusing a block of layers across depth, and depth growing, training shallow-to-deep models by duplicating middle layers, have both been linked to stronger reasoning, but their relationship remains unclear. We provide a mechanistic unification: looped and depth-grown models exhibit convergent depth-wise signatures, including increased reliance on late layers and recurring patterns aligned with the looped or grown block. These shared signatures support the view that their gains stem from a common form of iterative computation. Building on this connection, we show that the two techniques are adaptable and composable: applying inference-time looping to the middle blocks of a depth-grown model improves accuracy on some reasoning primitives by up to $2\\times$, despite the model never being trained to loop. Both approaches also adapt better than the baseline when given more in-context ",
+  "source": "arxiv abstract"
  }
 }

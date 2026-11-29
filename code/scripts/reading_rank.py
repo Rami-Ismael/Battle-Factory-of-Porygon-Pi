@@ -20,6 +20,7 @@ import json
 import random
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,17 +39,27 @@ WIKI = 'wikilink:'                                              # url of a Readi
 QUESTION = 'Which would help the counter-team search more if read next?'
 BRIEF = (
     'The reader builds a search for Pokemon VGC (Regulation M-B) teams that beat the current top-50 meta teams. '
-    'A discrete (masked) diffusion model writes whole six-Pokemon teams, conditioned on an asked win rate, and a search '
-    'loop battles candidates with a behaviour-cloning policy to label them. Open problems: getting win rate to follow the '
-    'ask, keeping teams diverse and novel, guidance strength, training labels from noisy battles, and planning which '
-    'papers to read. The reader learns by working problems and prefers blogs before papers. '
-    'Rank closest to the search itself first: building teams or decks in games, finding candidates beyond the training '
-    'data, novelty and diversity of what a generator proposes, and judging or battling candidates. Diffusion technique '
-    'ranks next when it changes how the ask steers generation; general machine-learning theory and workflow advice rank '
-    'below both (owner picks, 2026-11-11: Q-DeckRec and Verifier-Constrained Flow Expansion over diffusion-guidance papers). '
+    'Two generators are tested: an 84-field discrete diffusion model (absorbing mask and uniform noise variants) '
+    'conditioned on an asked win rate, and pretrained masked text diffusion language models (such as DiffuGPT and '
+    'Inkling 2 Mini) adapted with LoRA fine-tuning, in-place masked completion, and DSPy prompt optimization. '
+    'An offline search-based battle bot (Foul Play in Rust) plus a ridge matchup predictor with uncertainty labels '
+    'candidates, with deep re-battling to measure flip rate and ranking noise. Hard VGC legality rules are already '
+    'handled by exact lookup tables and the Showdown validator, so constrained decoding is not the main bottleneck. '
+    'Open problems: getting real battle win rate to follow the ask without exploiting surrogate errors, keeping '
+    'proposed teams diverse and novel under guidance, masking and remasking schedules, guidance strength, evaluating '
+    'and labeling candidates under noisy battles, fine-tuning and prompting text diffusion models for black-box '
+    'optimization, and planning which readings to tackle next. The reader learns by working problems and prefers '
+    'blogs before papers. '
+    'Rank closest to the search itself first: building teams or decks in games, black-box optimization that finds '
+    'strong candidates beyond the training data, novelty and diversity of what a generator proposes, and judging, '
+    'battling or evaluating candidates under noise. Discrete and text diffusion technique ranks next when it changes '
+    'ask-conditioned steering, remasking or masking schedules, or fine-tuning and prompting for optimization; '
+    'constrained decoding, general machine-learning theory, personal index notes and workflow advice rank below both '
+    '(owner picks: 2026-11-11 Q-DeckRec and Verifier-Constrained Flow Expansion over diffusion-guidance papers; '
+    '2026-11-29 team/deck search and black-box optimization over Constrained Discrete Diffusion). '
     'Judge each option on two things: after its abstract, does it have a future for the counter-team search; and while '
-    'reading, how much of it would be new to someone who already knows masked discrete diffusion, classifier-free '
-    'guidance, quality diversity and black-box optimisation.'
+    'reading, how much of it would be new to someone who already knows masked and uniform discrete diffusion, '
+    'classifier-free guidance, quality diversity and black-box optimisation.'
 )
 
 
@@ -65,21 +76,49 @@ def item_id(url: str) -> str:
     return 'u' + hashlib.sha1(url_key(url).encode()).hexdigest()[:10]
 
 
+def table_cells(line: str) -> list[str]:
+    return re.split(r'(?<!\\)\|', line)[1:-1]
+
+
+def parse_first_cell(cell: str) -> tuple[str, str] | None:
+    """Extract (title, url) from a Reading List row's first cell, validating http(s) URLs and wikilinks."""
+    m = re.match(r'^\s*(?:[^\s\[|]+\s+)?\[([^\]]+)\]\(([^)\s]+)\)', cell)
+    if m:
+        title, url = m.group(1).strip(), m.group(2)
+        if not re.match(r'^https?://', url):
+            print(f'warning: skipping malformed URL {url!r} ({title})', file=sys.stderr)
+            return None
+        return title, url
+    w = re.match(r'^\s*(?:[^\s\[|]+\s+)?\[\[([^\]|\\]+)(?:\\?\|([^\]]*))?\]\]', cell)
+    if w:
+        return (w.group(2) or w.group(1)).strip(), WIKI + w.group(1).strip()
+    return None
+
+
 def items() -> None:
-    rows, section = [], ''
+    rows, section, rank_col, in_table = [], '', -1, False
     for line in READING_LIST.read_text().splitlines():
         if line.startswith('#'):
             section = line.lstrip('#').strip()
-        m = re.match(r'^\|\s*(?:[^\s\[|]+\s+)?\[([^\]]+)\]\(([^)\s]+)\)\s*\|(.*)$', line)   # an icon such as 🔒 may lead
-        w = None if m else re.match(r'^\|\s*(?:[^\s\[|]+\s+)?\[\[([^\]|\\]+)(?:\\?\|([^\]]*))?\]\]\s*\|(.*)$', line)
-        if w:                                                   # a vault note: [[Note]] or [[Note\|alias]]
-            cells = [c.strip() for c in w.group(3).split('|')]
-            rows.append(dict(title=(w.group(2) or w.group(1)).strip(), url=WIKI + w.group(1).strip(), section=section,
-                             details=' · '.join(c for c in cells if c)))
+            in_table, rank_col = False, -1
             continue
-        if m:
-            cells = [c.strip() for c in m.group(3).split('|')]
-            rows.append(dict(title=m.group(1).strip(), url=m.group(2), section=section, details=' · '.join(c for c in cells if c)))
+        if not line.startswith('|'):
+            in_table, rank_col = False, -1
+            continue
+        cells = table_cells(line)
+        if not in_table:                                        # header row of a table
+            names = [c.strip() for c in cells]
+            rank_col = names.index('Rank') if 'Rank' in names else -1
+            in_table = True
+            continue
+        if not cells or all(re.fullmatch(r'[-:\s]*', c) for c in cells):
+            continue
+        parsed = parse_first_cell(cells[0])
+        if not parsed:
+            continue
+        title, url = parsed
+        detail_cells = [c.strip() for j, c in enumerate(cells[1:], 1) if j != rank_col and c.strip()]
+        rows.append(dict(title=title, url=url, section=section, details=' · '.join(detail_cells)))
     seen, out = set(), []
     for r in rows:
         key = url_key(r['url'])
@@ -89,7 +128,9 @@ def items() -> None:
         r['id'] = item_id(r['url'])
         out.append(r)
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / 'items.json').write_text(json.dumps(out, indent=1, ensure_ascii=False))
+    tmp = OUT / 'items.json.tmp'
+    tmp.write_text(json.dumps(out, indent=1, ensure_ascii=False))
+    tmp.replace(OUT / 'items.json')
     print(f'{len(rows)} rows, {len(out)} distinct items, {len({r["section"] for r in out})} sections')
 
 
@@ -132,7 +173,10 @@ def s2_abstracts(ids: list[str]) -> dict[str, str]:
                 if err.code != 429 or attempt == 2:
                     print(f'Semantic Scholar unavailable ({err.code}); those items stay title only')
                     return out
-                __import__('time').sleep(20 * (attempt + 1))
+                time.sleep(20 * (attempt + 1))
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as err:
+                print(f'Semantic Scholar unavailable ({type(err).__name__}); falling back to pages')
+                return out
         for k, r in zip(ids[i:i + 400], got):
             if r:
                 out[k] = r.get('abstract') or ((r.get('tldr') or {}).get('text')) or ''
@@ -233,11 +277,14 @@ def card(it: dict, c: dict) -> str:
     return f"{it['title']}. Shelf: {it['section']}. {('Details: ' + it['details'] + '. ') if it['details'] else ''}Summary: {body}"
 
 
-def ask(chooser, pairs: list[tuple[dict, dict]], cs: dict) -> list[float]:
+def ask(chooser, pairs: list[tuple[dict, dict]], cs: dict, run_id: str | None = None) -> list[float]:
     """P(first item preferred) per pair, from one Jev request holding every pair as its own question."""
     questions = {f'p{i}': {'type': 'choice', 'instructions': QUESTION,
                            'criteria': {'A': card(a, cs[a['id']]), 'B': card(b, cs[b['id']])}} for i, (a, b) in enumerate(pairs)}
-    answers = chooser.choose({'asking_about': 'reading-list ranking', 'project': BRIEF}, questions)
+    state = {'asking_about': 'reading-list ranking', 'project': BRIEF}
+    if run_id:
+        state['run_id'] = run_id
+    answers = chooser.choose(state, questions)
     return [answers[f'p{i}']['probabilities'].get('A', 0.0) for i in range(len(pairs))]
 
 
@@ -270,15 +317,20 @@ def pilot(n: int = 30) -> None:
 BATCH, PRIOR, SEED = 40, 0.1, 40301
 
 
-def judge(chooser, pairs: list[tuple[dict, dict]], cs: dict, log) -> list[float]:
+def judge(chooser, pairs: list[tuple[dict, dict]], cs: dict, log, run_id: str | None = None) -> list[float]:
     """P(first preferred) per pair, averaged over both orders; every judgment appended to log."""
     out = []
     for i in range(0, len(pairs), BATCH):
         chunk = pairs[i:i + BATCH]
-        f, r = ask(chooser, chunk, cs), ask(chooser, [(b, a) for a, b in chunk], cs)
+        f = ask(chooser, chunk, cs, run_id=run_id)
+        r = ask(chooser, [(b, a) for a, b in chunk], cs, run_id=run_id)
         for (a, b), pf, pr in zip(chunk, f, r):
             p = (pf + 1 - pr) / 2
-            log.write(json.dumps(dict(a=a['id'], b=b['id'], p_forward=pf, p_reversed_b=pr, p_a=p)) + '\n')
+            rec = dict(a=a['id'], b=b['id'], p_forward=pf, p_reversed_b=pr, p_a=p)
+            if isinstance(log, list):
+                log.append(rec)
+            else:
+                log.write(json.dumps(rec) + '\n')
             out.append(p)
     return out
 
@@ -299,13 +351,17 @@ def bradley_terry(ids: list[str], comps: list[dict]):
 def rank() -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import jev_client
+    items()
+    cards()
     its = json.loads((OUT / 'items.json').read_text())
     cs = json.loads((OUT / 'cards.json').read_text())
     order = its[:]
     random.Random(SEED).shuffle(order)                         # mix shelves before sorting
+    run_id = f"rank-{time.strftime('%Y%m%d-%H%M%S')}"
     chooser = jev_client.JevChooser(OUT / 'jev-calls.jsonl')
     runs = [[x] for x in order]
-    with (OUT / 'comparisons.jsonl').open('a') as log:
+    staged_path = OUT / 'comparisons.jsonl.tmp'
+    with staged_path.open('w') as log:
         while len(runs) > 1:
             merges = [[runs[k], runs[k + 1], 0, 0, []] for k in range(0, len(runs) - 1, 2)]
             odd = [runs[-1]] if len(runs) % 2 else []
@@ -313,7 +369,7 @@ def rank() -> None:
                 live = [m for m in merges if m[2] < len(m[0]) and m[3] < len(m[1])]
                 if not live:
                     break
-                ps = judge(chooser, [(m[0][m[2]], m[1][m[3]]) for m in live], cs, log)
+                ps = judge(chooser, [(m[0][m[2]], m[1][m[3]]) for m in live], cs, log, run_id=run_id)
                 for m, p in zip(live, ps):
                     if p >= 0.5:
                         m[4].append(m[0][m[2]]); m[2] += 1
@@ -322,8 +378,10 @@ def rank() -> None:
             runs = [m[4] + m[0][m[2]:] + m[1][m[3]:] for m in merges] + odd
             print(f'  {len(runs)} runs left, {chooser.usage["calls"]} calls, ${chooser.dollars():.3f}', flush=True)
     merged = runs[0]
-    comps = [json.loads(l) for l in (OUT / 'comparisons.jsonl').read_text().splitlines()]
     ids = [it['id'] for it in its]
+    keep = set(ids)
+    comps = [json.loads(l) for l in staged_path.read_text().splitlines()]
+    comps = [c for c in comps if c['a'] in keep and c['b'] in keep]
     th = bradley_terry(ids, comps)
     by = {it['id']: it for it in its}
     ranked = sorted(ids, key=lambda k: -th[ids.index(k)])
@@ -333,9 +391,20 @@ def rank() -> None:
                  **{f: by[k][f] for f in ('id', 'title', 'url', 'section')}) for r, k in enumerate(ranked)]
     agree = sum(1 for x in rows if abs(x['rank'] - x['merge_position']) <= 10) / n
     out = dict(method='order-swapped Jev pairwise comparisons, stable merge sort, Bradley-Terry fit (issue #301)',
-               brief=BRIEF, question=QUESTION, items=n, judgments=len(comps), calls=chooser.usage['calls'],
-               dollars=chooser.dollars(), within_10_of_merge_order=agree, ranking=rows)
-    (OUT / 'ranking.json').write_text(json.dumps(out, indent=1, ensure_ascii=False))
+               run_id=run_id, brief=BRIEF, question=QUESTION, items=n, judgments=len(comps),
+               updated=time.strftime('%Y-%m-%d %H:%M'), calls=chooser.usage['calls'], dollars=chooser.dollars(),
+               within_10_of_merge_order=agree, ranking=rows)
+    if (OUT / 'comparisons.jsonl').exists() and (OUT / 'comparisons.jsonl').stat().st_size > 0:
+        import shutil
+        shutil.copy2(OUT / 'comparisons.jsonl', OUT / f"comparisons-backup-{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
+    staged_path.replace(OUT / 'comparisons.jsonl')
+    rank_tmp = OUT / 'ranking.json.tmp'
+    rank_tmp.write_text(json.dumps(out, indent=1, ensure_ascii=False))
+    rank_tmp.replace(OUT / 'ranking.json')
+    with (OUT / 'ranking-history.jsonl').open('a') as f:
+        f.write(json.dumps(dict(time=time.strftime('%Y-%m-%dT%H:%M'), run_id=run_id, full_rerank=True, items=n,
+                                judgments=len(comps), within_10_of_merge_order=agree, inserted={}, removed=[],
+                                calls=chooser.usage['calls'], dollars=chooser.dollars())) + '\n')
     print(json.dumps({k: v for k, v in out.items() if k not in ('ranking', 'brief')}, indent=1))
 
 
@@ -354,21 +423,28 @@ def axes() -> None:
     import jev_client
     its = json.loads((OUT / 'items.json').read_text())
     cs = json.loads((OUT / 'cards.json').read_text())
+    run_id = f"axes-{time.strftime('%Y%m%d-%H%M%S')}"
     chooser = jev_client.JevChooser(OUT / 'jev-calls.jsonl')
-    out = score_axes(chooser, its, cs)
-    (OUT / 'axes.json').write_text(json.dumps(dict(axes={k: dict(question=q, levels=l) for k, (q, l) in AXES.items()},
-                                                   calls=chooser.usage['calls'], dollars=chooser.dollars(), scores=out), indent=1))
+    out = score_axes(chooser, its, cs, run_id=run_id)
+    tmp = OUT / 'axes.json.tmp'
+    tmp.write_text(json.dumps(dict(run_id=run_id, updated=time.strftime('%Y-%m-%d %H:%M'),
+                                   axes={k: dict(question=q, levels=l) for k, (q, l) in AXES.items()},
+                                   calls=chooser.usage['calls'], dollars=chooser.dollars(), scores=out), indent=1))
+    tmp.replace(OUT / 'axes.json')
     print(f'{len(out)} items scored, {chooser.usage["calls"]} calls, ${chooser.dollars():.3f}')
 
 
-def score_axes(chooser, its: list[dict], cs: dict) -> dict:
+def score_axes(chooser, its: list[dict], cs: dict, run_id: str | None = None) -> dict:
     out = {}
     for i in range(0, len(its), 20):
         chunk = its[i:i + 20]
         qs = {f'{ax}_{it["id"]}': {'type': 'score', 'instructions': f'{q} Item: {card(it, cs[it["id"]])}',
                                    'criteria': {str(n): lv for n, lv in enumerate(levels)}}
               for it in chunk for ax, (q, levels) in AXES.items()}
-        ans = chooser.choose({'asking_about': 'reading-list decision matrix', 'project': BRIEF}, qs)
+        state = {'asking_about': 'reading-list decision matrix', 'project': BRIEF}
+        if run_id:
+            state['run_id'] = run_id
+        ans = chooser.choose(state, qs)
         for it in chunk:
             out[it['id']] = {ax: float(ans[f'{ax}_{it["id"]}']['score']) for ax in AXES}
     return out
@@ -391,17 +467,18 @@ def write_ranking(order: list[str], comps: list[dict], extra: dict) -> list[dict
                  **{f: its[k][f] for f in ('id', 'title', 'url', 'section')}) for r, k in enumerate(ranked)]
     out = dict(method='order-swapped Jev pairwise comparisons, stable merge sort, Bradley-Terry fit (issue #301)',
                brief=BRIEF, question=QUESTION, items=n, judgments=len(comps), **extra, ranking=rows)
-    (OUT / 'ranking.json').write_text(json.dumps(out, indent=1, ensure_ascii=False))
+    tmp = OUT / 'ranking.json.tmp'
+    tmp.write_text(json.dumps(out, indent=1, ensure_ascii=False))
+    tmp.replace(OUT / 'ranking.json')
     return rows
 
 
 AUDIT_CUTS, AUDIT_SEED = (10, 40), 30103
 
 
-def audit_pairs(order: list[str], its: dict) -> list[tuple[dict, dict]]:
+def audit_pairs(order: list[str], its: dict, comps: list[dict] | None = None) -> list[tuple[dict, dict]]:
     """The research report's 10 daily check pairs: 4 across the read-next cuts, 2 random pairs from different shelves,
     2 for the least-compared items against a neighbour, 2 re-asks of the stored comparisons that most contradict the order."""
-    import time
     rng = random.Random(f'{AUDIT_SEED}-{time.strftime("%Y-%m-%d")}')
     pos = {k: i for i, k in enumerate(order)}
     pairs = [(order[c - 1], order[c]) for c in AUDIT_CUTS if c < len(order)]
@@ -410,7 +487,8 @@ def audit_pairs(order: list[str], its: dict) -> list[tuple[dict, dict]]:
         a, b = rng.sample(order, 2)
         if its[a]['section'] != its[b]['section']:
             pairs.append((a, b))
-    comps = [json.loads(line) for line in (OUT / 'comparisons.jsonl').read_text().splitlines()] if (OUT / 'comparisons.jsonl').exists() else []
+    if comps is None:
+        comps = [json.loads(line) for line in (OUT / 'comparisons.jsonl').read_text().splitlines()] if (OUT / 'comparisons.jsonl').exists() else []
     seen = {}
     for c in comps:
         for k in (c['a'], c['b']):
@@ -426,13 +504,14 @@ def audit_pairs(order: list[str], its: dict) -> list[tuple[dict, dict]]:
     return [(its[a], its[b]) for a, b in pairs]
 
 
-def place(chooser, its: dict, cs: dict, order: list[str], new: list[str], log) -> list[str]:
+def place(chooser, its: dict, cs: dict, order: list[str], new: list[str], staged: list[dict],
+          existing: list[dict], run_id: str | None = None) -> list[str]:
     """Binary-search every new item into order in lockstep, then judge each against its two new neighbours."""
     lo, hi = {k: 0 for k in new}, {k: len(order) for k in new}
     while any(lo[k] < hi[k] for k in new):
         live = [k for k in new if lo[k] < hi[k]]
         mids = {k: (lo[k] + hi[k]) // 2 for k in live}
-        for k, p in zip(live, judge(chooser, [(its[k], its[order[mids[k]]]) for k in live], cs, log)):
+        for k, p in zip(live, judge(chooser, [(its[k], its[order[mids[k]]]) for k in live], cs, staged, run_id=run_id)):
             if p >= 0.5:
                 hi[k] = mids[k]
             else:
@@ -440,12 +519,11 @@ def place(chooser, its: dict, cs: dict, order: list[str], new: list[str], log) -
     placed = order[:]
     for k in sorted(new, key=lambda k: -lo[k]):                # insert from the bottom so earlier positions hold
         placed.insert(lo[k], k)
-    log.flush()
-    done = {(c['a'], c['b']) for c in map(json.loads, (OUT / 'comparisons.jsonl').read_text().splitlines())}
+    done = {(c['a'], c['b']) for c in existing + staged}
     nb = [(its[k], its[placed[j]]) for k in new for j in (placed.index(k) - 1, placed.index(k) + 1)
           if 0 <= j < len(placed) and (k, placed[j]) not in done and (placed[j], k) not in done]
     if nb:
-        judge(chooser, nb, cs, log)
+        judge(chooser, nb, cs, staged, run_id=run_id)
     return placed
 
 
@@ -453,70 +531,97 @@ def insert() -> None:
     """Place every Reading List item the ranking lacks: binary search over the current order (about 9 comparisons,
     each asked in both orders, run in lockstep across new items), then a check against both new neighbours, then one
     refit over all comparisons. Items deleted from the Reading List leave the ranking."""
-    import time
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import jev_client
+    old = json.loads((OUT / 'ranking.json').read_text())
+    if old.get('brief') != BRIEF:
+        raise SystemExit('BRIEF changed since the saved ranking; run `rank` instead of `insert`')
     items()
     cards()
     its = {it['id']: it for it in json.loads((OUT / 'items.json').read_text())}
     cs = json.loads((OUT / 'cards.json').read_text())
-    old = json.loads((OUT / 'ranking.json').read_text())
     order = [x['id'] for x in old['ranking'] if x['id'] in its]
     removed = [x['id'] for x in old['ranking'] if x['id'] not in its]
     new = [k for k in its if k not in set(order)]
+    existing_comps = [json.loads(line) for line in (OUT / 'comparisons.jsonl').read_text().splitlines()] if (OUT / 'comparisons.jsonl').exists() else []
+    staged: list[dict] = []
+    run_id = f"insert-{time.strftime('%Y%m%d-%H%M%S')}"
     chooser = jev_client.JevChooser(OUT / 'jev-calls.jsonl')
-    with (OUT / 'comparisons.jsonl').open('a') as log:
-        placed = place(chooser, its, cs, order, new, log) if new else order[:]
-        judge(chooser, audit_pairs(placed, its), cs, log)
+    placed = place(chooser, its, cs, order, new, staged, existing_comps, run_id=run_id) if new else order[:]
+    judge(chooser, audit_pairs(placed, its, existing_comps + staged), cs, staged, run_id=run_id)
     ax = json.loads((OUT / 'axes.json').read_text())
-    ax['scores'].update(score_axes(chooser, [its[k] for k in new], cs) if new else {})
-    (OUT / 'axes.json').write_text(json.dumps(ax, indent=1))
-    comps = [json.loads(line) for line in (OUT / 'comparisons.jsonl').read_text().splitlines()]
-    rows = write_ranking(placed, comps, dict(updated=time.strftime('%Y-%m-%d %H:%M'), calls=chooser.usage['calls'],
-                                              dollars=chooser.dollars()))
-    rank = {x['id']: x['rank'] for x in rows}
+    if new:
+        calls_before, dollars_before = chooser.usage['calls'], chooser.dollars()
+        ax['scores'].update(score_axes(chooser, [its[k] for k in new], cs, run_id=run_id))
+        ax['calls'] = ax.get('calls', 0) + (chooser.usage['calls'] - calls_before)
+        ax['dollars'] = ax.get('dollars', 0.0) + (chooser.dollars() - dollars_before)
+        ax['updated'] = time.strftime('%Y-%m-%d %H:%M')
+    ax['scores'] = {k: v for k, v in ax['scores'].items() if k in its}
+    all_comps = existing_comps + staged
+    comps_tmp = OUT / 'comparisons.jsonl.tmp'
+    comps_tmp.write_text(''.join(json.dumps(c) + '\n' for c in all_comps))
+    comps_tmp.replace(OUT / 'comparisons.jsonl')
+    ax_tmp = OUT / 'axes.json.tmp'
+    ax_tmp.write_text(json.dumps(ax, indent=1))
+    ax_tmp.replace(OUT / 'axes.json')
+    rows = write_ranking(placed, all_comps, dict(run_id=run_id, updated=time.strftime('%Y-%m-%d %H:%M'),
+                                                 calls=chooser.usage['calls'], dollars=chooser.dollars()))
+    rank_map = {x['id']: x['rank'] for x in rows}
     with (OUT / 'ranking-history.jsonl').open('a') as f:
-        f.write(json.dumps(dict(time=time.strftime('%Y-%m-%dT%H:%M'), items=len(rows), inserted={k: rank[k] for k in new},
-                                removed=removed, calls=chooser.usage['calls'], dollars=chooser.dollars())) + '\n')
-    for k in sorted(new, key=rank.get):
-        print(f'  #{rank[k]} / {len(rows)}  {its[k]["title"]}')
+        f.write(json.dumps(dict(time=time.strftime('%Y-%m-%dT%H:%M'), run_id=run_id, items=len(rows),
+                                inserted={k: rank_map[k] for k in new}, removed=removed,
+                                calls=chooser.usage['calls'], dollars=chooser.dollars())) + '\n')
+    for k in sorted(new, key=rank_map.get):
+        print(f'  #{rank_map[k]} / {len(rows)}  {its[k]["title"]}')
     print(f'{len(new)} inserted, {len(removed)} removed, {chooser.usage["calls"]} calls, ${chooser.dollars():.3f}')
 
 
 def save() -> None:
     """Copy the ranking, its comparison log, the axis scores and the item list into the repository to commit."""
+    import gzip
     import shutil
+    required = ('ranking.json', 'comparisons.jsonl', 'axes.json', 'items.json', 'ranking-history.jsonl', 'cards.json', 'jev-calls.jsonl')
+    missing = [name for name in required if not (OUT / name).exists()]
+    if missing:
+        raise SystemExit(f'cannot save: missing {", ".join(missing)} in {OUT}')
     dest = Path(__file__).resolve().parents[1] / 'data/reading-rank'
     dest.mkdir(parents=True, exist_ok=True)
-    for name in ('ranking.json', 'comparisons.jsonl', 'axes.json', 'items.json', 'ranking-history.jsonl', 'cards.json'):
-        if (OUT / name).exists():
-            shutil.copy2(OUT / name, dest / name)
-    import gzip
-    with (OUT / 'jev-calls.jsonl').open('rb') as src, gzip.open(dest / 'jev-calls.jsonl.gz', 'wb') as gz:
+    for name in ('ranking.json', 'comparisons.jsonl', 'axes.json', 'items.json', 'ranking-history.jsonl'):
+        tmp = dest / f'{name}.tmp'
+        shutil.copy2(OUT / name, tmp)
+        tmp.replace(dest / name)
+    active_ids = {it['id'] for it in json.loads((OUT / 'items.json').read_text())}
+    cards_data = json.loads((OUT / 'cards.json').read_text())
+    filtered_cards = {k: v for k, v in cards_data.items() if k in active_ids}
+    cards_tmp = dest / 'cards.json.tmp'
+    cards_tmp.write_text(json.dumps(filtered_cards, indent=1, ensure_ascii=False))
+    cards_tmp.replace(dest / 'cards.json')
+    gz_tmp = dest / 'jev-calls.jsonl.gz.tmp'
+    with (OUT / 'jev-calls.jsonl').open('rb') as src, gzip.open(gz_tmp, 'wb') as gz:
         shutil.copyfileobj(src, gz)                             # every question Jev saw and every probability it gave
+    gz_tmp.replace(dest / 'jev-calls.jsonl.gz')
     print(f'saved to {dest}')
 
 
 def fill() -> None:
     """Rewrite the Rank cell of every ranked row; any other change to the file aborts the write."""
-    rank = {url_key(x['url']): x['rank'] for x in json.loads((OUT / 'ranking.json').read_text())['ranking']}
-    cells_of = lambda line: re.split(r'(?<!\\)\|', line)[1:-1]
+    rank_map = {url_key(x['url']): x['rank'] for x in json.loads((OUT / 'ranking.json').read_text())['ranking']}
     lines, col, changed = READING_LIST.read_text().split('\n'), None, 0
     for i, line in enumerate(lines):
         if not line.startswith('|'):
             col = None
             continue
-        cells = cells_of(line)
+        cells = table_cells(line)
         if col is None:                                         # header row of a table
             names = [c.strip() for c in cells]
             col = names.index('Rank') if 'Rank' in names else -1
             continue
         if col < 0 or col >= len(cells):
             continue
-        link = re.search(r'\]\((https?://[^)\s]+)\)', cells[0]) or re.search(r'\[\[([^\]|\\]+)', cells[0])
-        if not link:
+        parsed = parse_first_cell(cells[0])
+        if not parsed:
             continue
-        r = rank.get(url_key(link.group(1) if link.group(0).startswith(']') else WIKI + link.group(1).strip()))
+        r = rank_map.get(url_key(parsed[1]))
         new = f' #{r} ' if r else '  '
         if cells[col] != new:
             cells[col] = new
