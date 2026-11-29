@@ -35,7 +35,19 @@ SOURCES = {
     "notes": Path(os.environ.get("BF_VAULT", Path.home() / "Documents/yakumsi-vault/Personal Project/Using Advance method search in the whole search of possible vgc pokemon format to find the right counter to a pokemon team")),
     "code": Path(os.environ.get("BF_CODE", Path.home() / "Documents/code/vgc-team-generator-pilot")),
 }
-SECRET = re.compile(rb"(gh[opsu]_[A-Za-z0-9]{30,}|sk-ant-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+SECRET = re.compile(
+    rb"(?:(?<![A-Za-z0-9_-])(?:"
+    rb"gh[opsu]_[A-Za-z0-9]{30,}"
+    rb"|github_pat_[A-Za-z0-9_]{20,}"
+    rb"|sk-(?:ant|proj)-[A-Za-z0-9_-]{20,}"
+    rb"|sk-[A-Za-z0-9]{20,}"
+    rb"|hf_[A-Za-z0-9]{20,}"
+    rb"|AKIA[0-9A-Z]{16}"
+    rb"|AIza[0-9A-Za-z_-]{35}"
+    rb"|ak-[A-Za-z0-9]{16,}"
+    rb"|wandb_v1_[A-Za-z0-9_]{16,}"
+    rb")|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+)
 UPSTREAM = "origin/main"
 SYNC_SUBJECT = "sync from laptop"  # subject prefix of every sync commit; the newest on UPSTREAM is the baseline
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's empty tree: before the first sync, every GitHub file counts as an edit
