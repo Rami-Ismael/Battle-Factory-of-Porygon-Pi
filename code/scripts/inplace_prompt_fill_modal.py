@@ -49,7 +49,7 @@ FROZEN = Path(os.environ.get('INPLACE_CODE_DIR', HOME / 'run443'))
 TASKS = FROZEN / 'data/eval2.tasks.json'     # the held-out grid, copied out of the iCloud vault into the frozen run
 FITTING = FROZEN / 'data/fitting-ids.json'   # {prompt: [mask ids]} for the prompts that do not fit every mask (#239)
 TASKS_SHA256 = '596b3adc19abea7df6e82d61775b9efdf35dd54b74c77623d49165b0a31e754b'      # #237's grid file
-KEYS = ('diffugpt_s', 'diffugpt_m', 'qwen25c', 'qwen3')
+KEYS = ('diffugpt_s', 'diffugpt_m', 'qwen25c', 'qwen3', 'illada')     # iLLaDA 8B Instruct added 2026-11-27
 FOUR_PROMPTS = ('inplace_header', 'inplace_instructions', 'inplace_header_example', 'inplace_example')     # #239
 RAW = 'fills-modal-raw.jsonl'
 REMOTE_CODE = '/root/code'
@@ -61,6 +61,9 @@ REMOTE_CODE = '/root/code'
 DEFAULT_GPU = 'L40S'
 GPU_BY_KEY: dict[str, str] = {}        # a model that should fill on another card
 TIMEOUT_SECONDS = 60 * 60              # 1-hour cap per model, $1.95 on the L40S; a stopped run resumes
+# iLLaDA 8B does about 16 times Masked Qwen3 0.6B's arithmetic per forward pass, and Qwen3 took 2 min per prompt on the
+# L40S in #445, so six prompts may take 3 hours: $5.85 at most on the L40S. Each relaunch reloads 15 GB of weights.
+TIMEOUT_BY_KEY = {'illada': 3 * 60 * 60}
 HF_CACHE_VOLUME = 'vgc-hf-cache'
 DEFERRED = 'deferred: Showdown judges this fill on the laptop'
 IMAGE_PACKAGES = ('torch==2.15.0', 'transformers==4.57.3', 'accelerate==1.15.0', 'safetensors==0.8.0',
@@ -69,9 +72,14 @@ PACKAGED_FILES = ('scripts/inplace_prompt_grid.py', 'scripts/masked_diffusion_te
                   'scripts/masked_diffusion_memory_bench.py', 'scripts/count_masked_diffusion_text.py',
                   'scripts/masked_diffusion_sampler.py', 'scripts/jev_fill.py', 'scripts/mask_paste.py',
                   'data/regmb-vocabulary.json', 'data/pokedex.json', 'data/inplace-example-team.json')
-VERDICT_KEYS = frozenset({'json_parses', 'reads_as_team', 'visible_kept', 'regmb_names', 'showdown_errors',
-                          'showdown_accepts', 'legal', 'failed', 'reasons', 'not_regmb', 'recovered',
-                          'copied_visible', 'paste', 'rules'})
+VERDICT_KEYS = frozenset({'json_parses', 'json_parses_strict', 'had_code_fence', 'reads_as_team', 'visible_kept',
+                          'regmb_names', 'showdown_errors', 'showdown_accepts', 'legal', 'failed', 'reasons',
+                          'not_regmb', 'recovered', 'copied_visible', 'paste', 'rules', 'raw_answer'})
+
+
+def timeout_for(key: str) -> int:
+    """The seconds a model's container may run before Modal stops it."""
+    return TIMEOUT_BY_KEY.get(key, TIMEOUT_SECONDS)
 
 
 def gpu_for(key: str) -> str:
@@ -169,7 +177,7 @@ def fill_remote(key: str, prompts: list[str], tasks: list[dict[str, Any]], done:
               'batch1_same_tokens': G.token_share(a['slot_ids'], alone['slot_ids']),
               'padding': G.padding_probe(row_forward, shortest, longest, gpu)}
     probe['pass'] = (bool(probe['sees_later_tokens']) and probe['repeat_same_tokens'] >= 0.9
-                     and probe['padding']['top1_same'] >= G.PADDING_TOP1)
+                     and G.padding_probe_pass(probe['padding']))
     yield json.dumps({'probe': probe})
     for code in dict.fromkeys(p for p, _ in todo):
         for group in groups:
@@ -253,12 +261,26 @@ def merge(key: str, prompt: str, directory: Path = DIRECTORY) -> dict[str, Any]:
     names, validate = G.vocabulary(), Validator()
     judged = []
     try:
+        prompt_obj = G.PROMPTS[prompt]
         for task in tasks:
             row = by_id[task['id']]
-            c = G.canvas(task, G.PROMPTS[prompt], tokenizer, candidate.mask_id, start_id)
-            verdict = G.judge(task, c['built'], row['values'], validate, names)
-            team = verdict.pop('team', None)
-            verdict |= G.copies(task, c['built'], row['values'])
+            c = G.canvas(task, prompt_obj, tokenizer, candidate.mask_id, start_id)
+            if prompt_obj.mode == 'freetext':
+                import masked_diffusion_text as D
+                raw_tail, answer_tokens, hit_limit, dropped = D.trim_answer_ids(tokenizer, row['slot_ids'][0])
+                raw_answer = c['built'].answer_prefix + raw_tail
+                eos_n, pad_n = D.eos_and_pad_counts(tokenizer, row['slot_ids'][0])
+                verdict = G.judge_freetext(task, raw_answer, validate, names)
+                values = verdict.pop('values')
+                team = verdict.pop('team', None)
+                verdict |= G.copies(task, c['built'], values)
+                verdict |= {'values': values, 'answer_tokens': answer_tokens, 'hit_length_limit': hit_limit,
+                            'special_dropped': dropped, 'answer_length': c['built'].answer_length,
+                            'eos_token_count': eos_n, 'pad_token_count': pad_n}
+            else:
+                verdict = G.judge(task, c['built'], row['values'], validate, names)
+                team = verdict.pop('team', None)
+                verdict |= G.copies(task, c['built'], row['values'])
             new = {k: v for k, v in row.items() if k not in VERDICT_KEYS} | verdict
             if new['legal']:
                 new['paste'] = team_paste(team)
@@ -318,7 +340,7 @@ if modal is not None:
         done = {p: [r['id'] for r in rows] for p, rows in earlier.items()}
         gpu = gpu_for(key)
         only = {p: ids for p, ids in fitting().items() if p in order}
-        missing = [p for p in order if p.endswith('_example') and p not in only]
+        missing = [p for p in order if p.endswith('_example') and key != 'illada' and p not in only]
         if missing:
             raise SystemExit(f'{FITTING}: no frozen mask list for {missing}')
         left = pending(order, tasks[:limit or None], {p: set(ids) for p, ids in done.items()}, only)
@@ -332,7 +354,8 @@ if modal is not None:
             handles[p] = (DIRECTORY / p / key / RAW).open('a')
         begin, made = time.time(), 0
         try:
-            on_gpu = fill.with_options(gpu=gpu, volumes=VOLUMES)      # with_options replaces the volumes it is given
+            on_gpu = fill.with_options(gpu=gpu, volumes=VOLUMES,      # with_options replaces the volumes it is given
+                                       timeout=timeout_for(key))
             for line in on_gpu.remote_gen(key, order, tasks, done, limit or None,
                                           {p: sorted(i) for p, i in only.items()}, size):
                 row = json.loads(line)

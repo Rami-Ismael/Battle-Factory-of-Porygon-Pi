@@ -123,6 +123,20 @@ GIDD_LR_STOPPED = "early stopping on validation loss (patience 3, threshold 0, c
 MODELS["shuffled_linear_filtered_gidd_lr"] = dict(MODELS["linear_masked_filter"], checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_es3_cap80",
                                                   reader="Masked, full filter, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED,
                                                   seed0=grid_seeds.LEGACY)
+MODELS["shuffled_linear_filtered_gidd_lr_no_table_loss"] = dict(MODELS["linear_masked_filter"],
+                                                                checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80",
+                                                                reader="Behaviour-cloning labels, table-free 5e-4 recipe",
+                                                                stopped=GIDD_LR_STOPPED)
+MODELS["foul_play_ridge_gidd_lr_no_table_loss"] = dict(MODELS["linear_masked_filter"],
+                                                       checkpoint="stat84_foul_play_ridge_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
+                                                       reader="Ridge-predicted Foul Play labels, full 450k corpus, table-free 5e-4 recipe",
+                                                       stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
+                                                       table="lossdata84_foul_play_ridge.npz")
+MODELS["foul_play_ridge_214k_gidd_lr_no_table_loss"] = dict(MODELS["linear_masked_filter"],
+                                                            checkpoint="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
+                                                            reader="Ridge-predicted Foul Play labels, matched 214k rows, table-free 5e-4 recipe",
+                                                            stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
+                                                            table="lossdata84_foul_play_ridge_214k.npz")
 MODELS["udlm_loglinear_gidd_lr"] = dict(MODELS["udlm_loglinear_nofilter"], checkpoint="stat84_udlm_loglinear_lr5e4_min5e5_es3_cap80",
                                         reader="Uniform, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED, max_tries=20_000)
 for _passes in (84, 128, 256):
@@ -465,7 +479,7 @@ def report():
                    tries=sum(c["tried"] for c in cells), teams=sum(len(c["pastes"]) for c in cells),
                    battles=sum(c.get("battles", BATTLES_PER_OPPONENT * 49 * len(c.get("y", []))) for c in cells), rejections=reasons.most_common(10),
                    win_rate_definition="against the 49 distinct top-50 meta teams, behaviour-cloning policy on both sides, slots shuffled, one battle per opponent",
-                   novelty=grid_novelty.from_cells(cells, grid_novelty.training_line_ups()))
+                   novelty=grid_novelty.from_cells(cells, grid_novelty.training_line_ups(table_of(MODELS[MODEL]))))
     out["summary"] = summary; save(out)
     print(f"{out['reader']} ({MODEL}): {summary['teams']} teams, {summary['battles']} battles, legal {summary['legal']:.1%}")
     print(f"{'ask':>8s} {'win':>6s} {'95% interval':>17s} {'legal':>7s} {'eff species':>12s} {'line-ups':>9s} {'top share':>10s}")

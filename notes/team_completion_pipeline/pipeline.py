@@ -23,6 +23,13 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 
+def prompt_payload(request):
+    """Put static fields (format, spread_system, meta_teams) first for KV prefix caching."""
+    prefix = ('format', 'spread_system', 'meta_teams')
+    ordered = [k for k in prefix if k in request] + sorted(k for k in request if k not in prefix)
+    return '{' + ','.join(f'{json.dumps(k)}:{canonical(request[k])}' for k in ordered) + '}'
+
+
 def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
@@ -256,9 +263,12 @@ def generate(method, request, pool, seed, timeout):
     instruction = PROMPTS[method.get('prompt', 'regmb')]
     body = {'model': method['model'], 'messages': [
         {'role': 'system', 'content': instruction},
-        {'role': 'user', 'content': canonical(request)}],
+        {'role': 'user', 'content': prompt_payload(request)}],
         'temperature': method.get('temperature', 0.7),
         'max_tokens': method.get('max_tokens', 4096)}
+    for optional in ('top_p', 'top_k', 'min_p', 'reasoning'):
+        if method.get(optional) is not None:
+            body[optional] = method[optional]
     if method.get('json_mode', True):
         body['response_format'] = {'type': 'json_object'}
     if method.get('provider'):
@@ -271,16 +281,31 @@ def generate(method, request, pool, seed, timeout):
         with urllib.request.urlopen(http, timeout=timeout) as response:
             raw = json.load(response)
     except urllib.error.HTTPError as error:
-        raise RuntimeError(f'OpenRouter HTTP {error.code}') from None
-    content = raw['choices'][0]['message']['content'].strip()
+        detail = error.read().decode('utf-8', errors='replace')[:500]
+        raise RuntimeError(f'OpenRouter HTTP {error.code}: {detail}' if detail else f'OpenRouter HTTP {error.code}') from None
+    choice = raw['choices'][0]
+    finish_reason = choice.get('finish_reason')
+    raw_content = choice['message'].get('content')
+    if not isinstance(raw_content, str) or not raw_content.strip():
+        err = ValueError(f'Empty content (finish_reason={finish_reason})')
+        err.usage = raw.get('usage')
+        err.finish_reason = finish_reason
+        err.provider = raw.get('provider')
+        raise err
+    content = raw_content.strip()
     if content.startswith('```'):  # the only wrapper tolerated: a Markdown code fence around the JSON
         content = content.split('\n', 1)[-1].rsplit('```', 1)[0]
     try:
         parsed = json.loads(content)
     except ValueError as error:
         error.usage = raw.get('usage')  # the call was still billed; let the caller record it
+        error.finish_reason = finish_reason
+        error.provider = raw.get('provider')
         raise
-    return parsed, {key: raw.get(key) for key in ('id', 'model', 'provider', 'usage')}
+    meta = {key: raw.get(key) for key in ('id', 'model', 'provider', 'usage')}
+    if finish_reason is not None:
+        meta['finish_reason'] = finish_reason
+    return parsed, meta
 
 
 def masked_paths(task, slots):

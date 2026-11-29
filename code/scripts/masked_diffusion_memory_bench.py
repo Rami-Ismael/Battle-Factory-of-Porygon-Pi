@@ -63,9 +63,9 @@ import torch
 
 from masked_diffusion_sampler import SAMPLERS, SHARED_SAMPLER, SamplerSetting, StepCount, resolve_sampler
 
-ORDER = ('diffugpt_s', 'diffugpt_m', 'qwen25c', 'qwen3', 'diffullama', 'dream', 'llada')   # smallest first
+ORDER = ('diffugpt_s', 'diffugpt_m', 'qwen25c', 'qwen3', 'diffullama', 'dream', 'illada', 'llada')   # smallest first
 FAMILY = {'diffugpt_s': 'gpt2', 'diffugpt_m': 'gpt2', 'qwen25c': 'a2d', 'qwen3': 'a2d', 'diffullama': 'llama',
-          'dream': 'dream', 'llada': 'llada'}
+          'dream': 'dream', 'llada': 'llada', 'illada': 'illada'}
 SHIFTED = {'gpt2', 'llama', 'dream'}        # logits at i - 1 predict token i
 STORED_DTYPE = {'gpt2': 'float16'}          # DiffuGPT ships float16; every other candidate ships bfloat16
 SCOPES = ('all', 'slots')
@@ -131,12 +131,14 @@ def _resolve_fill_setting(setting: SamplerSetting | None, steps: StepCount | Non
 def fill(forward: Forward, canvas: torch.Tensor, slots: torch.Tensor, mask_id: int,
          steps: StepCount | None = None, temperature: float | None = None,
          generator: torch.Generator | None = None, on_step: Callable[[int], None] = lambda _: None,
-         *, setting: SamplerSetting | None = None) -> torch.Tensor:
+         *, setting: SamplerSetting | None = None, eos_gate_ids: Sequence[int] = ()) -> torch.Tensor:
     """Fill the mask tokens at the slot positions of canvas [B, L] in place, one forward per step. forward returns
     logits for every position (scope all) or for the slot positions only, in slot order (scope slots), already
-    shifted for a model that predicts from the previous position."""
+    shifted for a model that predicts from the previous position. When eos_gate_ids is non-empty, positions whose
+    proposed token is in eos_gate_ids get confidence 0 (LLaDA Appendix B.4) so content commits before trailing pad/EOS."""
     active = _resolve_fill_setting(setting, steps, temperature)
     x = canvas.clone()
+    gate = torch.tensor(list(eos_gate_ids), device=canvas.device, dtype=torch.long) if eos_gate_ids else None
     for j, k in enumerate(schedule(len(slots), active.step_count(len(slots)))):
         logits = forward(x).float()
         x0 = gumbel_argmax(logits, active.temperature, generator)
@@ -145,6 +147,8 @@ def fill(forward: Forward, canvas: torch.Tensor, slots: torch.Tensor, mask_id: i
         if x0.shape[1] != len(slots):
             x0, p = x0[:, slots], p[:, slots]
         current = x[:, slots]
+        if gate is not None:
+            p = torch.where((x0.unsqueeze(-1) == gate).any(-1), torch.zeros_like(p), p)
         p = torch.where(current == mask_id, p, -math.inf)
         chosen = p.topk(k, dim=1).indices
         x[:, slots] = current.scatter(1, chosen, x0.gather(1, chosen))
@@ -160,7 +164,8 @@ RowForward = Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
 @torch.no_grad()
 def fill_rows(forward: RowForward, rows: Sequence[Sequence[int]], slots: Sequence[Sequence[int]], mask_id: int,
               setting: SamplerSetting, generators: Sequence[torch.Generator | None], device: str | torch.device = 'cpu',
-              pad_id: int = 0, on_step: Callable[[list[int]], None] = lambda _: None) -> list[list[int]]:
+              pad_id: int = 0, on_step: Callable[[list[int]], None] = lambda _: None,
+              eos_gate_ids: Sequence[int] = ()) -> list[list[int]]:
     """Fill many texts in one forward pass per step, each as fill would fill it alone (#443).
 
     Each row keeps its own slot positions, its own schedule (from its own mask count) and its own generator, so with
@@ -184,6 +189,7 @@ def fill_rows(forward: RowForward, rows: Sequence[Sequence[int]], slots: Sequenc
         attention[n, :len(ids)] = True
         keep[n, :len(where)] = torch.tensor(where)
     x, attention, keep = x.to(device), attention.to(device), keep.to(device)
+    gate = torch.tensor(list(eos_gate_ids), device=device, dtype=torch.long) if eos_gate_ids else None
     plans = [schedule(len(where), active.step_count(len(where))) for where in slots]
     for j in range(max(map(len, plans))):
         live = [n for n, plan in enumerate(plans) if j < len(plan)]
@@ -199,6 +205,8 @@ def fill_rows(forward: RowForward, rows: Sequence[Sequence[int]], slots: Sequenc
             del row_logits
             where = keep[n, :count]
             current = x[n, where].unsqueeze(0)
+            if gate is not None:
+                p = torch.where((x0.unsqueeze(-1) == gate).any(-1), torch.zeros_like(p), p)
             p = torch.where(current == mask_id, p, -math.inf)
             chosen = p.topk(plans[n][j], dim=1).indices
             x[n, where] = current.scatter(1, chosen, x0.gather(1, chosen)).squeeze(0)
@@ -433,6 +441,8 @@ def load_model(info: dict[str, Any], family: str, precision: str = 'native', dev
             model = AutoModelForMaskedLM.from_pretrained(info['repo'], trust_remote_code=True, **common)
     elif family == 'dream':                 # its eager attention cannot read the 'full' mask its sampler passes
         model = AutoModel.from_pretrained(info['repo'], trust_remote_code=True, attn_implementation='sdpa', **common)
+    elif family == 'illada':                # its own remote code at the pinned revision, read 2026-11-27
+        model = AutoModel.from_pretrained(info['repo'], trust_remote_code=True, attn_implementation='sdpa', **common)
     else:                                   # llada: its own remote code at the pinned revision
         model = AutoModel.from_pretrained(info['repo'], trust_remote_code=True, **common)
     if precision == 'int8':
@@ -472,7 +482,7 @@ def make_forward(model: Any, family: str, scope: str, slots: torch.Tensor,
     if scope == 'all':
         return lambda x: shift_right(full_logits(model, family, x)) if shifted else full_logits(model, family, x)
     keep = slots - 1 if shifted else slots
-    if family == 'a2d':
+    if family in ('a2d', 'illada'):
         return lambda x: model(input_ids=x, logits_to_keep=keep).logits
     if family == 'llada':
         model.model.transformer.ln_f.register_forward_hook(lambda _m, _i, out: out.index_select(1, keep))
@@ -491,13 +501,20 @@ def padding_mask(model: Any, attention: torch.Tensor) -> torch.Tensor:
 
 def row_hidden_states(model: Any, family: str, x: torch.Tensor, attention: torch.Tensor) -> torch.Tensor:
     """The last layer's output for right-padded rows. Dream and LLaDA have no padding path here, so they take a batch
-    only of rows of one length."""
+    only of rows of one length; iLLaDA takes padded rows."""
     if family == 'gpt2':
         return model.transformer(input_ids=x, attention_mask=padding_mask(model, attention)).last_hidden_state
     if family == 'llama':
         return model.model(input_ids=x, attention_mask=padding_mask(model, attention)).last_hidden_state
     if family == 'a2d':                     # the masked Qwen models build a bidirectional padding mask from 2D
         return model.model(input_ids=x, attention_mask=attention.long()).last_hidden_state
+    if family == 'illada':
+        # iLLaDA's model turns a 2D mask into an additive mask on keys only, with no causal part, and numbers
+        # positions 0..n-1 whatever the mask says. Its authors' generate.py asserts batch 1 for iLLaDA ("does not
+        # support padded batch generation") without a reason; this path never calls it. fill_rows pads on the right,
+        # so real tokens keep their positions and the mask hides the padding (owner, 2026-11-27: batch it). A tiny
+        # random-weight copy of the model code at revision 5769f049 filled three padded rows exactly as alone.
+        return model.model(input_ids=x, attention_mask=attention).last_hidden_state
     if not bool(attention.all()):
         raise NotImplementedError(f'{family}: rows of different lengths in one batch are not implemented (#443)')
     if family == 'dream':

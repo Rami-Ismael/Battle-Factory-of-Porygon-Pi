@@ -27,6 +27,7 @@ import torch.nn.functional as F
 import alignment as AL
 import asked_vs_got as X
 import diffusion as D
+from early_stopping import EarlyStopper
 import lossdown as L
 from lookahead import lookahead as lookahead_rule
 import lr_schedule84 as LS
@@ -352,7 +353,8 @@ class Model84:
     @classmethod
     def train_new(cls, V, corpus, rows, labels=None, epochs=2, seed=0, batch=256, lr=4e-4, wd=0.01,
                   warmup=500, ema=0.999, sched=SCHED, log=None, val=None, patience=None, early_stopping_threshold=0.001, on_best=None, label_noise=0.0, stop_after=None, on_epoch=None, row_weights=None, labels_each_epoch=None, legality_teams=0,
-                  table_loss=True, legality_tables=True, legality_copies=False, tracker=None, amp=None, lr_schedule="cosine", min_lr=0.0, **net_kw):
+                  table_loss=True, legality_tables=True, legality_copies=False, tracker=None, amp=None, lr_schedule="cosine", min_lr=0.0,
+                  resume_from=None, resume_epoch=0, resume_warmup=200, resume_log=None, **net_kw):
         """Train from scratch on 84-field rows. labels: [N] win rates or [N, 1 + mrow] with matchup rows (NaN =
         unlabelled); pass mrow=<columns> in net_kw for the latter. lr 4e-4 is the deployed members' rate.
         val=(rows, labels): validation loss after every epoch (common random numbers). patience=P: stop after P
@@ -373,16 +375,27 @@ class Model84:
         also logs copied_share, the drawn teams identical to a training team (epoch_legality.team_key).
         tracker: optional WandbTracker mirroring hyperparameters, per-epoch curves and summary to Weights & Biases.
         lr_schedule, min_lr: the learning-rate schedule and its floor (lr_schedule84.py); "cosine" decays to 0 as every run
-        before issue #431 did, "gidd_cosine" is GIDD's warm-up then cosine to min_lr."""
-        torch.manual_seed(seed)
+        before issue #431 did, "gidd_cosine" is GIDD's warm-up then cosine to min_lr.
+        resume_from, resume_epoch, resume_warmup, resume_log: resume an interrupted run from a saved weights checkpoint at
+        `resume_epoch`, continuing the exact `epochs`-long LR schedule from step `resume_epoch * steps_per_epoch` with a
+        short `resume_warmup`-step linear ramp for fresh AdamW moments and preserving prior epoch entries in `resume_log`."""
+        torch.manual_seed(seed + int(resume_epoch))
         tables = L.Tables(V, corpus)
         x, w, rw, keep = _training_tensors(tables, rows, labels, row_weights)
         net = Net84(V, **net_kw).to(DEV)
+        if resume_from is not None:
+            from checkpoints import load_checkpoint
+            ck = load_checkpoint(resume_from, map_location="cpu") if not isinstance(resume_from, cls) else None
+            sd = resume_from.net.state_dict() if isinstance(resume_from, cls) else ck["members"][0]["sd"]
+            net.load_state_dict(sd)
+            net.to(DEV)
         use_amp = _resolve_amp(amp, DEV)
         info = dict(n_train=len(x), dropped_by_tables=int((~keep).sum()), cap=epochs, patience=patience,
                     early_stopping_threshold=early_stopping_threshold, lr=lr, batch=batch, seed=seed, sched=sched, net_kw=net_kw,
                     amp_dtype="bfloat16" if use_amp else "float32")
         info.update(label_noise=label_noise, stop_after=stop_after, labels_each_epoch=labels_each_epoch is not None, legality_teams=legality_teams)
+        if resume_from is not None:
+            info.update(resumed_from_epoch=int(resume_epoch), resume_warmup=int(resume_warmup))
         if not table_loss: info.update(table_loss=False)          # written only when off, so stored run infos keep their keys
         if lr_schedule != "cosine" or min_lr: info.update(lr_schedule=lr_schedule, min_lr=min_lr, warmup=warmup)   # likewise, only when not the old default
         if legality_teams and not legality_tables: info.update(legality_tables=False)
@@ -393,7 +406,7 @@ class Model84:
                         ema=ema, sched=sched, log=log, val=val, patience=patience, threshold=early_stopping_threshold, on_best=on_best,
                         label_noise=label_noise, stop_after=stop_after, on_epoch=on_epoch, net_kw=net_kw, relabel=relabel,
                         legality=EpochLegality(legality_teams, tables=legality_tables, known=known), table_loss=table_loss, tracker=tracker, use_amp=use_amp,
-                        lr_schedule=lr_schedule, min_lr=min_lr)
+                        lr_schedule=lr_schedule, min_lr=min_lr, resume_epoch=int(resume_epoch), resume_warmup=int(resume_warmup), resume_log=resume_log)
 
     def fine_tuned(self, rows, labels, epochs, val, patience=3, early_stopping_threshold=0.001, lr=1e-4, label_noise=0.0, seed=0, batch=256, wd=0.01,
                    warmup=500, ema=0.999, sched=SCHED, watch=None, log=None, legality_teams=0, tracker=None, amp=None):
@@ -421,7 +434,8 @@ class Model84:
     @classmethod
     def _fit(cls, V, corpus, tables, net, x, w, rw, info, *, epochs, seed, batch, lr, wd, warmup, ema, sched, log, val,  # noqa: C901
              patience, threshold, on_best, label_noise, stop_after, on_epoch, net_kw, watch=None, epoch0=False, like=None, relabel=None,
-             legality=None, table_loss=True, tracker=None, use_amp=False, lr_schedule="cosine", min_lr=0.0):
+             legality=None, table_loss=True, tracker=None, use_amp=False, lr_schedule="cosine", min_lr=0.0,
+             resume_epoch=0, resume_warmup=0, resume_log=None):
         """The training loop train_new and fine_tuned share. epoch0=True logs validation loss before any step and
         lets those starting weights be the best epoch. threshold: the validation-loss gain that resets patience. like: a model whose tables and vocabulary the result reuses.
         relabel(e): the kept rows' labels for epoch e (0-based), replacing w before that epoch's steps.
@@ -434,14 +448,30 @@ class Model84:
         net_params = list(net.parameters())
         avg_params = list(avg.parameters()) if avg is not None else None
         sw = sched84(sched).to(DEV)
-        steps = math.ceil(len(x) / batch) * epochs; warm = min(warmup, max(1, steps // 10))
+        steps_per_epoch = math.ceil(len(x) / batch)
+        steps = steps_per_epoch * epochs; warm = min(warmup, max(1, steps // 10))
         opt, fused_adamw = _make_adamw(net_params, lr=lr, wd=wd, device=x.device)
         info["fused_adamw"] = fused_adamw
         lr_at = LS.make_lr_at(lr_schedule, peak_lr=lr, total_steps=steps, warmup_steps=warm, min_lr=min_lr)
-        noise_rng = torch.Generator().manual_seed(seed + 1)
+        noise_rng = torch.Generator().manual_seed(seed + 1 + resume_epoch)
         log = [] if log is None else log
-        best, best_epoch, best_sd, step = math.inf, 0, None, 0
-        reset_epoch = 0                                   # last epoch that beat the lowest loss by more than threshold
+        stopper = EarlyStopper(patience=patience, threshold=threshold)
+        best_sd, step, local_step = None, steps_per_epoch * resume_epoch, 0
+        prior_minutes = 0.0
+        if resume_epoch > 0:
+            if resume_log:
+                for entry in resume_log:
+                    if entry.get("epoch", 0) <= resume_epoch:
+                        log.append(dict(entry))
+                        if val is not None and "val_loss" in entry:
+                            stopper.observe(entry["epoch"], entry["val_loss"])
+                        if "minutes" in entry:
+                            prior_minutes = max(prior_minutes, float(entry["minutes"]))
+            m0 = (avg if avg is not None else net).eval()
+            best_sd = {k: v.detach().clone() for k, v in m0.state_dict().items()}
+            if val is not None and stopper.best == math.inf:
+                v0 = val_loss(m0, tables, val[0], val[1], sw, table_loss=table_loss)
+                stopper.observe(resume_epoch, v0)
         t_start = time.perf_counter()
 
         checked = []                                      # the one model the legality check samples; its network is m
@@ -461,14 +491,15 @@ class Model84:
                 entry[f"{name}_val_loss"] = val_loss(m, tables, vx, vw, sw, table_loss=table_loss)
 
         try:
-            if epoch0:
+            if epoch0 and resume_epoch == 0:
                 m = (avg if avg is not None else net).eval(); entry = dict(epoch=0); measure(m, entry)
                 if val is not None:
-                    best, best_sd = entry["val_loss"], {k: v.detach().clone() for k, v in m.state_dict().items()}
+                    stopper.observe(0, entry["val_loss"])
+                    best_sd = {k: v.detach().clone() for k, v in m.state_dict().items()}
                 entry["minutes"] = 0.0; log.append(entry)
-                if tracker is not None: tracker.log_epoch(entry, step=0, best_val_loss=best)
+                if tracker is not None: tracker.log_epoch(entry, step=0, best_val_loss=stopper.best)
                 _print_entry(entry)
-            for p in range(epochs):
+            for p in range(resume_epoch, epochs):
                 if relabel is not None:
                     w = relabel(p)
                 net.train()
@@ -478,10 +509,12 @@ class Model84:
                 for b in torch.randperm(len(x), device=x.device).split(batch):
                     loss = batch_loss(net, tables, x[b], noisy_labels(w[b], label_noise, noise_rng), sw, row_w=None if rw is None else rw[b],
                                       table_loss=table_loss, amp=use_amp)
-                    for g in opt.param_groups: g["lr"] = lr_at(step)
+                    ramp = min(1.0, (local_step + 1) / resume_warmup) if (resume_epoch > 0 and resume_warmup > 0) else 1.0
+                    cur_lr = lr_at(step) * ramp
+                    for g in opt.param_groups: g["lr"] = cur_lr
                     opt.zero_grad(set_to_none=True); loss.backward()
                     gnorm_t = gnorm_t + nn.utils.clip_grad_norm_(net_params, 1.0).detach().float()
-                    opt.step(); step += 1
+                    opt.step(); step += 1; local_step += 1
                     if avg_params is not None:
                         with torch.no_grad():
                             alpha = 1 - min(ema, (1 + step) / (10 + step))
@@ -492,24 +525,29 @@ class Model84:
                 m.eval()
                 entry = dict(epoch=p + 1, train_loss=run / nb)
                 measure(m, entry)
-                if val is not None and entry["val_loss"] < best:
-                    if best - entry["val_loss"] > threshold: reset_epoch = p + 1
-                    best, best_epoch = entry["val_loss"], p + 1
-                    best_sd = {k: v.detach().clone() for k, v in m.state_dict().items()}
-                    if on_best is not None: on_best(make(m, dict(best_epoch=best_epoch)), best_epoch)
-                entry["minutes"] = round((time.perf_counter() - t_start) / 60, 3)
-                if on_epoch is not None: on_epoch(make(m, dict(epoch=p + 1)), p + 1)
+                stop_now = False
+                if val is not None:
+                    is_best, stop_now = stopper.observe(p + 1, entry["val_loss"])
+                    if is_best:
+                        best_sd = {k: v.detach().clone() for k, v in m.state_dict().items()}
+                        if on_best is not None: on_best(make(m, dict(best_epoch=stopper.best_index)), stopper.best_index)
+                else:
+                    stop_now = stopper.should_stop(p + 1)
+                entry["minutes"] = round(prior_minutes + (time.perf_counter() - t_start) / 60, 3)
                 log.append(entry)
+                if on_epoch is not None:
+                    on_epoch(make(m, dict(epoch=p + 1, stopped_epoch=p + 1, best_epoch=stopper.best_index,
+                                          best_val_loss=None if stopper.best == math.inf else stopper.best, curves=list(log))), p + 1)
                 if tracker is not None:
-                    tracker.log_epoch(entry, lr=opt.param_groups[0]["lr"], step=step, grad_norm=gnorm / nb, best_val_loss=best)
+                    tracker.log_epoch(entry, lr=opt.param_groups[0]["lr"], step=step, grad_norm=gnorm / nb, best_val_loss=stopper.best)
                 _print_entry(entry)
-                if patience and p + 1 - reset_epoch >= patience: break
+                if stop_now: break
                 if stop_after and p + 1 >= stop_after: break
             m = avg if avg is not None else net
             if patience and best_sd is not None: m.load_state_dict(best_sd)
             trained = [e for e in log if e["epoch"] > 0]
-            info.update(stopped_epoch=len(trained), best_epoch=best_epoch or (0 if epoch0 and val is not None else None),
-                        best_val_loss=None if best == math.inf else best, curves=log)
+            info.update(stopped_epoch=trained[-1]["epoch"] if trained else 0, best_epoch=stopper.best_index,
+                        best_val_loss=None if stopper.best == math.inf else stopper.best, curves=log)
             if tracker is not None: tracker.log_summary(info)
             return make(m, {})
         finally:

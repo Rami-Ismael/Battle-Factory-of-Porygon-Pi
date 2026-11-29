@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Held-out likelihood, unconstrained legality, and Foul Play win-vs-diversity frontier</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:430px}
+</style>
+</head>
+<body>
+<main>
+<h1>Held-out likelihood, unconstrained legality, and Foul Play win-vs-diversity frontier</h1>
+<p class="sub">Shared 1,024 held-out teams (0 leakage): Ridge FP reaches 98.36 tables on / 99.57 off (72.7% unconstrained legality) vs BC table-free 99.27 / 100.62 (68.8%).</p>
+<div id="chart"></div>
+<p class="note">256-team unconstrained first-try legality (tables off): Ridge FP table-free: 72.7%, BC control table-free: 68.8%, BC ref table-masked: 0.0%. Right panel traces each model&#x27;s trade-off as ask increases from 2/24 (right) to 16/24 (left).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"title": [{"text": "Exact held-out nats per team (lower is better)", "left": "3%", "top": 0, "textStyle": {"fontSize": 13, "fontWeight": "normal"}}, {"text": "Foul Play win rate vs species diversity (asks 2/24 → 16/24)", "left": "52%", "top": 0, "textStyle": {"fontSize": 13, "fontWeight": "normal"}}], "legend": {"top": 24, "data": ["Held-out nats (tables on)", "Held-out nats (tables off)", "Behaviour-cloning labels (214k, ep 80)", "Ridge Foul Play labels (450k, ep 42)"]}, "tooltip": {"trigger": "item"}, "grid": [{"left": 56, "width": "39%", "top": 64, "bottom": 48}, {"left": "55%", "right": 24, "top": 64, "bottom": 48}], "xAxis": [{"gridIndex": 0, "type": "category", "data": ["Ridge FP\ntable-free", "BC control\ntable-free", "BC ref\ntable-masked"]}, {"gridIndex": 1, "type": "value", "name": "Effective species (5-team subsets)", "nameLocation": "middle", "nameGap": 28, "min": 6, "max": 26}], "yAxis": [{"gridIndex": 0, "type": "value", "name": "Nats per team", "min": 90, "max": 170}, {"gridIndex": 1, "type": "value", "name": "Foul Play win rate", "min": 0.0, "max": 0.62}], "series": [{"name": "Held-out nats (tables on)", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "data": [98.36, 99.27, 98.51], "itemStyle": {"color": "#2563eb"}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "{c}", "fontSize": 10.5}}, {"name": "Held-out nats (tables off)", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "data": [99.57, 100.62, 162.73], "itemStyle": {"color": "#ea580c"}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "{c}", "fontSize": 10.5}}, {"name": "Behaviour-cloning labels (214k, ep 80)", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "data": [{"value": [23.25, 0.0894], "askLabel": "2/24"}, {"value": [18.46, 0.2138], "askLabel": "4/24"}, {"value": [15.66, 0.3031], "askLabel": "6/24"}, {"value": [13.16, 0.3752], "askLabel": "8/24"}, {"value": [12.5, 0.4333], "askLabel": "10/24"}, {"value": [13.04, 0.4335], "askLabel": "12/24"}, {"value": [11.91, 0.4185], "askLabel": "14/24"}, {"value": [11.55, 0.4177], "askLabel": "16/24"}], "color": "#2563eb", "symbolSize": 8, "lineStyle": {"width": 2.4}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "js:p => p.data.askLabel", "fontSize": 9.5}}, {"name": "Ridge Foul Play labels (450k, ep 42)", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "data": [{"value": [23.9, 0.0744], "askLabel": "2/24"}, {"value": [21.08, 0.1948], "askLabel": "4/24"}, {"value": [18.02, 0.2794], "askLabel": "6/24"}, {"value": [14.16, 0.3565], "askLabel": "8/24"}, {"value": [12.15, 0.4352], "askLabel": "10/24"}, {"value": [10.19, 0.4852], "askLabel": "12/24"}, {"value": [8.66, 0.5081], "askLabel": "14/24"}, {"value": [7.88, 0.5223], "askLabel": "16/24"}], "color": "#ea580c", "symbolSize": 8, "lineStyle": {"width": 2.4}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "js:p => p.data.askLabel", "fontSize": 9.5}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#ea580c": "#fb923c", "#2563eb": "#60a5fa", "#64748b": "#94a3b8", "#16a34a": "#4ade80", "#dc2626": "#f87171", "#9333ea": "#c084fc", "#0891b2": "#22d3ee"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

@@ -115,6 +115,39 @@ class FillRowsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             B.fill_rows(row_forward, rows[:2], slots[:2], MASK_ID, MS.SHARED_SAMPLER, [None])
 
+    def test_eos_gate_ids_commits_content_before_gated_tokens_and_matches_fill(self):
+        """With eos_gate_ids=(2,), a mask proposing token 2 gets confidence 0 and commits after non-gated tokens."""
+        order_seen: list[int] = []
+
+        def step_logits(x: torch.Tensor) -> torch.Tensor:
+            # Slot 0 proposes gated token 2 with huge logit (prob ~1.0); slot 1 proposes token 5 with lower prob (~0.7).
+            # Without gating, slot 0 commits first; with eos_gate_ids=(2,), slot 1 commits first.
+            logits = torch.zeros(x.shape[0], 2, 8)
+            logits[:, 0, 2] = 10.0
+            logits[:, 1, 5] = 2.5
+            if x[0, 2].item() == 5:
+                order_seen.append(5)
+            return logits
+
+        canvas = torch.tensor([[1, 0, 0]])
+        slots = torch.tensor([1, 2])
+        setting = replace(MS.SHARED_SAMPLER, steps=2, temperature=0.0)
+        out_single = B.fill(step_logits, canvas, slots, 0, setting=setting, eos_gate_ids=(2,))
+        self.assertEqual(order_seen, [5])
+        self.assertEqual(out_single[0].tolist(), [1, 2, 5])
+
+        # fill_rows with eos_gate_ids agrees identically with fill
+        rows, row_slots = make_rows()
+        seeds = [101, 202, 303, 404, 505]
+        gate = (2, 3)
+        alone = [B.fill(alone_forward(torch.tensor(s)), torch.tensor([r]), torch.tensor(s), MASK_ID,
+                        generator=torch.Generator().manual_seed(seed), setting=MS.SHARED_SAMPLER,
+                        eos_gate_ids=gate)[0].tolist()
+                 for r, s, seed in zip(rows, row_slots, seeds, strict=True)]
+        batched = B.fill_rows(row_forward, rows, row_slots, MASK_ID, MS.SHARED_SAMPLER,
+                              [torch.Generator().manual_seed(seed) for seed in seeds], eos_gate_ids=gate)
+        self.assertEqual(batched, alone)
+
 
 class MaskingCore(torch.nn.Module):
     """A fake transformer whose output at each position sums the real tokens it is allowed to see: a key position
@@ -140,7 +173,7 @@ class FakeModel:
 class RowForwardTest(unittest.TestCase):
     def test_padded_row_scores_as_it_does_alone(self):
         rows, slots = make_rows()
-        for family, shifted in (('gpt2', True), ('a2d', False), ('llama', True)):
+        for family, shifted in (('gpt2', True), ('a2d', False), ('llama', True), ('illada', False)):
             with self.subTest(family=family):
                 forward = B.make_row_forward(FakeModel(family), family, right_shift=shifted)
                 width, depth = max(map(len, rows)), max(map(len, slots))
@@ -521,6 +554,29 @@ class ReportTest(unittest.TestCase):
         self.assertFalse(result['no_difference_anywhere'])
         self.assertEqual(len(result['missing']), 2 * len(G.SMALL_FOUR) * len(R.PROMPTS))
         self.assertTrue(R.verdict(result).startswith('incomplete'))
+
+
+class PaddingProbeTest(unittest.TestCase):
+    def test_padding_probe_flags_padding_leak_and_allows_small_rounding_with_zero_leak(self):
+        short = {'ids': [1, 2, 0, 0, 0, 3], 'slots': [2, 3, 4]}
+        long = {'ids': [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'slots': [2, 3, 4]}
+        clean = G.padding_probe(row_forward, short, long, 'cpu')
+        self.assertEqual(clean['pad_leak_max_diff'], 0.0)
+        self.assertTrue(G.padding_probe_pass(clean))
+        self.assertTrue(G.padding_probe_pass({'top1_same': 2 / 3, 'max_logit_difference': 0.27,
+                                              'pad_leak_max_diff': 0.0}))
+        self.assertFalse(G.padding_probe_pass({'top1_same': 1.0, 'max_logit_difference': 0.1,
+                                               'pad_leak_max_diff': 0.05}))
+        self.assertFalse(G.padding_probe_pass({'top1_same': 2 / 3, 'max_logit_difference': 1.5,
+                                               'pad_leak_max_diff': 0.0}))
+
+        def leaky_forward(x, _attention, keep):
+            logits = padding_blind_logits(x, torch.ones_like(x, dtype=torch.bool))
+            return logits.gather(1, keep[..., None].expand(-1, -1, logits.shape[-1]))
+
+        leaked = G.padding_probe(leaky_forward, short, long, 'cpu')
+        self.assertGreater(leaked['pad_leak_max_diff'], G.PADDING_LEAK_MAX)
+        self.assertFalse(G.padding_probe_pass(leaked))
 
 
 if __name__ == '__main__':

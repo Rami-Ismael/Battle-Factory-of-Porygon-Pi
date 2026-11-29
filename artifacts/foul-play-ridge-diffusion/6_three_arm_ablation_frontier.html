@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<title>Three-arm matched ablation: Foul Play calibration and win-rate vs. diversity frontier (all 80 epochs)</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --foreground: #1c1917;
+    --muted-foreground: #57534e;
+    --card: #f5f5f4;
+    --border: #d6d3d1;
+    --popover: #ffffff;
+    --radius: 8px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --foreground: #f5f5f4;
+      --muted-foreground: #a8a29e;
+      --card: #1c1917;
+      --border: #292524;
+      --popover: #1c1917;
+    }
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: canvas; padding: 16px; max-width: 960px; margin: 0 auto;
+    color: var(--foreground, #f5f5f4);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  }
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 600px) {
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .kpi {
+    background: var(--card, rgba(255,255,255,0.05));
+    border: 1px solid var(--border, rgba(255,255,255,0.14));
+    border-radius: var(--radius, 8px);
+    padding: 10px 12px;
+  }
+  .kpi-label {
+    font-size: 11px;
+    color: var(--muted-foreground, #a8a29e);
+    line-height: 1.25;
+  }
+  .kpi-val {
+    font-size: 15px;
+    font-weight: 700;
+    margin-top: 3px;
+    line-height: 1.2;
+  }
+  .kpi-sub {
+    font-size: 10.5px;
+    color: var(--muted-foreground, #a8a29e);
+    margin-top: 3px;
+    line-height: 1.25;
+  }
+  .sec-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--foreground, #f5f5f4);
+    margin: 2px 0 0 0;
+  }
+  .sec-sub {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #a8a29e);
+    margin: 2px 0 6px 0;
+    line-height: 1.35;
+  }
+  .row2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 600px) {
+    .row2 { grid-template-columns: 1fr; }
+  }
+  .chart-top { width: 100%; height: 315px; }
+  .chart-bot { width: 100%; height: 315px; }
+  .green { color: #22c55e; }
+  .orange { color: #f97316; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="kpis">
+    <div class="kpi">
+      <div class="kpi-label">Pure label effect (peak win)</div>
+      <div class="kpi-val green">+9.5 pp</div>
+      <div class="kpi-sub">0.434 → 0.529 on exact 214k rows</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">+2.1× scaling (peak win)</div>
+      <div class="kpi-val">−0.7 pp (tied)</div>
+      <div class="kpi-sub">95% CI [−2.9, +1.4] pp</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Pure label legality (no tables)</div>
+      <div class="kpi-val green">88.3% (+19.5 pp)</div>
+      <div class="kpi-sub">Stat Points &gt; 66: 21.5% → 7.4%</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">+2.1× scaling bonus</div>
+      <div class="kpi-val orange">94.75 nats</div>
+      <div class="kpi-sub">−2.89 nats · +71% line-ups (24 vs 14)</div>
+    </div>
+  </div>
+
+  <div>
+    <div class="sec-title">1. Foul Play ask-vs-got calibration (all three arms at 80 epochs, 95% bootstrap CIs)</div>
+    <div class="sec-sub">Matched-214k ridge Foul Play (green) tracks full-450k (orange) across every ask, proving 100% of the +9.5 pp gain comes from the label target.</div>
+    <div id="chart-cal" class="chart-top"></div>
+  </div>
+
+  <div>
+    <div class="sec-title">2. Win-rate vs. diversity frontier (2/24 → 16/24 trajectories, ★ = peak ask)</div>
+    <div class="sec-sub">Labels lift the frontier +9.5 pp; +2.1× corpus size keeps +10 more distinct line-ups at 16/24 (24 vs 14) at the same peak strength.</div>
+    <div class="row2">
+      <div id="chart-sp" class="chart-bot"></div>
+      <div id="chart-lu" class="chart-bot"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const DATA = {"bc_table_free": {"label": "Behaviour-cloning, 214k (ep 80)", "color": "#3b82f6", "per_ask": [{"num": 2, "ask": 0.0833, "win": 0.0894, "lo": 0.0744, "hi": 0.1046, "eff_sp": 23.25, "lineups": 96, "novel": 93.8}, {"num": 4, "ask": 0.1667, "win": 0.2138, "lo": 0.194, "hi": 0.2342, "eff_sp": 18.46, "lineups": 96, "novel": 82.3}, {"num": 6, "ask": 0.25, "win": 0.3031, "lo": 0.2838, "hi": 0.3219, "eff_sp": 15.66, "lineups": 94, "novel": 52.1}, {"num": 8, "ask": 0.3333, "win": 0.3752, "lo": 0.3525, "hi": 0.3981, "eff_sp": 13.16, "lineups": 79, "novel": 16.7}, {"num": 10, "ask": 0.4167, "win": 0.4333, "lo": 0.4135, "hi": 0.4531, "eff_sp": 12.5, "lineups": 67, "novel": 14.6}, {"num": 12, "ask": 0.5, "win": 0.4335, "lo": 0.4135, "hi": 0.454, "eff_sp": 13.04, "lineups": 76, "novel": 18.8}, {"num": 14, "ask": 0.5833, "win": 0.4185, "lo": 0.3971, "hi": 0.439, "eff_sp": 11.91, "lineups": 85, "novel": 21.9}, {"num": 16, "ask": 0.6667, "win": 0.4177, "lo": 0.4023, "hi": 0.4338, "eff_sp": 11.55, "lineups": 84, "novel": 16.7}]}, "fp_ridge_214k_table_free": {"label": "Matched-214k ridge Foul Play (ep 80)", "color": "#22c55e", "per_ask": [{"num": 2, "ask": 0.0833, "win": 0.0777, "lo": 0.0648, "hi": 0.0915, "eff_sp": 22.64, "lineups": 96, "novel": 96.9}, {"num": 4, "ask": 0.1667, "win": 0.1846, "lo": 0.1665, "hi": 0.2029, "eff_sp": 20.22, "lineups": 96, "novel": 85.4}, {"num": 6, "ask": 0.25, "win": 0.2948, "lo": 0.2729, "hi": 0.3171, "eff_sp": 16.92, "lineups": 96, "novel": 55.2}, {"num": 8, "ask": 0.3333, "win": 0.3858, "lo": 0.364, "hi": 0.4083, "eff_sp": 13.6, "lineups": 83, "novel": 20.8}, {"num": 10, "ask": 0.4167, "win": 0.434, "lo": 0.4131, "hi": 0.4548, "eff_sp": 12.08, "lineups": 67, "novel": 13.5}, {"num": 12, "ask": 0.5, "win": 0.5025, "lo": 0.4852, "hi": 0.5192, "eff_sp": 10.01, "lineups": 51, "novel": 11.5}, {"num": 14, "ask": 0.5833, "win": 0.526, "lo": 0.5117, "hi": 0.5406, "eff_sp": 7.58, "lineups": 24, "novel": 2.1}, {"num": 16, "ask": 0.6667, "win": 0.5285, "lo": 0.5133, "hi": 0.5435, "eff_sp": 7.06, "lineups": 14, "novel": 2.1}]}, "fp_ridge_450k_ep80": {"label": "Full-450k ridge Foul Play (ep 80)", "color": "#f97316", "per_ask": [{"num": 2, "ask": 0.0833, "win": 0.0898, "lo": 0.0788, "hi": 0.1017, "eff_sp": 23.31, "lineups": 96, "novel": 100.0}, {"num": 4, "ask": 0.1667, "win": 0.2027, "lo": 0.1833, "hi": 0.2215, "eff_sp": 21.01, "lineups": 96, "novel": 84.4}, {"num": 6, "ask": 0.25, "win": 0.2806, "lo": 0.2602, "hi": 0.3008, "eff_sp": 18.05, "lineups": 94, "novel": 53.1}, {"num": 8, "ask": 0.3333, "win": 0.371, "lo": 0.3498, "hi": 0.3925, "eff_sp": 14.04, "lineups": 84, "novel": 26.0}, {"num": 10, "ask": 0.4167, "win": 0.4408, "lo": 0.4215, "hi": 0.4604, "eff_sp": 12.19, "lineups": 70, "novel": 11.5}, {"num": 12, "ask": 0.5, "win": 0.4979, "lo": 0.4821, "hi": 0.5138, "eff_sp": 10.27, "lineups": 52, "novel": 8.3}, {"num": 14, "ask": 0.5833, "win": 0.5165, "lo": 0.5006, "hi": 0.5317, "eff_sp": 7.78, "lineups": 27, "novel": 2.1}, {"num": 16, "ask": 0.6667, "win": 0.521, "lo": 0.506, "hi": 0.5354, "eff_sp": 7.54, "lineups": 24, "novel": 3.1}]}};
+const ARMS = ["bc_table_free", "fp_ridge_214k_table_free", "fp_ridge_450k_ep80"];
+
+function cssVar(name, fallback) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
+}
+
+function themeColors() {
+  return {
+    fg: cssVar('--foreground', '#f5f5f4'),
+    muted: cssVar('--muted-foreground', '#a8a29e'),
+    border: cssVar('--border', 'rgba(168,162,158,0.22)'),
+    popover: cssVar('--popover', '#1c1917'),
+  };
+}
+
+function makeCalOption(c) {
+  const series = [{
+    name: 'Perfect calibration (got = ask)',
+    type: 'line',
+    data: [[0.06, 0.06], [0.68, 0.68]],
+    color: c.muted,
+    symbol: 'none',
+    lineStyle: { type: 'dashed', color: c.muted, width: 1.3, opacity: 0.8 },
+    tooltip: { show: false },
+    silent: true,
+  }];
+  ARMS.forEach((k, idx) => {
+    const arm = DATA[k];
+    const pts = arm.per_ask;
+    series.push({
+      name: arm.label + ' lo',
+      type: 'line',
+      data: pts.map(p => [p.ask, p.lo]),
+      lineStyle: { opacity: 0 },
+      symbol: 'none',
+      stack: 'ci_' + idx,
+      tooltip: { show: false },
+      silent: true,
+    });
+    series.push({
+      name: arm.label + ' hi',
+      type: 'line',
+      data: pts.map(p => [p.ask, +(p.hi - p.lo).toFixed(4)]),
+      lineStyle: { opacity: 0 },
+      areaStyle: { color: arm.color, opacity: 0.14 },
+      symbol: 'none',
+      stack: 'ci_' + idx,
+      tooltip: { show: false },
+      silent: true,
+    });
+    series.push({
+      name: arm.label,
+      type: 'line',
+      data: pts.map(p => [p.ask, p.win, p.num, p.lo, p.hi]),
+      color: arm.color,
+      showSymbol: true,
+      symbol: k === 'fp_ridge_214k_table_free' ? 'diamond' : 'circle',
+      symbolSize: k === 'fp_ridge_214k_table_free' ? 8 : 6,
+      lineStyle: { width: k === 'fp_ridge_214k_table_free' ? 2.6 : 2.1, type: k === 'fp_ridge_450k_ep80' ? 'dashed' : 'solid' },
+      emphasis: { focus: 'series' },
+    });
+  });
+  return {
+    backgroundColor: 'transparent',
+    textStyle: { color: c.fg },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: c.popover,
+      borderColor: c.border,
+      textStyle: { color: c.fg, fontSize: 11.5 },
+      formatter: (params) => {
+        const real = params.filter(p => Array.isArray(p.value) && p.value.length >= 5);
+        if (!real.length) return '';
+        const num = real[0].value[2];
+        const lines = [`<b>Ask ${num}/24 (${(num/24).toFixed(3)})</b>`];
+        real.forEach(p => {
+          const [_, win, __, lo, hi] = p.value;
+          lines.push(`<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${p.color};margin-right:6px"></span>${p.seriesName}: <b>${win.toFixed(3)}</b> [${lo.toFixed(3)}, ${hi.toFixed(3)}]`);
+        });
+        return lines.join('<br/>');
+      },
+    },
+    legend: {
+      top: 0,
+      itemGap: 12,
+      textStyle: { color: c.fg, fontSize: 11 },
+      data: [...ARMS.map(k => DATA[k].label), 'Perfect calibration (got = ask)'],
+    },
+    grid: { left: 50, right: 16, top: 64, bottom: 42 },
+    xAxis: {
+      type: 'value',
+      name: 'Asked win rate (k/24)',
+      nameLocation: 'middle',
+      nameGap: 25,
+      min: 0.05,
+      max: 0.70,
+      axisLabel: { color: c.muted, fontSize: 10.5 },
+      nameTextStyle: { color: c.muted, fontSize: 11 },
+      splitLine: { lineStyle: { color: c.border, opacity: 0.55 } },
+    },
+    yAxis: {
+      type: 'value',
+      name: 'Foul Play win rate',
+      nameGap: 12,
+      nameTextStyle: { color: c.muted, fontSize: 11 },
+      min: 0.04,
+      max: 0.58,
+      axisLabel: { color: c.muted, fontSize: 10.5 },
+      splitLine: { lineStyle: { color: c.border, opacity: 0.55 } },
+    },
+    series,
+  };
+}
+
+function makeFrontierOption(c, xField, xTitle, xMin, xMax, peakCfg) {
+  const series = ARMS.map(k => {
+    const arm = DATA[k];
+    const pts = arm.per_ask.map(p => {
+      const isPeak = (k === 'bc_table_free' && p.num === 12) || (k !== 'bc_table_free' && p.num === 16);
+      const showLbl = isPeak || (k === 'bc_table_free' && (p.num === 2 || p.num === 16)) || (k === 'fp_ridge_450k_ep80' && p.num === 12);
+      let pos = 'top';
+      if (k === 'bc_table_free' && p.num === 12) pos = 'top';
+      if (k === 'bc_table_free' && p.num === 16) pos = 'bottom';
+      if (k === 'bc_table_free' && p.num === 2) pos = 'top';
+      if (k === 'fp_ridge_214k_table_free' && p.num === 16) pos = peakCfg.r214;
+      if (k === 'fp_ridge_450k_ep80' && p.num === 16) pos = peakCfg.r450;
+      if (k === 'fp_ridge_450k_ep80' && p.num === 12) pos = 'right';
+      return {
+        value: [p[xField], p.win, p.num, p.eff_sp, p.lineups, p.novel],
+        symbolSize: isPeak ? 10 : 6,
+        label: {
+          show: showLbl,
+          formatter: isPeak ? `${p.num}/24★` : `${p.num}/24`,
+          position: pos,
+          fontSize: isPeak ? 10 : 9.5,
+          fontWeight: isPeak ? 700 : 500,
+          color: arm.color,
+          distance: 5,
+        },
+      };
+    });
+    return {
+      name: arm.label,
+      type: 'line',
+      data: pts,
+      color: arm.color,
+      showSymbol: true,
+      symbol: k === 'fp_ridge_214k_table_free' ? 'diamond' : 'circle',
+      lineStyle: { width: k === 'fp_ridge_214k_table_free' ? 2.4 : 2.0, type: k === 'fp_ridge_450k_ep80' ? 'dashed' : 'solid' },
+      emphasis: { focus: 'series' },
+    };
+  });
+
+  return {
+    backgroundColor: 'transparent',
+    textStyle: { color: c.fg },
+    tooltip: {
+      trigger: 'item',
+      backgroundColor: c.popover,
+      borderColor: c.border,
+      textStyle: { color: c.fg, fontSize: 11.5 },
+      formatter: (p) => {
+        const [x, win, num, sp, lu, nov] = p.value;
+        return `<b>${p.seriesName}</b><br/>Ask: <b>${num}/24</b><br/>Foul Play win rate: <b>${win.toFixed(3)}</b><br/>Effective species: <b>${sp}</b><br/>Distinct line-ups / 96: <b>${lu}</b><br/>Novel vs 214k: <b>${nov}%</b>`;
+      },
+    },
+    grid: { left: 46, right: 16, top: 26, bottom: 42 },
+    xAxis: {
+      type: 'value',
+      name: xTitle,
+      nameLocation: 'middle',
+      nameGap: 25,
+      min: xMin,
+      max: xMax,
+      axisLabel: { color: c.muted, fontSize: 10.5 },
+      nameTextStyle: { color: c.muted, fontSize: 11 },
+      splitLine: { lineStyle: { color: c.border, opacity: 0.55 } },
+    },
+    yAxis: {
+      type: 'value',
+      name: 'Foul Play win rate',
+      nameGap: 10,
+      nameTextStyle: { color: c.muted, fontSize: 11 },
+      min: 0.05,
+      max: 0.58,
+      axisLabel: { color: c.muted, fontSize: 10.5 },
+      splitLine: { lineStyle: { color: c.border, opacity: 0.55 } },
+    },
+    series,
+  };
+}
+
+const cCal = echarts.init(document.getElementById('chart-cal'));
+const cSp = echarts.init(document.getElementById('chart-sp'));
+const cLu = echarts.init(document.getElementById('chart-lu'));
+
+function render() {
+  const c = themeColors();
+  cCal.setOption(makeCalOption(c), true);
+  cSp.setOption(makeFrontierOption(c, 'eff_sp', 'Effective species (Shannon exp H)', 5, 25, { r214: 'top', r450: 'bottom' }), true);
+  cLu.setOption(makeFrontierOption(c, 'lineups', 'Distinct line-ups (of 96 teams)', 0, 102, { r214: 'top', r450: 'bottom' }), true);
+}
+render();
+window.addEventListener('resize', () => { cCal.resize(); cSp.resize(); cLu.resize(); });
+</script>
+</body>
+</html>
