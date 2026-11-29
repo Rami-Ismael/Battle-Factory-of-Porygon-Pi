@@ -12,7 +12,7 @@ import re
 import unittest
 
 
-DOCUMENT = Path(__file__).resolve().parents[1] / "Battle length per generation.md"
+DOCUMENT = Path(__file__).resolve().parents[1] / "notes" / "Battle length per generation.md"
 
 
 def load_summarizer():

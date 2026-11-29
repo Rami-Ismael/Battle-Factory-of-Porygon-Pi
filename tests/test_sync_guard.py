@@ -207,6 +207,33 @@ class SyncGuard(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn("looks like it contains a secret", res.stderr)
 
+    def test_skips_secret_backup_and_scratch_files_while_keeping_env_example(self):
+        for rel in (
+            ".env",
+            ".env.local",
+            "certs/server.pem",
+            "certs/private.key",
+            "src/shard.py.bak",
+            "src/shard.py.bak-2026-09-01",
+            ".scratch/draft.md",
+        ):
+            write(self.code / rel, "local only\n")
+        write(self.code / ".env.example", "API_KEY=replace-me\n")
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.on_github("code/.env.example"), "API_KEY=replace-me\n")
+        published = self.git(self.clone.parent / "github.git", "ls-tree", "-r", "--name-only", "main").splitlines()
+        for rel in (
+            "code/.env",
+            "code/.env.local",
+            "code/certs/server.pem",
+            "code/certs/private.key",
+            "code/src/shard.py.bak",
+            "code/src/shard.py.bak-2026-09-01",
+            "code/.scratch/draft.md",
+        ):
+            self.assertNotIn(rel, published)
+
 
 if __name__ == "__main__":
     unittest.main()
