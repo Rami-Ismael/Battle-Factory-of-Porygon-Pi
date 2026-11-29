@@ -43,6 +43,7 @@ RESULTS = HOME / "Documents/code/vgc-team-generator-pilot/results"   # asked_vs_
 PILOT_SRC = Path("/tmp/vgc-pilot/src")
 VALIDATOR = RUNTIME / "validator-913da36"                            # showdown_validator.SHOWDOWN
 TABLE = "lossdata84_shuffled_only.npz"
+EXTRA_TABLES = ("lossdata84_foul_play_ridge.npz", "lossdata84_foul_play_ridge_214k.npz")
 VOLUME_NAME = "vgc-train84"
 VOLUME = "/vol"
 GPU = ["L4", "A10G"]                     # bf16 on both; L4 is the cheaper
@@ -56,6 +57,10 @@ ARMS = {
                                              checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_es3_cap80"),
     "shuffled_linear_filtered_gidd_lr_no_table_loss": dict(script="src/train84.py",
                                                            checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80"),
+    "foul_play_ridge_gidd_lr_no_table_loss": dict(script="src/train84.py",
+                                                  checkpoint="stat84_foul_play_ridge_linear_lr5e4_min5e5_no_table_loss_es3_cap80"),
+    "foul_play_ridge_214k_gidd_lr_no_table_loss": dict(script="src/train84.py",
+                                                       checkpoint="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80"),
 }
 SMOKE_PREFIX = "stat84smoke_"            # the trainers' S84_SMOKE name prefix
 SEED_CHECKPOINTS = ("F1_final_medium_noheldout_regmb_v3.pt",)        # read from lossdown.CK at import
@@ -67,8 +72,9 @@ DEVICE_MODULES = ("diffusion", "propose")                            # modules t
 def runtime_inputs():
     """(laptop path, container path) for every input outside src/, found by tracing the files training opens."""
     validator = [VALIDATOR / p for p in ("dist", "config", "node_modules", "validate-teams-batch.js", "package.json")]
+    extra_tables = [RESULTS / name for name in EXTRA_TABLES if (RESULTS / name).exists()]
     paths = [PILOT_SRC.resolve(), RUNTIME / "data", RUNTIME / "files/learnset_true.json", RUNTIME / "files/top50_evs.json",
-             RUNTIME / "teams/reg_mb", *validator, RESULTS / TABLE, RESULTS / "heldout_next50_evs.json"]
+             RUNTIME / "teams/reg_mb", *validator, RESULTS / TABLE, *extra_tables, RESULTS / "heldout_next50_evs.json"]
     pairs = [(p, p) for p in paths]
     pairs += [(CHECKPOINTS / name, Path("/opt/vgc/seed") / name) for name in SEED_CHECKPOINTS]
     return pairs

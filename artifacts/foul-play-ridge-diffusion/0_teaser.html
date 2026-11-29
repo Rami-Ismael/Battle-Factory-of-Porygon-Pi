@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ridge Foul Play labels raise peak Foul Play win rate by +0.089 (0.434 → 0.522)</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:340px}
+</style>
+</head>
+<body>
+<main>
+<h1>Ridge Foul Play labels raise peak Foul Play win rate by +0.089 (0.434 → 0.522)</h1>
+<p class="sub">Foul Play deterministic argmax head-to-head (768 teams, 37,632 battles per model). Peak asks: 12/24 (BC) vs 16/24 (ridge FP); high-ask gap +0.082 [+0.067, +0.097]; pooled gap +0.021 [+0.005, +0.038] · Ask-vs-got MSE (2/24–14/24): 0.0055 → 0.0012 (Δ -0.0043).</p>
+<div id="chart"></div>
+<p class="note">Both models use the table-free 5e-4 cosine recipe (±1/48 label noise, species-first decoding, guidance 2). Right error bars: 95% bootstrap CIs (10,000 resamples). Note: Ridge FP trained on 449,831 rows (42 epochs, 73.8k steps) vs 214,055 rows (80 epochs, 67.0k steps) for BC.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"title": [{"text": "Foul Play deterministic argmax win rate (higher is better)", "left": "2%", "top": 0, "textStyle": {"fontSize": 13, "fontWeight": "normal"}}, {"text": "Difference: Ridge FP − BC (> 0 favors Ridge FP)", "left": "56%", "top": 0, "textStyle": {"fontSize": 13, "fontWeight": "normal"}}], "legend": {"top": 24, "left": "2%", "data": ["Behaviour-cloning labels (214k, ep 80)", "Ridge Foul Play labels (450k, ep 42)"]}, "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "grid": [{"left": 56, "width": "43%", "top": 62, "bottom": 44}, {"left": "67%", "right": 28, "top": 62, "bottom": 44}], "xAxis": [{"gridIndex": 0, "type": "category", "data": ["Peak ask", "High asks\n(12/24–16/24)", "Pooled\n(all 8 asks)"]}, {"gridIndex": 1, "type": "value", "min": -0.04, "max": 0.14}], "yAxis": [{"gridIndex": 0, "type": "value", "min": 0.0, "max": 0.6, "name": "Win rate"}, {"gridIndex": 1, "type": "category", "data": ["Pooled win", "High-ask win", "Peak ask win"], "axisTick": {"show": false}}], "series": [{"name": "Behaviour-cloning labels (214k, ep 80)", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "data": [0.4335, 0.4233, 0.3356], "itemStyle": {"color": "#2563eb"}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "js:p => p.value.toFixed(3)", "fontSize": 11}}, {"name": "Ridge Foul Play labels (450k, ep 42)", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "data": [0.5223, 0.5052, 0.357], "itemStyle": {"color": "#ea580c"}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "js:p => p.value.toFixed(3)", "fontSize": 11}}, {"type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "data": [[0.0619, "Peak ask win"], [0.1148, "Peak ask win"]], "symbol": "none", "lineStyle": {"color": "#16a34a", "width": 3}, "silent": true, "tooltip": {"show": false}}, {"name": "Peak ask win", "type": "scatter", "xAxisIndex": 1, "yAxisIndex": 1, "data": [[0.0888, "Peak ask win"]], "symbolSize": 12, "itemStyle": {"color": "#16a34a"}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "distance": 6, "formatter": "+0.089", "fontSize": 11.5, "fontWeight": "bold", "color": "#16a34a"}}, {"type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "data": [[0.0673, "High-ask win"], [0.0969, "High-ask win"]], "symbol": "none", "lineStyle": {"color": "#16a34a", "width": 3}, "silent": true, "tooltip": {"show": false}}, {"name": "High-ask win", "type": "scatter", "xAxisIndex": 1, "yAxisIndex": 1, "data": [[0.0819, "High-ask win"]], "symbolSize": 12, "itemStyle": {"color": "#16a34a"}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "distance": 6, "formatter": "+0.082", "fontSize": 11.5, "fontWeight": "bold", "color": "#16a34a"}}, {"type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "data": [[0.0053, "Pooled win"], [0.0377, "Pooled win"]], "symbol": "none", "lineStyle": {"color": "#16a34a", "width": 3}, "silent": true, "tooltip": {"show": false}}, {"name": "Pooled win", "type": "scatter", "xAxisIndex": 1, "yAxisIndex": 1, "data": [[0.0214, "Pooled win"]], "symbolSize": 12, "itemStyle": {"color": "#16a34a"}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "distance": 6, "formatter": "+0.021", "fontSize": 11.5, "fontWeight": "bold", "color": "#16a34a"}}, {"type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "data": [[0, "Pooled win"], [0, "Peak ask win"]], "symbol": "none", "lineStyle": {"color": "#6f6e69", "type": "dashed", "width": 1.4}, "silent": true, "tooltip": {"show": false}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#ea580c": "#fb923c", "#2563eb": "#60a5fa", "#64748b": "#94a3b8", "#16a34a": "#4ade80", "#dc2626": "#f87171", "#9333ea": "#c084fc", "#0891b2": "#22d3ee"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

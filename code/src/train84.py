@@ -106,6 +106,8 @@ from wrong_stone_check import refuse_wrong_stones
 
 OLDER_TABLE = X.RES / "lossdata84.npz"                  # labels pool listed-order battles and run files; only to reproduce its models
 SHUFFLED_ONLY = X.RES / "lossdata84_shuffled_only.npz"   # labels from shuffled-slot battles only (issue #229)
+FOUL_PLAY_RIDGE = X.RES / "lossdata84_foul_play_ridge.npz"   # full scored corpus labelled by predictor_team_bc (PR #471 / issue #419)
+FOUL_PLAY_RIDGE_214K = X.RES / "lossdata84_foul_play_ridge_214k.npz"   # matched 214,055/4,368 rows of shuffled_only with ridge Foul Play labels
 DATA = SHUFFLED_ONLY                                     # the default training table (owner, 2026-11-11)
 OLDER_TABLE_ARMS = ("same loop", "same records", "same mix", "all", "all_noise", "byepoch", "ddom_tau01", "ddom_tau03", "smoke")
 OLDER_TABLE_REFUSAL = ("{arm}: this arm reproduces a model trained on the older table (lossdata84.npz), whose labels include "
@@ -143,6 +145,19 @@ NAMES.update(shuffled_linear_no_table_loss="stat84_shuffled_noise_linear_no_tabl
 # Cosine learning rate with no tables in the loss (owner, 2026-11-25): issue #431's learning-rate recipe on issue #361's loss
 TABLE_LOSS_ARMS.update(shuffled_linear_filtered_gidd_lr_no_table_loss=dict(NO_TABLE_LOSS, **LS.GIDD_LR_RECIPE))
 NAMES.update(shuffled_linear_filtered_gidd_lr_no_table_loss="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80")
+# Ridge-predicted Foul Play labels (PR #471 / issue #419), table-free 5e-4 cosine recipe: full 450k corpus and matched 214k ablation
+FOUL_PLAY_RIDGE_ARMS = dict(
+    foul_play_ridge_gidd_lr_no_table_loss=dict(NO_TABLE_LOSS, **LS.GIDD_LR_RECIPE),
+    foul_play_ridge_214k_gidd_lr_no_table_loss=dict(NO_TABLE_LOSS, **LS.GIDD_LR_RECIPE),
+)
+FOUL_PLAY_RIDGE_TABLES = dict(
+    foul_play_ridge_gidd_lr_no_table_loss=FOUL_PLAY_RIDGE,
+    foul_play_ridge_214k_gidd_lr_no_table_loss=FOUL_PLAY_RIDGE_214K,
+)
+NAMES.update(
+    foul_play_ridge_gidd_lr_no_table_loss="stat84_foul_play_ridge_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
+    foul_play_ridge_214k_gidd_lr_no_table_loss="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
+)
 CONTROL_EPOCHS = 80                                       # the cap of the loop arms' control, shuffled_linear
 LOOP_BLOCK = dict(loop_start=1, loop_layers=2, loop_max=4)              # 6 needs 13 GB of GPU memory per step (docs/looped-84-fields.md)
 LOOP_NETS = dict(loop_block=LOOP_BLOCK, carry_state=dict(carry=True))
@@ -217,6 +232,25 @@ def recipe_for(arm, net_kw):
     return dict(base, seed=net_kw.pop("seed", base["seed"]), sched=net_kw.pop("sched", base["sched"]), **lr_fields)
 
 
+def _resume_kwargs(arm, out, epochs):
+    """Build Model84.train_new resume kwargs when --resume-from is set, backing up `out` first."""
+    if RESUME_FROM is None:
+        return {}
+    if RESUME_EPOCH <= 0:
+        raise ValueError("--resume-epoch must be > 0 when --resume-from is set")
+    prior_log = None
+    rj = Path(RESUME_JSON) if RESUME_JSON else (X.RES / f"{name(arm)}.json")
+    if rj.exists():
+        prior_log = json.loads(rj.read_text()).get("curves")
+    if out.exists():
+        backup = CK / f"{name(arm)}_pre_resume_ep{RESUME_EPOCH:02d}.pt"
+        if not backup.exists():
+            import shutil
+            shutil.copy2(out, backup)
+    print(f"[{name(arm)}] resuming from {RESUME_FROM} at epoch {RESUME_EPOCH} -> cap {epochs} (warmup {RESUME_WARMUP} steps)", flush=True)
+    return dict(resume_from=RESUME_FROM, resume_epoch=RESUME_EPOCH, resume_warmup=RESUME_WARMUP, resume_log=prior_log)
+
+
 def train(arm, rows, labels, val, epochs, patience=None, **net_kw):
     corpus = X.setup()[0]; V = T.regulation_vocab()
     net_kw = with_table_loss_default(arm, net_kw)
@@ -226,12 +260,18 @@ def train(arm, rows, labels, val, epochs, patience=None, **net_kw):
           + (f" · patience {patience}" if patience else " · fixed count"), flush=True)
     t0 = time.perf_counter()
     out = CK / f"{name(arm)}.pt"
+    resume_kw = _resume_kwargs(arm, out, epochs)
     on_best = (lambda m, _pass: stamped(m, arm).save(out)) if patience else None
     tau = net_kw.pop("ddom_tau", None)
     if tau: net_kw["row_weights"] = bin_weights(labels, tau)
     if net_kw.pop("every_epoch", False):
         (CK / name(arm)).mkdir(exist_ok=True)
-        net_kw["on_epoch"] = lambda m, epoch: stamped(m, arm).save(CK / name(arm) / f"{name(arm)}_ep{epoch:02d}.pt")
+        def _save_epoch(m, epoch):
+            stamped(m, arm).save(CK / name(arm) / f"{name(arm)}_ep{epoch:02d}.pt")
+            tmp = X.RES / f"{name(arm)}.json.tmp"
+            tmp.write_text(json.dumps(m.info, indent=1, default=float))
+            tmp.replace(X.RES / f"{name(arm)}.json")
+        net_kw["on_epoch"] = _save_epoch
     tracker = net_kw.pop("tracker", None)
     recipe = recipe_for(arm, net_kw)
     labelled_only = not np.isnan(np.asarray(labels, float)).any()
@@ -239,9 +279,11 @@ def train(arm, rows, labels, val, epochs, patience=None, **net_kw):
         run_meta = dict(arm=arm, table=DATA_TABLE, data_sha256=DATA_SHA, wrong_stone_check=WRONG_STONE_CHECK, ddom_tau=tau, labelled_only=labelled_only,
                         val_rows=len(val[0]), val_share=0.02, val_seed=0)
         tracker = WT.from_cli_args(WANDB_ARGS, name=name(arm), job_type="train", tags=("84-field", arm), config=run_meta, smoke=SMOKE)
+    if STOP_AFTER is not None:
+        net_kw["stop_after"] = STOP_AFTER
     with tracker:
         m = M.Model84.train_new(V, corpus, rows, labels, epochs=epochs, val=val, patience=patience, on_best=on_best,
-                                legality_teams=LEGALITY_TEAMS, tracker=tracker, **recipe, **NET, **net_kw)
+                                legality_teams=LEGALITY_TEAMS, tracker=tracker, **recipe, **NET, **net_kw, **resume_kw)
         m.info.update(table=DATA_TABLE, wrong_stone_check=WRONG_STONE_CHECK, ddom_tau=tau, labelled_only=labelled_only, arm=arm, data_sha256=DATA_SHA,
                       minutes=round((time.perf_counter() - t0) / 60, 1), val_rows=len(val[0]), val_share=0.02, val_seed=0)
         if meta := tracker.metadata():
@@ -318,6 +360,15 @@ def train_table_loss_arms(arm):
           early_stopping_threshold=0.0, label_noise=1 / 48, every_epoch=True, **MASKING_RATE_ARMS["shuffled_linear"], **TABLE_LOSS_ARMS[arm])
 
 
+def train_foul_play_ridge_arms(arm):
+    """Ridge-predicted Foul Play arms (full 450k corpus or matched 214k ablation): table-free 5e-4 cosine recipe with matched ±1/48 label noise."""
+    if arm not in FOUL_PLAY_RIDGE_ARMS: return
+    d = training_table(FOUL_PLAY_RIDGE_TABLES[arm])
+    has = ~np.isnan(d["all_W"]); tr = ~d["all_val"] & has; va = d["all_val"] & has
+    train(arm, d["all_X"][tr], d["all_W"][tr], (d["all_X"][va], d["all_W"][va]), epochs=80, patience=3,
+          early_stopping_threshold=0.0, label_noise=1 / 48, every_epoch=True, **MASKING_RATE_ARMS["shuffled_linear"], **FOUL_PLAY_RIDGE_ARMS[arm])
+
+
 def train_loop_arms(arm):
     """The loop arm named by arm: shuffled_linear's rows and call with one network option added, and for the
     equal-compute arms a cap of equal_compute_cap epochs in place of 80."""
@@ -337,6 +388,16 @@ def parse_args(argv):
     p.add_argument("--older-table", action="store_true", help="allow an arm that trains on the older table, lossdata84.npz")
     p.add_argument("--legality-teams", type=int, default=64, metavar="N",
                    help="teams the validator checks after every epoch (default 64); 0 turns the check off")
+    p.add_argument("--resume-from", type=str, default=None, metavar="CKPT",
+                   help="resume training from an interrupted checkpoint (weights loaded into net and EMA)")
+    p.add_argument("--resume-epoch", type=int, default=0, metavar="N",
+                   help="last completed epoch of --resume-from (continues LR schedule and epoch numbering from N+1)")
+    p.add_argument("--resume-warmup", type=int, default=200, metavar="STEPS",
+                   help="linear LR re-warmup steps for fresh AdamW moments on resume (default 200)")
+    p.add_argument("--resume-json", type=str, default=None, metavar="JSON",
+                   help="optional prior run JSON whose curves (<= resume-epoch) are preserved")
+    p.add_argument("--stop-after", type=int, default=None, metavar="N",
+                   help="stop cleanly after epoch N while keeping the LR schedule sized to the arm's full cap")
     WT.add_cli_args(p)
     return p.parse_args(argv)
 
@@ -350,13 +411,16 @@ def older_table(arm, allowed):
 
 
 def main(argv):
-    global DATA_SHA, DATA_TABLE, NOISE, LEGALITY_TEAMS, WANDB_ARGS
+    global DATA_SHA, DATA_TABLE, NOISE, LEGALITY_TEAMS, WANDB_ARGS, RESUME_FROM, RESUME_EPOCH, RESUME_WARMUP, RESUME_JSON, STOP_AFTER
     args = parse_args(argv); NOISE = args.label_noise; LEGALITY_TEAMS = args.legality_teams
+    RESUME_FROM, RESUME_EPOCH, RESUME_WARMUP, RESUME_JSON = args.resume_from, args.resume_epoch, args.resume_warmup, args.resume_json
+    STOP_AFTER = args.stop_after
     prev_wandb = WANDB_ARGS; WANDB_ARGS = args
     try:
         _run_main(args)
     finally:
         WANDB_ARGS = prev_wandb
+        RESUME_FROM, RESUME_EPOCH, RESUME_WARMUP, RESUME_JSON, STOP_AFTER = None, 0, 200, None, None
 
 
 def _run_main(args):
@@ -394,9 +458,10 @@ def _run_main(args):
     train_masking_rate_arms(arm)
     train_filtered_default_arms(arm)
     train_table_loss_arms(arm)
+    train_foul_play_ridge_arms(arm)
     train_loop_arms(arm)
     if arm not in ("same loop", "same records", "same mix", "all", "all_noise", "byepoch", "ddom_tau01", "ddom_tau03", "smoke",
-                   *POSITION_ARMS, *MASKING_RATE_ARMS, *FILTERED_DEFAULT_ARMS, *TABLE_LOSS_ARMS, *LOOP_ARMS):
+                   *POSITION_ARMS, *MASKING_RATE_ARMS, *FILTERED_DEFAULT_ARMS, *TABLE_LOSS_ARMS, *FOUL_PLAY_RIDGE_ARMS, *LOOP_ARMS):
         sys.exit(__doc__)
 
 
@@ -404,6 +469,11 @@ DATA_SHA = DATA_TABLE = WRONG_STONE_CHECK = None
 NOISE = None                                             # set by --label-noise; None keeps each arm's own width and name
 LEGALITY_TEAMS = 64                                      # set by --legality-teams; teams checked after every epoch (issue #248)
 WANDB_ARGS = None                                        # set by main(); None keeps W&B disabled for direct unit-test calls
+RESUME_FROM = None
+RESUME_EPOCH = 0
+RESUME_WARMUP = 200
+RESUME_JSON = None
+STOP_AFTER = None
 
 if __name__ == "__main__":
     main(sys.argv[1:])
