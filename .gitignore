@@ -11,4 +11,6 @@ wandb/
 !.env.example
 *.pem
 *.key
+*.bak
+*.bak-*
 .scratch/

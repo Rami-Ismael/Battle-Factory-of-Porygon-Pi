@@ -7,8 +7,10 @@
 One-way. The laptop is the source of truth. Only notes/ and code/ are staged, so folders
 written in this repo (blog/) are never published by a sync. Which files travel is decided by each
 source's own git ignore rules (`git ls-files --cached --others
---exclude-standard`), so ignored files (.obsidian, .venv, large binaries,
-results) never leave the machine.
+--exclude-standard`) plus a built-in denylist for secret/backup/scratch paths (`.env`, `.env.*`
+other than `.env.example`, `*.pem`, `*.key`, `*.bak`, `*.bak-*`, `.scratch/`), so ignored or
+sensitive files (.obsidian, .venv, large binaries, results, local secrets, backups) never leave
+the machine.
 
 A sync does not silently undo a pull request merged on GitHub. Before copying
 anything, it fetches origin/main, even with --dry-run. The newest commit there
@@ -57,9 +59,22 @@ def run(*cmd, cwd=REPO, **kw):
     return subprocess.run(cmd, cwd=cwd, check=True, text=True, capture_output=True, **kw).stdout
 
 
+def is_skipped(rel: str) -> bool:
+    """Paths that must never travel from laptop sources even if not in their .gitignore."""
+    parts = Path(rel).parts
+    if ".scratch" in parts:
+        return True
+    name = parts[-1]
+    if name == ".env" or (name.startswith(".env.") and name != ".env.example"):
+        return True
+    if name.endswith((".pem", ".key", ".bak")) or ".bak-" in name:
+        return True
+    return False
+
+
 def source_files(src: Path) -> set[str]:
     out = run("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", cwd=src)
-    return {p for p in out.split("\0") if p and (src / p).is_file()}
+    return {p for p in out.split("\0") if p and not is_skipped(p) and (src / p).is_file()}
 
 
 def blob_id(path: Path) -> str:
