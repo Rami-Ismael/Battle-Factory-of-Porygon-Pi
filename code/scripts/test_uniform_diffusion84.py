@@ -368,6 +368,8 @@ class TrainingSmokeAndWiringTests(unittest.TestCase):
         self.assertEqual(row["reader"], "Uniform")
         self.assertEqual(row["decoder"], "uniform_nofilter")
         self.assertTrue(row["uniform"])
+        self.assertEqual(row["passes"], 84)
+        self.assertIsNone(AG.MODELS["udlm_loglinear_gidd_lr"]["passes"])
         self.assertEqual(AG.table_of(row), "lossdata84_shuffled_only.npz")
         self.assertNotIn("seed0", row)
         with tempfile.TemporaryDirectory() as tmp:
@@ -422,9 +424,9 @@ class TrainingSmokeAndWiringTests(unittest.TestCase):
                 self.assertRaises(SystemExit),
             ):
                 AG.require_same_checkpoint({"cells": {"c": {}}, "passes": 84})
-        # load_sampler refuses udlm_loglinear_nofilter when AG84_PASSES is unset (until #277 locks K*)
+        # load_sampler still refuses a uniform arm when PASSES resolves to None
         with (
-            mock.patch.object(AG, "MODEL", "udlm_loglinear_nofilter"),
+            mock.patch.object(AG, "MODEL", "udlm_loglinear_gidd_lr"),
             mock.patch.object(AG, "PASSES", None),
             self.assertRaises(SystemExit),
         ):

@@ -109,12 +109,12 @@ MODELS["linear_masked_filter"] = dict(checkpoint="stat84_shuffled_noise_linear_f
                                       epochs=dict(labelled_teams=80),
                                       stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
                                       labelled=True, decoder="species_first", table=DEFAULT_TABLE)
-# Map #270 / issue #275: paper-faithful UDLM (Schiff et al. 2024, alpha(t) = 1 - t, unconstrained sampling, Showdown checks after pass K).
-# passes=None until #277 locks K* in {84, 128, 256}: require AG84_PASSES explicitly so no grid silently runs at an unchosen K.
+# Map #270 / issues #275, #277: paper-faithful UDLM (Schiff et al. 2024, alpha(t) = 1 - t, unconstrained sampling,
+# Showdown checks after pass K). Issue #277 locked K* = 84 passes at guidance 1 across {84, 128, 256}.
 MODELS["udlm_loglinear_nofilter"] = dict(checkpoint="stat84_udlm_loglinear_es3_cap80", reader="Uniform",
                                          epochs=dict(labelled_teams=80),
                                          stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
-                                         labelled=True, decoder="uniform_nofilter", uniform=True, passes=None,
+                                         labelled=True, decoder="uniform_nofilter", uniform=True, passes=84,
                                          table=DEFAULT_TABLE)
 # Issue #431 / #438: both arms retrained with one shared GIDD-style learning-rate recipe (peak 5e-4, cosine to a 5e-5
 # floor) on a Modal GPU. The masked row draws on seed base 7300, the base its 4e-4 twin's grids record, so the two
@@ -138,7 +138,7 @@ MODELS["foul_play_ridge_214k_gidd_lr_no_table_loss"] = dict(MODELS["linear_maske
                                                             stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
                                                             table="lossdata84_foul_play_ridge_214k.npz")
 MODELS["udlm_loglinear_gidd_lr"] = dict(MODELS["udlm_loglinear_nofilter"], checkpoint="stat84_udlm_loglinear_lr5e4_min5e5_es3_cap80",
-                                        reader="Uniform, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED, max_tries=20_000)
+                                        reader="Uniform, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED, passes=None, max_tries=20_000)
 for _passes in (84, 128, 256):
     MODELS[f"udlm_loglinear_gidd_lr_k{_passes}"] = dict(MODELS["udlm_loglinear_gidd_lr"], passes=_passes)
 # Issue #438 draft log, masked side: the masked model trained without the legal Pokémon construction tables in the loss

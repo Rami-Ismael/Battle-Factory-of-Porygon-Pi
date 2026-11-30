@@ -576,7 +576,7 @@ def _panel_bar_and_seeds(series_name, pass_keys, mean_vals, seed_lists, color_ma
         "yAxisIndex": axis_idx,
         "barWidth": "44%",
         "emphasis": {"focus": "series"},
-        "label": {"show": True, "position": "top", "distance": 6, "fontSize": 12, "fontWeight": "bold"},
+        "label": {"show": True, "position": "top", "distance": 12, "fontSize": 12, "fontWeight": "bold"},
         "data": [
             {"value": round(val, 4) if val is not None else None,
              "itemStyle": {"color": color_map[k], "opacity": 0.85, "borderRadius": [4, 4, 0, 0]}}
@@ -640,9 +640,9 @@ def build_selection_figure(report):
     ]
     grids = [dict(left=lft, width=width, top=50, bottom=44) for lft in lefts]
     x_axes = [dict(type="category", gridIndex=i, data=labels, axisLabel=dict(interval=0, fontSize=11.5)) for i in range(3)]
-    y_max_leg = max(30.0, math.ceil((max(leg_means) + 8.0) / 5.0) * 5.0)
+    y_max_leg = max(16.0, math.ceil((max(leg_means) + 5.0) / 4.0) * 4.0)
     y_axes = [
-        dict(type="value", gridIndex=0, min=0, max=y_max_leg, axisLabel=dict(formatter="{value}%")),
+        dict(type="value", gridIndex=0, min=0, max=y_max_leg, interval=4 if y_max_leg <= 20 else None, axisLabel=dict(formatter="{value}%")),
         dict(type="value", gridIndex=1, min=0, max=1.05, interval=0.25),
         dict(type="value", gridIndex=2, min=0, max=6.0, interval=1.5),
     ]
@@ -746,14 +746,19 @@ def build_mechanism_figure(report):
             dict(type="category", gridIndex=1, data=field_names, axisLabel=dict(interval=0, fontSize=10.5, rotate=18)),
         ],
         yAxis=[
-            dict(type="value", gridIndex=0, min=0, max=60, name="Duplicate-species share (%)", nameLocation="middle", nameGap=38, axisLabel=dict(formatter="{value}%")),
+            dict(type="value", gridIndex=0, min=0, max=max(75, math.ceil((max(final_dup) + 25) / 15) * 15), name="Duplicate-species share (%)", nameLocation="middle", nameGap=38, axisLabel=dict(formatter="{value}%")),
             dict(type="value", gridIndex=1, min=0, name="Mean top-prediction flips", nameLocation="middle", nameGap=38),
-            dict(type="value", gridIndex=0, position="right", min=0, name="Fields / pass", nameLocation="middle", nameGap=34, splitLine=dict(show=False)),
+            dict(type="value", gridIndex=0, position="right", min=0, max=max(6, math.ceil(max(changed) * 1.15)), name="Fields / pass", nameLocation="middle", nameGap=34, splitLine=dict(show=False)),
         ],
         series=left_series + mind_series,
     )
+    edit_phrase = (
+        f"cut simultaneous edits by {changed[0] / changed[-1]:.1f}× ({changed[0]:.2f} → {changed[-1]:.2f} fields/pass)"
+        if changed[-1] > 0
+        else f"reduce simultaneous edits ({changed[0]:.2f} → {changed[-1]:.2f} fields/pass)"
+    )
     title = (
-        f"More passes halve simultaneous edits ({changed[0]:.2f} → {changed[-1]:.2f} fields/pass) "
+        f"More passes {edit_phrase} "
         f"while final duplicate-species rate moves from {final_dup[0]:.1f}% to {final_dup[-1]:.1f}%"
     )
     subtitle = (
