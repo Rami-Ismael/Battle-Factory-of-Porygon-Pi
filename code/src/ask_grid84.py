@@ -109,12 +109,12 @@ MODELS["linear_masked_filter"] = dict(checkpoint="stat84_shuffled_noise_linear_f
                                       epochs=dict(labelled_teams=80),
                                       stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
                                       labelled=True, decoder="species_first", table=DEFAULT_TABLE)
-# Map #270 / issue #275: paper-faithful UDLM (Schiff et al. 2024, alpha(t) = 1 - t, unconstrained sampling, Showdown checks after pass K).
-# passes=None until #277 locks K* in {84, 128, 256}: require AG84_PASSES explicitly so no grid silently runs at an unchosen K.
+# Map #270 / issues #275, #277: paper-faithful UDLM (Schiff et al. 2024, alpha(t) = 1 - t, unconstrained sampling,
+# Showdown checks after pass K). Issue #277 locked K* = 84 passes at guidance 1 across {84, 128, 256}.
 MODELS["udlm_loglinear_nofilter"] = dict(checkpoint="stat84_udlm_loglinear_es3_cap80", reader="Uniform",
                                          epochs=dict(labelled_teams=80),
                                          stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
-                                         labelled=True, decoder="uniform_nofilter", uniform=True, passes=None,
+                                         labelled=True, decoder="uniform_nofilter", uniform=True, passes=84,
                                          table=DEFAULT_TABLE)
 # Issue #431 / #438: both arms retrained with one shared GIDD-style learning-rate recipe (peak 5e-4, cosine to a 5e-5
 # floor) on a Modal GPU. The masked row draws on seed base 7300, the base its 4e-4 twin's grids record, so the two
@@ -138,7 +138,7 @@ MODELS["foul_play_ridge_214k_gidd_lr_no_table_loss"] = dict(MODELS["linear_maske
                                                             stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
                                                             table="lossdata84_foul_play_ridge_214k.npz")
 MODELS["udlm_loglinear_gidd_lr"] = dict(MODELS["udlm_loglinear_nofilter"], checkpoint="stat84_udlm_loglinear_lr5e4_min5e5_es3_cap80",
-                                        reader="Uniform, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED, max_tries=20_000)
+                                        reader="Uniform, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED, passes=None, max_tries=20_000)
 for _passes in (84, 128, 256):
     MODELS[f"udlm_loglinear_gidd_lr_k{_passes}"] = dict(MODELS["udlm_loglinear_gidd_lr"], passes=_passes)
 # Issue #438 draft log, masked side: the masked model trained without the legal Pokémon construction tables in the loss
@@ -168,13 +168,23 @@ PASSES_OVERRIDE = os.environ.get("AG84_PASSES")
 PASSES = int(PASSES_OVERRIDE) if PASSES_OVERRIDE else MODELS[MODEL].get("passes")
 
 
-def grid_suffix(unguided, guidance, passes_override):
-    """Filename, cell-tag, and seed-name suffix: separates guidance weights and explicit pass-count overrides."""
+def grid_suffix(unguided, guidance, passes_override, model_name="", model_row=None):
+    """Filename, cell-tag, and seed-name suffix: separates guidance weights and pass counts.
+
+    For uniform rows whose model name does not already embed `_k<N>` (such as `udlm_loglinear_nofilter`
+    after #277 locked `passes=84`), include `_k<N>` whenever a pass count is active so locked runs reuse
+    their `_k<N>` grids and seed bases whether or not `AG84_PASSES` is set explicitly.
+    """
     base = "_unguided" if unguided else "" if guidance == 2 else f"_g{guidance:g}"
-    return base + (f"_k{int(passes_override)}" if passes_override else "")
+    passes = int(passes_override) if passes_override else None
+    if passes is None and model_row and model_row.get("uniform") and model_row.get("passes"):
+        locked = int(model_row["passes"])
+        if f"_k{locked}" not in model_name:
+            passes = locked
+    return base + (f"_k{passes}" if passes else "")
 
 
-SUFFIX = grid_suffix(UNGUIDED, GUIDANCE, PASSES_OVERRIDE)   # guidance 2 without AG84_PASSES keeps every stored name
+SUFFIX = grid_suffix(UNGUIDED, GUIDANCE, PASSES_OVERRIDE, MODEL, MODELS[MODEL])   # guidance 2 without passes keeps every stored name
 def ask_numerators(env):
     """The ask numerators k of k/24 to draw: all 23, or the comma-separated ones AG84_ASKS names."""
     return [int(k) for k in env["AG84_ASKS"].split(",")] if env.get("AG84_ASKS") else list(range(1, 24))
@@ -232,7 +242,7 @@ def load_sampler(w=None):
     if decoder == "species_first": return w
     if decoder == "uniform_nofilter":
         if PASSES is None:
-            raise SystemExit(f"{MODEL}: set AG84_PASSES=84|128|256 explicitly until #277 locks K*")
+            raise SystemExit(f"{MODEL}: set AG84_PASSES=84|128|256 explicitly or pick a row with a locked pass count")
         import uniform_diffusion84 as UM
         return UM.UniformSampler84(w, passes=PASSES)
     import sampler84 as S
