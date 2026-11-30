@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swapping two species moves Ability, Moves, and Stat Points across all 6 checkpoints; shared-recipe Uniform cuts slot-equivariance TV shift to 0.024 (vs 0.050 Masked)</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:470px}
+</style>
+</head>
+<body>
+<main>
+<h1>Swapping two species moves Ability, Moves, and Stat Points across all 6 checkpoints; shared-recipe Uniform cuts slot-equivariance TV shift to 0.024 (vs 0.050 Masked)</h1>
+<p class="sub">256 validation teams at epoch 80, averaged over 3 disjoint slot swaps covering all 6 Pokémon slots.</p>
+<div id="chart"></div>
+<p class="note">Left: 1 − TV(p(dst | swapped species), p(src | original)). Right: TV(p(swap(x)), swap(p(x))) at t = 0.5.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"animation": false, "legend": {"top": 4, "type": "plain", "itemGap": 12, "textStyle": {"fontSize": 11}, "data": ["Uniform, 4e-4 recipe", "Uniform, shared recipe", "Masked, full filter, 4e-4 recipe", "Masked, full filter, shared recipe", "Masked, no tables in the loss, 4e-4 recipe", "Masked, no tables in the loss, shared recipe"]}, "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "title": [{"text": "Species-swap tracking (1 − TV, higher is better)", "left": "26%", "top": 62, "textAlign": "center", "textStyle": {"fontSize": 13}}, {"text": "Full-slot swap TV shift (lower = tighter equivariance)", "left": "76%", "top": 62, "textAlign": "center", "textStyle": {"fontSize": 13}}], "grid": [{"left": 64, "width": "39%", "top": 98, "bottom": 48}, {"left": "56%", "width": "39%", "top": 98, "bottom": 48}], "xAxis": [{"type": "category", "gridIndex": 0, "data": ["Ability", "First move", "Stat Points"]}, {"type": "category", "gridIndex": 1, "data": ["Ability", "Moves", "Stat Points"]}], "yAxis": [{"type": "value", "gridIndex": 0, "min": 0.75, "max": 1.0, "axisLabel": {"formatter": "js:v => Math.round(v * 100) + '%'"}}, {"type": "value", "gridIndex": 1, "min": 0.0, "axisLabel": {"formatter": "js:v => v.toFixed(2)"}}], "series": [{"name": "Uniform, 4e-4 recipe", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#c2410c", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.8776, 0.8939, 0.9337]}, {"name": "Uniform, 4e-4 recipe", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#c2410c", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.0514, 0.056, 0.0351]}, {"name": "Uniform, shared recipe", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#0f766e", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.8903, 0.908, 0.9449]}, {"name": "Uniform, shared recipe", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#0f766e", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.0238, 0.0262, 0.0185]}, {"name": "Masked, full filter, 4e-4 recipe", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#6f6e69", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.7854, 0.8644, 0.9189]}, {"name": "Masked, full filter, 4e-4 recipe", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#6f6e69", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.1304, 0.1186, 0.0651]}, {"name": "Masked, full filter, shared recipe", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#2563eb", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.9085, 0.9311, 0.9641]}, {"name": "Masked, full filter, shared recipe", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#2563eb", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.0505, 0.0544, 0.0318]}, {"name": "Masked, no tables in the loss, 4e-4 recipe", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#9333ea", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.9903, 0.9489, 0.9707]}, {"name": "Masked, no tables in the loss, 4e-4 recipe", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#9333ea", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.021, 0.034, 0.0218]}, {"name": "Masked, no tables in the loss, shared recipe", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#db2777", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.9916, 0.9617, 0.9744]}, {"name": "Masked, no tables in the loss, shared recipe", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#db2777", "barMaxWidth": 18, "emphasis": {"focus": "series"}, "data": [0.0163, 0.0291, 0.0217]}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#c3c2b7", "#fff": "#161615", "#ffffff": "#161615", "#c2410c": "#fdba74", "#0f766e": "#5eead4", "#2563eb": "#93c5fd", "#9333ea": "#d8b4fe", "#db2777": "#f9a8d4"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
