@@ -1,8 +1,10 @@
-"""Unguided (guidance 0) and conditional (guidance 1) comparison for Masked, full filter vs Uniform (#278, map #270).
+"""Unguided (guidance 0) and conditional (guidance 1) comparison for Masked vs Uniform (#278, map #270).
 
-Measures and compares Masked, full filter (`linear_masked_filter`, checkpoint
-`stat84_shuffled_noise_linear_filtered_es3_cap80.pt`) and Uniform (`udlm_loglinear_nofilter`,
-checkpoint `stat84_udlm_loglinear_es3_cap80.pt`, 84 sampling passes locked by #277):
+Measures and compares Masked (`linear_masked_nofilter`, checkpoint
+`stat84_shuffled_noise_linear_no_table_loss_es3_cap80.pt`, species-first 84 passes, no rule
+tables in training or inference) and Uniform (`udlm_loglinear_nofilter`, checkpoint
+`stat84_udlm_loglinear_es3_cap80.pt`, 84 sampling passes locked by #277, no rule tables in
+training or inference):
   - Clipped-time validation diffusion loss estimate (4 fixed common-random-number draws, seed=12345)
     recomputed on the identical 4,368 filtered validation rows of `lossdata84_shuffled_only.npz`;
   - Unguided baseline (guidance 0, no ask, 3 seeds x 64 teams = 192 teams, 9,408 battles):
@@ -39,9 +41,9 @@ from echarts_chart import write_chart
 import udlm_pass_count84 as UPC
 
 ISSUE = 278
-MASKED_ID = "linear_masked_filter"
+MASKED_ID = "linear_masked_nofilter"
 UNIFORM_ID = "udlm_loglinear_nofilter"
-MASKED_READER = "Masked, full filter"
+MASKED_READER = "Masked"
 UNIFORM_READER = "Uniform"
 DEFAULT_PASSES = 84
 SCORED_ASKS = tuple(range(1, 18))
@@ -436,10 +438,10 @@ def recompute_val_losses(*, reps=VAL_LOSS_REPS, seed=VAL_LOSS_SEED):
     val_x = data["all_X"][val_mask].astype(np.int64)
     val_w = data["all_W"][val_mask].astype(np.float32)
 
-    m_ckpt = L.CK / "stat84_shuffled_noise_linear_filtered_es3_cap80.pt"
+    m_ckpt = L.CK / "stat84_shuffled_noise_linear_no_table_loss_es3_cap80.pt"
     m_model = M.Model84.load(m_ckpt)
     m_sched = M.sched84(M.trained_sched(m_model.info)).to(M.DEV)
-    m_loss = float(M.val_loss(m_model.net, m_model.tables, val_x, val_w, m_sched, reps=reps, seed=seed, table_loss=True))
+    m_loss = float(M.val_loss(m_model.net, m_model.tables, val_x, val_w, m_sched, reps=reps, seed=seed, table_loss=False))
     m_stored = (m_model.info or {}).get("best_val_loss")
 
     u_ckpt = L.CK / "stat84_udlm_loglinear_es3_cap80.pt"
@@ -458,7 +460,7 @@ def recompute_val_losses(*, reps=VAL_LOSS_REPS, seed=VAL_LOSS_SEED):
             val_loss=m_loss,
             stored_best_val_loss=float(m_stored) if m_stored is not None else None,
             t_range="[1e-3, 1]",
-            note="Continuous-time absorbing masked loss estimate (linear schedule) with the legal Pokémon construction filter in the loss; covers the continuous-time model, not the discrete sampler.",
+            note="Continuous-time absorbing masked loss estimate (linear schedule) without legality tables in the loss; covers the continuous-time model, not the discrete sampler.",
         ),
         uniform=dict(
             checkpoint=u_ckpt.name,
@@ -580,13 +582,13 @@ def build_overview_figure(report):
         f"({u_vl:.4f} vs {m_vl:.4f}) and legality ({u_leg[1]:.1f}% vs {m_leg[1]:.1f}%), error gap {diff_txt}"
     )
     subtitle = (
-        f"Both arms trained with peak learning rate 4e-4 on the filtered shuffled-only table ({val_loss['val_rows']:,} validation rows, "
-        f"{val_loss['reps']} common-random-number draws, seed {val_loss['seed']}). {UNIFORM_READER} samples unconstrained in {passes} passes; "
-        f"{MASKED_READER} uses 84 species-first passes with the legal Pokémon construction filter."
+        f"Both arms trained with peak learning rate 4e-4 on the filtered shuffled-only table without rule tables in training or inference "
+        f"({val_loss['val_rows']:,} validation rows, {val_loss['reps']} common-random-number draws, seed {val_loss['seed']}). "
+        f"{UNIFORM_READER} runs {passes} unconstrained reverse passes; {MASKED_READER} runs 84 unconstrained species-first passes."
     )
     note = (
-        f"Each validation diffusion loss is a clipped-time continuous-time estimate for its own model (not the discrete {passes}-pass sampler); "
-        f"{MASKED_READER} includes the legal Pokémon construction filter in its loss while {UNIFORM_READER} does not. "
+        f"Each validation diffusion loss is a clipped-time continuous-time estimate for its own model without legality tables (not the discrete {passes}-pass sampler). "
+        "Showdown checks complete teams after sampling in both arms. "
         "Ask-versus-got error is mean squared error between requested ask k/24 and mean got win rate over asks 1/24 to 17/24 (3 sampling seeds, 49 top-50 meta opponents, shuffled slots)."
     )
     return option, title, subtitle, note
@@ -697,7 +699,7 @@ def build_ask_curve_figure(report):
                     symbol="none",
                     data=[
                         dict(yAxis=5.0, lineStyle=dict(type="dashed", color=COLORS["floor"]), label=dict(formatter="5% floor", position="insideEndTop", fontSize=10)),
-                        dict(xAxis="17/24", lineStyle=dict(type="dotted", color="#6f6e69"), label=dict(formatter="scored ≤ 17/24", position="insideMiddleTop", fontSize=10)),
+                        dict(xAxis="17/24", lineStyle=dict(type="dotted", color="#6f6e69"), label=dict(formatter="scored ≤ 17/24", position="insideEndTop", fontSize=10)),
                     ],
                 ),
             ),
@@ -771,12 +773,13 @@ def format_markdown_report(report, *, image_urls=None):
         masked_g1["legality_scored_pooled"],
     )
     agree_text = "all three seeds agree in sign" if err_cmp["all_seeds_agree"] else "seeds disagree in sign"
-    low_asks_note = _low_legality_asks_text(uniform_g1["per_ask"])
+    low_asks_u = _low_legality_asks_text(uniform_g1["per_ask"])
+    low_asks_m = _low_legality_asks_text(masked_g1["per_ask"])
 
     lines = [
         (
-            f"**Result (4e-4 learning-rate recipe, {passes} sampling passes): {UNIFORM_READER} (`{UNIFORM_ID}`) {verb} "
-            f"{MASKED_READER} (`{MASKED_ID}`) on clipped-time validation diffusion loss "
+            f"**Result (4e-4 learning-rate recipe, no rule tables in training or inference, {passes} sampling passes): "
+            f"{UNIFORM_READER} (`{UNIFORM_ID}`) {verb} {MASKED_READER} (`{MASKED_ID}`) on clipped-time validation diffusion loss "
             f"(`{val_loss['uniform']['val_loss']:.4f}` vs `{val_loss['masked']['val_loss']:.4f}` nats/field) and first-try legality "
             f"(`{100.0 * uniform_g0['legality_pooled']:.1f}%` unguided / `{100.0 * uniform_g1['legality_scored_pooled']:.1f}%` at guidance 1 "
             f"vs `{100.0 * masked_g0['legality_pooled']:.1f}%` / `{100.0 * masked_g1['legality_scored_pooled']:.1f}%`), "
@@ -785,8 +788,8 @@ def format_markdown_report(report, *, image_urls=None):
         ),
         "",
         (
-            "> **Note on model version:** These measurements compare the **earlier 4e-4 learning-rate recipe** checkpoints locked in map #270 "
-            f"(`{val_loss['uniform']['checkpoint']}` vs `{val_loss['masked']['checkpoint']}`). "
+            "> **Note on arm setup (updated 2026-11-30):** Both arms train and sample **without** the legal Pokémon construction rule tables "
+            f"(`{val_loss['uniform']['checkpoint']}` vs `{val_loss['masked']['checkpoint']}`; Showdown validates complete teams after sampling). "
             "For the newer shared learning-rate recipe (`5e-4` decaying to `5e-5`), see [Run every masked-model evaluation on Uniform, shared recipe](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/438)."
         ),
         "",
@@ -797,12 +800,12 @@ def format_markdown_report(report, *, image_urls=None):
             (
                 "01_unguided_and_g1_comparison",
                 "Validation diffusion loss estimate, first-try legality (guidance 0 and guidance 1), and guidance-1 ask-versus-got error side by side:",
-                "Validation diffusion loss estimate, first-try legality, and guidance-1 ask-versus-got error for Masked, full filter vs Uniform",
+                "Validation diffusion loss estimate, first-try legality, and guidance-1 ask-versus-got error for Masked vs Uniform (both without inference rule tables)",
             ),
             (
                 "02_g1_ask_vs_got_and_legality",
                 "Per-ask win rate calibration and Showdown first-try legality across asks 1/24 to 23/24 at guidance 1:",
-                "Guidance-1 got win rate against requested ask and per-ask first-try legality for Masked, full filter vs Uniform",
+                "Guidance-1 got win rate against requested ask and per-ask first-try legality for Masked vs Uniform (both without inference rule tables)",
             ),
         ):
             if stem in image_urls:
@@ -824,8 +827,8 @@ def format_markdown_report(report, *, image_urls=None):
         (
             f"Shared by both arms: 84-field transformer (`d = 256`, 6 layers, 8 heads), filtered shuffled-only table "
             f"`{val_loss['table']}` (`{val_loss['val_rows']:,}` validation rows, {val_loss['reps']} fixed common-random-number draws, "
-            f"seed `{val_loss['seed']}`), peak learning rate `4e-4`, 80-epoch cap, 3 sampling seeds, shuffled-slot battles against the "
-            "49 distinct top-50 meta teams (behaviour-cloning policy on both sides)."
+            f"seed `{val_loss['seed']}`), peak learning rate `4e-4`, 80-epoch cap, no rule tables in training or inference (Showdown validates complete teams afterward), "
+            "3 sampling seeds, shuffled-slot battles against the 49 distinct top-50 meta teams (behaviour-cloning policy on both sides)."
         ),
         "",
         "| Arm | Validation diffusion loss (nats/field) | Guidance-0 legality | Guidance-0 win rate [95% CI] | Guidance-0 battles | Guidance-1 legality (1–17) | Guidance-1 complete cells (1–17) | Guidance-1 ask-vs-got error (1–17) [95% CI] | Guidance-1 error (18–23, apart) |",
@@ -872,10 +875,9 @@ def format_markdown_report(report, *, image_urls=None):
         "### Caveats and notes for #279",
         "",
         (
-            f"1. **Clipped-time validation diffusion loss scope:** Both estimates are recomputed on the identical `{val_loss['val_rows']:,}` filtered validation rows "
+            f"1. **Clipped-time validation diffusion loss scope:** Both estimates are recomputed without legality tables on the identical `{val_loss['val_rows']:,}` filtered validation rows "
             f"(seed `{val_loss['seed']}`, `{val_loss['reps']}` common-random-number draws). Each continuous-time estimate covers its own model rather than the discrete "
-            f"{passes}-pass sampler, and {MASKED_READER}'s loss includes the legal Pokémon construction filter (`t ∈ {val_loss['masked']['t_range']}`) "
-            f"while {UNIFORM_READER}'s does not (`t ∈ {val_loss['uniform']['t_range']}`)."
+            f"{passes}-pass sampler ({MASKED_READER}: `t ∈ {val_loss['masked']['t_range']}`; {UNIFORM_READER}: `t ∈ {val_loss['uniform']['t_range']}`)."
         ),
         (
             f"2. **Paired error difference and training luck:** {UNIFORM_READER} minus {MASKED_READER} at guidance 1 is `{diff:+.4f}` "
@@ -884,8 +886,10 @@ def format_markdown_report(report, *, image_urls=None):
         ),
         (
             f"3. **Low-ask cell completion ({try_cap:,}-try cap per cell):** {UNIFORM_READER} completes `{uniform_g1['cells_complete_scored']}/{uniform_g1['cells_expected_scored']}` "
-            f"scored cells (`{uniform_g1['cells_complete_all']}/{uniform_g1['cells_expected_all']}` across all 23 asks) at guidance 1 because {low_asks_note}. "
-            f"Both battled guidance-1 grids (`stat_points_84_udlm_loglinear_nofilter_g1_k{passes}.json` and `stat_points_84_linear_masked_filter_g1.json`) "
+            f"scored cells (`{uniform_g1['cells_complete_all']}/{uniform_g1['cells_expected_all']}` across all 23 asks; {low_asks_u}); "
+            f"{MASKED_READER} completes `{masked_g1['cells_complete_scored']}/{masked_g1['cells_expected_scored']}` scored cells "
+            f"(`{masked_g1['cells_complete_all']}/{masked_g1['cells_expected_all']}` across all 23 asks; {low_asks_m}). "
+            f"Both battled guidance-1 grids (`stat_points_84_{UNIFORM_ID}_g1_k{passes}.json` and `stat_points_84_{MASKED_ID}_g1.json`) "
             "are saved and reused directly by #279 with zero duplicate battles."
         ),
     ]

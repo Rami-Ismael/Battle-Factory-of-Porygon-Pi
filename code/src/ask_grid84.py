@@ -109,6 +109,11 @@ MODELS["linear_masked_filter"] = dict(checkpoint="stat84_shuffled_noise_linear_f
                                       epochs=dict(labelled_teams=80),
                                       stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
                                       labelled=True, decoder="species_first", table=DEFAULT_TABLE)
+# Map #270 (owner decision 2026-11-30: no rule tables during inference): 4e-4 linear masked checkpoint trained without
+# legality tables (#361) and sampled with tables off (Showdown validates complete teams afterward, matching Uniform).
+MODELS["linear_masked_nofilter"] = dict(MODELS["linear_masked_filter"],
+                                        checkpoint="stat84_shuffled_noise_linear_no_table_loss_es3_cap80",
+                                        reader="Masked", decoder="species_first_no_tables")
 # Map #270 / issue #275: paper-faithful UDLM (Schiff et al. 2024, alpha(t) = 1 - t, unconstrained sampling, Showdown checks after pass K).
 # passes=None until #277 locks K* in {84, 128, 256}: require AG84_PASSES explicitly so no grid silently runs at an unchosen K.
 MODELS["udlm_loglinear_nofilter"] = dict(checkpoint="stat84_udlm_loglinear_es3_cap80", reader="Uniform",

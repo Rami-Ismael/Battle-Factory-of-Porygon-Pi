@@ -189,7 +189,7 @@ class UnguidedCompareTests(unittest.TestCase):
         self.assertEqual(ask23["legal"], 0.0)
 
     def test_paired_error_comparison_flags_training_luck(self):
-        masked_grid = _make_g1_grid("linear_masked_filter", gap=0.05, legal_low=1.0, legal_mid=1.0)
+        masked_grid = _make_g1_grid("linear_masked_nofilter", gap=0.05, legal_low=0.55, legal_mid=0.65)
         uniform_grid = _make_g1_grid("udlm_loglinear_nofilter", gap=0.10, legal_low=0.02, legal_mid=0.15)
         diff = UUC.compare_g1_error(uniform_grid, masked_grid, bootstrap_draws=300)
         # 0.10^2 - 0.05^2 = 0.0075 > 0.0019 training luck bar
@@ -205,7 +205,7 @@ class UnguidedCompareTests(unittest.TestCase):
     def test_figures_and_markdown_follow_project_rules(self):
         ref = DM.Reference([_fake_parse("TEAM:ref_99")], scope="generation_training", format_id="regmb")
         m_g0 = UUC.summarize_unguided_grid(
-            _make_unguided_grid("linear_masked_filter", legal_rate=1.0, win_offset=0.28),
+            _make_unguided_grid("linear_masked_nofilter", legal_rate=0.60, win_offset=0.28),
             parse_paste=_fake_parse,
             reference=ref,
             train_lineups=set(),
@@ -218,7 +218,7 @@ class UnguidedCompareTests(unittest.TestCase):
             train_lineups=set(),
             bootstrap_draws=200,
         )
-        m_g1_raw = _make_g1_grid("linear_masked_filter", gap=0.05, legal_low=1.0, legal_mid=1.0)
+        m_g1_raw = _make_g1_grid("linear_masked_nofilter", gap=0.05, legal_low=0.50, legal_mid=0.65)
         u_g1_raw = _make_g1_grid("udlm_loglinear_nofilter", gap=0.12, legal_low=0.02, legal_mid=0.14)
         m_g1 = UUC.summarize_conditional_grid(m_g1_raw, parse_paste=_fake_parse, reference=ref, train_lineups=set(), bootstrap_draws=200)
         u_g1 = UUC.summarize_conditional_grid(u_g1_raw, parse_paste=_fake_parse, reference=ref, train_lineups=set(), bootstrap_draws=200)
@@ -232,11 +232,11 @@ class UnguidedCompareTests(unittest.TestCase):
                 table="lossdata84_shuffled_only.npz",
                 table_sha256="e58af768",
                 masked=dict(
-                    checkpoint="stat84_shuffled_noise_linear_filtered_es3_cap80.pt",
-                    val_loss=1.3143,
-                    stored_best_val_loss=1.3143,
+                    checkpoint="stat84_shuffled_noise_linear_no_table_loss_es3_cap80.pt",
+                    val_loss=1.2435,
+                    stored_best_val_loss=1.2435,
                     t_range="[1e-3, 1]",
-                    note="Continuous-time absorbing masked ELBO with legality tables in the loss",
+                    note="Continuous-time absorbing masked loss estimate without legality tables",
                 ),
                 uniform=dict(
                     checkpoint="stat84_udlm_loglinear_es3_cap80.pt",
@@ -268,6 +268,7 @@ class UnguidedCompareTests(unittest.TestCase):
         for path, opt, texts, _kw in captured:
             joined = " ".join(texts)
             self.assertNotIn("Uniform, no filter", joined)
+            self.assertNotIn("Masked, full filter", joined)
             self.assertNotIn("val_loss", joined)
             self.assertNotIn("MAX_TRIES", joined)
             self.assertNotIn("CRN", joined)
@@ -279,18 +280,19 @@ class UnguidedCompareTests(unittest.TestCase):
                     self.assertEqual(s.get("emphasis"), {"focus": "series"})
 
         md = UUC.format_markdown_report(report)
-        self.assertIn("Masked, full filter", md)
+        self.assertIn("Masked", md)
         self.assertIn("Uniform", md)
         self.assertNotIn("Uniform, no filter", md)
+        self.assertNotIn("Masked, full filter", md)
         self.assertNotIn("val_loss", md)
         self.assertNotIn("MAX_TRIES", md)
         self.assertNotIn("CRN", md)
         self.assertNotIn("slope", md.lower())
-        self.assertEqual(md.count("`linear_masked_filter`"), 1)
+        self.assertEqual(md.count("`linear_masked_nofilter`"), 1)
         self.assertEqual(md.count("`udlm_loglinear_nofilter`"), 1)
         self.assertIn("4,368", md)
         self.assertIn("0.0019", md)
-        self.assertIn("1.3143", md)
+        self.assertIn("1.2435", md)
         self.assertIn("1.4384", md)
 
     def test_metadata_guards_reject_mismatched_grids(self):
