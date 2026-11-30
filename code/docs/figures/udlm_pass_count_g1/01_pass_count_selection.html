@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pass-count selection locks 84 passes for Uniform (earlier 4e-4 recipe) at guidance 1 (legality 7.3%, 8.3%, 8.3%)</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:420px}
+</style>
+</head>
+<body>
+<main>
+<h1>Pass-count selection locks 84 passes for Uniform (earlier 4e-4 recipe) at guidance 1 (legality 7.3%, 8.3%, 8.3%)</h1>
+<p class="sub">Checkpoint: stat84_udlm_loglinear_es3_cap80.pt. Black dots show sampling seeds across asks 1/24 to 17/24. The shaded band marks ±2 percentage points around 256 passes. The dashed line marks the 5% legality floor.</p>
+<div id="chart"></div>
+<p class="note">Selection rule (docs/uniform-discrete-diffusion.md): pick the smallest K in {84, 128, 256} within seed noise of 256 passes on first-try legality (±2 pp or mixed seed signs) and within-ask line-up uniqueness and mean species replacement distance (&lt; 1 seed standard error or mixed seed signs). Uniqueness uses the same number of teams per cell at each pass count and drops cells empty at any pass count.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"animation": false, "title": [{"text": "First-try legality (%)", "left": "19%", "top": 12, "textAlign": "center", "textStyle": {"fontSize": 13, "fontWeight": "bold"}}, {"text": "Within-ask line-up uniqueness", "left": "51%", "top": 12, "textAlign": "center", "textStyle": {"fontSize": 13, "fontWeight": "bold"}}, {"text": "Within-ask species replacement", "left": "83%", "top": 12, "textAlign": "center", "textStyle": {"fontSize": 13, "fontWeight": "bold"}}], "grid": [{"left": "7%", "width": "24%", "top": 50, "bottom": 44}, {"left": "39%", "width": "24%", "top": 50, "bottom": 44}, {"left": "71%", "width": "24%", "top": 50, "bottom": 44}], "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "xAxis": [{"type": "category", "gridIndex": 0, "data": ["84 passes", "128 passes", "256 passes"], "axisLabel": {"interval": 0, "fontSize": 11.5}}, {"type": "category", "gridIndex": 1, "data": ["84 passes", "128 passes", "256 passes"], "axisLabel": {"interval": 0, "fontSize": 11.5}}, {"type": "category", "gridIndex": 2, "data": ["84 passes", "128 passes", "256 passes"], "axisLabel": {"interval": 0, "fontSize": 11.5}}], "yAxis": [{"type": "value", "gridIndex": 0, "min": 0, "max": 16.0, "interval": 4, "axisLabel": {"formatter": "{value}%"}}, {"type": "value", "gridIndex": 1, "min": 0, "max": 1.05, "interval": 0.25}, {"type": "value", "gridIndex": 2, "min": 0, "max": 6.0, "interval": 1.5}], "series": [{"type": "bar", "name": "First-try legality", "xAxisIndex": 0, "yAxisIndex": 0, "barWidth": "44%", "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "distance": 12, "fontSize": 12, "fontWeight": "bold", "formatter": "js:p => p.value.toFixed(1) + '%'"}, "data": [{"value": 7.3481, "itemStyle": {"color": "#2f6f9f", "opacity": 0.85, "borderRadius": [4, 4, 0, 0]}}, {"value": 8.326, "itemStyle": {"color": "#0f766e", "opacity": 0.85, "borderRadius": [4, 4, 0, 0]}}, {"value": 8.3051, "itemStyle": {"color": "#c2410c", "opacity": 0.85, "borderRadius": [4, 4, 0, 0]}}], "markLine": {"silent": true, "symbol": ["none", "none"], "lineStyle": {"type": "dashed", "color": "#b45309", "width": 1.4}, "label": {"formatter": "5% usability floor", "position": "insideEndTop", "fontSize": 10}, "data": [{"yAxis": 5.0}]}, "markArea": {"silent": true, "itemStyle": {"color": "#c2410c", "opacity": 0.1}, "data": [[{"yAxis": 6.305138463603244}, {"yAxis": 10.305138463603244}]]}}, {"type": "scatter", "name": "First-try legality (3 seeds)", "xAxisIndex": 0, "yAxisIndex": 0, "symbolSize": 7, "z": 5, "itemStyle": {"color": "#0b0b0b", "borderColor": "#ffffff", "borderWidth": 1.2}, "tooltip": {"show": false}, "data": [[0, 7.3019], [0, 7.7001], [0, 7.0421], [1, 8.0733], [1, 8.3709], [1, 8.5338], [2, 8.4481], [2, 7.9888], [2, 8.4786]]}, {"type": "bar", "name": "Within-ask line-up uniqueness", "xAxisIndex": 1, "yAxisIndex": 1, "barWidth": "44%", "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "distance": 12, "fontSize": 12, "fontWeight": "bold", "formatter": "js:p => p.value.toFixed(3)"}, "data": [{"value": 0.8855, "itemStyle": {"color": "#2f6f9f", "opacity": 0.85, "borderRadius": [4, 4, 0, 0]}}, {"value": 0.9066, "itemStyle": {"color": "#0f766e", "opacity": 0.85, "borderRadius": [4, 4, 0, 0]}}, {"value": 0.8968, "itemStyle": {"color": "#c2410c", "opacity": 0.85, "borderRadius": [4, 4, 0, 0]}}]}, {"type": "scatter", "name": "Within-ask line-up uniqueness (3 seeds)", "xAxisIndex": 1, "yAxisIndex": 1, "symbolSize": 7, "z": 5, "itemStyle": {"color": "#0b0b0b", "borderColor": "#ffffff", "borderWidth": 1.2}, "tooltip": {"show": false}, "data": [[0, 0.8793], [0, 0.8853], [0, 0.8918], [1, 0.9201], [1, 0.8871], [1, 0.9126], [2, 0.9126], [2, 0.8962], [2, 0.8814]]}, {"type": "bar", "name": "Within-ask species replacement", "xAxisIndex": 2, "yAxisIndex": 2, "barWidth": "44%", "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "distance": 12, "fontSize": 12, "fontWeight": "bold", "formatter": "js:p => p.value.toFixed(2)"}, "data": [{"value": 3.45, "itemStyle": {"color": "#2f6f9f", "opacity": 0.85, "borderRadius": [4, 4, 0, 0]}}, {"value": 3.4476, "itemStyle": {"color": "#0f766e", "opacity": 0.85, "borderRadius": [4, 4, 0, 0]}}, {"value": 3.4508, "itemStyle": {"color": "#c2410c", "opacity": 0.85, "borderRadius": [4, 4, 0, 0]}}]}, {"type": "scatter", "name": "Within-ask species replacement (3 seeds)", "xAxisIndex": 2, "yAxisIndex": 2, "symbolSize": 7, "z": 5, "itemStyle": {"color": "#0b0b0b", "borderColor": "#ffffff", "borderWidth": 1.2}, "tooltip": {"show": false}, "data": [[0, 3.3263], [0, 3.575], [0, 3.4486], [1, 3.5411], [1, 3.3997], [1, 3.402], [2, 3.4838], [2, 3.4691], [2, 3.3996]]}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
