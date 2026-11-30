@@ -597,10 +597,21 @@ def _panel_bar_and_seeds(series_name, pass_keys, mean_vals, seed_lists, color_ma
     return bars, dots
 
 
+def _arm_display_label(report):
+    arm_id = report.get("arm_id", MODEL_ID)
+    if arm_id == "udlm_loglinear_nofilter":
+        return "Uniform (earlier 4e-4 recipe)"
+    if arm_id == "udlm_loglinear_gidd_lr":
+        return "Uniform (shared GIDD-style recipe)"
+    return report.get("arm_reader") or ARM_READER
+
+
 def build_selection_figure(report):
     """Storyboard Figure 1: 3-panel pass-count comparison across the three pre-registered selection criteria."""
     by_p = report["by_passes"]
     chosen = report["decision"]["chosen_passes"]
+    arm_label = _arm_display_label(report)
+    ckpt = report.get("checkpoint", "")
     labels = [f"{k} passes" for k in PASS_COUNTS]
 
     leg_means = [100.0 * by_p[str(k)]["legality"]["mean"] for k in PASS_COUNTS]
@@ -656,15 +667,15 @@ def build_selection_figure(report):
         series=[leg_bar, leg_dots, uniq_bar, uniq_dots, srd_bar, srd_dots],
     )
     if report["decision"]["short_circuit"]:
-        title = f"Uniform stays below the 5% legality floor at all three pass counts ({leg_means[0]:.1f}%–{leg_means[-1]:.1f}%)"
+        title = f"{arm_label} stays below the 5% legality floor at all three pass counts ({leg_means[0]:.1f}%–{leg_means[-1]:.1f}%)"
     else:
         title = (
-            f"Pass-count selection locks {chosen} passes for Uniform at guidance 1 "
+            f"Pass-count selection locks {chosen} passes for {arm_label} at guidance 1 "
             f"(legality {leg_means[0]:.1f}%, {leg_means[1]:.1f}%, {leg_means[2]:.1f}%)"
         )
     subtitle = (
-        "Black dots show sampling seeds across asks 1/24 to 17/24. The shaded band marks ±2 percentage points around "
-        "256 passes. The dashed line marks the 5% legality floor."
+        f"Checkpoint: {ckpt}. Black dots show sampling seeds across asks 1/24 to 17/24. "
+        "The shaded band marks ±2 percentage points around 256 passes. The dashed line marks the 5% legality floor."
     )
     note = (
         "Selection rule (docs/uniform-discrete-diffusion.md): pick the smallest K in {84, 128, 256} within seed noise of "
@@ -752,17 +763,19 @@ def build_mechanism_figure(report):
         ],
         series=left_series + mind_series,
     )
+    arm_label = _arm_display_label(report)
+    ckpt = report.get("checkpoint", "")
     edit_phrase = (
         f"cut simultaneous edits by {changed[0] / changed[-1]:.1f}× ({changed[0]:.2f} → {changed[-1]:.2f} fields/pass)"
         if changed[-1] > 0
         else f"reduce simultaneous edits ({changed[0]:.2f} → {changed[-1]:.2f} fields/pass)"
     )
     title = (
-        f"More passes {edit_phrase} "
+        f"{arm_label}: more passes {edit_phrase} "
         f"while final duplicate-species rate moves from {final_dup[0]:.1f}% to {final_dup[-1]:.1f}%"
     )
     subtitle = (
-        "Left: simultaneous-update diagnostics averaged across all tries before validator redraws (guidance 1, asks 1/24 to 17/24). "
+        f"Checkpoint: {ckpt}. Left: simultaneous-update diagnostics averaged across all tries before validator redraws (guidance 1, asks 1/24 to 17/24). "
         "Right: mean top-prediction flips (changes of mind) per column across the six field types."
     )
     note = (

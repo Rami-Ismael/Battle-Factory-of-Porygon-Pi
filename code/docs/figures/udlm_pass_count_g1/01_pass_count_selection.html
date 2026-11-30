@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pass-count selection locks 84 passes for Uniform at guidance 1 (legality 7.3%, 8.3%, 8.3%)</title>
+<title>Pass-count selection locks 84 passes for Uniform (earlier 4e-4 recipe) at guidance 1 (legality 7.3%, 8.3%, 8.3%)</title>
 <style>
 :root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
 @media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
@@ -18,8 +18,8 @@ h1,.sub,.note{white-space:pre-line}
 </head>
 <body>
 <main>
-<h1>Pass-count selection locks 84 passes for Uniform at guidance 1 (legality 7.3%, 8.3%, 8.3%)</h1>
-<p class="sub">Black dots show sampling seeds across asks 1/24 to 17/24. The shaded band marks ±2 percentage points around 256 passes. The dashed line marks the 5% legality floor.</p>
+<h1>Pass-count selection locks 84 passes for Uniform (earlier 4e-4 recipe) at guidance 1 (legality 7.3%, 8.3%, 8.3%)</h1>
+<p class="sub">Checkpoint: stat84_udlm_loglinear_es3_cap80.pt. Black dots show sampling seeds across asks 1/24 to 17/24. The shaded band marks ±2 percentage points around 256 passes. The dashed line marks the 5% legality floor.</p>
 <div id="chart"></div>
 <p class="note">Selection rule (docs/uniform-discrete-diffusion.md): pick the smallest K in {84, 128, 256} within seed noise of 256 passes on first-try legality (±2 pp or mixed seed signs) and within-ask line-up uniqueness and mean species replacement distance (&lt; 1 seed standard error or mixed seed signs). Uniqueness uses the same number of teams per cell at each pass count and drops cells empty at any pass count.</p>
 </main>
