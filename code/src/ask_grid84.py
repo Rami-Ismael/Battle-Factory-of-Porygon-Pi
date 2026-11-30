@@ -146,12 +146,12 @@ MODELS["udlm_loglinear_gidd_lr"] = dict(MODELS["udlm_loglinear_nofilter"], check
                                         reader="Uniform, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED, max_tries=20_000)
 for _passes in (84, 128, 256):
     MODELS[f"udlm_loglinear_gidd_lr_k{_passes}"] = dict(MODELS["udlm_loglinear_gidd_lr"], passes=_passes)
-# Issue #438 draft log, masked side: the masked model trained without the legal Pokémon construction tables in the loss
-# (#451's table-free arm on the shared recipe), drawn with the tables off too, so that, as for Uniform, only Showdown's
-# validator stops illegal teams.
+# Map #270 / #438: the masked model trained without the legal Pokémon construction tables in the loss
+# (#451's table-free arm on the shared 5e-4 -> 5e-5 recipe), drawn with the tables off too, so that, as for Uniform,
+# only Showdown's validator stops illegal teams. Inherits from linear_masked_nofilter (fresh grid_seeds.seed0, never 7300).
 MODELS["masked_tablefree_gidd_lr_tables_off"] = dict(
-    MODELS["shuffled_linear_filtered_gidd_lr"], checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80",
-    reader="Masked, no tables in training or sampling, shared recipe", decoder="species_first_no_tables", max_tries=20_000)
+    MODELS["linear_masked_nofilter"], checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80",
+    reader="Masked, shared recipe", stopped=GIDD_LR_STOPPED, decoder="species_first_no_tables", max_tries=20_000)
 MODEL = os.environ.get("AG84_MODEL", "gen84_all_ep21")
 
 

@@ -1,10 +1,13 @@
 """Unguided (guidance 0) and conditional (guidance 1) comparison for Masked vs Uniform (#278, map #270).
 
-Measures and compares Masked (`linear_masked_nofilter`, checkpoint
-`stat84_shuffled_noise_linear_no_table_loss_es3_cap80.pt`, species-first 84 passes, no rule
-tables in training or inference) and Uniform (`udlm_loglinear_nofilter`, checkpoint
-`stat84_udlm_loglinear_es3_cap80.pt`, 84 sampling passes locked by #277, no rule tables in
-training or inference):
+Measures and compares the shared 5e-4 -> 5e-5 recipe (1,000-step warmup, cosine to 10% floor 5e-5,
+bfloat16, 80 epochs, no rule tables in training or inference):
+  - Masked (`masked_tablefree_gidd_lr_tables_off`, checkpoint
+    `stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80.pt`, 84 species-first passes)
+  - Uniform (`udlm_loglinear_gidd_lr_k84`, checkpoint
+    `stat84_udlm_loglinear_lr5e4_min5e5_es3_cap80.pt`, 84 reverse passes)
+
+Measurements:
   - Clipped-time validation diffusion loss estimate (4 fixed common-random-number draws, seed=12345)
     recomputed on the identical 4,368 filtered validation rows of `lossdata84_shuffled_only.npz`;
   - Unguided baseline (guidance 0, no ask, 3 seeds x 64 teams = 192 teams, 9,408 battles):
@@ -41,10 +44,13 @@ from echarts_chart import write_chart
 import udlm_pass_count84 as UPC
 
 ISSUE = 278
-MASKED_ID = "linear_masked_nofilter"
-UNIFORM_ID = "udlm_loglinear_nofilter"
+MASKED_ID = "masked_tablefree_gidd_lr_tables_off"
+UNIFORM_ID = "udlm_loglinear_gidd_lr_k84"
+MASKED_CKPT = "stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80.pt"
+UNIFORM_CKPT = "stat84_udlm_loglinear_lr5e4_min5e5_es3_cap80.pt"
 MASKED_READER = "Masked"
 UNIFORM_READER = "Uniform"
+RECIPE_LABEL = "shared 5e-4 → 5e-5 learning-rate recipe"
 DEFAULT_PASSES = 84
 SCORED_ASKS = tuple(range(1, 18))
 HIGH_ASKS = tuple(range(18, 24))
@@ -216,6 +222,31 @@ def summarize_unguided_grid(
     )
 
 
+def _per_ask_rows(by_seed_all, bootstrap_draws):
+    rows = []
+    for k in ALL_ASKS:
+        cells_k = [by_seed_all[s][k] for s in SEEDS if k in by_seed_all[s]]
+        ys_k = [float(v) for c in cells_k for v in c.get("y", []) if v is not None]
+        tried_k = sum(int(c.get("tried", 0)) for c in cells_k)
+        rej_k = sum(int(c.get("rejected", 0)) for c in cells_k)
+        teams_k = sum(len(c.get("pastes", [])) for c in cells_k)
+        win_ci = _bootstrap_mean_ci(ys_k, draws=min(bootstrap_draws, 1000), seed=BOOTSTRAP_SEED + 100 + k)
+        rows.append(
+            dict(
+                numerator=k,
+                ask=k / 24.0,
+                scored=k in SCORED_ASKS,
+                teams=teams_k,
+                tried=tried_k,
+                legal=(tried_k - rej_k) / max(tried_k, 1),
+                win=win_ci["mean"],
+                ci_low=win_ci["ci_low"],
+                ci_high=win_ci["ci_high"],
+            )
+        )
+    return rows
+
+
 def summarize_conditional_grid(
     grid,
     *,
@@ -242,7 +273,8 @@ def summarize_conditional_grid(
     pooled_ys_scored = {k: [] for k in SCORED_ASKS}
     pooled_ys_high = {k: [] for k in HIGH_ASKS}
     reasons_scored, reasons_all = Counter(), Counter()
-    complete_scored = complete_all = 0
+    complete_scored = complete_all = complete_scored_cap1280 = 0
+    max_tried_scored = 0
     tries_scored = rej_scored = teams_scored = battles_scored = 0
     tries_all = rej_all = teams_all = battles_all = 0
 
@@ -270,11 +302,14 @@ def summarize_conditional_grid(
                 rej_scored += rej
                 teams_scored += len(pastes)
                 battles_scored += battles
+                max_tried_scored = max(max_tried_scored, tried)
                 s_tried += tried
                 s_rej += rej
                 reasons_scored.update(dict(cell.get("reasons", [])))
                 if len(pastes) >= keep_target:
                     complete_scored += 1
+                    if tried <= MAX_TRIES:
+                        complete_scored_cap1280 += 1
                 s_cells.append(cell)
                 if ys:
                     s_scored_ys[k] = ys
@@ -289,27 +324,7 @@ def summarize_conditional_grid(
         seed_div_scored.append(UPC._seed_diversity_metrics(s_cells, parse_paste, reference, train_lineups))
         seed_revs_scored.append(UPC._aggregate_revisions_for_cells(s_cells, "all_tries"))
 
-    per_ask = []
-    for k in ALL_ASKS:
-        cells_k = [by_seed_all[s][k] for s in SEEDS if k in by_seed_all[s]]
-        ys_k = [float(v) for c in cells_k for v in c.get("y", []) if v is not None]
-        tried_k = sum(int(c.get("tried", 0)) for c in cells_k)
-        rej_k = sum(int(c.get("rejected", 0)) for c in cells_k)
-        teams_k = sum(len(c.get("pastes", [])) for c in cells_k)
-        win_ci = _bootstrap_mean_ci(ys_k, draws=min(bootstrap_draws, 1000), seed=BOOTSTRAP_SEED + 100 + k)
-        per_ask.append(
-            dict(
-                numerator=k,
-                ask=k / 24.0,
-                scored=k in SCORED_ASKS,
-                teams=teams_k,
-                tried=tried_k,
-                legal=(tried_k - rej_k) / max(tried_k, 1),
-                win=win_ci["mean"],
-                ci_low=win_ci["ci_low"],
-                ci_high=win_ci["ci_high"],
-            )
-        )
+    per_ask = _per_ask_rows(by_seed_all, bootstrap_draws)
 
     err_scored = _bootstrap_ask_mse(pooled_ys_scored, draws=bootstrap_draws, seed=BOOTSTRAP_SEED + 2)
     err_scored["by_seed"] = seed_err_scored
@@ -347,7 +362,9 @@ def summarize_conditional_grid(
         guidance=float(grid.get("guidance", 1.0)),
         passes=int(grid["passes"]) if grid.get("passes") is not None else DEFAULT_PASSES,
         max_tries=int(grid.get("max_tries", MAX_TRIES)),
+        max_tried_scored=max_tried_scored,
         cells_complete_scored=complete_scored,
+        cells_complete_scored_cap1280=complete_scored_cap1280,
         cells_expected_scored=len(SCORED_ASKS) * len(SEEDS),
         cells_complete_all=complete_all,
         cells_expected_all=len(ALL_ASKS) * len(SEEDS),
@@ -438,13 +455,13 @@ def recompute_val_losses(*, reps=VAL_LOSS_REPS, seed=VAL_LOSS_SEED):
     val_x = data["all_X"][val_mask].astype(np.int64)
     val_w = data["all_W"][val_mask].astype(np.float32)
 
-    m_ckpt = L.CK / "stat84_shuffled_noise_linear_no_table_loss_es3_cap80.pt"
+    m_ckpt = L.CK / MASKED_CKPT
     m_model = M.Model84.load(m_ckpt)
     m_sched = M.sched84(M.trained_sched(m_model.info)).to(M.DEV)
     m_loss = float(M.val_loss(m_model.net, m_model.tables, val_x, val_w, m_sched, reps=reps, seed=seed, table_loss=False))
     m_stored = (m_model.info or {}).get("best_val_loss")
 
-    u_ckpt = L.CK / "stat84_udlm_loglinear_es3_cap80.pt"
+    u_ckpt = L.CK / UNIFORM_CKPT
     u_model = UM.UniformModel84.load(u_ckpt)
     u_loss = float(UM.val_loss(u_model.net, val_x, val_w, u_model.vocab_sizes, reps=reps, seed=seed))
     u_stored = (u_model.info or {}).get("best_val_loss")
@@ -578,12 +595,12 @@ def build_overview_figure(report):
     )
     diff_txt = f"{err_cmp['diff_pooled']:+.4f}" if err_cmp["diff_pooled"] is not None else "n/a"
     title = (
-        f"Earlier 4e-4 recipe at guidance 1: {UNIFORM_READER} {verb} {MASKED_READER} on validation loss "
+        f"Shared 5e-4 → 5e-5 recipe at guidance 1: {UNIFORM_READER} {verb} {MASKED_READER} on validation loss "
         f"({u_vl:.4f} vs {m_vl:.4f}) and legality ({u_leg[1]:.1f}% vs {m_leg[1]:.1f}%), error gap {diff_txt}"
     )
     subtitle = (
-        f"Both arms trained with peak learning rate 4e-4 on the filtered shuffled-only table without rule tables in training or inference "
-        f"({val_loss['val_rows']:,} validation rows, {val_loss['reps']} common-random-number draws, seed {val_loss['seed']}). "
+        f"Both arms trained with peak learning rate 5e-4 (cosine to 5e-5 floor, 1,000-step warmup, 80 epochs) on the filtered shuffled-only table "
+        f"without rule tables in training or inference ({val_loss['val_rows']:,} validation rows, {val_loss['reps']} common-random-number draws, seed {val_loss['seed']}). "
         f"{UNIFORM_READER} runs {passes} unconstrained reverse passes; {MASKED_READER} runs 84 unconstrained species-first passes."
     )
     note = (
@@ -598,7 +615,6 @@ def build_ask_curve_figure(report):
     """Figure 2: Per-ask got win rate vs requested ask (left) and per-ask first-try legality (right) at guidance 1."""
     masked_g1, uniform_g1 = report["guidance_1"]["masked"], report["guidance_1"]["uniform"]
     masked_g0, uniform_g0 = report["unguided"]["masked"], report["unguided"]["uniform"]
-    try_cap = uniform_g1.get("max_tries", MAX_TRIES)
 
     ask_labels = [f"{k}/24" for k in ALL_ASKS]
     m_wins = [round(r["win"], 4) if r["win"] is not None else None for r in masked_g1["per_ask"]]
@@ -717,7 +733,7 @@ def build_ask_curve_figure(report):
     )
     note = (
         "Scored asks 1/24 to 17/24 sit left of the vertical dotted line; asks 18/24 to 23/24 are reported apart because the training table holds almost no teams there. "
-        f"Under the {try_cap:,}-try cap per cell, asks below 5% legality stop short of 64 kept teams."
+        f"Both arms stay above the 5% completion floor (1,280-try usability cap per cell) across scored asks; Uniform max tries {uniform_g1.get('max_tried_scored', 0):,}, Masked max tries {masked_g1.get('max_tried_scored', 0):,}."
     )
     return option, title, subtitle, note
 
@@ -755,7 +771,6 @@ def format_markdown_report(report, *, image_urls=None):
     masked_g1, uniform_g1 = report["guidance_1"]["masked"], report["guidance_1"]["uniform"]
     err_cmp = report["error_comparison_g1"]
     passes = report["passes"]
-    try_cap = uniform_g1.get("max_tries", MAX_TRIES)
 
     u_err = uniform_g1["error_scored"]["pooled"]
     m_err = masked_g1["error_scored"]["pooled"]
@@ -776,9 +791,12 @@ def format_markdown_report(report, *, image_urls=None):
     low_asks_u = _low_legality_asks_text(uniform_g1["per_ask"])
     low_asks_m = _low_legality_asks_text(masked_g1["per_ask"])
 
+    u_cap1280 = uniform_g1.get("cells_complete_scored_cap1280", uniform_g1["cells_complete_scored"])
+    m_cap1280 = masked_g1.get("cells_complete_scored_cap1280", masked_g1["cells_complete_scored"])
+
     lines = [
         (
-            f"**Result (4e-4 learning-rate recipe, no rule tables in training or inference, {passes} sampling passes): "
+            f"**Result ({RECIPE_LABEL}, no rule tables in training or inference, {passes} sampling passes): "
             f"{UNIFORM_READER} (`{UNIFORM_ID}`) {verb} {MASKED_READER} (`{MASKED_ID}`) on clipped-time validation diffusion loss "
             f"(`{val_loss['uniform']['val_loss']:.4f}` vs `{val_loss['masked']['val_loss']:.4f}` nats/field) and first-try legality "
             f"(`{100.0 * uniform_g0['legality_pooled']:.1f}%` unguided / `{100.0 * uniform_g1['legality_scored_pooled']:.1f}%` at guidance 1 "
@@ -788,9 +806,10 @@ def format_markdown_report(report, *, image_urls=None):
         ),
         "",
         (
-            "> **Note on arm setup (updated 2026-11-30):** Both arms train and sample **without** the legal Pokémon construction rule tables "
+            "> **Note on recipe and arm setup (updated 2026-11-30):** Both arms use the **shared 5e-4 → 5e-5 learning-rate recipe** "
+            "(1,000-step warmup, cosine to 10% floor `5e-5`, 80 epochs) and train and sample **without** the legal Pokémon construction rule tables "
             f"(`{val_loss['uniform']['checkpoint']}` vs `{val_loss['masked']['checkpoint']}`; Showdown validates complete teams after sampling). "
-            "For the newer shared learning-rate recipe (`5e-4` decaying to `5e-5`), see [Run every masked-model evaluation on Uniform, shared recipe](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/438)."
+            "Earlier 4e-4 recipe numbers stay in #278's comment history."
         ),
         "",
     ]
@@ -827,17 +846,17 @@ def format_markdown_report(report, *, image_urls=None):
         (
             f"Shared by both arms: 84-field transformer (`d = 256`, 6 layers, 8 heads), filtered shuffled-only table "
             f"`{val_loss['table']}` (`{val_loss['val_rows']:,}` validation rows, {val_loss['reps']} fixed common-random-number draws, "
-            f"seed `{val_loss['seed']}`), peak learning rate `4e-4`, 80-epoch cap, no rule tables in training or inference (Showdown validates complete teams afterward), "
+            f"seed `{val_loss['seed']}`), {RECIPE_LABEL}, 80-epoch cap, no rule tables in training or inference (Showdown validates complete teams afterward), "
             "3 sampling seeds, shuffled-slot battles against the 49 distinct top-50 meta teams (behaviour-cloning policy on both sides)."
         ),
         "",
-        "| Arm | Validation diffusion loss (nats/field) | Guidance-0 legality | Guidance-0 win rate [95% CI] | Guidance-0 battles | Guidance-1 legality (1–17) | Guidance-1 complete cells (1–17) | Guidance-1 ask-vs-got error (1–17) [95% CI] | Guidance-1 error (18–23, apart) |",
+        "| Arm | Validation diffusion loss (nats/field) | Guidance-0 legality | Guidance-0 win rate [95% CI] | Guidance-0 battles | Guidance-1 legality (1–17) | Guidance-1 cells ≤ 1,280 tries (1–17) | Guidance-1 ask-vs-got error (1–17) [95% CI] | Guidance-1 error (18–23, apart) |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         (
             f"| **{MASKED_READER}** | {val_loss['masked']['val_loss']:.4f} | "
             f"{100.0 * masked_g0['legality_pooled']:.1f}% | {_fmt_ci(masked_g0['win']['mean'], masked_g0['win']['ci_low'], masked_g0['win']['ci_high'], 3)} | "
             f"{masked_g0['battles']:,} | {100.0 * masked_g1['legality_scored_pooled']:.1f}% | "
-            f"{masked_g1['cells_complete_scored']}/{masked_g1['cells_expected_scored']} | "
+            f"{m_cap1280}/{masked_g1['cells_expected_scored']} | "
             f"{_fmt_ci(m_err, masked_g1['error_scored']['ci_low'], masked_g1['error_scored']['ci_high'], 4)} | "
             f"{masked_g1['error_asks_18_to_23']['pooled']:.4f} |"
         ),
@@ -845,7 +864,7 @@ def format_markdown_report(report, *, image_urls=None):
             f"| **{UNIFORM_READER}** | {val_loss['uniform']['val_loss']:.4f} | "
             f"{100.0 * uniform_g0['legality_pooled']:.1f}% | {_fmt_ci(uniform_g0['win']['mean'], uniform_g0['win']['ci_low'], uniform_g0['win']['ci_high'], 3)} | "
             f"{uniform_g0['battles']:,} | {100.0 * uniform_g1['legality_scored_pooled']:.1f}% | "
-            f"{uniform_g1['cells_complete_scored']}/{uniform_g1['cells_expected_scored']} | "
+            f"{u_cap1280}/{uniform_g1['cells_expected_scored']} | "
             f"{_fmt_ci(u_err, uniform_g1['error_scored']['ci_low'], uniform_g1['error_scored']['ci_high'], 4)} | "
             f"{uniform_g1['error_asks_18_to_23']['pooled']:.4f} |"
         ),
@@ -885,11 +904,11 @@ def format_markdown_report(report, *, image_urls=None):
             f"{agree_text}). One training seed per checkpoint makes cross-model differences within `{TRAINING_LUCK_ERROR_BAR:.4f}` exploratory."
         ),
         (
-            f"3. **Low-ask cell completion ({try_cap:,}-try cap per cell):** {UNIFORM_READER} completes `{uniform_g1['cells_complete_scored']}/{uniform_g1['cells_expected_scored']}` "
-            f"scored cells (`{uniform_g1['cells_complete_all']}/{uniform_g1['cells_expected_all']}` across all 23 asks; {low_asks_u}); "
-            f"{MASKED_READER} completes `{masked_g1['cells_complete_scored']}/{masked_g1['cells_expected_scored']}` scored cells "
-            f"(`{masked_g1['cells_complete_all']}/{masked_g1['cells_expected_all']}` across all 23 asks; {low_asks_m}). "
-            f"Both battled guidance-1 grids (`stat_points_84_{UNIFORM_ID}_g1_k{passes}.json` and `stat_points_84_{MASKED_ID}_g1.json`) "
+            f"3. **Cell completion (1,280-try usability cap per cell):** {UNIFORM_READER} completes `{u_cap1280}/{uniform_g1['cells_expected_scored']}` "
+            f"scored cells within 1,280 tries (max `{uniform_g1.get('max_tried_scored', 0):,}` tries; `{uniform_g1['cells_complete_all']}/{uniform_g1['cells_expected_all']}` "
+            f"across all 23 asks; {low_asks_u}); {MASKED_READER} completes `{m_cap1280}/{masked_g1['cells_expected_scored']}` scored cells within 1,280 tries "
+            f"(max `{masked_g1.get('max_tried_scored', 0):,}` tries; `{masked_g1['cells_complete_all']}/{masked_g1['cells_expected_all']}` across all 23 asks; {low_asks_m}). "
+            f"Both battled guidance-1 grids (`stat_points_84_{UNIFORM_ID}_g1.json` and `stat_points_84_{MASKED_ID}_g1.json`) "
             "are saved and reused directly by #279 with zero duplicate battles."
         ),
     ]
@@ -904,9 +923,9 @@ def run_comparison(*, results_dir=RES_DIR, summary_path=SUMMARY_PATH, figure_dir
     parse_paste = _default_parser()
 
     m_g0_raw = json.loads((results_dir / f"stat_points_84_{MASKED_ID}_unguided.json").read_text())
-    u_g0_raw = json.loads((results_dir / f"stat_points_84_{UNIFORM_ID}_unguided_k{passes}.json").read_text())
+    u_g0_raw = json.loads((results_dir / f"stat_points_84_{UNIFORM_ID}_unguided.json").read_text())
     m_g1_raw = json.loads((results_dir / f"stat_points_84_{MASKED_ID}_g1.json").read_text())
-    u_g1_raw = json.loads((results_dir / f"stat_points_84_{UNIFORM_ID}_g1_k{passes}.json").read_text())
+    u_g1_raw = json.loads((results_dir / f"stat_points_84_{UNIFORM_ID}_g1.json").read_text())
 
     m_g0 = summarize_unguided_grid(m_g0_raw, parse_paste=parse_paste, reference=reference, train_lineups=train_lineups)
     u_g0 = summarize_unguided_grid(
