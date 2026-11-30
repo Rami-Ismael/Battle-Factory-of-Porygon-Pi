@@ -79,19 +79,32 @@ def _make_unguided_grid(model: str, *, legal_rate: float, win_offset: float, wit
         cells[f"{model}_unguided_a00of24_s{seed}"] = cell
     return dict(
         model=model,
-        checkpoint=f"{model}.pt",
+        checkpoint=UUC.UNIFORM_CKPT if "udlm" in model else UUC.MASKED_CKPT,
+        decoder=UUC.UNIFORM_DECODER if "udlm" in model else UUC.MASKED_DECODER,
+        seed0=518185290 if "udlm" in model else 446001040,
         guidance=1.0,
         unguided=True,
         passes=84,
         keep=64,
-        max_tries=1280,
+        max_tries=20000,
         cells=cells,
     )
 
 
-def _make_g1_grid(model: str, *, gap: float, legal_low: float, legal_mid: float, drop_high_ask: bool = False):
+def _make_g1_grid(
+    model: str,
+    *,
+    gap: float,
+    legal_low: float,
+    legal_mid: float,
+    drop_high_ask: bool = False,
+    seed0: int | None = None,
+    drop_seed: int | None = None,
+):
     cells = {}
     for seed in (1, 2, 3):
+        if drop_seed is not None and seed == drop_seed:
+            continue
         for ask in range(1, 24):
             if drop_high_ask and ask == 23:
                 cells[f"{model}_g1_a{ask:02d}of24_s{seed}"] = dict(
@@ -130,19 +143,21 @@ def _make_g1_grid(model: str, *, gap: float, legal_low: float, legal_mid: float,
             )
     return dict(
         model=model,
-        checkpoint=f"{model}.pt",
+        checkpoint=UUC.UNIFORM_CKPT if "udlm" in model else UUC.MASKED_CKPT,
+        decoder=UUC.UNIFORM_DECODER if "udlm" in model else UUC.MASKED_DECODER,
+        seed0=seed0 if seed0 is not None else (UUC.UNIFORM_G1_FRESH_SEED0 if "udlm" in model else 450117680),
         guidance=1.0,
         unguided=False,
         passes=84,
         keep=64,
-        max_tries=1280,
+        max_tries=20000,
         cells=cells,
     )
 
 
 class UnguidedCompareTests(unittest.TestCase):
     def test_summarize_unguided_grid_metrics_and_bootstrap(self):
-        grid = _make_unguided_grid("udlm_loglinear_nofilter", legal_rate=0.10, win_offset=0.32, with_revisions=True)
+        grid = _make_unguided_grid(UUC.UNIFORM_ID, legal_rate=0.10, win_offset=0.32, with_revisions=True)
         ref = DM.Reference([_fake_parse("TEAM:ref_99")], scope="generation_training", format_id="regmb")
         summary = UUC.summarize_unguided_grid(
             grid,
@@ -154,6 +169,7 @@ class UnguidedCompareTests(unittest.TestCase):
         self.assertEqual(summary["teams"], 192)
         self.assertEqual(summary["battles"], 192 * 49)
         self.assertEqual(summary["cells_complete"], 3)
+        self.assertEqual(summary["seed0"], 518185290)
         self.assertAlmostEqual(summary["legality"]["mean"], 0.10, places=3)
         self.assertAlmostEqual(summary["win"]["mean"], 0.322, places=3)
         self.assertLess(summary["win"]["ci_low"], summary["win"]["mean"])
@@ -163,7 +179,7 @@ class UnguidedCompareTests(unittest.TestCase):
 
     def test_summarize_conditional_grid_scored_and_high_asks_apart(self):
         grid = _make_g1_grid(
-            "udlm_loglinear_nofilter",
+            UUC.UNIFORM_ID,
             gap=0.08,
             legal_low=0.02,
             legal_mid=0.15,
@@ -188,38 +204,64 @@ class UnguidedCompareTests(unittest.TestCase):
         self.assertIsNone(ask23["win"])
         self.assertEqual(ask23["legal"], 0.0)
 
-    def test_paired_error_comparison_flags_training_luck(self):
-        masked_grid = _make_g1_grid("linear_masked_nofilter", gap=0.05, legal_low=0.55, legal_mid=0.65)
-        uniform_grid = _make_g1_grid("udlm_loglinear_nofilter", gap=0.10, legal_low=0.02, legal_mid=0.15)
+    def test_independent_error_comparison_flags_training_luck(self):
+        masked_grid = _make_g1_grid(UUC.MASKED_ID, gap=0.05, legal_low=0.55, legal_mid=0.65)
+        uniform_grid = _make_g1_grid(UUC.UNIFORM_ID, gap=0.10, legal_low=0.02, legal_mid=0.15)
         diff = UUC.compare_g1_error(uniform_grid, masked_grid, bootstrap_draws=300)
         # 0.10^2 - 0.05^2 = 0.0075 > 0.0019 training luck bar
         self.assertAlmostEqual(diff["diff_pooled"], 0.0075, delta=0.001)
         self.assertGreater(diff["ci_low"], 0.0)
         self.assertTrue(diff["all_seeds_agree"])
         self.assertFalse(diff["within_training_luck"])
+        self.assertEqual(diff["bootstrap_mode"], "independent_arms")
 
-        close_grid = _make_g1_grid("udlm_loglinear_nofilter", gap=0.055, legal_low=0.02, legal_mid=0.15)
+        close_grid = _make_g1_grid(UUC.UNIFORM_ID, gap=0.055, legal_low=0.02, legal_mid=0.15)
         close_diff = UUC.compare_g1_error(close_grid, masked_grid, bootstrap_draws=300)
         self.assertTrue(close_diff["within_training_luck"])
+
+    @unittest.skipUnless(
+        Path("/tmp/vgc-pilot/data/pokedex.json").exists(),
+        "requires staged Showdown pokedex data",
+    )
+    def test_default_parser_preserves_evs_and_itemless_slots(self):
+        paste = (
+            "Incineroar @ Sitrus Berry\n"
+            "Ability: Intimidate\n"
+            "EVs: 252 HP / 36 Atk / 220 Spe\n"
+            "Adamant Nature\n"
+            "- Fake Out\n- Flare Blitz\n- Parting Shot\n- Protect\n\n"
+            "Flutter Mane\n"
+            "Ability: Protosynthesis\n"
+            "EVs: 4 HP / 252 SpA / 252 Spe\n"
+            "Timid Nature\n"
+            "- Moonblast\n- Shadow Ball\n- Dazzling Gleam\n- Protect\n"
+        )
+        slots = UUC._default_parser()(paste)
+        self.assertEqual(len(slots), 2)
+        self.assertEqual(slots[0]["evs"]["HP"], 252)
+        self.assertEqual(slots[0]["evs"]["Atk"], 36)
+        self.assertEqual(slots[0]["evs"]["Spe"], 220)
+        self.assertEqual(slots[1]["species"], "Flutter Mane")
+        self.assertEqual(slots[1]["evs"]["SpA"], 252)
 
     def test_figures_and_markdown_follow_project_rules(self):
         ref = DM.Reference([_fake_parse("TEAM:ref_99")], scope="generation_training", format_id="regmb")
         m_g0 = UUC.summarize_unguided_grid(
-            _make_unguided_grid("linear_masked_nofilter", legal_rate=0.60, win_offset=0.28),
+            _make_unguided_grid(UUC.MASKED_ID, legal_rate=0.50, win_offset=0.35),
             parse_paste=_fake_parse,
             reference=ref,
             train_lineups=set(),
             bootstrap_draws=200,
         )
         u_g0 = UUC.summarize_unguided_grid(
-            _make_unguided_grid("udlm_loglinear_nofilter", legal_rate=0.09, win_offset=0.33, with_revisions=True),
+            _make_unguided_grid(UUC.UNIFORM_ID, legal_rate=0.25, win_offset=0.38, with_revisions=True),
             parse_paste=_fake_parse,
             reference=ref,
             train_lineups=set(),
             bootstrap_draws=200,
         )
-        m_g1_raw = _make_g1_grid("linear_masked_nofilter", gap=0.05, legal_low=0.50, legal_mid=0.65)
-        u_g1_raw = _make_g1_grid("udlm_loglinear_nofilter", gap=0.12, legal_low=0.02, legal_mid=0.14)
+        m_g1_raw = _make_g1_grid(UUC.MASKED_ID, gap=0.05, legal_low=0.50, legal_mid=0.65)
+        u_g1_raw = _make_g1_grid(UUC.UNIFORM_ID, gap=0.12, legal_low=0.02, legal_mid=0.14)
         m_g1 = UUC.summarize_conditional_grid(m_g1_raw, parse_paste=_fake_parse, reference=ref, train_lineups=set(), bootstrap_draws=200)
         u_g1 = UUC.summarize_conditional_grid(u_g1_raw, parse_paste=_fake_parse, reference=ref, train_lineups=set(), bootstrap_draws=200)
         err_cmp = UUC.compare_g1_error(u_g1_raw, m_g1_raw, bootstrap_draws=200)
@@ -229,19 +271,20 @@ class UnguidedCompareTests(unittest.TestCase):
                 val_rows=4368,
                 reps=4,
                 seed=12345,
+                crn_shared_across_all_draws=True,
                 table="lossdata84_shuffled_only.npz",
                 table_sha256="e58af768",
                 masked=dict(
-                    checkpoint="stat84_shuffled_noise_linear_no_table_loss_es3_cap80.pt",
-                    val_loss=1.2435,
-                    stored_best_val_loss=1.2435,
+                    checkpoint=UUC.MASKED_CKPT,
+                    val_loss=1.2158,
+                    stored_best_val_loss=1.2159,
                     t_range="[1e-3, 1]",
                     note="Continuous-time absorbing masked loss estimate without legality tables",
                 ),
                 uniform=dict(
-                    checkpoint="stat84_udlm_loglinear_es3_cap80.pt",
-                    val_loss=1.4384,
-                    stored_best_val_loss=1.4384,
+                    checkpoint=UUC.UNIFORM_CKPT,
+                    val_loss=1.3153,
+                    stored_best_val_loss=1.3153,
                     t_range="[1e-3, 1 - 1e-3]",
                     note="Continuous-time UDLM Eq. 19 loss without legality tables",
                 ),
@@ -252,6 +295,7 @@ class UnguidedCompareTests(unittest.TestCase):
             uniform_g1=u_g1,
             error_comparison=err_cmp,
             passes=84,
+            labelled_train_rows=214055,
         )
 
         captured = []
@@ -279,9 +323,21 @@ class UnguidedCompareTests(unittest.TestCase):
                 if s.get("type") == "line" and not s.get("silent"):
                     self.assertEqual(s.get("emphasis"), {"focus": "series"})
 
+        # Figure 2 must include dataZoom and must NOT claim both arms stay above 5% when Uniform is 2% on asks 1-4
+        _fig2_path, fig2_opt, fig2_texts, _fig2_kw = captured[1]
+        self.assertIn("dataZoom", fig2_opt)
+        self.assertGreaterEqual(len(fig2_opt["dataZoom"]), 2)
+        fig2_joined = " ".join(fig2_texts)
+        self.assertNotIn("Both arms stay above the 5% completion floor", fig2_joined)
+        self.assertIn("1/24 through 4/24", fig2_joined)
+
         md = UUC.format_markdown_report(report)
         self.assertIn("Masked", md)
         self.assertIn("Uniform", md)
+        self.assertIn("95% confidence interval (CI)", md)
+        self.assertIn("exponential of Shannon entropy", md)
+        self.assertIn("Independent-arm error difference", md)
+        self.assertNotIn("Paired error difference", md)
         self.assertNotIn("Uniform, no filter", md)
         self.assertNotIn("Masked, full filter", md)
         self.assertNotIn("val_loss", md)
@@ -292,18 +348,84 @@ class UnguidedCompareTests(unittest.TestCase):
         self.assertEqual(md.count("`udlm_loglinear_gidd_lr_k84`"), 1)
         self.assertIn("4,368", md)
         self.assertIn("0.0019", md)
-        self.assertIn("1.2435", md)
-        self.assertIn("1.4384", md)
+        self.assertIn("1.2158", md)
+        self.assertIn("1.3153", md)
 
-    def test_metadata_guards_reject_mismatched_grids(self):
+    def test_format_markdown_handles_missing_seed_and_none_fields(self):
         ref = DM.Reference([_fake_parse("TEAM:ref_99")], scope="generation_training", format_id="regmb")
-        g1 = _make_g1_grid("udlm_loglinear_nofilter", gap=0.08, legal_low=0.02, legal_mid=0.15)
+        m_g0 = UUC.summarize_unguided_grid(
+            _make_unguided_grid(UUC.MASKED_ID, legal_rate=0.50, win_offset=0.35),
+            parse_paste=_fake_parse,
+            reference=ref,
+            train_lineups=set(),
+            bootstrap_draws=100,
+        )
+        u_g0 = UUC.summarize_unguided_grid(
+            _make_unguided_grid(UUC.UNIFORM_ID, legal_rate=0.25, win_offset=0.38),
+            parse_paste=_fake_parse,
+            reference=ref,
+            train_lineups=set(),
+            bootstrap_draws=100,
+        )
+        m_g1_raw = _make_g1_grid(UUC.MASKED_ID, gap=0.05, legal_low=0.50, legal_mid=0.65)
+        u_g1_raw = _make_g1_grid(UUC.UNIFORM_ID, gap=0.10, legal_low=0.20, legal_mid=0.25, drop_seed=3)
+        m_g1 = UUC.summarize_conditional_grid(m_g1_raw, parse_paste=_fake_parse, reference=ref, train_lineups=set(), bootstrap_draws=100)
+        u_g1 = UUC.summarize_conditional_grid(u_g1_raw, parse_paste=_fake_parse, reference=ref, train_lineups=set(), bootstrap_draws=100)
+        u_g1["error_asks_18_to_23"]["pooled"] = None
+        err_cmp = UUC.compare_g1_error(u_g1_raw, m_g1_raw, bootstrap_draws=100)
+        err_cmp["diff_pooled"] = None
+        err_cmp["ci_low"] = None
+        err_cmp["ci_high"] = None
+        err_cmp["within_training_luck"] = None
+        report = UUC.assemble_report(
+            val_loss=dict(
+                val_rows=4368,
+                reps=4,
+                seed=12345,
+                table="lossdata84_shuffled_only.npz",
+                table_sha256="e58af768",
+                masked=dict(checkpoint=UUC.MASKED_CKPT, val_loss=1.2158, stored_best_val_loss=1.2159, t_range="[1e-3, 1]"),
+                uniform=dict(checkpoint=UUC.UNIFORM_CKPT, val_loss=1.3153, stored_best_val_loss=1.3153, t_range="[1e-3, 1 - 1e-3]"),
+            ),
+            masked_g0=m_g0,
+            uniform_g0=u_g0,
+            masked_g1=m_g1,
+            uniform_g1=u_g1,
+            error_comparison=err_cmp,
+            passes=84,
+        )
+        md = UUC.format_markdown_report(report)
+        self.assertIn("—", md)
+
+    def test_metadata_guards_reject_mismatched_and_legacy_seed_grids(self):
+        ref = DM.Reference([_fake_parse("TEAM:ref_99")], scope="generation_training", format_id="regmb")
+        g1 = _make_g1_grid(UUC.UNIFORM_ID, gap=0.08, legal_low=0.10, legal_mid=0.15)
         with self.assertRaises(ValueError):
             UUC.summarize_unguided_grid(g1, parse_paste=_fake_parse, reference=ref, train_lineups=set())
         with self.assertRaises(ValueError):
             UUC.summarize_conditional_grid(g1, parse_paste=_fake_parse, reference=ref, train_lineups=set(), expected_guidance=2.0)
         with self.assertRaises(ValueError):
             UUC.summarize_conditional_grid(g1, parse_paste=_fake_parse, reference=ref, train_lineups=set(), expected_passes=128)
+        with self.assertRaises(ValueError):
+            UUC.summarize_conditional_grid(
+                g1, parse_paste=_fake_parse, reference=ref, train_lineups=set(), expected_checkpoint="other.pt"
+            )
+        with self.assertRaises(ValueError):
+            UUC.summarize_conditional_grid(
+                g1, parse_paste=_fake_parse, reference=ref, train_lineups=set(), expected_decoder="species_first"
+            )
+        legacy_g1 = _make_g1_grid(UUC.UNIFORM_ID, gap=0.08, legal_low=0.10, legal_mid=0.15, seed0=7300)
+        with self.assertRaises(ValueError):
+            UUC.summarize_conditional_grid(legacy_g1, parse_paste=_fake_parse, reference=ref, train_lineups=set())
+
+    def test_shared_crn_draws_are_identical_across_all_reps(self):
+        draws_a = UUC._shared_crn_draws(16, reps=4, seed=12345)
+        draws_b = UUC._shared_crn_draws(16, reps=4, seed=12345)
+        self.assertEqual(len(draws_a), 4)
+        for (p1, t1, u1), (p2, t2, u2) in zip(draws_a, draws_b):
+            self.assertTrue((p1 == p2).all())
+            self.assertTrue((t1 == t2).all())
+            self.assertTrue((u1 == u2).all())
 
 
 if __name__ == "__main__":

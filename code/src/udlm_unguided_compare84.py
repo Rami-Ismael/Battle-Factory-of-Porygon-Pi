@@ -14,7 +14,7 @@ Measurements:
     first-try legality, win rate against the 49 distinct top-50 meta teams, diversity, and revisions;
   - Conditional baseline (guidance 1, 23 asks x 3 seeds, 84 passes, reused directly by #279):
     first-try legality, ask-versus-got error on scored asks 1/24..17/24 (18/24..23/24 apart),
-    paired error difference with 95% team-cluster bootstrap CI and 0.0019 training-luck bar,
+    independent-arm error difference with 95% team-cluster bootstrap CI and 0.0019 training-luck bar,
     within-ask and pooled diversity/novelty, and Uniform revision counts.
 
 Pure analysis, bootstrap, Markdown formatting, and ECharts figure helpers load no /tmp/vgc-pilot
@@ -48,10 +48,15 @@ MASKED_ID = "masked_tablefree_gidd_lr_tables_off"
 UNIFORM_ID = "udlm_loglinear_gidd_lr_k84"
 MASKED_CKPT = "stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80.pt"
 UNIFORM_CKPT = "stat84_udlm_loglinear_lr5e4_min5e5_es3_cap80.pt"
+MASKED_DECODER = "species_first_no_tables"
+UNIFORM_DECODER = "uniform_nofilter"
 MASKED_READER = "Masked"
 UNIFORM_READER = "Uniform"
 RECIPE_LABEL = "shared 5e-4 → 5e-5 learning-rate recipe"
 DEFAULT_PASSES = 84
+LEGACY_SEED0 = 7300
+UNIFORM_G1_FRESH_SEED0 = 367759800
+EXPECTED_VAL_ROWS = 4368
 SCORED_ASKS = tuple(range(1, 18))
 HIGH_ASKS = tuple(range(18, 24))
 ALL_ASKS = tuple(range(1, 24))
@@ -126,28 +131,45 @@ def _bootstrap_ask_mse(ask_to_ys, *, draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED)
     return dict(pooled=pooled, ci_low=float(lo), ci_high=float(hi))
 
 
-def _validate_grid_metadata(grid, *, expect_unguided, expected_guidance=None, expected_passes=None):
-    """Guard against loading a mismatched guidance, unguided, or pass-count results file."""
+def _require_field(grid, key, expected):
+    if expected is not None and grid.get(key) != expected:
+        raise ValueError(f"{grid.get('model')}: expected {key}={expected!r}, got {grid.get(key)!r}")
+
+
+def _validate_grid_metadata(
+    grid,
+    *,
+    expect_unguided,
+    expected_guidance=None,
+    expected_passes=None,
+    expected_checkpoint=None,
+    expected_decoder=None,
+    reject_legacy_seed=True,
+):
+    """Guard against loading a mismatched guidance, unguided, pass-count, checkpoint, decoder, or legacy-seed file."""
     if bool(grid.get("unguided", False)) != bool(expect_unguided):
+        raise ValueError(f"{grid.get('model')}: expected unguided={expect_unguided}, got {grid.get('unguided')!r}")
+    if expected_guidance is not None and not math.isclose(
+        float(grid.get("guidance", 2.0)), float(expected_guidance), rel_tol=0.0, abs_tol=1e-6
+    ):
+        raise ValueError(f"{grid.get('model')}: expected guidance={expected_guidance}, got {grid.get('guidance')!r}")
+    if expected_passes is not None and (grid.get("passes") is None or int(grid["passes"]) != int(expected_passes)):
+        raise ValueError(f"{grid.get('model')}: expected passes={expected_passes}, got {grid.get('passes')!r}")
+    _require_field(grid, "checkpoint", expected_checkpoint)
+    _require_field(grid, "decoder", expected_decoder)
+    if reject_legacy_seed and grid.get("seed0") is not None and int(grid["seed0"]) == LEGACY_SEED0:
         raise ValueError(
-            f"{grid.get('model')}: expected unguided={expect_unguided}, got {grid.get('unguided')!r}"
+            f"{grid.get('model')}: refuses legacy seed base {LEGACY_SEED0} (prohibited by pre-registration; see #353)"
         )
-    if expected_guidance is not None:
-        actual_g = float(grid.get("guidance", 2.0))
-        if not math.isclose(actual_g, float(expected_guidance), rel_tol=0.0, abs_tol=1e-6):
-            raise ValueError(f"{grid.get('model')}: expected guidance={expected_guidance}, got {actual_g}")
-    if expected_passes is not None:
-        actual_p = grid.get("passes")
-        if actual_p is None or int(actual_p) != int(expected_passes):
-            raise ValueError(f"{grid.get('model')}: expected passes={expected_passes}, got {actual_p!r}")
 
 
 def _default_parser():
-    sys.path.insert(0, "/tmp/vgc-pilot/src")
-    sys.path.insert(0, str(HERE))
-    from team_diversity import slots_from_paste
+    """Parse Showdown pastes with blank_ends_slot=True while preserving EVs (Stat Points), matching #277."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    from corpus import parse_team_text
 
-    return slots_from_paste
+    return lambda paste: parse_team_text(paste, blank_ends_slot=True)
 
 
 def summarize_unguided_grid(
@@ -158,9 +180,19 @@ def summarize_unguided_grid(
     train_lineups=None,
     bootstrap_draws=BOOTSTRAP_DRAWS,
     expected_passes=None,
+    expected_checkpoint=None,
+    expected_decoder=None,
+    reject_legacy_seed=True,
 ):
     """Summarize an AG84_UNGUIDED=1 grid (guidance 0, no ask, 3 seeds x 64 teams)."""
-    _validate_grid_metadata(grid, expect_unguided=True, expected_passes=expected_passes)
+    _validate_grid_metadata(
+        grid,
+        expect_unguided=True,
+        expected_passes=expected_passes,
+        expected_checkpoint=expected_checkpoint,
+        expected_decoder=expected_decoder,
+        reject_legacy_seed=reject_legacy_seed,
+    )
     parse_paste = parse_paste or _default_parser()
     by_seed = UPC._scored_cells_by_seed(grid, (0,), SEEDS)
     seed_legality, seed_wins, seed_div_list, seed_revs = [], [], [], []
@@ -206,6 +238,8 @@ def summarize_unguided_grid(
     return dict(
         model=grid.get("model"),
         checkpoint=grid.get("checkpoint"),
+        decoder=grid.get("decoder"),
+        seed0=int(grid["seed0"]) if grid.get("seed0") is not None else None,
         passes=int(grid["passes"]) if grid.get("passes") is not None else DEFAULT_PASSES,
         cells_complete=complete,
         cells_expected=len(SEEDS),
@@ -256,6 +290,9 @@ def summarize_conditional_grid(
     bootstrap_draws=BOOTSTRAP_DRAWS,
     expected_guidance=1.0,
     expected_passes=None,
+    expected_checkpoint=None,
+    expected_decoder=None,
+    reject_legacy_seed=True,
 ):
     """Summarize a conditional guidance-1 grid (asks 1/24..23/24, 3 seeds; scored on 1/24..17/24)."""
     _validate_grid_metadata(
@@ -263,6 +300,9 @@ def summarize_conditional_grid(
         expect_unguided=False,
         expected_guidance=expected_guidance,
         expected_passes=expected_passes,
+        expected_checkpoint=expected_checkpoint,
+        expected_decoder=expected_decoder,
+        reject_legacy_seed=reject_legacy_seed,
     )
     parse_paste = parse_paste or _default_parser()
     by_seed_all = UPC._scored_cells_by_seed(grid, ALL_ASKS, SEEDS)
@@ -359,6 +399,8 @@ def summarize_conditional_grid(
     return dict(
         model=grid.get("model"),
         checkpoint=grid.get("checkpoint"),
+        decoder=grid.get("decoder"),
+        seed0=int(grid["seed0"]) if grid.get("seed0") is not None else None,
         guidance=float(grid.get("guidance", 1.0)),
         passes=int(grid["passes"]) if grid.get("passes") is not None else DEFAULT_PASSES,
         max_tries=int(grid.get("max_tries", MAX_TRIES)),
@@ -391,7 +433,7 @@ def summarize_conditional_grid(
 
 
 def compare_g1_error(uniform_grid, masked_grid, *, bootstrap_draws=BOOTSTRAP_DRAWS):
-    """Paired Uniform minus Masked ask-versus-got error on scored asks 1/24..17/24 with 95% team bootstrap CI."""
+    """Independent-arm Uniform minus Masked ask-versus-got error on scored asks 1/24..17/24 (95% team bootstrap CI)."""
     u_by_seed = UPC._scored_cells_by_seed(uniform_grid, SCORED_ASKS, SEEDS)
     m_by_seed = UPC._scored_cells_by_seed(masked_grid, SCORED_ASKS, SEEDS)
     u_pooled = {k: [] for k in SCORED_ASKS}
@@ -413,7 +455,15 @@ def compare_g1_error(uniform_grid, masked_grid, *, bootstrap_draws=BOOTSTRAP_DRA
 
     shared_asks = [k for k in SCORED_ASKS if u_pooled[k] and m_pooled[k]]
     if not shared_asks:
-        return dict(diff_pooled=None, ci_low=None, ci_high=None, by_seed=seed_diffs, all_seeds_agree=False, within_training_luck=None)
+        return dict(
+            diff_pooled=None,
+            ci_low=None,
+            ci_high=None,
+            by_seed=seed_diffs,
+            all_seeds_agree=False,
+            bootstrap_mode="independent_arms",
+            within_training_luck=None,
+        )
 
     u_mse = _mse_from_cell_lists({k: u_pooled[k] for k in shared_asks})
     m_mse = _mse_from_cell_lists({k: m_pooled[k] for k in shared_asks})
@@ -434,19 +484,55 @@ def compare_g1_error(uniform_grid, masked_grid, *, bootstrap_draws=BOOTSTRAP_DRA
         ci_high=float(hi),
         by_seed=seed_diffs,
         all_seeds_agree=bool(agree),
+        bootstrap_mode="independent_arms",
         training_luck_bar=TRAINING_LUCK_ERROR_BAR,
         within_training_luck=bool(abs(diff_pooled) <= TRAINING_LUCK_ERROR_BAR),
     )
 
 
-def recompute_val_losses(*, reps=VAL_LOSS_REPS, seed=VAL_LOSS_SEED):
-    """Recompute clipped-time validation diffusion loss on the identical 4,368 filtered rows of lossdata84_shuffled_only.npz."""
+def _shared_crn_draws(num_rows, *, reps=VAL_LOSS_REPS, seed=VAL_LOSS_SEED, nslot=6, cols=84):
+    """Build stratified common-random-number draws shared identically across Masked and Uniform on all reps."""
+    import torch
+
+    generator = torch.Generator().manual_seed(int(seed))
+    draws = []
+    for rep in range(int(reps)):
+        slot_perm = torch.rand(num_rows, nslot, generator=generator).argsort(1)
+        raw_t = (rep + torch.rand(num_rows, generator=generator)) / int(reps)
+        corrupt_u = torch.rand(num_rows, cols, generator=generator)
+        draws.append((slot_perm, raw_t, corrupt_u))
+    return draws
+
+
+def _corrupt_uniform_with_draws(clean_tokens, time_values, corrupt_u, vocab_sizes, *, replace_seed):
+    """Corrupt Uniform tokens using pre-drawn shared corruption indicators and an isolated replacement RNG."""
+    import torch
+    from uniform_math84 import FIELD_COLS
+
+    batch_size = clean_tokens.shape[0]
+    time_col = time_values.view(batch_size, 1)
+    replace_gen = torch.Generator().manual_seed(int(replace_seed))
+    noisy_tokens = clean_tokens.clone()
+    for field_key, cols in FIELD_COLS.items():
+        width = len(cols)
+        vocab_size = vocab_sizes[field_key]
+        random_tokens = torch.randint(0, vocab_size, (batch_size, width), generator=replace_gen)
+        corrupt_mask = corrupt_u[:, cols] < time_col
+        noisy_tokens[:, cols] = torch.where(corrupt_mask, random_tokens.to(clean_tokens.device), clean_tokens[:, cols])
+    return noisy_tokens
+
+
+def recompute_val_losses(*, reps=VAL_LOSS_REPS, seed=VAL_LOSS_SEED, batch=512):
+    """Recompute clipped-time validation diffusion loss on the identical 4,368 filtered rows with true 4-draw CRN."""
     sys.path.insert(0, "/tmp/vgc-pilot/src")
     sys.path.insert(0, str(HERE))
+    import torch
+
     import asked_vs_got as X
     import diffusion84 as M
     import lossdown as L
     import uniform_diffusion84 as UM
+    from uniform_math84 import TRAINING_EPS, table_to_uniform
 
     table_path = X.RES / TABLE_NAME
     table_sha = hashlib.sha256(table_path.read_bytes()).hexdigest()
@@ -454,22 +540,64 @@ def recompute_val_losses(*, reps=VAL_LOSS_REPS, seed=VAL_LOSS_SEED):
     val_mask = data["all_val"] & (~np.isnan(data["all_W"]))
     val_x = data["all_X"][val_mask].astype(np.int64)
     val_w = data["all_W"][val_mask].astype(np.float32)
+    if len(val_x) != EXPECTED_VAL_ROWS:
+        raise ValueError(f"{TABLE_NAME}: expected {EXPECTED_VAL_ROWS} filtered validation rows, got {len(val_x)}")
+
+    xs = torch.as_tensor(val_x, dtype=torch.int64)
+    ws = torch.as_tensor(val_w, dtype=torch.float32)
+    draws = _shared_crn_draws(len(xs), reps=reps, seed=seed, nslot=M.NSLOT, cols=M.COLS)
 
     m_ckpt = L.CK / MASKED_CKPT
     m_model = M.Model84.load(m_ckpt)
     m_sched = M.sched84(M.trained_sched(m_model.info)).to(M.DEV)
-    m_loss = float(M.val_loss(m_model.net, m_model.tables, val_x, val_w, m_sched, reps=reps, seed=seed, table_loss=False))
+    m_sched_cpu = m_sched.cpu()
+    m_tot = 0.0
+    with torch.no_grad():
+        for slot_perm, raw_t, corrupt_u in draws:
+            tt = raw_t.clamp(min=1e-3)
+            for start in range(0, len(xs), batch):
+                sl = slice(start, start + batch)
+                mask = (corrupt_u[sl] < tt[sl].view(-1, 1) ** m_sched_cpu.view(1, -1)).to(M.DEV)
+                xb = M.shuffle_slots(xs[sl], slot_perm[sl]).to(M.DEV)
+                m_tot += float(
+                    M.elbo_terms(
+                        m_model.net, m_model.tables, xb, mask, tt[sl].to(M.DEV), ws[sl].to(M.DEV), m_sched, table_loss=False
+                    ).sum()
+                )
+    m_loss = m_tot / (len(xs) * reps)
     m_stored = (m_model.info or {}).get("best_val_loss")
 
     u_ckpt = L.CK / UNIFORM_CKPT
     u_model = UM.UniformModel84.load(u_ckpt)
-    u_loss = float(UM.val_loss(u_model.net, val_x, val_w, u_model.vocab_sizes, reps=reps, seed=seed))
+    clean_all = table_to_uniform(xs)
+    u_tot = 0.0
+    with torch.no_grad():
+        for rep, (slot_perm, raw_t, corrupt_u) in enumerate(draws):
+            tt = raw_t.clamp(min=TRAINING_EPS, max=1.0 - TRAINING_EPS)
+            shuffled_all = M.shuffle_slots(clean_all, slot_perm)
+            noisy_all = _corrupt_uniform_with_draws(
+                shuffled_all, tt, corrupt_u, u_model.vocab_sizes, replace_seed=int(seed) + 1000 + rep
+            )
+            for start in range(0, len(xs), batch):
+                sl = slice(start, start + batch)
+                u_tot += float(
+                    UM.elbo_terms(
+                        u_model.net,
+                        shuffled_all[sl].to(UM.DEV),
+                        noisy_all[sl].to(UM.DEV),
+                        tt[sl].to(UM.DEV),
+                        ws[sl].to(UM.DEV),
+                        u_model.vocab_sizes,
+                    ).sum()
+                )
+    u_loss = u_tot / (len(xs) * reps)
     u_stored = (u_model.info or {}).get("best_val_loss")
 
     return dict(
         val_rows=len(val_x),
         reps=int(reps),
         seed=int(seed),
+        crn_shared_across_all_draws=True,
         table=TABLE_NAME,
         table_sha256=table_sha,
         masked=dict(
@@ -477,23 +605,36 @@ def recompute_val_losses(*, reps=VAL_LOSS_REPS, seed=VAL_LOSS_SEED):
             val_loss=m_loss,
             stored_best_val_loss=float(m_stored) if m_stored is not None else None,
             t_range="[1e-3, 1]",
-            note="Continuous-time absorbing masked loss estimate (linear schedule) without legality tables in the loss; covers the continuous-time model, not the discrete sampler.",
+            note="Continuous-time absorbing masked loss estimate (linear schedule) without legality tables in the loss; shares exact slot permutations, raw times, and corruption indicators across all 4 draws; covers the continuous-time model, not the discrete sampler.",
         ),
         uniform=dict(
             checkpoint=u_ckpt.name,
             val_loss=u_loss,
             stored_best_val_loss=float(u_stored) if u_stored is not None else None,
             t_range="[1e-3, 1 - 1e-3]",
-            note="Continuous-time uniform discrete diffusion loss estimate (Eq. 19, alpha(t) = 1 - t) without legality tables; covers the continuous-time model, not the discrete sampler.",
+            note="Continuous-time uniform discrete diffusion loss estimate (Eq. 19, alpha(t) = 1 - t) without legality tables; shares exact slot permutations, raw times, and corruption indicators across all 4 draws (replacement tokens drawn from an isolated per-draw generator); covers the continuous-time model, not the discrete sampler.",
         ),
     )
 
 
-def assemble_report(*, val_loss, masked_g0, uniform_g0, masked_g1, uniform_g1, error_comparison, passes=DEFAULT_PASSES):
+def assemble_report(
+    *,
+    val_loss,
+    masked_g0,
+    uniform_g0,
+    masked_g1,
+    uniform_g1,
+    error_comparison,
+    passes=DEFAULT_PASSES,
+    labelled_train_rows=None,
+    win_rate_definition=None,
+):
     """Assemble the complete #278 comparison report dictionary."""
     return dict(
         issue=ISSUE,
         passes=int(passes),
+        labelled_train_rows=int(labelled_train_rows) if labelled_train_rows is not None else None,
+        win_rate_definition=win_rate_definition,
         arms=dict(
             masked=dict(id=MASKED_ID, reader=MASKED_READER),
             uniform=dict(id=UNIFORM_ID, reader=UNIFORM_READER),
@@ -505,7 +646,13 @@ def assemble_report(*, val_loss, masked_g0, uniform_g0, masked_g1, uniform_g1, e
     )
 
 
-def _bar_series(name, color, axis_index, data, *, bar_max_width, pct=False):
+def _bar_series(name, color, axis_index, data, *, bar_max_width, pct=False, decimals=None):
+    if pct:
+        fmt = "{c}%"
+    elif decimals is not None:
+        fmt = f"js:p => p.value == null ? '' : Number(p.value).toFixed({int(decimals)})"
+    else:
+        fmt = "{c}"
     return dict(
         type="bar",
         name=name,
@@ -514,7 +661,7 @@ def _bar_series(name, color, axis_index, data, *, bar_max_width, pct=False):
         barMaxWidth=bar_max_width,
         itemStyle=dict(color=color),
         emphasis=dict(focus="series"),
-        label=dict(show=True, position="top", formatter="{c}%" if pct else "{c}", fontSize=11),
+        label=dict(show=True, position="top", formatter=fmt, fontSize=11),
         data=data,
     )
 
@@ -538,10 +685,12 @@ def build_overview_figure(report):
     m_vl, u_vl = round(val_loss["masked"]["val_loss"], 4), round(val_loss["uniform"]["val_loss"], 4)
     m_leg = [round(100.0 * masked_g0["legality_pooled"], 1), round(100.0 * masked_g1["legality_scored_pooled"], 1)]
     u_leg = [round(100.0 * uniform_g0["legality_pooled"], 1), round(100.0 * uniform_g1["legality_scored_pooled"], 1)]
-    m_err = round(masked_g1["error_scored"]["pooled"], 4)
-    u_err = round(uniform_g1["error_scored"]["pooled"], 4)
+    m_err = round(masked_g1["error_scored"]["pooled"], 4) if masked_g1["error_scored"]["pooled"] is not None else None
+    u_err = round(uniform_g1["error_scored"]["pooled"], 4) if uniform_g1["error_scored"]["pooled"] is not None else None
     verb = _loss_legality_verb(u_vl, m_vl, u_leg[1], m_leg[1])
 
+    err_vals = [v for v in (m_err, u_err) if v is not None]
+    err_ymax = math.ceil(max(err_vals, default=0.008) * 1300.0) / 1000.0
     option = dict(
         animation=False,
         title=[
@@ -558,7 +707,7 @@ def build_overview_figure(report):
         ],
         xAxis=[
             dict(type="category", gridIndex=0, data=[f"Validation loss\n({val_loss['val_rows']:,} rows)"], axisLabel=dict(interval=0, fontSize=11)),
-            dict(type="category", gridIndex=1, data=["Unguided\n(guidance 0)", "Conditional\n(guidance 1, 1–17)"], axisLabel=dict(interval=0, fontSize=11)),
+            dict(type="category", gridIndex=1, data=["Unguided\n(guidance 0)", "Conditional\n(guidance 1,\nasks 1/24–17/24)"], axisLabel=dict(interval=0, fontSize=11)),
             dict(type="category", gridIndex=2, data=["Scored asks\n(1/24–17/24)"], axisLabel=dict(interval=0, fontSize=11)),
         ],
         yAxis=[
@@ -578,6 +727,7 @@ def build_overview_figure(report):
                 type="value",
                 gridIndex=2,
                 min=0,
+                max=err_ymax,
                 name="Mean squared error (lower is better)",
                 nameLocation="middle",
                 nameGap=44,
@@ -589,8 +739,8 @@ def build_overview_figure(report):
             _bar_series(UNIFORM_READER, COLORS["uniform"], 0, [u_vl], bar_max_width=42),
             _bar_series(MASKED_READER, COLORS["masked"], 1, m_leg, bar_max_width=36, pct=True),
             _bar_series(UNIFORM_READER, COLORS["uniform"], 1, u_leg, bar_max_width=36, pct=True),
-            _bar_series(MASKED_READER, COLORS["masked"], 2, [m_err], bar_max_width=42),
-            _bar_series(UNIFORM_READER, COLORS["uniform"], 2, [u_err], bar_max_width=42),
+            _bar_series(MASKED_READER, COLORS["masked"], 2, [m_err], bar_max_width=42, decimals=4),
+            _bar_series(UNIFORM_READER, COLORS["uniform"], 2, [u_err], bar_max_width=42, decimals=4),
         ],
     )
     diff_txt = f"{err_cmp['diff_pooled']:+.4f}" if err_cmp["diff_pooled"] is not None else "n/a"
@@ -631,9 +781,13 @@ def build_ask_curve_figure(report):
         ],
         legend=dict(top=0, itemWidth=16, textStyle=dict(fontSize=11)),
         tooltip=dict(trigger="axis"),
+        dataZoom=[
+            dict(type="inside", xAxisIndex=[0, 1]),
+            dict(type="slider", xAxisIndex=[0, 1], left="18%", right="18%", height=18, bottom=8),
+        ],
         grid=[
-            dict(left="7%", width="41%", top=76, bottom=56),
-            dict(left="56%", width="40%", top=76, bottom=56),
+            dict(left="7%", width="41%", top=76, bottom=84),
+            dict(left="56%", width="40%", top=76, bottom=84),
         ],
         xAxis=[
             dict(type="category", gridIndex=0, data=ask_labels, name="Requested win rate (ask)", nameLocation="middle", nameGap=34, axisLabel=dict(interval=3, fontSize=10.5)),
@@ -723,17 +877,26 @@ def build_ask_curve_figure(report):
     )
     m_g0_w = masked_g0["win"]["mean"]
     u_g0_w = uniform_g0["win"]["mean"]
+    u_low = [r for r in uniform_g1["per_ask"] if r["scored"] and r["legal"] < LEGALITY_FLOOR]
+    m_low = [r for r in masked_g1["per_ask"] if r["scored"] and r["legal"] < LEGALITY_FLOOR]
+    if not u_low and not m_low:
+        floor_sentence = "Both arms stay above the 5% completion floor (1,280-try usability cap per cell) across scored asks"
+    else:
+        floor_sentence = (
+            f"5% completion floor (1,280-try usability cap per cell): {UNIFORM_READER} {_low_legality_asks_text(uniform_g1['per_ask'])}; "
+            f"{MASKED_READER} {_low_legality_asks_text(masked_g1['per_ask'])}"
+        )
     title = (
         f"Guidance-1 calibration and legality by ask (1/24 to 23/24): ask-versus-got error "
-        f"{uniform_g1['error_scored']['pooled']:.4f} ({UNIFORM_READER}) vs {masked_g1['error_scored']['pooled']:.4f} ({MASKED_READER})"
+        f"{_fmt_num(uniform_g1['error_scored']['pooled'], 4)} ({UNIFORM_READER}) vs {_fmt_num(masked_g1['error_scored']['pooled'], 4)} ({MASKED_READER})"
     )
     subtitle = (
-        f"Left: mean win rate against 49 top-50 meta teams (unguided guidance-0 baselines: {MASKED_READER} {m_g0_w:.3f}, "
-        f"{UNIFORM_READER} {u_g0_w:.3f}). Right: Showdown first-try legality across asks with the 5% completion floor marked."
+        f"Left: mean win rate against 49 top-50 meta teams (unguided guidance-0 baselines: {MASKED_READER} {_fmt_num(m_g0_w, 3)}, "
+        f"{UNIFORM_READER} {_fmt_num(u_g0_w, 3)}). Right: Showdown first-try legality across asks with the 5% completion floor marked."
     )
     note = (
         "Scored asks 1/24 to 17/24 sit left of the vertical dotted line; asks 18/24 to 23/24 are reported apart because the training table holds almost no teams there. "
-        f"Both arms stay above the 5% completion floor (1,280-try usability cap per cell) across scored asks; Uniform max tries {uniform_g1.get('max_tried_scored', 0):,}, Masked max tries {masked_g1.get('max_tried_scored', 0):,}."
+        f"{floor_sentence}; {UNIFORM_READER} max tries {uniform_g1.get('max_tried_scored', 0):,}, {MASKED_READER} max tries {masked_g1.get('max_tried_scored', 0):,}."
     )
     return option, title, subtitle, note
 
@@ -745,14 +908,34 @@ def build_figures(report, out_dir=FIG_DIR):
     opt1, title1, sub1, note1 = build_overview_figure(report)
     p1 = write_chart(opt1, out_dir / "01_unguided_and_g1_comparison.html", title=title1, subtitle=sub1, note=note1, height=430, dark=DARK)
     opt2, title2, sub2, note2 = build_ask_curve_figure(report)
-    p2 = write_chart(opt2, out_dir / "02_g1_ask_vs_got_and_legality.html", title=title2, subtitle=sub2, note=note2, height=440, dark=DARK)
+    p2 = write_chart(opt2, out_dir / "02_g1_ask_vs_got_and_legality.html", title=title2, subtitle=sub2, note=note2, height=470, dark=DARK)
     return [p1, p2]
+
+
+def _fmt_num(value, digits=4):
+    if value is None:
+        return "—"
+    return f"{float(value):.{digits}f}"
+
+
+def _fmt_signed(value, digits=4):
+    if value is None:
+        return "—"
+    return f"{float(value):+.{digits}f}"
 
 
 def _fmt_ci(mean, lo, hi, digits=4):
     if mean is None:
         return "—"
+    if lo is None or hi is None:
+        return _fmt_num(mean, digits)
     return f"{mean:.{digits}f} [{lo:.{digits}f}, {hi:.{digits}f}]"
+
+
+def _fmt_signed_ci(lo, hi, digits=4):
+    if lo is None or hi is None:
+        return "—"
+    return f"[{lo:+.{digits}f}, {hi:+.{digits}f}]"
 
 
 def _low_legality_asks_text(per_ask):
@@ -775,12 +958,13 @@ def format_markdown_report(report, *, image_urls=None):
     u_err = uniform_g1["error_scored"]["pooled"]
     m_err = masked_g1["error_scored"]["pooled"]
     diff = err_cmp["diff_pooled"]
-    luck_note = (
-        f"within the `{TRAINING_LUCK_ERROR_BAR:.4f}` single-seed training-luck bar"
-        if err_cmp["within_training_luck"]
-        else f"beyond the `{TRAINING_LUCK_ERROR_BAR:.4f}` single-seed training-luck bar"
-    )
-    direction = "higher (worse)" if diff > 0 else "lower (better)"
+    if err_cmp.get("within_training_luck") is None:
+        luck_note = f"single-seed training-luck bar `{TRAINING_LUCK_ERROR_BAR:.4f}` not evaluated"
+    elif err_cmp["within_training_luck"]:
+        luck_note = f"within the `{TRAINING_LUCK_ERROR_BAR:.4f}` single-seed training-luck bar"
+    else:
+        luck_note = f"beyond the `{TRAINING_LUCK_ERROR_BAR:.4f}` single-seed training-luck bar"
+    direction = "unavailable" if diff is None else ("higher (worse)" if diff > 0 else "lower (better)")
     verb = _loss_legality_verb(
         val_loss["uniform"]["val_loss"],
         val_loss["masked"]["val_loss"],
@@ -793,6 +977,12 @@ def format_markdown_report(report, *, image_urls=None):
 
     u_cap1280 = uniform_g1.get("cells_complete_scored_cap1280", uniform_g1["cells_complete_scored"])
     m_cap1280 = masked_g1.get("cells_complete_scored_cap1280", masked_g1["cells_complete_scored"])
+    train_rows = report.get("labelled_train_rows")
+    train_rows_txt = f"the `{train_rows:,}`" if train_rows is not None else "all"
+    battle_def = report.get(
+        "win_rate_definition",
+        "shuffled-slot battles against the 49 distinct top-50 meta teams (behaviour-cloning policy on both sides)",
+    )
 
     lines = [
         (
@@ -801,8 +991,8 @@ def format_markdown_report(report, *, image_urls=None):
             f"(`{val_loss['uniform']['val_loss']:.4f}` vs `{val_loss['masked']['val_loss']:.4f}` nats/field) and first-try legality "
             f"(`{100.0 * uniform_g0['legality_pooled']:.1f}%` unguided / `{100.0 * uniform_g1['legality_scored_pooled']:.1f}%` at guidance 1 "
             f"vs `{100.0 * masked_g0['legality_pooled']:.1f}%` / `{100.0 * masked_g1['legality_scored_pooled']:.1f}%`), "
-            f"and posts `{diff:+.4f}` {direction} ask-versus-got error at guidance 1 "
-            f"(`{u_err:.4f}` vs `{m_err:.4f}`, 95% CI `[{err_cmp['ci_low']:+.4f}, {err_cmp['ci_high']:+.4f}]`, {luck_note}).**"
+            f"and posts `{_fmt_signed(diff, 4)}` {direction} ask-versus-got error at guidance 1 "
+            f"(`{_fmt_num(u_err, 4)}` vs `{_fmt_num(m_err, 4)}`, 95% confidence interval (CI) `{_fmt_signed_ci(err_cmp['ci_low'], err_cmp['ci_high'], 4)}`, {luck_note}).**"
         ),
         "",
         (
@@ -845,12 +1035,12 @@ def format_markdown_report(report, *, image_urls=None):
         "",
         (
             f"Shared by both arms: 84-field transformer (`d = 256`, 6 layers, 8 heads), filtered shuffled-only table "
-            f"`{val_loss['table']}` (`{val_loss['val_rows']:,}` validation rows, {val_loss['reps']} fixed common-random-number draws, "
+            f"`{val_loss['table']}` (`{val_loss['val_rows']:,}` validation rows, {val_loss['reps']} fixed common-random-number draws sharing slot orders, raw times, and corruption indicators across all draws, "
             f"seed `{val_loss['seed']}`), {RECIPE_LABEL}, 80-epoch cap, no rule tables in training or inference (Showdown validates complete teams afterward), "
-            "3 sampling seeds, shuffled-slot battles against the 49 distinct top-50 meta teams (behaviour-cloning policy on both sides)."
+            f"3 sampling seeds, {battle_def}."
         ),
         "",
-        "| Arm | Validation diffusion loss (nats/field) | Guidance-0 legality | Guidance-0 win rate [95% CI] | Guidance-0 battles | Guidance-1 legality (1–17) | Guidance-1 cells ≤ 1,280 tries (1–17) | Guidance-1 ask-vs-got error (1–17) [95% CI] | Guidance-1 error (18–23, apart) |",
+        "| Arm | Validation diffusion loss (nats/field) | Guidance-0 legality | Guidance-0 win rate [95% CI] | Guidance-0 battles | Guidance-1 legality (asks 1/24 to 17/24) | Guidance-1 cells ≤ 1,280 tries (asks 1/24 to 17/24) | Guidance-1 ask-vs-got error (asks 1/24 to 17/24) [95% CI] | Guidance-1 error (asks 18/24 to 23/24, apart) |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         (
             f"| **{MASKED_READER}** | {val_loss['masked']['val_loss']:.4f} | "
@@ -858,7 +1048,7 @@ def format_markdown_report(report, *, image_urls=None):
             f"{masked_g0['battles']:,} | {100.0 * masked_g1['legality_scored_pooled']:.1f}% | "
             f"{m_cap1280}/{masked_g1['cells_expected_scored']} | "
             f"{_fmt_ci(m_err, masked_g1['error_scored']['ci_low'], masked_g1['error_scored']['ci_high'], 4)} | "
-            f"{masked_g1['error_asks_18_to_23']['pooled']:.4f} |"
+            f"{_fmt_num(masked_g1['error_asks_18_to_23']['pooled'], 4)} |"
         ),
         (
             f"| **{UNIFORM_READER}** | {val_loss['uniform']['val_loss']:.4f} | "
@@ -866,56 +1056,78 @@ def format_markdown_report(report, *, image_urls=None):
             f"{uniform_g0['battles']:,} | {100.0 * uniform_g1['legality_scored_pooled']:.1f}% | "
             f"{u_cap1280}/{uniform_g1['cells_expected_scored']} | "
             f"{_fmt_ci(u_err, uniform_g1['error_scored']['ci_low'], uniform_g1['error_scored']['ci_high'], 4)} | "
-            f"{uniform_g1['error_asks_18_to_23']['pooled']:.4f} |"
+            f"{_fmt_num(uniform_g1['error_asks_18_to_23']['pooled'], 4)} |"
         ),
         "",
         "### Per-seed breakdown and diversity at guidance 1 (asks `1/24` to `17/24`)",
         "",
-        "Every diversity and novelty measure is computed against the `214,055` labelled training teams of `lossdata84_shuffled_only.npz`, shown as within-ask mean / pooled across scored asks:",
+        (
+            f"Every diversity and novelty measure is computed against {train_rows_txt} labelled training teams of `{val_loss['table']}`, "
+            "shown as within-ask mean / pooled across scored asks. "
+            "5-team effective species is the exponential of Shannon entropy of species counts averaged over 200 random 5-team subsets."
+        ),
         "",
-        "| Arm | Guidance-1 error (seed 1 / seed 2 / seed 3) | Top-ask win (`15–17`) | Pooled win (`1–17`) | Line-up uniqueness (within-ask / pooled) | Novel line-up draws (within-ask / pooled) | Species replacement distance (within-ask / pooled) | 5-team effective species |",
+        "| Arm | Guidance-1 error (seed 1 / seed 2 / seed 3) | Top-ask win (asks 15/24 to 17/24) | Pooled win (asks 1/24 to 17/24) | Line-up uniqueness (within-ask / pooled) | Novel line-up draws (within-ask / pooled) | Species replacement distance (within-ask / pooled) | 5-team effective species |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
 
     for reader, cond in ((MASKED_READER, masked_g1), (UNIFORM_READER, uniform_g1)):
-        s_errs = " / ".join(f"{v:.4f}" for v in cond["error_scored"]["by_seed"])
+        s_errs = " / ".join(_fmt_num(v, 4) for v in cond["error_scored"]["by_seed"])
         within_comp = cond["diversity_scored"]["within_ask"]["composition"]
         pooled_comp = cond["diversity_scored"]["pooled"]["composition"]
         lines.append(
-            f"| **{reader}** | `{s_errs}` | {cond['win_top_asks']['mean']:.3f} | {cond['win_scored']['mean']:.3f} | "
-            f"{within_comp['unique_fraction']['mean']:.3f} / {pooled_comp['unique_fraction']['mean']:.3f} | "
-            f"{100.0 * within_comp['novel_draw_fraction']['mean']:.1f}% / {100.0 * pooled_comp['novel_draw_fraction']['mean']:.1f}% | "
-            f"{cond['diversity_scored']['within_ask_srd']['mean']:.3f} / {cond['diversity_scored']['pooled_srd']['mean']:.3f} | "
-            f"{cond['diversity_scored']['subset_effective_species']['mean']:.2f} |"
+            f"| **{reader}** | `{s_errs}` | {_fmt_num(cond['win_top_asks']['mean'], 3)} | {_fmt_num(cond['win_scored']['mean'], 3)} | "
+            f"{_fmt_num(within_comp['unique_fraction']['mean'], 3)} / {_fmt_num(pooled_comp['unique_fraction']['mean'], 3)} | "
+            f"{_fmt_num(None if within_comp['novel_draw_fraction']['mean'] is None else 100.0 * within_comp['novel_draw_fraction']['mean'], 1)}% / "
+            f"{_fmt_num(None if pooled_comp['novel_draw_fraction']['mean'] is None else 100.0 * pooled_comp['novel_draw_fraction']['mean'], 1)}% | "
+            f"{_fmt_num(cond['diversity_scored']['within_ask_srd']['mean'], 3)} / {_fmt_num(cond['diversity_scored']['pooled_srd']['mean'], 3)} | "
+            f"{_fmt_num(cond['diversity_scored']['subset_effective_species']['mean'], 2)} |"
         )
 
+    seed_diff_txt = " / ".join(_fmt_signed(d, 4) for d in err_cmp["by_seed"])
     lines += [
         "",
         "### Caveats and notes for #279",
         "",
         (
             f"1. **Clipped-time validation diffusion loss scope:** Both estimates are recomputed without legality tables on the identical `{val_loss['val_rows']:,}` filtered validation rows "
-            f"(seed `{val_loss['seed']}`, `{val_loss['reps']}` common-random-number draws). Each continuous-time estimate covers its own model rather than the discrete "
+            f"(seed `{val_loss['seed']}`, `{val_loss['reps']}` common-random-number draws sharing slot orders, raw times, and corruption indicators across all draws). Each continuous-time estimate covers its own model rather than the discrete "
             f"{passes}-pass sampler ({MASKED_READER}: `t ∈ {val_loss['masked']['t_range']}`; {UNIFORM_READER}: `t ∈ {val_loss['uniform']['t_range']}`)."
         ),
         (
-            f"2. **Paired error difference and training luck:** {UNIFORM_READER} minus {MASKED_READER} at guidance 1 is `{diff:+.4f}` "
-            f"(`[{err_cmp['ci_low']:+.4f}, {err_cmp['ci_high']:+.4f}]`, seed differences `{' / '.join(f'{d:+.4f}' for d in err_cmp['by_seed'])}`, "
+            f"2. **Independent-arm error difference and training luck:** {UNIFORM_READER} minus {MASKED_READER} at guidance 1 is `{_fmt_signed(diff, 4)}` "
+            f"(independent team-cluster bootstrap 95% CI `{_fmt_signed_ci(err_cmp['ci_low'], err_cmp['ci_high'], 4)}`, per-seed differences across independent seed bases `{seed_diff_txt}`, "
             f"{agree_text}). One training seed per checkpoint makes cross-model differences within `{TRAINING_LUCK_ERROR_BAR:.4f}` exploratory."
         ),
         (
             f"3. **Cell completion (1,280-try usability cap per cell):** {UNIFORM_READER} completes `{u_cap1280}/{uniform_g1['cells_expected_scored']}` "
             f"scored cells within 1,280 tries (max `{uniform_g1.get('max_tried_scored', 0):,}` tries; `{uniform_g1['cells_complete_all']}/{uniform_g1['cells_expected_all']}` "
-            f"across all 23 asks; {low_asks_u}); {MASKED_READER} completes `{m_cap1280}/{masked_g1['cells_expected_scored']}` scored cells within 1,280 tries "
-            f"(max `{masked_g1.get('max_tried_scored', 0):,}` tries; `{masked_g1['cells_complete_all']}/{masked_g1['cells_expected_all']}` across all 23 asks; {low_asks_m}). "
-            f"Both battled guidance-1 grids (`stat_points_84_{UNIFORM_ID}_g1.json` and `stat_points_84_{MASKED_ID}_g1.json`) "
-            "are saved and reused directly by #279 with zero duplicate battles."
+            f"across all 23 asks; {low_asks_u}; seed base `{uniform_g1.get('seed0')}`); {MASKED_READER} completes `{m_cap1280}/{masked_g1['cells_expected_scored']}` scored cells within 1,280 tries "
+            f"(max `{masked_g1.get('max_tried_scored', 0):,}` tries; `{masked_g1['cells_complete_all']}/{masked_g1['cells_expected_all']}` across all 23 asks; {low_asks_m}; seed base `{masked_g1.get('seed0')}`). "
+            f"Both battled guidance-1 grids are saved with fresh non-`{LEGACY_SEED0}` seed bases and reused directly by #279 with zero duplicate battles."
         ),
     ]
     return "\n".join(lines) + "\n"
 
 
-def run_comparison(*, results_dir=RES_DIR, summary_path=SUMMARY_PATH, figure_dir=FIG_DIR, passes=DEFAULT_PASSES):
+def _resolve_uniform_g1_path(results_dir, uniform_g1_path=None):
+    if uniform_g1_path is not None:
+        return Path(uniform_g1_path)
+    fresh = Path(results_dir) / f"stat_points_84_{UNIFORM_ID}_g1_seed{UNIFORM_G1_FRESH_SEED0}.json"
+    if fresh.exists():
+        return fresh
+    return Path(results_dir) / f"stat_points_84_{UNIFORM_ID}_g1.json"
+
+
+def run_comparison(
+    *,
+    results_dir=RES_DIR,
+    summary_path=SUMMARY_PATH,
+    figure_dir=FIG_DIR,
+    passes=DEFAULT_PASSES,
+    uniform_g1_path=None,
+    reject_legacy_seed=True,
+):
     """Recompute validation diffusion loss, summarize all four #278 grids, save JSON, and write ECharts figures."""
     results_dir = Path(results_dir)
     val_loss = recompute_val_losses()
@@ -925,14 +1137,37 @@ def run_comparison(*, results_dir=RES_DIR, summary_path=SUMMARY_PATH, figure_dir
     m_g0_raw = json.loads((results_dir / f"stat_points_84_{MASKED_ID}_unguided.json").read_text())
     u_g0_raw = json.loads((results_dir / f"stat_points_84_{UNIFORM_ID}_unguided.json").read_text())
     m_g1_raw = json.loads((results_dir / f"stat_points_84_{MASKED_ID}_g1.json").read_text())
-    u_g1_raw = json.loads((results_dir / f"stat_points_84_{UNIFORM_ID}_g1.json").read_text())
+    u_g1_file = _resolve_uniform_g1_path(results_dir, uniform_g1_path)
+    u_g1_raw = json.loads(u_g1_file.read_text())
 
-    m_g0 = summarize_unguided_grid(m_g0_raw, parse_paste=parse_paste, reference=reference, train_lineups=train_lineups)
+    m_g0 = summarize_unguided_grid(
+        m_g0_raw,
+        parse_paste=parse_paste,
+        reference=reference,
+        train_lineups=train_lineups,
+        expected_checkpoint=MASKED_CKPT,
+        expected_decoder=MASKED_DECODER,
+        reject_legacy_seed=reject_legacy_seed,
+    )
     u_g0 = summarize_unguided_grid(
-        u_g0_raw, parse_paste=parse_paste, reference=reference, train_lineups=train_lineups, expected_passes=passes
+        u_g0_raw,
+        parse_paste=parse_paste,
+        reference=reference,
+        train_lineups=train_lineups,
+        expected_passes=passes,
+        expected_checkpoint=UNIFORM_CKPT,
+        expected_decoder=UNIFORM_DECODER,
+        reject_legacy_seed=reject_legacy_seed,
     )
     m_g1 = summarize_conditional_grid(
-        m_g1_raw, parse_paste=parse_paste, reference=reference, train_lineups=train_lineups, expected_guidance=1.0
+        m_g1_raw,
+        parse_paste=parse_paste,
+        reference=reference,
+        train_lineups=train_lineups,
+        expected_guidance=1.0,
+        expected_checkpoint=MASKED_CKPT,
+        expected_decoder=MASKED_DECODER,
+        reject_legacy_seed=reject_legacy_seed,
     )
     u_g1 = summarize_conditional_grid(
         u_g1_raw,
@@ -941,8 +1176,16 @@ def run_comparison(*, results_dir=RES_DIR, summary_path=SUMMARY_PATH, figure_dir
         train_lineups=train_lineups,
         expected_guidance=1.0,
         expected_passes=passes,
+        expected_checkpoint=UNIFORM_CKPT,
+        expected_decoder=UNIFORM_DECODER,
+        reject_legacy_seed=reject_legacy_seed,
     )
     err_cmp = compare_g1_error(u_g1_raw, m_g1_raw)
+    ref_meta = getattr(reference, "metadata", None) or {}
+    labelled_train_rows = (ref_meta.get("provenance") or {}).get("labelled_train_rows") or ref_meta.get("n")
+    win_rate_def = (m_g1_raw.get("summary") or {}).get("win_rate_definition") or (u_g1_raw.get("summary") or {}).get(
+        "win_rate_definition"
+    )
 
     report = assemble_report(
         val_loss=val_loss,
@@ -952,7 +1195,10 @@ def run_comparison(*, results_dir=RES_DIR, summary_path=SUMMARY_PATH, figure_dir
         uniform_g1=u_g1,
         error_comparison=err_cmp,
         passes=passes,
+        labelled_train_rows=labelled_train_rows,
+        win_rate_definition=win_rate_def,
     )
+    report["uniform_g1_file"] = u_g1_file.name
     summary_path = Path(summary_path)
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.write_text(json.dumps(report, indent=2))
@@ -966,6 +1212,7 @@ def main():
     parser.add_argument("--summary", type=Path, default=SUMMARY_PATH)
     parser.add_argument("--figure-dir", type=Path, default=FIG_DIR)
     parser.add_argument("--passes", type=int, default=DEFAULT_PASSES)
+    parser.add_argument("--uniform-g1", type=Path, default=None)
     args = parser.parse_args()
 
     report, pages = run_comparison(
@@ -973,6 +1220,7 @@ def main():
         summary_path=args.summary,
         figure_dir=args.figure_dir,
         passes=args.passes,
+        uniform_g1_path=args.uniform_g1,
     )
     print(format_markdown_report(report))
     for page in pages:

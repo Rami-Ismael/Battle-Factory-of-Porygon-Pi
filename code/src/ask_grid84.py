@@ -113,7 +113,7 @@ MODELS["linear_masked_filter"] = dict(checkpoint="stat84_shuffled_noise_linear_f
 # legality tables (#361) and sampled with tables off (Showdown validates complete teams afterward, matching Uniform).
 MODELS["linear_masked_nofilter"] = dict(MODELS["linear_masked_filter"],
                                         checkpoint="stat84_shuffled_noise_linear_no_table_loss_es3_cap80",
-                                        reader="Masked", decoder="species_first_no_tables")
+                                        reader="Masked, 4e-4 recipe", decoder="species_first_no_tables")
 # Map #270 / issue #275: paper-faithful UDLM (Schiff et al. 2024, alpha(t) = 1 - t, unconstrained sampling, Showdown checks after pass K).
 # passes=None until #277 locks K* in {84, 128, 256}: require AG84_PASSES explicitly so no grid silently runs at an unchosen K.
 MODELS["udlm_loglinear_nofilter"] = dict(checkpoint="stat84_udlm_loglinear_es3_cap80", reader="Uniform",
@@ -148,10 +148,10 @@ for _passes in (84, 128, 256):
     MODELS[f"udlm_loglinear_gidd_lr_k{_passes}"] = dict(MODELS["udlm_loglinear_gidd_lr"], passes=_passes)
 # Map #270 / #438: the masked model trained without the legal Pokémon construction tables in the loss
 # (#451's table-free arm on the shared 5e-4 -> 5e-5 recipe), drawn with the tables off too, so that, as for Uniform,
-# only Showdown's validator stops illegal teams. Inherits from linear_masked_nofilter (fresh grid_seeds.seed0, never 7300).
+# only Showdown's validator stops illegal teams. Inherits from linear_masked_filter (fresh grid_seeds.seed0, never 7300).
 MODELS["masked_tablefree_gidd_lr_tables_off"] = dict(
-    MODELS["linear_masked_nofilter"], checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80",
-    reader="Masked, shared recipe", stopped=GIDD_LR_STOPPED, decoder="species_first_no_tables", max_tries=20_000)
+    MODELS["linear_masked_filter"], checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80",
+    reader="Masked, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED, decoder="species_first_no_tables", max_tries=20_000)
 MODEL = os.environ.get("AG84_MODEL", "gen84_all_ep21")
 
 
@@ -620,6 +620,7 @@ def preflight():
     a, b = shares("species", [T.decode(V, r) for r in low], 8), shares("species", [T.decode(V, r) for r in high], 8)
     pf["condition"] = dict(share_teams_changed=float(np.mean((low != high).any(1))), species_low_ask=a, species_high_ask=b, passed=bool((low != high).any(1).mean() > 0.5),
                            note="direction is measured by the grid itself")
+    out.setdefault("seed0", SEED0)
     out["preflight"] = pf; save(out)
     print(json.dumps({k: {x: y for x, y in v.items() if x != "pastes"} for k, v in pf.items()}, indent=1)[:6000])
     print("\n\n---\n\n".join(pf["read_teams"]["pastes"]))
