@@ -21,7 +21,7 @@ h1,.sub,.note{white-space:pre-line}
 <h1>Causal head ablation: knocking out 8/48 matching heads drops legality to 1.6% (Masked) and 1.6% (Uniform)</h1>
 <p class="sub">Epoch-80 checkpoints (shared 5e-4 -&gt; 5e-5 recipe), 64 unconstrained teams per condition at ask 12/24, guidance 1 (paired sampling seed; SE ≈ 6 pp near 50%). Exact zero ablation via self_attn.out_proj weight columns; controls draw 3x nearest-layer sets with selectivity &lt; 70%.</p>
 <div id="chart"></div>
-<p class="note">Bottom panels: solid orange = illegal moves (matching ablated), solid red = illegal abilities (matching ablated); dashed/dotted grey = nearest-layer low-selectivity controls. At k = 12, illegal abilities reach 89.1% / 81.2% vs 0.0% / 13.0% on controls (while controls drive duplicate species higher: 51.0% / 86.5% vs 42.2% / 40.6%).</p>
+<p class="note">Bottom panels: solid orange = illegal moves (matching ablated), solid red = illegal abilities (matching ablated); dashed/dotted grey = nearest-layer low-selectivity controls. At k = 12, illegal abilities reach 89.1% / 81.2% vs 0.0% / 13.0% on controls (mean ablation confirms this split: 84.4% / 81.2% vs 0.0% / 3.6%).</p>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
 <script>

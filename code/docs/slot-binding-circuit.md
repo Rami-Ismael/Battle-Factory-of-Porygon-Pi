@@ -65,16 +65,32 @@ At epoch 80, we zero-ablate the top-`k` Pokémon-to-field matching heads (`k ∈
 | `8` | **`1.6%`** `[0.3%, 8.3%]` | `43.8%` / `62.5%` / `57.8%` / `29.7%` | `14.6%` | `5.2%` / `23.4%` / `30.2%` / **`57.3%`** |
 | `12` | **`0.0%`** `[0.0%, 5.7%]` | **`81.2%`** / **`89.1%`** / **`75.0%`** / `40.6%` | `2.1%` | `13.0%` / `31.8%` / `47.9%` / **`86.5%`** |
 
+#### Mean-ablation verification (`k ∈ {8, 12}`, paired head-for-head)
+
+To check whether zero ablation introduced off-distribution residual-stream artifacts, we repeated `k ∈ {8, 12}` replacing each ablated head's output with its position-specific validation mean (averaged over `64` validation teams across `t ∈ {0.25, 0.5, 0.75}`) on the exact same matching and nearest-layer control head sets (`~/vgc-data/results/slot_binding_mean_ablation.json`):
+
+| Model & condition (`k` ablated) | Zero ablation: legal / ability / move / >66 EV / dup. species | **Mean ablation:** legal / ability / move / >66 EV / dup. species |
+| --- | ---: | ---: |
+| **Masked, no tables** — matching (`k = 8`) | `1.6%` / `32.8%` / `92.2%` / `57.8%` / `42.2%` | **`1.6%` / `32.8%` / `93.8%` / `56.2%` / `32.8%`** |
+| **Masked, no tables** — control (`k = 8`) | `50.5%` / `0.0%` / `13.5%` / `15.1%` / `31.2%` | **`48.4%` / `0.0%` / `11.5%` / `15.6%` / `32.3%`** |
+| **Masked, no tables** — matching (`k = 12`) | `0.0%` / `89.1%` / `100.0%` / `81.2%` / `42.2%` | **`0.0%` / `84.4%` / `98.4%` / `70.3%` / `43.8%`** |
+| **Masked, no tables** — control (`k = 12`) | `33.3%` / `0.0%` / `12.0%` / `17.7%` / `51.0%` | **`23.4%` / `0.0%` / `14.6%` / `21.9%` / `55.7%`** |
+| **Uniform** — matching (`k = 8`) | `1.6%` / `43.8%` / `62.5%` / `57.8%` / `29.7%` | **`4.7%` / `46.9%` / `70.3%` / `65.6%` / `34.4%`** |
+| **Uniform** — control (`k = 8`) | `14.6%` / `5.2%` / `23.4%` / `30.2%` / `57.3%` | **`20.8%` / `4.7%` / `22.4%` / `20.8%` / `30.7%`** |
+| **Uniform** — matching (`k = 12`) | `0.0%` / `81.2%` / `89.1%` / `75.0%` / `40.6%` | **`0.0%` / `81.2%` / `92.2%` / `71.9%` / `35.9%`** |
+| **Uniform** — control (`k = 12`) | `2.1%` / `13.0%` / `31.8%` / `47.9%` / `86.5%` | **`14.6%` / `3.6%` / `24.5%` / `30.2%` / `37.5%`** |
+
 Key takeaways and methodological caveats:
-- **Functional split between within-slot and cross-slot heads:** In both models, knocking out `8–12` high-selectivity matching heads destroys **within-slot rules** (illegal abilities `89.1%` / `81.2%`, illegal moves `100.0%` / `89.1%`, `> 66` Stat Points `81.2%` / `75.0%`), while knocking out `8–12` low-selectivity control heads leaves abilities and moves nearly flat (`0.0%` / `12.0%` in Masked at `k = 12`; `5.2%` / `23.4%` in Uniform at `k = 8`) **but disproportionately breaks cross-slot Species Clause** (duplicate species jumps to **`51.0%`** in Masked at `k = 12` and **`57.3%` / `86.5%`** in Uniform at `k = 8 / 12` — higher than ablating the matching heads!). That explains why control legality also drops at `k = 8–12` (especially in Uniform): diffuse low-selectivity heads are not inert — they carry cross-slot team coordination.
-- **Redundancy at small `k`:** Knocking out a single head (`k = 1`) stays within sampling noise (`n = 64`, `SE ≈ 6` pp) because the remaining matching heads compensate; in Uniform, legality collapses right at `k = 8` (`25.0% -> 1.6%`), matching its exact epoch-80 count of `8` active matching heads.
-- **Zero-ablation & probe caveats:** Zeroing head columns shifts the residual stream off-distribution relative to mean ablation (which remains a useful follow-up check). On the attention probe, the Uniform input corrupts all 78 non-species fields at `t = 78/84` rather than drawing a fresh forward-process sample with random corrupted species.
+- **Within-slot Pokémon-to-field matching necessity holds under both zero and mean ablation:** In both models, knocking out `8–12` high-selectivity matching heads collapses legality (`0.0%` at `k = 12`) and drives within-slot rule violations to `84.4% / 98.4% / 70.3%` (Masked, mean-ablated) and `81.2% / 92.2% / 71.9%` (Uniform, mean-ablated), while mean-ablating `12` nearest-layer low-selectivity controls leaves abilities and moves right at baseline (`0.0% / 14.6%` in Masked; `3.6% / 24.5%` in Uniform vs `6.2% / 23.4%` baseline).
+- **Zero-ablation artifact caught on Uniform's duplicate species:** Under zero ablation, Uniform's control duplicate-species rate spiked to `57.3%` (`k = 8`) / `86.5%` (`k = 12`), dropping control legality to `2.1%`. Under mean ablation, that spike disappears (`30.7%` / `37.5%`, matching the matching-head ablation's `34.4%` / `35.9%`) and control legality recovers `7×` to `14.6%` — showing the `86.5%` spike was an off-distribution residual-stream shift rather than specific cross-slot head damage. In **Masked, no tables**, the reverse Species Clause increase on controls (`55.7%` vs `43.8%` at `k = 12`, with `0.0%` illegal abilities) does persist under mean ablation.
+- **Redundancy at small `k`:** Knocking out a single head (`k = 1`) stays within sampling noise (`n = 64`, `SE ≈ 6` pp) because the remaining matching heads compensate; in Uniform, legality collapses right at `k = 8` (`25.0% -> 1.6%` zero; `4.7%` mean), matching its exact epoch-80 count of `8` active matching heads.
+- **Probe caveat:** On the attention probe, the Uniform input corrupts all 78 non-species fields at `t = 78/84` rather than drawing a fresh forward-process sample with random corrupted species.
 
 ## Reproduction
 
 ```bash
 # From code/
-/tmp/vgc-pilot/.venv/bin/python src/slot_binding_circuit84.py --measure-attention --measure-ablation
+/tmp/vgc-pilot/.venv/bin/python src/slot_binding_circuit84.py --measure-attention --measure-ablation --measure-mean-ablation
 /tmp/vgc-pilot/.venv/bin/python src/slot_binding_circuit84.py --figures-only
 /tmp/vgc-pilot/.venv/bin/python scripts/test_slot_binding_circuit84.py
 ```
@@ -83,6 +99,7 @@ Stored provenance-stamped measurements under `~/vgc-data/results/`:
 - `slot_binding_training_curves.json`
 - `slot_binding_attention_circuit.json`
 - `slot_binding_causal_ablation.json`
+- `slot_binding_mean_ablation.json`
 
 ## References
 

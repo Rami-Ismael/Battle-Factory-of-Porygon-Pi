@@ -82,6 +82,42 @@ class SlotBindingCircuitTests(unittest.TestCase):
         self.assertLess((ablated - ref_h1).abs().max().item(), 1e-5)
         self.assertEqual((baseline - restored).abs().max().item(), 0.0)
 
+    def test_install_mean_ablation_matches_pristine_deepcopy_reference_and_restores(self):
+        torch.manual_seed(3)
+        layer = nn.TransformerEncoderLayer(d_model=32, nhead=4, dim_feedforward=64, dropout=0.0, batch_first=True, norm_first=True)
+        encoder = nn.TransformerEncoder(layer, num_layers=2, enable_nested_tensor=False).eval()
+        pristine = copy.deepcopy(encoder)
+        x = torch.randn(3, 12, 32)
+        head_means = [torch.randn(4, 12, 8), torch.randn(4, 12, 8)]
+
+        with torch.no_grad():
+            baseline = pristine(x)
+
+        restore = SB.install_mean_ablation(encoder, {1: [1, 3]}, head_means)
+        with torch.no_grad():
+            ablated = encoder(x)
+            h0 = pristine.layers[0](x)
+            l1 = pristine.layers[1]
+            sa = l1.self_attn
+            q, k, v = F.linear(l1.norm1(h0), sa.in_proj_weight, sa.in_proj_bias).chunk(3, dim=-1)
+            q = q.view(3, 12, 4, 8).transpose(1, 2)
+            k = k.view(3, 12, 4, 8).transpose(1, 2)
+            v = v.view(3, 12, 4, 8).transpose(1, 2)
+            sa_heads = F.scaled_dot_product_attention(q, k, v)
+            sa_heads[:, 1, :, :] = head_means[1][1].unsqueeze(0)
+            sa_heads[:, 3, :, :] = head_means[1][3].unsqueeze(0)
+            sa_out = F.linear(sa_heads.transpose(1, 2).contiguous().view(3, 12, 32), sa.out_proj.weight, sa.out_proj.bias)
+            ref_h1 = h0 + sa_out
+            ref_h1 = ref_h1 + l1._ff_block(l1.norm2(ref_h1))
+        restore()
+
+        with torch.no_grad():
+            restored = encoder(x)
+
+        self.assertGreater((baseline - ablated).abs().max().item(), 1e-3)
+        self.assertLess((ablated - ref_h1).abs().max().item(), 1e-5)
+        self.assertEqual((baseline - restored).abs().max().item(), 0.0)
+
     def test_select_layer_matched_controls_excludes_high_selectivity_and_matches_layers(self):
         sel = np.full((6, 8), 0.20, dtype=np.float64)
         # Mark Layer 2 heads 0..5 as selective (> 0.70); only heads 6, 7 are non-matching in Layer 2

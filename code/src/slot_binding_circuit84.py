@@ -25,6 +25,7 @@ import sys
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -37,6 +38,7 @@ RES_DIR = Path.home() / "vgc-data/results"
 CURVES_PATH = RES_DIR / "slot_binding_training_curves.json"
 CIRCUIT_PATH = RES_DIR / "slot_binding_attention_circuit.json"
 ABLATION_PATH = RES_DIR / "slot_binding_causal_ablation.json"
+MEAN_ABLATION_PATH = RES_DIR / "slot_binding_mean_ablation.json"
 FIG_DIR = HERE.parent / "docs/figures/slot_binding_circuit"
 
 PROBE_EPOCHS = (
@@ -210,6 +212,57 @@ def install_head_ablation(encoder, ablate_by_layer):
     return restore
 
 
+def install_mean_ablation(encoder, ablate_by_layer, head_means):
+    """Replace ablated head outputs with their precomputed position-specific means before out_proj.
+
+    Args:
+        encoder: norm_first nn.TransformerEncoder.
+        ablate_by_layer: {layer_idx: [head_idx, ...]}.
+        head_means: sequence of tensors [n_head, seq_len, head_dim] per layer.
+
+    Returns:
+        restore() callback that restores both out_proj.weight and layer.forward.
+    """
+    saved = {}
+    with torch.no_grad():
+        for layer_idx, heads in ablate_by_layer.items():
+            if not heads:
+                continue
+            layer = encoder.layers[layer_idx]
+            sa = layer.self_attn
+            head_dim = sa.embed_dim // sa.num_heads
+            orig_w = sa.out_proj.weight.detach().clone()
+            orig_fwd = layer.forward
+            mu_layer = head_means[layer_idx]
+            const_add = torch.zeros((1, mu_layer.shape[1], sa.embed_dim), dtype=orig_w.dtype)
+            for head_idx in heads:
+                w_slice = orig_w[:, head_idx * head_dim : (head_idx + 1) * head_dim]
+                const_add[0] += F.linear(mu_layer[head_idx].to(dtype=orig_w.dtype), w_slice)
+                sa.out_proj.weight[:, head_idx * head_dim : (head_idx + 1) * head_dim].zero_()
+
+            def _make_fwd(target_layer, add_tensor):
+                def _fwd(src, src_mask=None, src_key_padding_mask=None, is_causal=False):
+                    x = src + target_layer._sa_block(
+                        target_layer.norm1(src), src_mask, src_key_padding_mask, is_causal=is_causal
+                    )
+                    x = x + add_tensor.to(device=x.device, dtype=x.dtype)
+                    return x + target_layer._ff_block(target_layer.norm2(x))
+
+                return _fwd
+
+            layer.forward = _make_fwd(layer, const_add)
+            saved[layer_idx] = (orig_fwd, orig_w)
+
+    def restore():
+        with torch.no_grad():
+            for layer_idx, (orig_fwd, orig_w) in saved.items():
+                layer = encoder.layers[layer_idx]
+                layer.forward = orig_fwd
+                layer.self_attn.out_proj.weight.copy_(orig_w)
+
+    return restore
+
+
 @torch.no_grad()
 def run_encoder_with_attn(encoder, hidden):
     """Run a norm_first TransformerEncoder layer by layer, returning (final_hidden, batch_mean_attn)."""
@@ -362,8 +415,13 @@ def measure_attention_emergence(out_path=CIRCUIT_PATH, curves_path=CURVES_PATH, 
     return results
 
 
-def _eval_ablation_condition(sampler, rule_model, live_net, head_list, validator, rt, n_teams=64, seed=1234, is_uniform=False):
-    restore = install_head_ablation(live_net.tr, heads_by_layer(head_list))
+def _eval_ablation_condition(
+    sampler, rule_model, live_net, head_list, validator, rt, n_teams=64, seed=1234, is_uniform=False, head_means=None
+):
+    if head_means is None:
+        restore = install_head_ablation(live_net.tr, heads_by_layer(head_list))
+    else:
+        restore = install_mean_ablation(live_net.tr, heads_by_layer(head_list), head_means)
     try:
         if is_uniform:
             xs = sampler.sample(n_teams, ask=0.5, guidance=1.0, seed=seed, passes=84)
@@ -386,6 +444,128 @@ def _eval_ablation_condition(sampler, rule_model, live_net, head_list, validator
         dup_species=round(rs["species used more than once"], 4),
         stat_over66=round(rs["Stat Points over 66"], 4),
     )
+
+
+@torch.no_grad()
+def _compute_head_means(net, x0, w0, is_uniform, vocab, rt, seed=999):
+    """Estimate position-specific mean head outputs [n_head, 84, head_dim] per layer over t in {0.25, 0.5, 0.75}."""
+    gen = torch.Generator().manual_seed(seed)
+    vsizes = rt["UM"].real_vocab_sizes(vocab)
+    x0_u = rt["UMath"].table_to_uniform(x0) if is_uniform else None
+    acc = [None] * len(net.tr.layers)
+    t_grid = (0.25, 0.5, 0.75)
+    for t_scalar in t_grid:
+        t_in = torch.full((len(x0),), t_scalar, dtype=torch.float32)
+        if is_uniform:
+            x_in = x0_u.clone()
+            corrupt = torch.rand((len(x0), 84), generator=gen) < t_scalar
+            for col in range(84):
+                key = next(k for k, cols in rt["UMath"].FIELD_COLS.items() if col in cols)
+                rand_tok = torch.randint(0, vsizes[key], (len(x0),), generator=gen)
+                x_in[:, col] = torch.where(corrupt[:, col], rand_tok, x_in[:, col])
+            hidden = _embed_uniform(net, x_in, t_in, w0, rt)
+        else:
+            x_in = x0.clone()
+            x_in[torch.rand((len(x0), 84), generator=gen) < t_scalar] = 0
+            hidden = _embed_masked(net, x_in, t_in, w0, rt)
+        for layer_idx, layer in enumerate(net.tr.layers):
+            sa = layer.self_attn
+            nh, hd = sa.num_heads, sa.embed_dim // sa.num_heads
+            q, k, v = F.linear(layer.norm1(hidden), sa.in_proj_weight, sa.in_proj_bias).chunk(3, dim=-1)
+            q = q.view(len(x0), 84, nh, hd).transpose(1, 2)
+            k = k.view(len(x0), 84, nh, hd).transpose(1, 2)
+            v = v.view(len(x0), 84, nh, hd).transpose(1, 2)
+            heads_out = F.scaled_dot_product_attention(q, k, v)
+            mean_batch = heads_out.mean(dim=0)
+            acc[layer_idx] = mean_batch if acc[layer_idx] is None else acc[layer_idx] + mean_batch
+            sa_out = F.linear(
+                heads_out.transpose(1, 2).contiguous().view(len(x0), 84, sa.embed_dim),
+                sa.out_proj.weight,
+                sa.out_proj.bias,
+            )
+            hidden = hidden + sa_out
+            hidden = hidden + layer._ff_block(layer.norm2(hidden))
+    return [item / len(t_grid) for item in acc]
+
+
+def _embed_uniform(net, x_in, t_in, w_in, rt):
+    dim = net.pos.shape[1]
+    hidden = torch.empty(x_in.shape[0], 84, dim, dtype=net.pos.dtype)
+    for key, cols in rt["UMath"].FIELD_COLS.items():
+        hidden[:, cols] = net.emb[key](x_in[:, cols])
+    return (
+        hidden
+        + net.pos.unsqueeze(0)
+        + net.win_rate_vec(w_in).unsqueeze(1)
+        + net.tproj(t_in.view(-1, 1).to(net.pos.dtype)).unsqueeze(1)
+    )
+
+
+def _embed_masked(net, x_in, t_in, w_in, rt):
+    pos = net.position_vectors()
+    hidden = torch.empty(x_in.shape[0], 84, pos.shape[1], dtype=pos.dtype)
+    for key, cols in rt["L"].COLS_BY_KEY.items():
+        hidden[:, cols] = net.emb[key](x_in[:, cols])
+    hidden[:, rt["M"].STAT0 :] = net.stat_emb(x_in[:, rt["M"].STAT0 :])
+    return (
+        hidden
+        + pos.unsqueeze(0)
+        + net.wvec(w_in).unsqueeze(1)
+        + net.tproj(t_in.view(-1, 1).float()).unsqueeze(1)
+    )
+
+
+def measure_mean_ablation(ablation_path=ABLATION_PATH, out_path=MEAN_ABLATION_PATH, ks=(8, 12), n_teams=64, seed=1234):
+    """Run paired mean-ablation verification on the exact head sets recorded in slot_binding_causal_ablation.json."""
+    torch.set_num_threads(4)
+    rt = _import_runtime()
+    rt["M"].DEV = torch.device("cpu")
+    rt["UM"].DEV = torch.device("cpu")
+    vocab = rt["T"].regulation_vocab()
+    corpus = rt["X"].setup()[0]
+    ab_data = json.loads(Path(ablation_path).read_text())
+    val_npz = np.load(rt["X"].RES / "lossdata84_shuffled_only.npz")
+    mask = val_npz["all_val"] & (~np.isnan(val_npz["all_W"]))
+    idx = np.random.default_rng(2026).choice(int(mask.sum()), size=n_teams, replace=False)
+    x0 = torch.from_numpy(val_npz["all_X"][mask][idx].astype(np.int64))
+    w0 = torch.from_numpy(val_npz["all_W"][mask][idx].astype(np.float32))
+    validator = rt["Validator"]()
+
+    masked_model, _, _, _ = _load_ablation_arm(ARM_SPECS[0], vocab, corpus, rt)
+    out = dict(commit=_git_commit_sha(), ask=0.5, guidance=1.0, n_teams=n_teams, seed=seed, ks=list(ks), arms={})
+    try:
+        for spec in ARM_SPECS[:2]:
+            _, sampler, live_net, ck_sha = _load_ablation_arm(spec, vocab, corpus, rt)
+            head_means = _compute_head_means(live_net, x0, w0, spec["is_uniform"], vocab, rt)
+            arm_ab = ab_data["arms"][spec["arm_id"]]
+            top_heads = [(h["layer"], h["head"]) for h in arm_ab["top_12_heads"]]
+            match_map, ctrl_map = {}, {}
+            for k in ks:
+                match_map[str(k)] = _eval_ablation_condition(
+                    sampler, masked_model, live_net, top_heads[:k], validator, rt, n_teams=n_teams, seed=seed, is_uniform=spec["is_uniform"], head_means=head_means
+                )
+                ctrl_sets = arm_ab["random_control"][str(k)]["control_head_sets"]
+                draws = [
+                    _eval_ablation_condition(
+                        sampler, masked_model, live_net, [(l, h) for l, h in hset], validator, rt, n_teams=n_teams, seed=seed, is_uniform=spec["is_uniform"], head_means=head_means
+                    )
+                    for hset in ctrl_sets
+                ]
+                scalar_keys = ("legality", "errors_per_team", "ability_err", "move_err", "dup_species", "stat_over66")
+                ctrl_map[str(k)] = {key: round(float(np.mean([dr[key] for dr in draws])), 4) for key in scalar_keys}
+            out["arms"][spec["arm_id"]] = dict(
+                reader=spec["reader"],
+                checkpoint=spec["checkpoint"],
+                checkpoint_sha256=ck_sha,
+                matching_mean_ablation=match_map,
+                control_mean_ablation=ctrl_map,
+            )
+    finally:
+        validator.close()
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(out, indent=2) + "\n")
+    return out
 
 
 def _load_ablation_arm(spec, vocab, corpus, rt):
@@ -634,8 +814,8 @@ def build_emergence_figure(circuit_data):
     return option, title, subtitle, note
 
 
-def build_ablation_figure(ablation_data):
-    """Storyboard Figure 3: causal head ablation (top-k matching heads vs layer-matched non-matching controls)."""
+def build_ablation_figure(ablation_data, mean_ablation_data=None):
+    """Storyboard Figure 3: causal head ablation (top-k matching heads vs nearest-layer non-matching controls)."""
     ks = [str(k) for k in ablation_data["ks"]]
     m_arm = ablation_data["arms"]["masked_no_table"]
     u_arm = ablation_data["arms"]["uniform_gidd"]
@@ -649,10 +829,6 @@ def build_ablation_figure(ablation_data):
     u_ab12 = u_arm["slot_binding_ablation"]["12"]["ability_err"] * 100.0
     m_cab12 = m_arm["random_control"]["12"]["ability_err"] * 100.0
     u_cab12 = u_arm["random_control"]["12"]["ability_err"] * 100.0
-    m_dup12 = m_arm["slot_binding_ablation"]["12"].get("dup_species", 0.0) * 100.0
-    u_dup12 = u_arm["slot_binding_ablation"]["12"].get("dup_species", 0.0) * 100.0
-    m_cdup12 = m_arm["random_control"]["12"].get("dup_species", 0.0) * 100.0
-    u_cdup12 = u_arm["random_control"]["12"].get("dup_species", 0.0) * 100.0
 
     option = dict(
         animation=False,
@@ -701,16 +877,29 @@ def build_ablation_figure(ablation_data):
         "12/24, guidance 1 (paired sampling seed; SE ≈ 6 pp near 50%). Exact zero ablation via self_attn.out_proj weight columns; "
         "controls draw 3x nearest-layer sets with selectivity < 70%."
     )
+    mean_clause = ""
+    if mean_ablation_data and "arms" in mean_ablation_data:
+        ma = mean_ablation_data["arms"]
+        mm_ab = ma["masked_no_table"]["matching_mean_ablation"]["12"]["ability_err"] * 100.0
+        um_ab = ma["uniform_gidd"]["matching_mean_ablation"]["12"]["ability_err"] * 100.0
+        mc_ab = ma["masked_no_table"]["control_mean_ablation"]["12"]["ability_err"] * 100.0
+        uc_ab = ma["uniform_gidd"]["control_mean_ablation"]["12"]["ability_err"] * 100.0
+        mean_clause = f" (mean ablation confirms this split: {mm_ab:.1f}% / {um_ab:.1f}% vs {mc_ab:.1f}% / {uc_ab:.1f}%)"
     note = (
         f"Bottom panels: solid orange = illegal moves (matching ablated), solid red = illegal abilities (matching ablated); "
         f"dashed/dotted grey = nearest-layer low-selectivity controls. At k = 12, illegal abilities reach {m_ab12:.1f}% / {u_ab12:.1f}% "
-        f"vs {m_cab12:.1f}% / {u_cab12:.1f}% on controls (while controls drive duplicate species higher: "
-        f"{m_cdup12:.1f}% / {u_cdup12:.1f}% vs {m_dup12:.1f}% / {u_dup12:.1f}%)."
+        f"vs {m_cab12:.1f}% / {u_cab12:.1f}% on controls{mean_clause}."
     )
     return option, title, subtitle, note
 
 
-def build_all_figures(curves_path=CURVES_PATH, circuit_path=CIRCUIT_PATH, ablation_path=ABLATION_PATH, out_dir=FIG_DIR):
+def build_all_figures(
+    curves_path=CURVES_PATH,
+    circuit_path=CIRCUIT_PATH,
+    ablation_path=ABLATION_PATH,
+    out_dir=FIG_DIR,
+    mean_ablation_path=MEAN_ABLATION_PATH,
+):
     """Write all three mechanistic Pokémon-to-field matching HTML figures to out_dir."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -722,7 +911,8 @@ def build_all_figures(curves_path=CURVES_PATH, circuit_path=CIRCUIT_PATH, ablati
         opt, title, sub, note = build_emergence_figure(json.loads(Path(circuit_path).read_text()))
         pages.append(write_chart(opt, out_dir / "02_slot_binding_head_emergence.html", title=title, subtitle=sub, note=note, height=575))
     if Path(ablation_path).exists():
-        opt, title, sub, note = build_ablation_figure(json.loads(Path(ablation_path).read_text()))
+        mean_data = json.loads(Path(mean_ablation_path).read_text()) if Path(mean_ablation_path).exists() else None
+        opt, title, sub, note = build_ablation_figure(json.loads(Path(ablation_path).read_text()), mean_data)
         pages.append(write_chart(opt, out_dir / "03_causal_head_ablation.html", title=title, subtitle=sub, note=note, height=530))
     return pages
 
@@ -731,10 +921,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--measure-attention", action="store_true")
     parser.add_argument("--measure-ablation", action="store_true")
+    parser.add_argument("--measure-mean-ablation", action="store_true")
     parser.add_argument("--figures-only", action="store_true")
     parser.add_argument("--curves", type=Path, default=CURVES_PATH)
     parser.add_argument("--circuit", type=Path, default=CIRCUIT_PATH)
     parser.add_argument("--ablation", type=Path, default=ABLATION_PATH)
+    parser.add_argument("--mean-ablation", type=Path, default=MEAN_ABLATION_PATH)
     parser.add_argument("--figure-dir", type=Path, default=FIG_DIR)
     args = parser.parse_args()
 
@@ -742,8 +934,10 @@ def main():
         measure_attention_emergence(out_path=args.circuit, curves_path=args.curves)
     if args.measure_ablation:
         measure_causal_ablation(circuit_path=args.circuit, out_path=args.ablation)
-    if args.figures_only or args.measure_attention or args.measure_ablation:
-        for page in build_all_figures(args.curves, args.circuit, args.ablation, args.figure_dir):
+    if args.measure_mean_ablation:
+        measure_mean_ablation(ablation_path=args.ablation, out_path=args.mean_ablation)
+    if args.figures_only or args.measure_attention or args.measure_ablation or args.measure_mean_ablation:
+        for page in build_all_figures(args.curves, args.circuit, args.ablation, args.figure_dir, args.mean_ablation):
             print(f"Figure: {page}")
 
 
