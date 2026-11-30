@@ -413,6 +413,20 @@ class TrainingSmokeAndWiringTests(unittest.TestCase):
         self.assertEqual(suffixes, ["_g1_k84", "_g1_k128", "_g1_k256"])
         self.assertEqual(AG.grid_suffix(False, 2.0, None), "")
         self.assertEqual(AG.grid_suffix(True, 1.0, "128"), "_unguided_k128")
+        # Locked udlm_loglinear_nofilter (passes=84) keeps _k84 with or without AG84_PASSES=84, while
+        # udlm_loglinear_gidd_lr_k84 (already ending in _k84) does not double-append _k84.
+        self.assertEqual(
+            AG.grid_suffix(False, 1.0, None, "udlm_loglinear_nofilter", AG.MODELS["udlm_loglinear_nofilter"]),
+            "_g1_k84",
+        )
+        self.assertEqual(
+            AG.grid_suffix(False, 1.0, "84", "udlm_loglinear_nofilter", AG.MODELS["udlm_loglinear_nofilter"]),
+            "_g1_k84",
+        )
+        self.assertEqual(
+            AG.grid_suffix(False, 1.0, None, "udlm_loglinear_gidd_lr_k84", AG.MODELS["udlm_loglinear_gidd_lr_k84"]),
+            "_g1",
+        )
         with tempfile.TemporaryDirectory() as tmp:
             seeds = {grid_seeds.seed0(f"udlm_loglinear_nofilter{s}", Path(tmp) / f"{s}.json") for s in suffixes}
             self.assertEqual(len(seeds), 3)

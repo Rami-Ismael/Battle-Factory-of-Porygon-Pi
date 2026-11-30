@@ -1,24 +1,26 @@
-"""Mechanistic slot-binding circuit emergence and causal head ablation for 84-field diffusion models.
+"""Mechanistic Pokémon-to-field matching circuit emergence and causal head ablation (84-field diffusion).
 
-Measures and plots three stages of sudden slot-binding circuit formation across the shared
-5e-4 -> 5e-5 learning-rate recipe checkpoints (issues #431, #438, map #270):
-  1. Training vs validation loss cliffs and unconstrained legality across epochs 1..80
-     (distinguishing a joint train+val phase transition from classic grokking);
+Measures and plots three stages of Pokémon-to-field matching circuit formation across the shared
+5e-4 -> 5e-5 cosine learning-rate recipe checkpoints (issues #431, #438, map #270):
+  1. Training vs validation loss cliffs and per-epoch unconstrained legality across epochs 1..80;
   2. Per-layer, per-head same-slot species attention across 25 saved epoch checkpoints
-     (comparing Masked, no tables in loss; Uniform; and Masked, full filter);
+     (Masked, no tables in loss; Uniform; and Masked, full filter);
   3. Exact causal head ablation (zeroing columns of self_attn.out_proj.weight) on the top-k
-     slot-binding heads vs 3x matched random non-slot-binding head controls.
+     matching heads vs 3x layer-matched non-matching head controls, with Wilson 95% intervals.
 
-Pure scoring, ablation, and ECharts figure helpers load no /tmp/vgc-pilot or ~/vgc-data
-modules at import time so CI unit tests run cleanly on CPU.
+Pure scoring, layer-matched control selection, ablation, and ECharts figure helpers load no
+/tmp/vgc-pilot or ~/vgc-data modules at import time so CI unit tests run cleanly on CPU.
 
 Usage (from code/):
     /tmp/vgc-pilot/.venv/bin/python src/slot_binding_circuit84.py --figures-only
     /tmp/vgc-pilot/.venv/bin/python src/slot_binding_circuit84.py --measure-attention --measure-ablation
 """
 import argparse
+import hashlib
 import json
+import math
 from pathlib import Path
+import subprocess
 import sys
 
 import numpy as np
@@ -43,27 +45,51 @@ PROBE_EPOCHS = (
 ABLATION_KS = (0, 1, 2, 4, 8, 12)
 SPECIES_COLS = (0, 8, 16, 24, 32, 40)
 SLOT_QUERY_OFFSETS = (1, 2, 3, 4, 5, 6)  # ability, item, and four moves per slot
+ACTIVE_OWN_MIN = 0.25
+ACTIVE_SEL_MIN = 0.70
 
 ARM_SPECS = (
     dict(
         arm_id="masked_no_table",
-        reader="Masked, no tables in loss (shared recipe)",
+        reader="Masked, no tables in loss (shared 5e-4 -> 5e-5 recipe)",
         checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_no_table_loss_es3_cap80",
         is_uniform=False,
     ),
     dict(
         arm_id="uniform_gidd",
-        reader="Uniform (shared recipe)",
+        reader="Uniform (shared 5e-4 -> 5e-5 recipe)",
         checkpoint="stat84_udlm_loglinear_lr5e4_min5e5_es3_cap80",
         is_uniform=True,
     ),
     dict(
         arm_id="masked_full_filter",
-        reader="Masked, full filter (shared recipe)",
+        reader="Masked, full filter (shared 5e-4 -> 5e-5 recipe)",
         checkpoint="stat84_shuffled_noise_linear_filtered_lr5e4_min5e5_es3_cap80",
         is_uniform=False,
     ),
 )
+
+
+def _git_commit_sha():
+    try:
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip()
+    except Exception:
+        return None
+
+
+def _file_sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def wilson_interval(successes, n, z=1.959963984540054):
+    """Return [low, high] 95% Wilson score confidence interval for successes / n."""
+    if n <= 0:
+        return [0.0, 0.0]
+    p = successes / n
+    denom = 1.0 + z * z / n
+    center = (p + z * z / (2.0 * n)) / denom
+    half = (z / denom) * math.sqrt((p * (1.0 - p) + z * z / (4.0 * n)) / n)
+    return [round(max(0.0, center - half), 4), round(min(1.0, center + half), 4)]
 
 
 def slot_species_query_pairs():
@@ -78,15 +104,7 @@ def slot_species_query_pairs():
 
 
 def score_attention(attn_mat, pairs=None):
-    """Score per-(layer, head) own-species attention, other-species sum, and selectivity.
-
-    Args:
-        attn_mat: array of shape [n_layer, n_head, 84, 84], batch-averaged attention weights.
-        pairs: optional list of (query_col, own_species_col, other_species_cols).
-
-    Returns:
-        (own, other_sum, selectivity) arrays of shape [n_layer, n_head].
-    """
+    """Score per-(layer, head) own-species attention, other-species sum, and selectivity."""
     pairs = slot_species_query_pairs() if pairs is None else pairs
     arr = np.asarray(attn_mat, dtype=np.float64)
     n_layer, n_head = arr.shape[:2]
@@ -121,12 +139,56 @@ def heads_by_layer(head_list):
     return grouped
 
 
+def select_layer_matched_control_heads(ablated_heads, sel_matrix, rng, max_selectivity=ACTIVE_SEL_MIN):
+    """Pick one non-matching control head per ablated head, preferring the exact same layer.
+
+    Excludes all ablated heads and any head with selectivity >= max_selectivity; if a layer has
+    fewer eligible non-matching heads than ablated heads, falls back to the nearest layer with
+    eligible non-matching heads (and only if all low-selectivity heads are exhausted, lowest
+    remaining selectivity).
+    """
+    sel = np.asarray(sel_matrix, dtype=np.float64)
+    n_layer, n_head = sel.shape
+    excluded = {(int(l), int(h)) for l, h in ablated_heads}
+    eligible_by_layer = {
+        layer_idx: [
+            (layer_idx, head_idx)
+            for head_idx in range(n_head)
+            if (layer_idx, head_idx) not in excluded and sel[layer_idx, head_idx] < max_selectivity
+        ]
+        for layer_idx in range(n_layer)
+    }
+    chosen = []
+    used = set(excluded)
+    for target_layer, _ in ablated_heads:
+        target_layer = int(target_layer)
+        layer_order = sorted(range(n_layer), key=lambda l: (abs(l - target_layer), l))
+        pick = None
+        for cand_layer in layer_order:
+            avail = [pair for pair in eligible_by_layer[cand_layer] if pair not in used]
+            if avail:
+                pick = avail[int(rng.integers(0, len(avail)))]
+                break
+        if pick is None:
+            fallback = [
+                (float(sel[l, h]), l, h)
+                for l in range(n_layer)
+                for h in range(n_head)
+                if (l, h) not in used
+            ]
+            fallback.sort()
+            pick = (fallback[0][1], fallback[0][2])
+        chosen.append(pick)
+        used.add(pick)
+    return chosen
+
+
 def install_head_ablation(encoder, ablate_by_layer):
-    """Zero out exact head columns of self_attn.out_proj.weight inside a TransformerEncoder.
+    """Zero exact head columns of self_attn.out_proj.weight inside a TransformerEncoder.
 
     Mathematically identical to zeroing head outputs right before W_O, while remaining
     compatible with PyTorch's fused TransformerEncoderLayer fast path.
-    Returns a zero-argument restore() callback that restores the original weight tensors.
+    Returns a zero-argument restore() callback.
     """
     saved = {}
     with torch.no_grad():
@@ -146,6 +208,20 @@ def install_head_ablation(encoder, ablate_by_layer):
                 encoder.layers[layer_idx].self_attn.out_proj.weight.copy_(orig_w)
 
     return restore
+
+
+@torch.no_grad()
+def run_encoder_with_attn(encoder, hidden):
+    """Run a norm_first TransformerEncoder layer by layer, returning (final_hidden, batch_mean_attn)."""
+    layer_attns = []
+    h = hidden
+    for layer in encoder.layers:
+        h_norm = layer.norm1(h)
+        sa_out, attn = layer.self_attn(h_norm, h_norm, h_norm, need_weights=True, average_attn_weights=False)
+        layer_attns.append(attn.mean(dim=0).cpu().numpy())
+        h = h + layer.dropout1(sa_out)
+        h = h + layer._ff_block(layer.norm2(h))
+    return h, np.stack(layer_attns, axis=0)
 
 
 def _import_runtime():
@@ -191,23 +267,20 @@ def _extract_attn_weights(net, x_in, t_in, w_in, is_uniform, runtime):
             + net.wvec(w_in).unsqueeze(1)
             + net.tproj(t_in.view(-1, 1).float()).unsqueeze(1)
         )
-
-    layer_attns = []
-    for layer in net.tr.layers:
-        h_norm = layer.norm1(hidden)
-        sa_out, attn = layer.self_attn(h_norm, h_norm, h_norm, need_weights=True, average_attn_weights=False)
-        layer_attns.append(attn.mean(dim=0).numpy())
-        hidden = hidden + layer.dropout1(sa_out)
-        hidden = hidden + layer._ff_block(layer.norm2(hidden))
-    return np.stack(layer_attns, axis=0)
+    _, attns = run_encoder_with_attn(net.tr, hidden)
+    return attns
 
 
 def _prepare_validation_inputs(runtime, n_teams=64, seed=2026):
     vocab = runtime["T"].regulation_vocab()
     data = np.load(runtime["X"].RES / "lossdata84_shuffled_only.npz")
     mask = data["all_val"] & (~np.isnan(data["all_W"]))
-    x0 = torch.from_numpy(data["all_X"][mask][:n_teams].astype(np.int64))
-    w_in = torch.from_numpy(data["all_W"][mask][:n_teams].astype(np.float32))
+    val_x = data["all_X"][mask]
+    val_w = data["all_W"][mask]
+    rng = np.random.default_rng(seed)
+    idx = rng.choice(len(val_x), size=min(n_teams, len(val_x)), replace=False)
+    x0 = torch.from_numpy(val_x[idx].astype(np.int64))
+    w_in = torch.from_numpy(val_w[idx].astype(np.float32))
     t_78 = torch.full((len(x0),), 78.0 / 84.0, dtype=torch.float32)
 
     x_masked = torch.zeros_like(x0)
@@ -223,21 +296,32 @@ def _prepare_validation_inputs(runtime, n_teams=64, seed=2026):
     return vocab, x_masked, x_unif, t_78, w_in
 
 
-def measure_attention_emergence(out_path=CIRCUIT_PATH, curves_path=CURVES_PATH, n_teams=64):
+def measure_attention_emergence(out_path=CIRCUIT_PATH, curves_path=CURVES_PATH, n_teams=64, seed=2026):
     """Measure per-layer, per-head same-slot species attention across 25 epochs for all three shared-recipe models."""
     torch.set_num_threads(2)
     rt = _import_runtime()
-    vocab, x_masked, x_unif, t_78, w_in = _prepare_validation_inputs(rt, n_teams=n_teams)
+    vocab, x_masked, x_unif, t_78, w_in = _prepare_validation_inputs(rt, n_teams=n_teams, seed=seed)
     pairs = slot_species_query_pairs()
-    results = dict(epochs=list(PROBE_EPOCHS), n_val_teams=len(x_masked), arms={})
-    all_curves = {}
+    commit = _git_commit_sha()
+    results = dict(commit=commit, seed=seed, epochs=list(PROBE_EPOCHS), n_val_teams=len(x_masked), arms={})
+    curves_payload = dict(commit=commit, arms={})
 
     for spec in ARM_SPECS:
         ck_stem = spec["checkpoint"]
         is_unif = spec["is_uniform"]
-        final_d = load_checkpoint(Path(rt["L"].CK) / f"{ck_stem}.pt", map_location="cpu")
+        final_path = Path(rt["L"].CK) / f"{ck_stem}.pt"
+        ck_sha = _file_sha256(final_path)
+        final_d = load_checkpoint(final_path, map_location="cpu")
         curves = final_d["info"]["curves"]
-        all_curves[spec["reader"]] = curves
+        curves_payload["arms"][spec["arm_id"]] = dict(
+            reader=spec["reader"],
+            checkpoint=ck_stem,
+            checkpoint_sha256=ck_sha,
+            legality_ask=final_d["info"].get("legality_ask", 0.531),
+            legality_guidance=final_d["info"].get("legality_guidance", 1.0 if is_unif else 2.0),
+            legality_passes=final_d["info"].get("legality_passes", 128 if is_unif else 84),
+            curves=curves,
+        )
         curves_by_ep = {row["epoch"]: row for row in curves}
         net_kw = final_d["info"]["net_kw"]
         net = rt["UM"].UniformNet84(vocab, **net_kw).eval() if is_unif else rt["M"].Net84(vocab, **net_kw).eval()
@@ -262,19 +346,19 @@ def measure_attention_emergence(out_path=CIRCUIT_PATH, curves_path=CURVES_PATH, 
                 best_head_other_sum_attn=float(other[best_idx]),
                 best_head_selectivity=float(sel[best_idx]),
                 top3_heads_own_attn=float(np.sort(own.ravel())[-3:].mean()),
-                n_slot_binding_heads=int(((own > 0.25) & (sel > 0.70)).sum()),
+                n_slot_binding_heads=int(((own > ACTIVE_OWN_MIN) & (sel > ACTIVE_SEL_MIN)).sum()),
                 own_matrix=np.round(own, 4).tolist(),
                 sel_matrix=np.round(sel, 4).tolist(),
             )
         results["arms"][spec["arm_id"]] = dict(
-            reader=spec["reader"], checkpoint=ck_stem, is_uniform=is_unif, by_epoch=by_epoch
+            reader=spec["reader"], checkpoint=ck_stem, checkpoint_sha256=ck_sha, is_uniform=is_unif, by_epoch=by_epoch
         )
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(results, indent=2) + "\n")
     curves_path = Path(curves_path)
-    curves_path.write_text(json.dumps(all_curves, indent=2) + "\n")
+    curves_path.write_text(json.dumps(curves_payload, indent=2) + "\n")
     return results
 
 
@@ -291,9 +375,11 @@ def _eval_ablation_condition(sampler, rule_model, live_net, head_list, validator
     finally:
         restore()
     errs_list = [rt["EL"].errors(e) if e else [] for e in (validator(p) for p in pastes)]
+    n_legal = sum(1 for e in errs_list if not e)
     rs = rt["EL"].rule_shares(rule_model, rows_tbl)
     return dict(
-        legality=round(sum(1 for e in errs_list if not e) / len(pastes), 4),
+        legality=round(n_legal / len(pastes), 4),
+        legality_ci95=wilson_interval(n_legal, len(pastes)),
         errors_per_team=round(sum(len(e) for e in errs_list) / len(pastes), 3),
         ability_err=round(rs["ability the species can't have"], 4),
         move_err=round(rs["move the species can't learn"], 4),
@@ -303,7 +389,9 @@ def _eval_ablation_condition(sampler, rule_model, live_net, head_list, validator
 
 
 def _load_ablation_arm(spec, vocab, corpus, rt):
-    ckpt = load_checkpoint(Path(rt["L"].CK) / f"{spec['checkpoint']}.pt", map_location="cpu")
+    ck_path = Path(rt["L"].CK) / f"{spec['checkpoint']}.pt"
+    ck_sha = _file_sha256(ck_path)
+    ckpt = load_checkpoint(ck_path, map_location="cpu")
     net_kw = ckpt["info"]["net_kw"]
     sd = ckpt["members"][0]["sd"]
     if spec["is_uniform"]:
@@ -317,11 +405,27 @@ def _load_ablation_arm(spec, vocab, corpus, rt):
         model = rt["M"].Model84(vocab, corpus, [(net, net_kw)])
         sampler = rt["S"].Sampler84(model, "species_first", tables=False)
     live_net = model.nets[0][0] if isinstance(model.nets[0], tuple) else model.nets[0]
-    return model, sampler, live_net
+    return model, sampler, live_net, ck_sha
 
 
-def measure_causal_ablation(circuit_path=CIRCUIT_PATH, out_path=ABLATION_PATH, n_teams=64, ctrl_draws=3):
-    """Run exact W_O column-zeroing causal ablation on top-k slot-binding heads vs matched random controls."""
+def _aggregate_control_draws(draws, ctrl_sets, ablated_heads, sel_mat):
+    scalar_keys = ("legality", "errors_per_team", "ability_err", "move_err", "dup_species", "stat_over66")
+    out = {key: round(float(np.mean([dr[key] for dr in draws])), 4) for key in scalar_keys}
+    out["by_draw_legality"] = [dr["legality"] for dr in draws]
+    out["control_head_sets"] = [[[l, h] for l, h in hset] for hset in ctrl_sets]
+    max_sel = max((float(sel_mat[l, h]) for hset in ctrl_sets for l, h in hset), default=0.0)
+    out["max_control_selectivity"] = round(max_sel, 4)
+    abl_layers = sorted(l for l, _ in ablated_heads)
+    exact_layer_matches = [
+        sum(1 for a_l, c_l in zip(abl_layers, sorted(l for l, _ in hset)) if a_l == c_l)
+        for hset in ctrl_sets
+    ]
+    out["mean_same_layer_matches"] = round(float(np.mean(exact_layer_matches)), 2)
+    return out
+
+
+def measure_causal_ablation(circuit_path=CIRCUIT_PATH, out_path=ABLATION_PATH, n_teams=64, ctrl_draws=3, seed=1234):
+    """Run exact W_O column-zeroing causal ablation on top-k matching heads vs layer-matched non-matching controls."""
     torch.set_num_threads(4)
     rt = _import_runtime()
     rt["M"].DEV = torch.device("cpu")
@@ -331,45 +435,54 @@ def measure_causal_ablation(circuit_path=CIRCUIT_PATH, out_path=ABLATION_PATH, n
     circuit = json.loads(Path(circuit_path).read_text())
     validator = rt["Validator"]()
 
-    masked_model, _, _ = _load_ablation_arm(ARM_SPECS[0], vocab, corpus, rt)
-    out = dict(ask=0.5, guidance=1.0, n_teams=n_teams, ks=list(ABLATION_KS), arms={})
+    masked_model, _, _, _ = _load_ablation_arm(ARM_SPECS[0], vocab, corpus, rt)
+    out = dict(
+        commit=_git_commit_sha(),
+        ask=0.5,
+        guidance=1.0,
+        n_teams=n_teams,
+        seed=seed,
+        ctrl_draws=ctrl_draws,
+        control_strategy="layer_matched_low_selectivity_lt_0.70",
+        ks=list(ABLATION_KS),
+        arms={},
+    )
 
     try:
         for spec in ARM_SPECS[:2]:
-            _, sampler, live_net = _load_ablation_arm(spec, vocab, corpus, rt)
-            ranked = rank_heads(circuit["arms"][spec["arm_id"]]["by_epoch"]["80"]["own_matrix"])
+            _, sampler, live_net, ck_sha = _load_ablation_arm(spec, vocab, corpus, rt)
+            ep80 = circuit["arms"][spec["arm_id"]]["by_epoch"]["80"]
+            sel_mat = np.asarray(ep80["sel_matrix"], dtype=np.float64)
+            ranked = rank_heads(ep80["own_matrix"])
             top_heads = [(layer_idx, head_idx) for _, layer_idx, head_idx in ranked]
-            non_sb_pool = [(layer_idx, head_idx) for _, layer_idx, head_idx in ranked[24:]]
             rng = np.random.default_rng(777)
 
             sb_map, ctrl_map = {}, {}
             for k in ABLATION_KS:
+                abl_k = top_heads[:k]
                 sb_res = _eval_ablation_condition(
-                    sampler, masked_model, live_net, top_heads[:k], validator, rt, n_teams=n_teams, is_uniform=spec["is_uniform"]
+                    sampler, masked_model, live_net, abl_k, validator, rt, n_teams=n_teams, seed=seed, is_uniform=spec["is_uniform"]
                 )
                 sb_map[str(k)] = sb_res
                 if k == 0:
                     ctrl_map[str(k)] = dict(sb_res)
                 else:
+                    ctrl_sets = [select_layer_matched_control_heads(abl_k, sel_mat, rng) for _ in range(ctrl_draws)]
                     draws = [
                         _eval_ablation_condition(
-                            sampler,
-                            masked_model,
-                            live_net,
-                            [non_sb_pool[int(i)] for i in rng.choice(len(non_sb_pool), size=k, replace=False)],
-                            validator,
-                            rt,
-                            n_teams=n_teams,
-                            is_uniform=spec["is_uniform"],
+                            sampler, masked_model, live_net, hset, validator, rt, n_teams=n_teams, seed=seed, is_uniform=spec["is_uniform"]
                         )
-                        for _ in range(ctrl_draws)
+                        for hset in ctrl_sets
                     ]
-                    ctrl_res = {key: round(float(np.mean([dr[key] for dr in draws])), 4) for key in sb_res}
-                    ctrl_res["by_draw_legality"] = [dr["legality"] for dr in draws]
-                    ctrl_map[str(k)] = ctrl_res
+                    ctrl_map[str(k)] = _aggregate_control_draws(draws, ctrl_sets, abl_k, sel_mat)
             out["arms"][spec["arm_id"]] = dict(
                 reader=spec["reader"],
-                top_12_heads=[dict(layer=l, head=h, own_attn=round(v, 4)) for v, l, h in ranked[:12]],
+                checkpoint=spec["checkpoint"],
+                checkpoint_sha256=ck_sha,
+                top_12_heads=[
+                    dict(layer=l, head=h, own_attn=round(v, 4), selectivity=round(float(sel_mat[l, h]), 4))
+                    for v, l, h in ranked[:12]
+                ],
                 slot_binding_ablation=sb_map,
                 random_control=ctrl_map,
             )
@@ -383,26 +496,34 @@ def measure_causal_ablation(circuit_path=CIRCUIT_PATH, out_path=ABLATION_PATH, n
 
 
 def build_phase_transition_figure(curves_data):
-    """Storyboard Figure 1: train vs validation loss and unconstrained legality across epochs 1..80."""
-    u_key = next(k for k in curves_data if "Uniform" in k and "4e-4" not in k)
-    m_key = next(k for k in curves_data if "no table" in k.lower())
-    u_rows, m_rows = curves_data[u_key], curves_data[m_key]
+    """Storyboard Figure 1: train vs validation loss and per-epoch unconstrained legality across epochs 1..80."""
+    arms = curves_data["arms"]
+    u_arm, m_arm = arms["uniform_gidd"], arms["masked_no_table"]
+    u_rows, m_rows = u_arm["curves"], m_arm["curves"]
     eps = [row["epoch"] for row in u_rows]
+    u_leg_end = (1.0 - u_rows[-1]["illegal_share"]) * 100.0
+    m_leg_end = (1.0 - m_rows[-1]["illegal_share"]) * 100.0
+    ask_lbl = f"{u_arm.get('legality_ask', 0.531):g}"
+
     option = dict(
         animation=False,
-        legend=dict(top=4, textStyle=dict(fontSize=11)),
+        legend=dict(top=2, textStyle=dict(fontSize=10.5)),
         tooltip=dict(trigger="axis"),
-        title=[
-            dict(text="Train vs Val loss (fall together — no memorization gap)", left="26%", top=52, textAlign="center", textStyle=dict(fontSize=12, fontWeight="bold")),
-            dict(text="Unconstrained first-try legality (ask 12/24, g=1)", left="76%", top=52, textAlign="center", textStyle=dict(fontSize=12, fontWeight="bold")),
+        dataZoom=[
+            dict(type="inside", xAxisIndex=[0, 1]),
+            dict(type="slider", xAxisIndex=[0, 1], height=18, bottom=6),
         ],
-        grid=[dict(left="8%", width="39%", top=82, bottom=48), dict(left="56%", width="39%", top=82, bottom=48)],
+        title=[
+            dict(text="Training vs validation loss", left="26%", top=54, textAlign="center", textStyle=dict(fontSize=11.5, fontWeight="bold")),
+            dict(text=f"Unconstrained legality (ask {ask_lbl})", left="76%", top=54, textAlign="center", textStyle=dict(fontSize=11.5, fontWeight="bold")),
+        ],
+        grid=[dict(left="8%", width="39%", top=84, bottom=64), dict(left="56%", width="39%", top=84, bottom=64)],
         xAxis=[
-            dict(type="category", gridIndex=0, data=eps, name="Epoch", nameLocation="middle", nameGap=28, axisLabel=dict(interval=9, fontSize=10.5)),
-            dict(type="category", gridIndex=1, data=eps, name="Epoch", nameLocation="middle", nameGap=28, axisLabel=dict(interval=9, fontSize=10.5)),
+            dict(type="category", gridIndex=0, data=eps, name="Epoch", nameLocation="middle", nameGap=24, axisLabel=dict(interval=9, fontSize=10.5)),
+            dict(type="category", gridIndex=1, data=eps, name="Epoch", nameLocation="middle", nameGap=24, axisLabel=dict(interval=9, fontSize=10.5)),
         ],
         yAxis=[
-            dict(type="value", gridIndex=0, min=1.1, max=2.7, interval=0.4, name="Loss (nats/field)", nameLocation="middle", nameGap=36),
+            dict(type="value", gridIndex=0, min=1.0, max=3.5, interval=0.5, name="Loss (nats/field)", nameLocation="middle", nameGap=36),
             dict(type="value", gridIndex=1, min=0, max=80, interval=20, name="First-try legality (%)", nameLocation="middle", nameGap=36, axisLabel=dict(formatter="{value}%")),
         ],
         series=[
@@ -410,39 +531,54 @@ def build_phase_transition_figure(curves_data):
             dict(type="line", name="Uniform val (EMA)", xAxisIndex=0, yAxisIndex=0, showSymbol=False, lineStyle=dict(width=2.4, color="#0f766e"), itemStyle=dict(color="#0f766e"), emphasis=dict(focus="series"), data=[round(r["val_loss"], 3) for r in u_rows]),
             dict(type="line", name="Masked, no tables train", xAxisIndex=0, yAxisIndex=0, showSymbol=False, lineStyle=dict(width=1.8, type="dashed", color="#c2410c"), itemStyle=dict(color="#c2410c"), emphasis=dict(focus="series"), data=[round(r["train_loss"], 3) for r in m_rows]),
             dict(type="line", name="Masked, no tables val (EMA)", xAxisIndex=0, yAxisIndex=0, showSymbol=False, lineStyle=dict(width=2.4, color="#c2410c"), itemStyle=dict(color="#c2410c"), emphasis=dict(focus="series"), data=[round(r["val_loss"], 3) for r in m_rows]),
-            dict(type="line", name="Uniform legality", xAxisIndex=1, yAxisIndex=1, showSymbol=False, lineStyle=dict(width=2.4, color="#0f766e"), itemStyle=dict(color="#0f766e"), emphasis=dict(focus="series"), data=[round((1.0 - r["illegal_share"]) * 100, 1) for r in u_rows]),
-            dict(type="line", name="Masked, no tables legality", xAxisIndex=1, yAxisIndex=1, showSymbol=False, lineStyle=dict(width=2.4, color="#c2410c"), itemStyle=dict(color="#c2410c"), emphasis=dict(focus="series"), data=[round((1.0 - r["illegal_share"]) * 100, 1) for r in m_rows]),
+            dict(type="line", name="Uniform legality (g=1, 128p)", xAxisIndex=1, yAxisIndex=1, showSymbol=False, lineStyle=dict(width=2.4, color="#0f766e"), itemStyle=dict(color="#0f766e"), emphasis=dict(focus="series"), data=[round((1.0 - r["illegal_share"]) * 100, 1) for r in u_rows]),
+            dict(type="line", name="Masked, no tables legality (g=2, 84p)", xAxisIndex=1, yAxisIndex=1, showSymbol=False, lineStyle=dict(width=2.4, color="#c2410c"), itemStyle=dict(color="#c2410c"), emphasis=dict(focus="series"), data=[round((1.0 - r["illegal_share"]) * 100, 1) for r in m_rows]),
         ],
     )
-    title = "Joint train+val phase transition (sudden circuit formation), not classic grokking"
-    subtitle = (
-        "Shared 5e-4 -> 5e-5 learning-rate recipe. Train (dashed) and validation (solid) losses stay flat together for ~42 epochs "
-        "with zero memorization gap, then plunge off a cliff in lockstep as unconstrained legality turns on."
+    title = (
+        f"Joint training and validation loss cliffs precede unconstrained legality turn-on "
+        f"({u_leg_end:.1f}% Uniform, {m_leg_end:.1f}% Masked, no tables at epoch 80)"
     )
-    note = "Validation runs on EMA weights with dropout off, placing it ~0.04–0.05 nats below training on the plateau; the brief 1-epoch crossover at the cliff reflects EMA lag."
+    subtitle = (
+        "Shared 5e-4 -> 5e-5 cosine learning-rate recipe. Left: training (running epoch mean, dropout on) and validation "
+        "(exponential moving average (EMA) weights, dropout off) fall together. Right: per-epoch legality probes use ask "
+        f"{ask_lbl} with each trainer's own sampling defaults (Uniform guidance 1, 128 passes; Masked guidance 2, 84 passes), "
+        "so absolute heights are not directly comparable."
+    )
+    note = "Validation sits slightly below training on the plateau because validation uses EMA weights with dropout off; the brief 1-epoch crossover at the cliff reflects EMA lag."
     return option, title, subtitle, note
 
 
 def build_emergence_figure(circuit_data):
-    """Storyboard Figure 2: per-epoch slot-binding selectivity, active head count, and Layer x Head heatmaps."""
+    """Storyboard Figure 2: per-epoch Pokémon-to-field matching selectivity, active head counts, and heatmaps."""
     eps = circuit_data["epochs"]
+    arms = circuit_data["arms"]
 
     def xy(arm_id, key, scale=1.0):
-        return [[e, round(circuit_data["arms"][arm_id]["by_epoch"][str(e)][key] * scale, 1)] for e in eps]
+        return [[e, round(arms[arm_id]["by_epoch"][str(e)][key] * scale, 1)] for e in eps]
 
     def hmap(arm_id, ep):
-        mat = circuit_data["arms"][arm_id]["by_epoch"][str(ep)]["own_matrix"]
+        mat = arms[arm_id]["by_epoch"][str(ep)]["own_matrix"]
         return [[h, l, round(mat[l][h] * 100, 1)] for l in range(6) for h in range(8)]
+
+    m80 = arms["masked_no_table"]["by_epoch"]["80"]
+    u80 = arms["uniform_gidd"]["by_epoch"]["80"]
+    f80 = arms["masked_full_filter"]["by_epoch"]["80"]
+    m_lead = f"Layer {m80['best_head'][0]}, Head {m80['best_head'][1]}"
+    u_lead = f"Layer {u80['best_head'][0]}, Head {u80['best_head'][1]}"
+    f_lead = f"Layer {f80['best_head'][0]}, Head {f80['best_head'][1]}"
+    max_sel = max(m80["best_head_selectivity"], u80["best_head_selectivity"], f80["best_head_selectivity"]) * 100.0
+    min_sel = min(m80["best_head_selectivity"], u80["best_head_selectivity"], f80["best_head_selectivity"]) * 100.0
 
     option = dict(
         animation=False,
-        legend=dict(top=2, data=["Masked, no tables in loss", "Uniform (shared recipe)", "Masked, full filter (tables in loss)"], textStyle=dict(fontSize=11.5)),
-        tooltip=dict(trigger="item"),
+        legend=dict(top=2, data=["Masked, no tables in loss", "Uniform (shared 5e-4 -> 5e-5 recipe)", "Masked, full filter (tables in loss)"], textStyle=dict(fontSize=11)),
+        tooltip=dict(trigger="axis"),
         title=[
             dict(text="Sharpest head: own-slot species selectivity (%)", left="26%", top=36, textAlign="center", textStyle=dict(fontSize=12, fontWeight="bold")),
-            dict(text="Active slot-binding heads (out of 48)", left="76%", top=36, textAlign="center", textStyle=dict(fontSize=12, fontWeight="bold")),
-            dict(text="Uniform — epoch 44 (before cliff): all 48 heads diffuse", left="26%", top="50%", textAlign="center", textStyle=dict(fontSize=11.5, fontWeight="bold")),
-            dict(text="Uniform — epoch 52 (after cliff): Layer 2–3 heads snap on", left="76%", top="50%", textAlign="center", textStyle=dict(fontSize=11.5, fontWeight="bold")),
+            dict(text="Active Pokémon-to-field matching heads (of 48)", left="76%", top=36, textAlign="center", textStyle=dict(fontSize=11.5, fontWeight="bold")),
+            dict(text="Uniform — epoch 44 (before head snap): diffuse", left="26%", top="50%", textAlign="center", textStyle=dict(fontSize=11.5, fontWeight="bold")),
+            dict(text="Uniform — epoch 52 (after head snap): Layers 2–3", left="76%", top="50%", textAlign="center", textStyle=dict(fontSize=11.5, fontWeight="bold")),
         ],
         grid=[
             dict(left="8%", width="39%", top=62, height="30%"),
@@ -453,8 +589,8 @@ def build_emergence_figure(circuit_data):
         xAxis=[
             dict(type="value", gridIndex=0, min=0, max=80, interval=20, name="Epoch", nameLocation="middle", nameGap=22, axisLabel=dict(fontSize=10)),
             dict(type="value", gridIndex=1, min=0, max=80, interval=20, name="Epoch", nameLocation="middle", nameGap=22, axisLabel=dict(fontSize=10)),
-            dict(type="category", gridIndex=2, data=[f"H{h}" for h in range(8)], name="Attention head", nameLocation="middle", nameGap=19, axisLabel=dict(fontSize=10)),
-            dict(type="category", gridIndex=3, data=[f"H{h}" for h in range(8)], name="Attention head", nameLocation="middle", nameGap=19, axisLabel=dict(fontSize=10)),
+            dict(type="category", gridIndex=2, data=[f"H{h}" for h in range(8)], name="Attention head (0-based)", nameLocation="middle", nameGap=19, axisLabel=dict(fontSize=10)),
+            dict(type="category", gridIndex=3, data=[f"H{h}" for h in range(8)], name="Attention head (0-based)", nameLocation="middle", nameGap=19, axisLabel=dict(fontSize=10)),
         ],
         yAxis=[
             dict(type="value", gridIndex=0, min=0, max=100, interval=25, axisLabel=dict(formatter="{value}%")),
@@ -474,34 +610,53 @@ def build_emergence_figure(circuit_data):
                 data=xy("masked_no_table", "best_head_selectivity", 100.0),
                 markLine=dict(silent=True, symbol=["none", "none"], lineStyle=dict(type="dashed", color="#94a3b8", width=1.3), label=dict(formatter="16.7% = 1/6 chance", position="insideStartBottom", fontSize=9.5), data=[dict(yAxis=16.7)]),
             ),
-            dict(type="line", name="Uniform (shared recipe)", xAxisIndex=0, yAxisIndex=0, symbolSize=4.5, lineStyle=dict(width=2.4, color="#0f766e"), itemStyle=dict(color="#0f766e"), emphasis=dict(focus="series"), data=xy("uniform_gidd", "best_head_selectivity", 100.0)),
+            dict(type="line", name="Uniform (shared 5e-4 -> 5e-5 recipe)", xAxisIndex=0, yAxisIndex=0, symbolSize=4.5, lineStyle=dict(width=2.4, color="#0f766e"), itemStyle=dict(color="#0f766e"), emphasis=dict(focus="series"), data=xy("uniform_gidd", "best_head_selectivity", 100.0)),
             dict(type="line", name="Masked, full filter (tables in loss)", xAxisIndex=0, yAxisIndex=0, symbolSize=4.5, lineStyle=dict(width=2.2, type="dashed", color="#6366f1"), itemStyle=dict(color="#6366f1"), emphasis=dict(focus="series"), data=xy("masked_full_filter", "best_head_selectivity", 100.0)),
             dict(type="line", name="Masked, no tables in loss", xAxisIndex=1, yAxisIndex=1, symbolSize=4.5, lineStyle=dict(width=2.4, color="#c2410c"), itemStyle=dict(color="#c2410c"), emphasis=dict(focus="series"), data=xy("masked_no_table", "n_slot_binding_heads")),
-            dict(type="line", name="Uniform (shared recipe)", xAxisIndex=1, yAxisIndex=1, symbolSize=4.5, lineStyle=dict(width=2.4, color="#0f766e"), itemStyle=dict(color="#0f766e"), emphasis=dict(focus="series"), data=xy("uniform_gidd", "n_slot_binding_heads")),
+            dict(type="line", name="Uniform (shared 5e-4 -> 5e-5 recipe)", xAxisIndex=1, yAxisIndex=1, symbolSize=4.5, lineStyle=dict(width=2.4, color="#0f766e"), itemStyle=dict(color="#0f766e"), emphasis=dict(focus="series"), data=xy("uniform_gidd", "n_slot_binding_heads")),
             dict(type="line", name="Masked, full filter (tables in loss)", xAxisIndex=1, yAxisIndex=1, symbolSize=4.5, lineStyle=dict(width=2.2, type="dashed", color="#6366f1"), itemStyle=dict(color="#6366f1"), emphasis=dict(focus="series"), data=xy("masked_full_filter", "n_slot_binding_heads")),
-            dict(type="heatmap", name="Uniform ep 44", xAxisIndex=2, yAxisIndex=2, data=hmap("uniform_gidd", 44), label=dict(show=False), tooltip=dict(formatter="js:p => 'Uniform ep 44 · L' + p.value[1] + 'H' + p.value[0] + ': ' + p.value[2] + '% own-species attn'")),
-            dict(type="heatmap", name="Uniform ep 52", xAxisIndex=3, yAxisIndex=3, data=hmap("uniform_gidd", 52), label=dict(show=False), tooltip=dict(formatter="js:p => 'Uniform ep 52 · L' + p.value[1] + 'H' + p.value[0] + ': ' + p.value[2] + '% own-species attn'")),
+            dict(type="heatmap", name="Uniform ep 44", xAxisIndex=2, yAxisIndex=2, data=hmap("uniform_gidd", 44), label=dict(show=False), tooltip=dict(trigger="item", formatter="js:p => 'Uniform ep 44 · L' + p.value[1] + 'H' + p.value[0] + ': ' + p.value[2] + '% own-species attn'")),
+            dict(type="heatmap", name="Uniform ep 52", xAxisIndex=3, yAxisIndex=3, data=hmap("uniform_gidd", 52), label=dict(show=False), tooltip=dict(trigger="item", formatter="js:p => 'Uniform ep 52 · L' + p.value[1] + 'H' + p.value[0] + ': ' + p.value[2] + '% own-species attn'")),
         ],
     )
-    title = "Slot-binding attention heads snap from 1/6 chance to 95–99% right at the loss cliff"
+    title = f"Pokémon-to-field matching heads snap from 1/6 chance to {min_sel:.1f}%–{max_sel:.1f}% during the loss drop"
     subtitle = (
-        "64 validation teams, 6 species clean and 78 fields masked/noised (t = 78/84). Own-slot selectivity divides attention from slot i's "
-        "ability/item/moves onto species i by attention onto all 6 species. Active head = >25% own-species attention and >70% selectivity."
+        f"{circuit_data['n_val_teams']} validation teams, 6 species clean and 78 fields masked/noised (t = 78/84). "
+        "Own-slot selectivity divides attention from slot i's ability/item/moves onto species i by attention onto all 6 species. "
+        "Active matching head = >25% own-species attention and >70% selectivity (0-based layers L0–L5)."
     )
-    note = "Lead slot-binding head emerges in Layer 2 across all three models (L2H7 Masked no tables, L2H4 Uniform, L2H5 Masked full filter). Rule tables in the loss delay circuit formation by 8 epochs and halve head recruitment (16 -> 7)."
+    note = (
+        f"Epoch-80 lead heads: {m_lead} (Masked, no tables, {m80['n_slot_binding_heads']}/48 active), "
+        f"{u_lead} (Uniform, {u80['n_slot_binding_heads']}/48 active), "
+        f"{f_lead} (Masked, full filter, {f80['n_slot_binding_heads']}/48 active). "
+        "Validation loss begins falling 2–8 epochs before this t = 78/84 probe leaves 1/6 chance."
+    )
     return option, title, subtitle, note
 
 
 def build_ablation_figure(ablation_data):
-    """Storyboard Figure 3: causal head ablation (top-k slot-binding heads vs matched random non-SB controls)."""
+    """Storyboard Figure 3: causal head ablation (top-k matching heads vs layer-matched non-matching controls)."""
     ks = [str(k) for k in ablation_data["ks"]]
+    m_arm = ablation_data["arms"]["masked_no_table"]
+    u_arm = ablation_data["arms"]["uniform_gidd"]
 
-    def vals(arm_id, bucket, key):
-        return [round(ablation_data["arms"][arm_id][bucket][k][key] * 100.0, 1) for k in ks]
+    def vals(arm, bucket, key):
+        return [round(arm[bucket][k][key] * 100.0, 1) for k in ks]
+
+    m_k8 = m_arm["slot_binding_ablation"]["8"]["legality"] * 100.0
+    u_k8 = u_arm["slot_binding_ablation"]["8"]["legality"] * 100.0
+    m_ab12 = m_arm["slot_binding_ablation"]["12"]["ability_err"] * 100.0
+    u_ab12 = u_arm["slot_binding_ablation"]["12"]["ability_err"] * 100.0
+    m_cab12 = m_arm["random_control"]["12"]["ability_err"] * 100.0
+    u_cab12 = u_arm["random_control"]["12"]["ability_err"] * 100.0
+    m_dup12 = m_arm["slot_binding_ablation"]["12"].get("dup_species", 0.0) * 100.0
+    u_dup12 = u_arm["slot_binding_ablation"]["12"].get("dup_species", 0.0) * 100.0
+    m_cdup12 = m_arm["random_control"]["12"].get("dup_species", 0.0) * 100.0
+    u_cdup12 = u_arm["random_control"]["12"].get("dup_species", 0.0) * 100.0
 
     option = dict(
         animation=False,
-        legend=dict(top=2, textStyle=dict(fontSize=11.5), data=["Slot-binding heads ablated", "Matched random non-SB heads (3x mean)"]),
+        legend=dict(top=2, textStyle=dict(fontSize=11), data=["Pokémon-to-field matching heads ablated", "Nearest-layer low-selectivity controls (3x mean)"]),
         tooltip=dict(trigger="axis"),
         title=[
             dict(text="Masked, no tables — First-try legality (%)", left="26%", top=36, textAlign="center", textStyle=dict(fontSize=12, fontWeight="bold")),
@@ -523,37 +678,46 @@ def build_ablation_figure(ablation_data):
             dict(type="value", gridIndex=3, min=0, max=100, interval=25, axisLabel=dict(formatter="{value}%")),
         ],
         series=[
-            dict(type="line", name="Slot-binding heads ablated", xAxisIndex=0, yAxisIndex=0, symbolSize=7, lineStyle=dict(width=2.6, color="#dc2626"), itemStyle=dict(color="#dc2626"), emphasis=dict(focus="series"), data=vals("masked_no_table", "slot_binding_ablation", "legality")),
-            dict(type="line", name="Matched random non-SB heads (3x mean)", xAxisIndex=0, yAxisIndex=0, symbolSize=6, lineStyle=dict(width=2.2, type="dashed", color="#64748b"), itemStyle=dict(color="#64748b"), emphasis=dict(focus="series"), data=vals("masked_no_table", "random_control", "legality")),
-            dict(type="line", name="Slot-binding heads ablated", xAxisIndex=1, yAxisIndex=1, symbolSize=7, lineStyle=dict(width=2.6, color="#dc2626"), itemStyle=dict(color="#dc2626"), emphasis=dict(focus="series"), data=vals("uniform_gidd", "slot_binding_ablation", "legality")),
-            dict(type="line", name="Matched random non-SB heads (3x mean)", xAxisIndex=1, yAxisIndex=1, symbolSize=6, lineStyle=dict(width=2.2, type="dashed", color="#64748b"), itemStyle=dict(color="#64748b"), emphasis=dict(focus="series"), data=vals("uniform_gidd", "random_control", "legality")),
-            dict(type="line", name="Illegal moves (SB ablated)", xAxisIndex=2, yAxisIndex=2, symbolSize=6, lineStyle=dict(width=2.4, color="#ea580c"), itemStyle=dict(color="#ea580c"), emphasis=dict(focus="series"), data=vals("masked_no_table", "slot_binding_ablation", "move_err")),
-            dict(type="line", name="Illegal abilities (SB ablated)", xAxisIndex=2, yAxisIndex=2, symbolSize=6, lineStyle=dict(width=2.4, color="#dc2626"), itemStyle=dict(color="#dc2626"), emphasis=dict(focus="series"), data=vals("masked_no_table", "slot_binding_ablation", "ability_err")),
-            dict(type="line", name="Illegal moves (random ctrl)", xAxisIndex=2, yAxisIndex=2, symbolSize=5, lineStyle=dict(width=1.8, type="dashed", color="#94a3b8"), itemStyle=dict(color="#94a3b8"), emphasis=dict(focus="series"), data=vals("masked_no_table", "random_control", "move_err")),
-            dict(type="line", name="Illegal abilities (random ctrl)", xAxisIndex=2, yAxisIndex=2, symbolSize=5, lineStyle=dict(width=1.8, type="dotted", color="#64748b"), itemStyle=dict(color="#64748b"), emphasis=dict(focus="series"), data=vals("masked_no_table", "random_control", "ability_err")),
-            dict(type="line", name="Illegal moves (SB ablated)", xAxisIndex=3, yAxisIndex=3, symbolSize=6, lineStyle=dict(width=2.4, color="#ea580c"), itemStyle=dict(color="#ea580c"), emphasis=dict(focus="series"), data=vals("uniform_gidd", "slot_binding_ablation", "move_err")),
-            dict(type="line", name="Illegal abilities (SB ablated)", xAxisIndex=3, yAxisIndex=3, symbolSize=6, lineStyle=dict(width=2.4, color="#dc2626"), itemStyle=dict(color="#dc2626"), emphasis=dict(focus="series"), data=vals("uniform_gidd", "slot_binding_ablation", "ability_err")),
-            dict(type="line", name="Illegal moves (random ctrl)", xAxisIndex=3, yAxisIndex=3, symbolSize=5, lineStyle=dict(width=1.8, type="dashed", color="#94a3b8"), itemStyle=dict(color="#94a3b8"), emphasis=dict(focus="series"), data=vals("uniform_gidd", "random_control", "move_err")),
-            dict(type="line", name="Illegal abilities (random ctrl)", xAxisIndex=3, yAxisIndex=3, symbolSize=5, lineStyle=dict(width=1.8, type="dotted", color="#64748b"), itemStyle=dict(color="#64748b"), emphasis=dict(focus="series"), data=vals("uniform_gidd", "random_control", "ability_err")),
+            dict(type="line", name="Pokémon-to-field matching heads ablated", xAxisIndex=0, yAxisIndex=0, symbolSize=7, lineStyle=dict(width=2.6, color="#dc2626"), itemStyle=dict(color="#dc2626"), emphasis=dict(focus="series"), data=vals(m_arm, "slot_binding_ablation", "legality")),
+            dict(type="line", name="Nearest-layer low-selectivity controls (3x mean)", xAxisIndex=0, yAxisIndex=0, symbolSize=6, lineStyle=dict(width=2.2, type="dashed", color="#64748b"), itemStyle=dict(color="#64748b"), emphasis=dict(focus="series"), data=vals(m_arm, "random_control", "legality")),
+            dict(type="line", name="Pokémon-to-field matching heads ablated", xAxisIndex=1, yAxisIndex=1, symbolSize=7, lineStyle=dict(width=2.6, color="#dc2626"), itemStyle=dict(color="#dc2626"), emphasis=dict(focus="series"), data=vals(u_arm, "slot_binding_ablation", "legality")),
+            dict(type="line", name="Nearest-layer low-selectivity controls (3x mean)", xAxisIndex=1, yAxisIndex=1, symbolSize=6, lineStyle=dict(width=2.2, type="dashed", color="#64748b"), itemStyle=dict(color="#64748b"), emphasis=dict(focus="series"), data=vals(u_arm, "random_control", "legality")),
+            dict(type="line", name="Illegal moves (matching ablated)", xAxisIndex=2, yAxisIndex=2, symbolSize=6, lineStyle=dict(width=2.4, color="#ea580c"), itemStyle=dict(color="#ea580c"), emphasis=dict(focus="series"), data=vals(m_arm, "slot_binding_ablation", "move_err")),
+            dict(type="line", name="Illegal abilities (matching ablated)", xAxisIndex=2, yAxisIndex=2, symbolSize=6, lineStyle=dict(width=2.4, color="#dc2626"), itemStyle=dict(color="#dc2626"), emphasis=dict(focus="series"), data=vals(m_arm, "slot_binding_ablation", "ability_err")),
+            dict(type="line", name="Illegal moves (control)", xAxisIndex=2, yAxisIndex=2, symbolSize=5, lineStyle=dict(width=1.8, type="dashed", color="#94a3b8"), itemStyle=dict(color="#94a3b8"), emphasis=dict(focus="series"), data=vals(m_arm, "random_control", "move_err")),
+            dict(type="line", name="Illegal abilities (control)", xAxisIndex=2, yAxisIndex=2, symbolSize=5, lineStyle=dict(width=1.8, type="dotted", color="#64748b"), itemStyle=dict(color="#64748b"), emphasis=dict(focus="series"), data=vals(m_arm, "random_control", "ability_err")),
+            dict(type="line", name="Illegal moves (matching ablated)", xAxisIndex=3, yAxisIndex=3, symbolSize=6, lineStyle=dict(width=2.4, color="#ea580c"), itemStyle=dict(color="#ea580c"), emphasis=dict(focus="series"), data=vals(u_arm, "slot_binding_ablation", "move_err")),
+            dict(type="line", name="Illegal abilities (matching ablated)", xAxisIndex=3, yAxisIndex=3, symbolSize=6, lineStyle=dict(width=2.4, color="#dc2626"), itemStyle=dict(color="#dc2626"), emphasis=dict(focus="series"), data=vals(u_arm, "slot_binding_ablation", "ability_err")),
+            dict(type="line", name="Illegal moves (control)", xAxisIndex=3, yAxisIndex=3, symbolSize=5, lineStyle=dict(width=1.8, type="dashed", color="#94a3b8"), itemStyle=dict(color="#94a3b8"), emphasis=dict(focus="series"), data=vals(u_arm, "random_control", "move_err")),
+            dict(type="line", name="Illegal abilities (control)", xAxisIndex=3, yAxisIndex=3, symbolSize=5, lineStyle=dict(width=1.8, type="dotted", color="#64748b"), itemStyle=dict(color="#64748b"), emphasis=dict(focus="series"), data=vals(u_arm, "random_control", "ability_err")),
         ],
     )
-    title = "Causal ablation confirms the slot-binding circuit: knocking out 8/48 heads drops legality to 1.6% in both models"
-    subtitle = (
-        "Epoch-80 checkpoints (shared 5e-4 -> 5e-5 recipe), 64 unconstrained teams per condition at ask 12/24, guidance 1. "
-        "Exact head zeroing via self_attn.out_proj weight columns; random controls average 3 draws from the bottom 24 non-slot-binding heads."
+    title = (
+        f"Causal head ablation: knocking out 8/48 matching heads drops legality to "
+        f"{m_k8:.1f}% (Masked) and {u_k8:.1f}% (Uniform)"
     )
-    note = "Bottom panels: solid orange = illegal moves (SB ablated), solid red = illegal abilities (SB ablated); dashed/dotted grey = matched random controls."
+    subtitle = (
+        f"Epoch-80 checkpoints (shared 5e-4 -> 5e-5 recipe), {ablation_data['n_teams']} unconstrained teams per condition at ask "
+        "12/24, guidance 1 (paired sampling seed; SE ≈ 6 pp near 50%). Exact zero ablation via self_attn.out_proj weight columns; "
+        "controls draw 3x nearest-layer sets with selectivity < 70%."
+    )
+    note = (
+        f"Bottom panels: solid orange = illegal moves (matching ablated), solid red = illegal abilities (matching ablated); "
+        f"dashed/dotted grey = nearest-layer low-selectivity controls. At k = 12, illegal abilities reach {m_ab12:.1f}% / {u_ab12:.1f}% "
+        f"vs {m_cab12:.1f}% / {u_cab12:.1f}% on controls (while controls drive duplicate species higher: "
+        f"{m_cdup12:.1f}% / {u_cdup12:.1f}% vs {m_dup12:.1f}% / {u_dup12:.1f}%)."
+    )
     return option, title, subtitle, note
 
 
 def build_all_figures(curves_path=CURVES_PATH, circuit_path=CIRCUIT_PATH, ablation_path=ABLATION_PATH, out_dir=FIG_DIR):
-    """Write all three mechanistic slot-binding storyboard HTML figures to out_dir."""
+    """Write all three mechanistic Pokémon-to-field matching HTML figures to out_dir."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     pages = []
     if Path(curves_path).exists():
         opt, title, sub, note = build_phase_transition_figure(json.loads(Path(curves_path).read_text()))
-        pages.append(write_chart(opt, out_dir / "01_train_val_phase_transition.html", title=title, subtitle=sub, note=note, height=370))
+        pages.append(write_chart(opt, out_dir / "01_train_val_phase_transition.html", title=title, subtitle=sub, note=note, height=390))
     if Path(circuit_path).exists():
         opt, title, sub, note = build_emergence_figure(json.loads(Path(circuit_path).read_text()))
         pages.append(write_chart(opt, out_dir / "02_slot_binding_head_emergence.html", title=title, subtitle=sub, note=note, height=575))

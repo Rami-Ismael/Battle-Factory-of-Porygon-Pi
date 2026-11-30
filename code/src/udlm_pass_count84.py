@@ -602,7 +602,7 @@ def _arm_display_label(report):
     if arm_id == "udlm_loglinear_nofilter":
         return "Uniform (earlier 4e-4 recipe)"
     if arm_id == "udlm_loglinear_gidd_lr":
-        return "Uniform (shared GIDD-style recipe)"
+        return "Uniform (shared 5e-4 -> 5e-5 cosine recipe)"
     return report.get("arm_reader") or ARM_READER
 
 
