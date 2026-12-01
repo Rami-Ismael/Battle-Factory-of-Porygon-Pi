@@ -19,6 +19,13 @@ class UniformFoulPlayDeep432Test(unittest.TestCase):
         self.assertAlmostEqual(FP.spearman_corr([1, 2, 3, 4], [10, 20, 30, 40]), 1.0, places=6)
         self.assertAlmostEqual(FP.spearman_corr([1, 2, 3, 4], [40, 30, 20, 10]), -1.0, places=6)
 
+    def test_load_train_lineups_from_json_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "train.json"
+            p.write_text(json.dumps([["b", "a"], ["d", "c"]]))
+            got = FP._load_train_lineups(p)
+            self.assertEqual(got, {("a", "b"), ("c", "d")})
+
     def test_summarize_figures_and_comment_from_synthetic_grids(self):
         with tempfile.TemporaryDirectory() as tmp:
             res_dir = Path(tmp) / "results"

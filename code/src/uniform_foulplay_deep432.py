@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -109,7 +110,10 @@ def bootstrap_diff(a_vals, b_vals, *, draws=4000, seed=BOOT_SEED + 5) -> dict:
     return dict(mean=float(a.mean() - b.mean()), interval=[float(lo), float(hi)])
 
 
-def _load_train_lineups() -> set[tuple[str, ...]]:
+def _load_train_lineups(cache_path: Path | None = None) -> set[tuple[str, ...]]:
+    path = cache_path or (Path(os.environ["FP432_TRAIN_LINEUPS"]) if os.environ.get("FP432_TRAIN_LINEUPS") else None)
+    if path is not None and path.exists():
+        return {tuple(sorted(lu)) for lu in json.loads(path.read_text())}
     import retrain_default_report as R
 
     return {tuple(sorted(lu)) for lu in R._train_lineups()}
@@ -452,6 +456,7 @@ def main():
     sub = parser.add_subparsers(dest="cmd", required=True)
     sm = sub.add_parser("summarize")
     sm.add_argument("--out", type=Path, default=OUT_JSON)
+    sm.add_argument("--train-lineups", type=Path, default=None)
     fg = sub.add_parser("figures")
     fg.add_argument("out_dir", type=Path)
     fg.add_argument("--summary", type=Path, default=OUT_JSON)
@@ -461,7 +466,8 @@ def main():
     args = parser.parse_args()
 
     if args.cmd == "summarize":
-        data = summarize_grids()
+        tlu = _load_train_lineups(args.train_lineups)
+        data = summarize_grids(train_lineups=tlu)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(data, indent=2))
         print(f"FP432_SUMMARIZE_DONE {args.out}", flush=True)
