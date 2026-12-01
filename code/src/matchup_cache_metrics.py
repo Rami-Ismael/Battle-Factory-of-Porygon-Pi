@@ -17,12 +17,16 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from pathlib import Path
 from typing import Any
 
 DEFAULT_FORMAT_ID = "gen9championsvgc2026regmb"
 _SQL_CHUNK = 400
+_STATS = ("HP", "Atk", "Def", "SpA", "SpD", "Spe")
+_NEUTRAL_NATURES = frozenset({"hardy", "docile", "serious", "bashful", "quirky"})
+_TRAINING_HASH_CACHE: dict[tuple[str, int], frozenset[str]] = {}
 
 
 def hash_canonical_paste(canon_paste: str) -> str:
@@ -130,15 +134,31 @@ def _count_team_battles(
     return recalled, needed
 
 
+def _origin_matches_prefixes(origin: str, arm_origin_prefix: str | Sequence[str] | None) -> bool:
+    if not arm_origin_prefix:
+        return False
+    if isinstance(arm_origin_prefix, str):
+        return origin.startswith(arm_origin_prefix)
+    return any(bool(p) and origin.startswith(p) for p in arm_origin_prefix)
+
+
 def _classify_preexisting(
     existing_teams: dict[str, tuple[int, str]],
-    arm_origin_prefix: str | None,
-) -> tuple[int, int]:
-    """Split preexisting teams into `(cross_model_count, same_arm_prior_count)`."""
-    if not arm_origin_prefix:
-        return len(existing_teams), 0
-    same_arm = sum(1 for _, origin in existing_teams.values() if origin.startswith(arm_origin_prefix))
-    return len(existing_teams) - same_arm, same_arm
+    arm_origin_prefix: str | Sequence[str] | None,
+    cell_origin: str | None = None,
+) -> tuple[int, int, int]:
+    """Split preexisting teams into `(cross_model_count, same_arm_prior_count, resumed_self_count)`."""
+    resumed_self = 0
+    same_arm = 0
+    cross_model = 0
+    for _, origin in existing_teams.values():
+        if cell_origin and origin == cell_origin:
+            resumed_self += 1
+        elif _origin_matches_prefixes(origin, arm_origin_prefix):
+            same_arm += 1
+        else:
+            cross_model += 1
+    return cross_model, same_arm, resumed_self
 
 
 def sqlite_cache_plan_stats(
@@ -149,24 +169,31 @@ def sqlite_cache_plan_stats(
     *,
     per_cell: int = 1,
     format_id: str = DEFAULT_FORMAT_ID,
-    arm_origin_prefix: str | None = None,
+    arm_origin_prefix: str | Sequence[str] | None = None,
+    cell_origin: str | None = None,
 ) -> dict[str, Any]:
     """Read-only pre-battle audit of battles recalled from `matchup_regmb.sqlite`.
 
-    Pass `arm_origin_prefix` (e.g. `"fp_ridge_eval:enc_mdlm_full_17m"`) so teams previously
-    inserted by earlier cells of the same arm are tracked as `same_arm_prior_teams` instead of
-    inflating `cross_model_team_overlap_rate`.
+    Pass `arm_origin_prefix` (str or sequence of prefixes across Stage 4 / Stage 5 grids) so teams
+    previously inserted by earlier cells of the same arm are tracked as `same_arm_prior_teams`
+    instead of inflating `cross_model_team_overlap_rate`. Pass `cell_origin` so resuming an
+    incomplete cell does not count its own earlier battles as recalled cache hits.
     """
     unique_hashes = list(dict.fromkeys(team_hashes))
     existing_teams = _existing_team_info(con, unique_hashes, format_id)
     existing_ids = [tid for tid, _ in existing_teams.values()]
     existing_cells = _existing_cell_battles(con, policy_id, existing_ids, col_team_ids)
 
-    recalled_unique, new_unique = 0, 0
+    recalled_unique, new_unique, resumed_self_battles = 0, 0, 0
     per_hash_counts: dict[str, tuple[int, int]] = {}
     for h in unique_hashes:
-        tid = existing_teams[h][0] if h in existing_teams else None
+        info = existing_teams.get(h)
+        tid = info[0] if info is not None else None
+        is_resumed_self = bool(cell_origin and info is not None and info[1] == cell_origin)
         rec, need = _count_team_battles(tid, col_team_ids, existing_cells, per_cell)
+        if is_resumed_self:
+            resumed_self_battles += rec
+            rec, need = 0, rec + need
         per_hash_counts[h] = (rec, need)
         recalled_unique += rec
         new_unique += need
@@ -185,13 +212,17 @@ def sqlite_cache_plan_stats(
             seen.add(h)
 
     unique_total_battles = recalled_unique + new_unique
-    cross_model_count, same_arm_prior = _classify_preexisting(existing_teams, arm_origin_prefix)
+    cross_model_count, same_arm_prior, resumed_self_teams = _classify_preexisting(
+        existing_teams, arm_origin_prefix, cell_origin=cell_origin
+    )
     dup_stats = within_model_duplicate_stats(team_hashes)
     return {
         **dup_stats,
-        "preexisting_unique_teams": len(existing_teams),
+        "preexisting_unique_teams": len(existing_teams) - resumed_self_teams,
         "cross_model_preexisting_teams": cross_model_count,
         "same_arm_prior_teams": same_arm_prior,
+        "resumed_self_teams": resumed_self_teams,
+        "resumed_self_battles": resumed_self_battles,
         "cross_model_team_overlap_rate": (cross_model_count / len(unique_hashes)) if unique_hashes else 0.0,
         "unique_required_battles": unique_total_battles,
         "recalled_unique_battles": recalled_unique,
@@ -209,6 +240,98 @@ def sqlite_cache_plan_stats(
     }
 
 
+def _slot_canon_text(slot: Mapping[str, Any]) -> str:
+    head = slot["species"] + (f" @ {slot['item']}" if slot["item"] else "")
+    lines = [head, f"Ability: {slot['ability']}", "Level: 50"]
+    ev = " / ".join(f"{slot['evs'][k]} {k}" for k in _STATS if slot["evs"].get(k))
+    if ev:
+        lines.append(f"EVs: {ev}")
+    lines.append(f"{slot['nature']} Nature")
+    lines.extend(f"- {m}" for m in slot["moves"])
+    return "\n".join(lines)
+
+
+def _norm_key(text: str) -> str:
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+def canonical_hash_from_slots(slots: Sequence[Mapping[str, Any]]) -> str:
+    """Compute exact `matchup_db.canon_hash(canonical_paste(...))` from decoded display-name slot dicts."""
+    normalized = []
+    for s in slots:
+        nat = (s.get("nature") or "Serious").strip()
+        if _norm_key(nat) in _NEUTRAL_NATURES:
+            nat = "Serious"
+        evs = {k: int(s["evs"].get(k, 0)) for k in _STATS}
+        normalized.append({
+            "species": s["species"].strip(),
+            "item": (s.get("item") or "").strip(),
+            "ability": s["ability"].strip(),
+            "nature": nat,
+            "evs": evs,
+            "moves": sorted(m.strip() for m in s["moves"]),
+        })
+    normalized.sort(key=lambda x: (_norm_key(x["species"]), _norm_key(x["item"]), _norm_key(x["ability"])))
+    canon = "\n\n".join(_slot_canon_text(s) for s in normalized) + "\n"
+    return hash_canonical_paste(canon)
+
+
+def _row_to_display_slots(row: Sequence[int], vocab: Any, look: Mapping[str, str]) -> list[dict[str, Any]]:
+    import team84 as T
+
+    decoded = T.decode(vocab, row)
+    return [
+        {
+            "species": look.get(s["species"], s["species"]),
+            "ability": look.get(s["ability"], s["ability"]),
+            "item": look.get(s["item"], s["item"]),
+            "nature": look.get(s["nature"], s["nature"]),
+            "moves": [look.get(m, m) for m in s["moves"]],
+            "evs": s["evs"],
+        }
+        for s in decoded
+    ]
+
+
+def load_training_team_hashes(
+    table_path: str | Path,
+    *,
+    vocab: Any = None,
+    look: Mapping[str, str] | None = None,
+) -> frozenset[str]:
+    """Load exact canonical Showdown hashes for all training rows of an 84-field `.npz` table."""
+    path = Path(table_path).resolve()
+    cache_key = (str(path), path.stat().st_mtime_ns)
+    cached = _TRAINING_HASH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    import numpy as np
+    import team84 as T
+
+    if vocab is None:
+        vocab = T.regulation_vocab()
+    if look is None:
+        import asked_vs_got as avg
+
+        _, _, _, base_look, _ = avg.setup()
+        look = dict(base_look)
+        look.update(vocab.regulation["names"])
+
+    d = np.load(path)
+    if "all_X" in d:
+        mask = ~d["all_val"].astype(bool)
+        if "all_W" in d:
+            mask = mask & ~np.isnan(d["all_W"])
+        rows = d["all_X"][mask].astype(np.int64)
+    else:
+        rows = d["X"].astype(np.int64)
+
+    hashes = frozenset(canonical_hash_from_slots(_row_to_display_slots(r, vocab, look)) for r in rows)
+    _TRAINING_HASH_CACHE[cache_key] = hashes
+    return hashes
+
+
 def score_pastes_instrumented(
     con: sqlite3.Connection,
     pastes: Sequence[str],
@@ -216,7 +339,7 @@ def score_pastes_instrumented(
     per_cell: int = 1,
     seed: int | None = None,
     origin: str = "eval",
-    arm_origin_prefix: str | None = None,
+    arm_origin_prefix: str | Sequence[str] | None = None,
     set_name: str = "top50",
     policy_id: int | None = None,
     runner: Any = None,
@@ -231,7 +354,13 @@ def score_pastes_instrumented(
     hashes = [hash_canonical_paste(canon_fn(p)) for p in pastes]
     col_ids = mdb.set_members(con, set_name)
     metrics = sqlite_cache_plan_stats(
-        con, pid, hashes, col_ids, per_cell=per_cell, arm_origin_prefix=arm_origin_prefix
+        con,
+        pid,
+        hashes,
+        col_ids,
+        per_cell=per_cell,
+        arm_origin_prefix=arm_origin_prefix,
+        cell_origin=origin,
     )
     if training_hashes is not None:
         metrics.update(training_copy_stats(hashes, training_hashes))
@@ -277,6 +406,11 @@ def _aggregate_records(
     }
     if training_hashes is not None:
         summary.update(training_copy_stats(all_hashes, training_hashes))
+    elif records and all("exact_training_copies" in r for r in records):
+        copies = sum(int(r["exact_training_copies"]) for r in records)
+        total = sum(int(r.get("total_teams", len(r.get("canon_hashes", ())))) for r in records)
+        summary["exact_training_copies"] = copies
+        summary["exact_training_copy_rate"] = (copies / total) if total else 0.0
     return summary
 
 

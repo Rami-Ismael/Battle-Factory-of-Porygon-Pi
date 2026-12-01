@@ -31,12 +31,16 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
+import checkpoints as ckpt_io
 import ettin_mdlm_data as edata
 import ettin_mdlm_sample as esample
 import ettin_mdlm_train as etrain
 import inplace_prompt_grid as ipg
 import masked_diffusion_text as diffusion_text
 import masked_lora_trainer as lora_t
+
+NATS_HELD_OUT_COUNT = 1024
+NATS_HELD_OUT_SEED = 20261114
 
 
 def _sync_device(device: torch.device) -> None:
@@ -54,11 +58,30 @@ def _peak_memory_mib(device: torch.device) -> float | None:
     return None
 
 
+def _load_nats_check_1024(table_path: Path) -> tuple[np.ndarray, str] | None:
+    """Reproduce `nats_check.held_out_teams` (1,024 validation rows, seed 20261114) from `lossdata84_shuffled_only.npz`."""
+    import hashlib
+
+    nats_table = table_path.parent / 'lossdata84_shuffled_only.npz'
+    if not nats_table.exists():
+        return None
+    d = np.load(nats_table)
+    val = d['all_val'].astype(bool)
+    all_x = d['all_X'].astype(np.int64)
+    train_bytes = {r.tobytes() for r in all_x[~val]}
+    rows = np.array([r for r in all_x[val] if r.tobytes() not in train_bytes], dtype=np.int64)
+    picked = rows[np.random.default_rng(NATS_HELD_OUT_SEED).permutation(len(rows))[:NATS_HELD_OUT_COUNT]]
+    sha = hashlib.sha256(np.ascontiguousarray(picked).tobytes()).hexdigest()
+    return picked, sha
+
+
 def check_dataset_separation_and_coverage(
     data: dict[str, Any],
     batcher: edata.EttinFastBatcher,
+    *,
+    table_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Verify SHA-256, zero overlap with excluded/held-out sets, and zero vocab/tokenizer drops."""
+    """Verify SHA-256, zero overlap with excluded/held-out sets (incl. nats_check 1,024), and 644-token coverage."""
     sha_ok = data['sha256'] == edata.EXPECTED_TABLE_SHA256
     excluded = lora_t.load_excluded_groups(edata.EXCLUDED_TEAMS_FILE)
     train_x, val_x = data['train_x'], data['val_x']
@@ -75,8 +98,19 @@ def check_dataset_separation_and_coverage(
     train_keys = {edata.canonical_team_key_84(r) for r in train_x}
     val_keys = {edata.canonical_team_key_84(r) for r in val_x}
     train_val_overlap = len(train_keys & val_keys)
-    heldout_clean = overlaps['ranks51_100'] == 0 and overlaps['heldout_grid'] == 0
-    passed = sha_ok and heldout_clean and train_val_overlap == 0 and batcher.seq_len == 644
+
+    nats_info = _load_nats_check_1024(table_path) if table_path is not None else None
+    nats_checked = 0
+    nats_overlap = 0
+    nats_sha: str | None = None
+    if nats_info is not None:
+        nats_rows, nats_sha = nats_info
+        nats_checked = len(nats_rows)
+        nats_overlap = sum(1 for r in nats_rows if edata.canonical_team_key_84(r) in train_keys)
+
+    nats_ok = (nats_checked == NATS_HELD_OUT_COUNT and nats_overlap == 0) if table_path is not None else True
+    heldout_clean = overlaps['ranks51_100'] == 0 and overlaps['heldout_grid'] == 0 and nats_ok
+    passed = bool(sha_ok and heldout_clean and train_val_overlap == 0 and batcher.seq_len == 644)
     return {
         'passed': passed,
         'sha256': data['sha256'],
@@ -84,6 +118,9 @@ def check_dataset_separation_and_coverage(
         'n_train': len(train_x),
         'n_val': len(val_x),
         'excluded_overlaps': overlaps,
+        'nats_check_1024_checked': int(nats_checked),
+        'nats_check_1024_overlap': int(nats_overlap),
+        'nats_check_1024_sha256': nats_sha,
         'heldout_clean': heldout_clean,
         'train_val_exact_overlap': int(train_val_overlap),
         'seq_len': batcher.seq_len,
@@ -156,11 +193,14 @@ def _decode_overfit_probe(
     device: torch.device,
     use_amp_bf16: bool,
 ) -> dict[str, Any]:
-    """Decode 4 memorized teams on the exact 644-token padded canvas (54-slot mon-0 infill + full 324-slot blank)."""
+    """Decode 4 memorized teams on the exact 644-token canvas: 54-slot random infill, 54-slot mon-0 infill, & full blank."""
     model.eval()
-    exact_partial_matches = 0
-    partial_token_accs: list[float] = []
-    partial_legal_count = 0
+    random_exact_matches = 0
+    random_token_accs: list[float] = []
+    random_legal_count = 0
+    mon0_exact_matches = 0
+    mon0_token_accs: list[float] = []
+    mon0_legal_count = 0
     full_legal_count = 0
     full_previews: list[dict[str, Any]] = []
 
@@ -169,13 +209,42 @@ def _decode_overfit_probe(
     val = Validator()
     names = ipg.vocabulary()
     mon0_slots = [p for s in batcher.slots if s.path.startswith('team[0].') for p in range(s.first_token, s.first_token + s.length)]
+    probe_rng = np.random.default_rng(0)
     try:
         for i in range(4):
             ask = float(rows_w[i])
             clean_batch, _, _ = batcher.assemble(rows_x[i:i + 1], rows_w[i:i + 1])
             target_ids = clean_batch.input_ids[0].tolist()
+            blank_task = edata.make_blank_all6_task()
+            blank_built = diffusion_text.in_place_text(
+                blank_task, ask, batcher.tokenizer, edata.TEXT_LIMIT, null_ask=batcher.null_ask
+            )
+            spans = [list(range(s.first_token, s.first_token + s.length)) for s in blank_built.slots]
 
-            # Exact 644-token padded canvas with Pokémon 0 (54 slot tokens) masked
+            # 1. In-distribution 54-slot random token mask (matches pure token-level MDLM training)
+            rand_slots = sorted(probe_rng.choice(batcher.slot_indices, size=len(mon0_slots), replace=False).tolist())
+            rand_canvas = clean_batch.input_ids.clone().to(device)
+            rand_canvas[0, rand_slots] = batcher.mask_id
+            rand_res = esample.sample_ettin_mdlm(
+                model,
+                rand_canvas,
+                rand_slots,
+                mask_id=batcher.mask_id,
+                guidance=1.0,
+                temperature=0.0,
+                steps=len(rand_slots),
+                use_amp_bf16=use_amp_bf16,
+            )
+            rand_ids = rand_res.ids[0].cpu().tolist()
+            rand_matched = sum(1 for p in rand_slots if rand_ids[p] == target_ids[p])
+            random_token_accs.append(rand_matched / len(rand_slots))
+            if rand_matched == len(rand_slots):
+                random_exact_matches += 1
+            r_values, _ = ipg.slot_values(batcher.tokenizer, rand_ids, spans)
+            if ipg.judge(blank_task, blank_built, r_values, val, names)['legal']:
+                random_legal_count += 1
+
+            # 2. Contiguous 54-slot Pokémon-0 mask (diagnostic for cross-team global attention)
             masked_canvas = clean_batch.input_ids.clone().to(device)
             masked_canvas[0, mon0_slots] = batcher.mask_id
             res = esample.sample_ettin_mdlm(
@@ -190,21 +259,14 @@ def _decode_overfit_probe(
             )
             pred_ids = res.ids[0].cpu().tolist()
             matched = sum(1 for p in mon0_slots if pred_ids[p] == target_ids[p])
-            partial_token_accs.append(matched / len(mon0_slots))
+            mon0_token_accs.append(matched / len(mon0_slots))
             if matched == len(mon0_slots):
-                exact_partial_matches += 1
-
-            blank_task = edata.make_blank_all6_task()
-            blank_built = diffusion_text.in_place_text(
-                blank_task, ask, batcher.tokenizer, edata.TEXT_LIMIT, null_ask=batcher.null_ask
-            )
-            spans = [list(range(s.first_token, s.first_token + s.length)) for s in blank_built.slots]
+                mon0_exact_matches += 1
             p_values, _ = ipg.slot_values(batcher.tokenizer, pred_ids, spans)
-            p_verdict = ipg.judge(blank_task, blank_built, p_values, val, names)
-            if p_verdict['legal']:
-                partial_legal_count += 1
+            if ipg.judge(blank_task, blank_built, p_values, val, names)['legal']:
+                mon0_legal_count += 1
 
-            # Full-blank decode (all 324 slot tokens) at this team's ask
+            # 3. Full-blank decode (all 324 slot tokens) at this team's ask
             cond_canvas = torch.from_numpy(batcher.blank_canvas_ids(ask)).unsqueeze(0).to(device)
             full_res = esample.sample_ettin_mdlm(
                 model,
@@ -231,12 +293,33 @@ def _decode_overfit_probe(
         val.close()
 
     return {
-        'partial_54slot_exact_matches': int(exact_partial_matches),
-        'partial_54slot_mean_token_acc': float(np.mean(partial_token_accs)),
-        'partial_54slot_legal_of_4': int(partial_legal_count),
+        'random_54slot_exact_matches': int(random_exact_matches),
+        'random_54slot_mean_token_acc': float(np.mean(random_token_accs)),
+        'random_54slot_legal_of_4': int(random_legal_count),
+        'contiguous_mon0_54slot_exact_matches': int(mon0_exact_matches),
+        'contiguous_mon0_54slot_mean_token_acc': float(np.mean(mon0_token_accs)),
+        'contiguous_mon0_54slot_legal_of_4': int(mon0_legal_count),
         'full_324slot_legal_of_4': int(full_legal_count),
         'full_324slot_previews': full_previews,
     }
+
+
+def _extract_legality_curve(curves: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            'epoch': int(c['epoch']),
+            'train_loss': c.get('train_loss'),
+            'val_loss': c.get('val_loss'),
+            'val_value_ce': c.get('val_value_ce'),
+            'val_pad_ce': c.get('val_pad_ce'),
+            'illegal_share': c.get('illegal_share'),
+            'copied_share': c.get('copied_share'),
+            'mid_slot_pad_rate': c.get('mid_slot_pad_rate'),
+            'leading_slot_pad_rate': c.get('leading_slot_pad_rate'),
+            'rule_shares': c.get('rule_shares', {}),
+        }
+        for c in curves
+    ]
 
 
 def check_256_team_overfit_and_decode(
@@ -244,84 +327,104 @@ def check_256_team_overfit_and_decode(
     rows_x: np.ndarray,
     rows_w: np.ndarray,
     *,
+    out_dir: Path,
+    table_sha256: str = edata.EXPECTED_TABLE_SHA256,
     scale: str = '17m',
     device: torch.device,
     use_amp_bf16: bool = False,
     n_teams: int = 256,
-    epochs: int = 35,
+    epochs: int = 50,
+    tile_factor: int = 4,
     batch_size: int = 16,
-    lr: float = 1e-3,
+    lr: float = 1.2e-3,
+    ema_decay: float = 0.95,
     seed: int = 0,
+    showdown_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Overfit real Ettin 17M on 256 teams and verify loss drives near zero + clean decode."""
-    import lr_schedule84 as lr_sched
-
+    """Overfit real Ettin 17M on 256 teams via `train_ettin_mdlm` until value CE is near zero + exact decode passes."""
     t0 = time.perf_counter()
     sub_x = np.ascontiguousarray(rows_x[:n_teams])
     sub_w = np.ascontiguousarray(rows_w[:n_teams])
-
-    model = etrain.build_ettin_model(scale, init_mode='pretrained', seed=seed).to(device)
-    optimizer = etrain.build_optimizer(model, lr=lr, weight_decay=0.0)
-    total_steps = max(1, epochs * ((n_teams + batch_size - 1) // batch_size))
-    lr_at = lr_sched.make_lr_at('gidd_cosine', peak_lr=lr, total_steps=total_steps, warmup_steps=16, min_lr=lr * 0.05)
-
-    init_eval = etrain.evaluate_deterministic_val(
-        model, batcher, sub_x[:64], sub_w[:64],
-        device=device, batch_size=batch_size, strata_t=(0.25, 0.50, 0.75), use_amp_bf16=use_amp_bf16,
+    tiled_x = np.ascontiguousarray(np.tile(sub_x, (tile_factor, 1))) if tile_factor > 1 else sub_x
+    tiled_w = np.ascontiguousarray(np.tile(sub_w, tile_factor)) if tile_factor > 1 else sub_w
+    overfit_dir = out_dir / 'overfit_256'
+    overfit_dataset = {
+        'train_x': tiled_x,
+        'train_w': tiled_w,
+        'val_x': sub_x[:64],
+        'val_w': sub_w[:64],
+        'sha256': table_sha256,
+    }
+    cfg = etrain.TrainConfig(
+        scale=scale,
+        init_mode='pretrained',
+        table_path='in_memory_overfit_256',
+        out_dir=str(overfit_dir),
+        run_name=f'overfit_256_{scale}',
+        epochs=epochs,
+        global_batch=batch_size,
+        micro_batch=batch_size,
+        val_batch=16,
+        peak_lr=lr,
+        min_lr=lr * 0.03,
+        warmup_steps=64,
+        weight_decay=0.0,
+        ema_decay=ema_decay,
+        patience=epochs + 1,
+        shuffle_slots=False,
+        label_noise=0.0,
+        ask_dropout=0.0,
+        seed=seed,
+        device=device.type,
+        amp_bf16=use_amp_bf16,
+        legality_teams=2,
+        legality_steps=16,
+        legality_batch=2,
+        val_strata_t=(0.25, 0.50, 0.75),
+        matched_epochs=(),
+        resume=False,
+        smoke=False,
+        showdown_dir=showdown_dir,
     )
-    rng = np.random.default_rng(seed)
-    mask_gen = torch.Generator(device=device).manual_seed(seed + 7)
-    curve: list[dict[str, float]] = []
-    step = 0
-    for ep in range(1, epochs + 1):
-        model.train()
-        perm = rng.permutation(n_teams)
-        acc = etrain.LossAccumulator()
-        for start in range(0, n_teams, batch_size):
-            idx = perm[start:start + batch_size]
-            batch, _, _ = batcher.assemble(sub_x[idx], sub_w[idx], shuffle_slots=False, label_noise=0.0, ask_dropout=0.0)
-            optimizer.zero_grad(set_to_none=True)
-            out = etrain.ettin_mdlm_loss(
-                model, batch.to(device), mask_id=batcher.mask_id, generator=mask_gen, use_amp_bf16=use_amp_bf16
-            )
-            out.loss.backward()
-            cur_lr = float(lr_at(step))
-            for group in optimizer.param_groups:
-                group['lr'] = cur_lr
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
-            step += 1
-            acc.add(out)
-        ep_m = acc.finalize()
-        curve.append({'epoch': ep, 'loss': ep_m['loss'], 'unweighted_ce': ep_m['unweighted_ce'],
-                      'value_ce': ep_m['value_ce'], 'pad_ce': ep_m['pad_ce']})
+    rec = etrain.train_ettin_mdlm(cfg, tokenizer=batcher.tokenizer, dataset=overfit_dataset)
+    curves = rec['curves']
+    init_ep, final_ep = curves[0], curves[-1]
 
-    final_eval = etrain.evaluate_deterministic_val(
-        model, batcher, sub_x[:64], sub_w[:64],
-        device=device, batch_size=batch_size, strata_t=(0.25, 0.50, 0.75), use_amp_bf16=use_amp_bf16,
-    )
-    decode_probe = _decode_overfit_probe(model, batcher, sub_x, sub_w, device, use_amp_bf16)
+    final_ckpt = ckpt_io.load_checkpoint(overfit_dir / f'overfit_256_{scale}_final.pt', map_location='cpu')
+    eval_model = etrain.build_ettin_model(scale, init_mode='pretrained', seed=seed)
+    eval_model.load_state_dict(final_ckpt['model_state_dict'])
+    eval_model.to(device).eval()
+
+    decode_probe = _decode_overfit_probe(eval_model, batcher, sub_x, sub_w, device, use_amp_bf16)
     elapsed = time.perf_counter() - t0
-    passed = (
-        final_eval['unweighted_ce'] < 0.5
-        and final_eval['loss'] < init_eval['loss'] * 0.15
-        and decode_probe['partial_54slot_mean_token_acc'] >= 0.90
+    passed = bool(
+        final_ep['val_value_ce'] < 0.15
+        and final_ep['val_loss'] < init_ep['val_loss'] * 0.05
+        and decode_probe['random_54slot_exact_matches'] == 4
+        and decode_probe['random_54slot_legal_of_4'] == 4
     )
     return {
         'passed': passed,
+        'trainer_entrypoint': 'ettin_mdlm_train.train_ettin_mdlm',
+        'out_json': str(overfit_dir / f'overfit_256_{scale}.json'),
         'n_teams': int(n_teams),
         'epochs': int(epochs),
+        'tile_factor': int(tile_factor),
+        'exposures_per_team': int(epochs * tile_factor),
+        'batch_size': int(batch_size),
+        'optimizer_steps': int(final_ep['step']),
         'elapsed_seconds': round(elapsed, 2),
-        'init_loss': init_eval['loss'],
-        'init_unweighted_ce': init_eval['unweighted_ce'],
-        'init_value_ce': init_eval['value_ce'],
-        'init_pad_ce': init_eval['pad_ce'],
-        'final_loss': final_eval['loss'],
-        'final_unweighted_ce': final_eval['unweighted_ce'],
-        'final_value_ce': final_eval['value_ce'],
-        'final_pad_ce': final_eval['pad_ce'],
+        'init_loss': float(init_ep['val_loss']),
+        'init_unweighted_ce': float(init_ep['val_unweighted_ce']),
+        'init_value_ce': float(init_ep['val_value_ce']),
+        'init_pad_ce': float(init_ep['val_pad_ce']),
+        'final_loss': float(final_ep['val_loss']),
+        'final_unweighted_ce': float(final_ep['val_unweighted_ce']),
+        'final_value_ce': float(final_ep['val_value_ce']),
+        'final_pad_ce': float(final_ep['val_pad_ce']),
         'decode_probe': decode_probe,
-        'curve_milestones': [curve[0], curve[len(curve) // 2], curve[-1]],
+        'curve_milestones': [curves[0], curves[len(curves) // 2], curves[-1]],
+        'legality_curve': _extract_legality_curve(curves),
     }
 
 
@@ -389,6 +492,21 @@ def benchmark_decode_throughput(
     return {'passed': True, 'device': device.type, 'amp_bf16': use_amp_bf16, 'benchmarks': rows}
 
 
+def _print_eye_read_previews(label: str, previews: Sequence[dict[str, Any]]) -> None:
+    print(f'  Eye-read smoke decodes ({label}, {len(previews)} samples):', flush=True)
+    for idx, prev in enumerate(previews, start=1):
+        sp = prev.get('emitted_special_tokens') or {}
+        print(
+            f'    [{idx}] ask={prev["ask"]} steps={prev["steps"]} guidance={prev["guidance"]} '
+            f'temp={prev["temperature"]} legal={prev["legal"]} '
+            f'first_id={sp.get("first_token_id")} last_id={sp.get("last_token_id")} '
+            f'slot_special={sp.get("slot_special_counts")} full_special={sp.get("full_special_counts")}',
+            flush=True,
+        )
+        print(f'        header: {prev.get("prompt_header", "")}', flush=True)
+        print(f'        text:   {(prev.get("text") or "").replace(chr(10), " ")[:240]}', flush=True)
+
+
 def run_mps_smoke_arms(
     table_path: Path,
     out_dir: Path,
@@ -402,59 +520,90 @@ def run_mps_smoke_arms(
     legality_steps: int = 64,
     showdown_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Run local MPS smoke training for both `enc_mdlm_full_17m` and `enc_mdlm_rand_17m` + 3 eye-read decodes."""
+    """Run local MPS smoke training for both pretrained and random-init Ettin arms + 128-pass eye-read decodes."""
+    from showdown_validator import Validator
+
+    tok = etrain.load_ettin_tokenizer(scale)
+    batcher = edata.EttinFastBatcher(tok)
     results: dict[str, Any] = {}
-    for init_mode in ('pretrained', 'random'):
-        arm = edata.ETTIN_SCALES[scale].arm_code(init_mode)
-        arm_dir = out_dir / f'{arm}_smoke'
-        cfg = etrain.TrainConfig(
-            scale=scale,
-            init_mode=init_mode,
-            table_path=str(table_path),
-            out_dir=str(arm_dir),
-            run_name=f'{arm}_smoke',
-            epochs=epochs,
-            global_batch=32,
-            micro_batch=16,
-            val_batch=16,
-            peak_lr=edata.ETTIN_SCALES[scale].peak_lr,
-            min_lr=edata.ETTIN_SCALES[scale].min_lr,
-            warmup_steps=4,
-            patience=3,
-            seed=0,
-            device=device.type,
-            amp_bf16=False,
-            legality_teams=legality_teams,
-            legality_steps=legality_steps,
-            legality_batch=min(8, legality_teams),
-            max_train_rows=train_rows,
-            max_val_rows=val_rows,
-            matched_epochs=(1, 2),
-            smoke=True,
-            showdown_dir=showdown_dir,
-        )
-        rec = etrain.train_ettin_mdlm(cfg)
-        last = rec['curves'][-1]
-        results[arm] = {
-            'passed': bool(len(rec['curves']) == epochs + 1 and np.isfinite(last['val_loss'])),
-            'out_json': str(arm_dir / f'{arm}_smoke.json'),
-            'best_epoch': rec['best_epoch'],
-            'best_val_loss': rec['best_val_loss'],
-            'ep0_val_loss': rec['curves'][0]['val_loss'],
-            'final_val_loss': last['val_loss'],
-            'final_train_loss': last.get('train_loss'),
-            'final_val_value_ce': last['val_value_ce'],
-            'final_val_pad_ce': last['val_pad_ce'],
-            'final_illegal_share': last.get('illegal_share'),
-            'final_pad_token_share': last.get('pad_token_share'),
-            'final_mid_slot_pad_rate': last.get('mid_slot_pad_rate'),
-            'sample_previews': last.get('sample_previews', [])[:3],
-        }
+    val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
+    try:
+        for init_mode in ('pretrained', 'random'):
+            arm = edata.ETTIN_SCALES[scale].arm_code(init_mode)
+            arm_dir = out_dir / f'{arm}_smoke'
+            cfg = etrain.TrainConfig(
+                scale=scale,
+                init_mode=init_mode,
+                table_path=str(table_path),
+                out_dir=str(arm_dir),
+                run_name=f'{arm}_smoke',
+                epochs=epochs,
+                global_batch=32,
+                micro_batch=16,
+                val_batch=16,
+                peak_lr=edata.ETTIN_SCALES[scale].peak_lr,
+                min_lr=edata.ETTIN_SCALES[scale].min_lr,
+                warmup_steps=4,
+                patience=3,
+                seed=0,
+                device=device.type,
+                amp_bf16=False,
+                legality_teams=legality_teams,
+                legality_steps=legality_steps,
+                legality_batch=min(8, legality_teams),
+                max_train_rows=train_rows,
+                max_val_rows=val_rows,
+                matched_epochs=(1, 2),
+                smoke=True,
+                showdown_dir=showdown_dir,
+            )
+            rec = etrain.train_ettin_mdlm(cfg, validate_fn=val)
+            best_ckpt = ckpt_io.load_checkpoint(arm_dir / f'{arm}_smoke.pt', map_location='cpu')
+            preview_model = etrain.build_ettin_model(scale, init_mode=init_mode, seed=0)
+            preview_model.load_state_dict(best_ckpt['model_state_dict'])
+            preview_model.to(device).eval()
+            previews = esample.decode_eye_read_previews(
+                preview_model,
+                batcher,
+                val,
+                device=device,
+                asks=(0.33, 0.53, 0.67),
+                guidance=esample.DEFAULT_GUIDANCE,
+                temperature=esample.DEFAULT_TEMPERATURE,
+                steps=esample.DEFAULT_STEPS,
+                use_amp_bf16=False,
+            )
+            del preview_model
+
+            last = rec['curves'][-1]
+            results[arm] = {
+                'passed': bool(len(rec['curves']) == epochs + 1 and np.isfinite(last['val_loss']) and len(previews) == 3),
+                'reader_name': etrain.reader_run_name(scale, init_mode, arm),
+                'init_mode': init_mode,
+                'out_json': str(arm_dir / f'{arm}_smoke.json'),
+                'best_epoch': rec['best_epoch'],
+                'best_val_loss': rec['best_val_loss'],
+                'ep0_val_loss': rec['curves'][0]['val_loss'],
+                'final_val_loss': last['val_loss'],
+                'final_train_loss': last.get('train_loss'),
+                'final_val_value_ce': last['val_value_ce'],
+                'final_val_pad_ce': last['val_pad_ce'],
+                'final_illegal_share': last.get('illegal_share'),
+                'final_pad_token_share': last.get('pad_token_share'),
+                'final_mid_slot_pad_rate': last.get('mid_slot_pad_rate'),
+                'final_leading_slot_pad_rate': last.get('leading_slot_pad_rate'),
+                'legality_curve': _extract_legality_curve(rec['curves']),
+                'sample_previews': previews,
+            }
+    finally:
+        val.close()
     return results
 
 
-def run_cuda_preflight(table_path: Path, scale: str = '17m') -> dict[str, Any]:
-    """Colab CUDA preflight: SHA-256 check, `amp_bf16` parity (<0.5), and synchronized decode benchmark."""
+def run_cuda_preflight(table_path: Path, scale: str = '17m', *, showdown_dir: str | None = None) -> dict[str, Any]:
+    """Colab CUDA preflight: SHA-256, `amp_bf16` parity (<0.5), 128-pass benchmark, and 3 eye-read smoke decodes."""
+    from showdown_validator import Validator
+
     device = torch.device('cuda')
     tok = etrain.load_ettin_tokenizer(scale)
     batcher = edata.EttinFastBatcher(tok)
@@ -469,12 +618,29 @@ def run_cuda_preflight(table_path: Path, scale: str = '17m') -> dict[str, Any]:
     bench = benchmark_decode_throughput(
         model, batcher, device=device, batch_sizes=(16, 32), steps=128, guidance=2.0, use_amp_bf16=True
     )
+    val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
+    try:
+        previews = esample.decode_eye_read_previews(
+            model,
+            batcher,
+            val,
+            device=device,
+            asks=(0.33, 0.53, 0.67),
+            guidance=esample.DEFAULT_GUIDANCE,
+            temperature=esample.DEFAULT_TEMPERATURE,
+            steps=esample.DEFAULT_STEPS,
+            use_amp_bf16=True,
+        )
+    finally:
+        val.close()
+    _print_eye_read_previews(f'CUDA amp_bf16 Ettin {scale.upper()}', previews)
     return {
-        'passed': bool(sha_ok and bf16_parity.get('passed') and bench.get('passed')),
+        'passed': bool(sha_ok and bf16_parity.get('passed') and bench.get('passed') and len(previews) == 3),
         'gpu_name': torch.cuda.get_device_name(0),
         'table_sha256': data['sha256'],
         'bf16_parity': bf16_parity,
         'decode_benchmark': bench,
+        'sample_previews': previews,
     }
 
 
@@ -492,7 +658,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     p.add_argument('--scale', choices=tuple(edata.ETTIN_SCALES), default='17m')
     p.add_argument('--table', default=str(_default_table_path()))
     p.add_argument('--out-dir', default=str(_default_out_dir()))
-    p.add_argument('--overfit-epochs', type=int, default=30)
+    p.add_argument('--overfit-epochs', type=int, default=50)
     p.add_argument('--smoke-epochs', type=int, default=2)
     p.add_argument('--showdown-dir', default=None)
     args = p.parse_args(argv)
@@ -502,10 +668,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.mode == 'cuda-preflight':
-        report = run_cuda_preflight(table_path, scale=args.scale)
+        report = run_cuda_preflight(table_path, scale=args.scale, showdown_dir=args.showdown_dir)
         out_path = out_dir / f'cuda_preflight_{args.scale}.json'
         out_path.write_text(json.dumps(report, indent=2) + '\n')
-        print(json.dumps(report, indent=2), flush=True)
+        print(json.dumps({k: v for k, v in report.items() if k != 'sample_previews'}, indent=2), flush=True)
         return
 
     device = etrain.resolve_device('auto')
@@ -514,9 +680,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(table_path)
 
-    print('[1/6] Dataset separation & coverage...', flush=True)
-    sep = check_dataset_separation_and_coverage(data, batcher)
-    print(f'      passed={sep["passed"]} sha_ok={sep["sha256_matches_contract"]} overlaps={sep["excluded_overlaps"]}', flush=True)
+    print('[1/6] Dataset separation & coverage (ranks 51-100, heldout_grid, nats_check 1,024)...', flush=True)
+    sep = check_dataset_separation_and_coverage(data, batcher, table_path=table_path)
+    print(
+        f'      passed={sep["passed"]} sha_ok={sep["sha256_matches_contract"]} '
+        f'overlaps={sep["excluded_overlaps"]} nats_1024_overlap={sep["nats_check_1024_overlap"]}/{sep["nats_check_1024_checked"]}',
+        flush=True,
+    )
 
     print('[2/6] Fast vs. slow batch assembly equivalence (256 rows + noise + dropout)...', flush=True)
     equiv = check_fast_vs_slow_equivalence(batcher, data['train_x'], data['train_w'], n_rows=256)
@@ -531,14 +701,23 @@ def main(argv: Sequence[str] | None = None) -> None:
         flush=True,
     )
 
-    print(f'[4/6] 256-team overfit + exact decode ({args.overfit_epochs} epochs on {device})...', flush=True)
+    print(f'[4/6] 256-team overfit + exact decode via train_ettin_mdlm ({args.overfit_epochs} epochs on {device})...', flush=True)
     overfit = check_256_team_overfit_and_decode(
-        batcher, data['train_x'], data['train_w'],
-        scale=args.scale, device=device, epochs=args.overfit_epochs,
+        batcher,
+        data['train_x'],
+        data['train_w'],
+        out_dir=out_dir,
+        table_sha256=data['sha256'],
+        scale=args.scale,
+        device=device,
+        epochs=args.overfit_epochs,
+        showdown_dir=args.showdown_dir,
     )
     print(
-        f'      passed={overfit["passed"]} ce {overfit["init_unweighted_ce"]:.3f} -> {overfit["final_unweighted_ce"]:.3f} '
-        f'partial_acc={overfit["decode_probe"]["partial_54slot_mean_token_acc"]:.1%} '
+        f'      passed={overfit["passed"]} value-token CE {overfit["init_value_ce"]:.3f} -> {overfit["final_value_ce"]:.3f} '
+        f'random_54_exact={overfit["decode_probe"]["random_54slot_exact_matches"]}/4 '
+        f'({overfit["decode_probe"]["random_54slot_mean_token_acc"]:.1%}) '
+        f'mon0_54_acc={overfit["decode_probe"]["contiguous_mon0_54slot_mean_token_acc"]:.1%} '
         f'full_legal={overfit["decode_probe"]["full_324slot_legal_of_4"]}/4 ({overfit["elapsed_seconds"]}s)',
         flush=True,
     )
@@ -554,18 +733,21 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     del bench_model
 
-    print('[6/6] Local MPS smoke runs (enc_mdlm_full_17m & enc_mdlm_rand_17m) + eye-read decodes...', flush=True)
+    print('[6/6] Local MPS smoke runs (pretrained & random-init Ettin arms) + 128-pass eye-read decodes...', flush=True)
     smoke = run_mps_smoke_arms(
         table_path, out_dir, scale=args.scale, device=device,
         epochs=args.smoke_epochs, showdown_dir=args.showdown_dir,
     )
-    for arm_name, arm_res in smoke.items():
+    for arm_res in smoke.values():
         print(
-            f'      {arm_name}: passed={arm_res["passed"]} val {arm_res["ep0_val_loss"]:.3f} -> {arm_res["final_val_loss"]:.3f} '
-            f'(val_tok {arm_res["final_val_value_ce"]:.3f}, pad {arm_res["final_val_pad_ce"]:.3f})',
+            f'      {arm_res["reader_name"]}: passed={arm_res["passed"]} '
+            f'validation {arm_res["ep0_val_loss"]:.3f} -> {arm_res["final_val_loss"]:.3f} '
+            f'(value-token {arm_res["final_val_value_ce"]:.3f}, pad-token {arm_res["final_val_pad_ce"]:.3f})',
             flush=True,
         )
+        _print_eye_read_previews(arm_res['reader_name'], arm_res['sample_previews'])
 
+    pre_arm = edata.ETTIN_SCALES[args.scale].arm_code('pretrained')
     all_passed = bool(
         sep['passed']
         and equiv['passed']
@@ -578,6 +760,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         'scale': args.scale,
         'device': device.type,
         'table_sha256': data['sha256'],
+        'sample_previews': smoke[pre_arm]['sample_previews'],
         'preflight': {
             'separation_and_coverage': sep,
             'fast_vs_slow_equivalence': equiv,

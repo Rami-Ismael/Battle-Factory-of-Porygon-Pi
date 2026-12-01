@@ -67,6 +67,15 @@ class EttinLossOutput:
     stratum_sums: dict[str, tuple[float, int, float, int]] | None = None
 
 
+MAX_EPOCHS = 80
+
+
+def reader_run_name(scale: str, init_mode: str, run_name: str) -> str:
+    """Descriptive reader-facing label with the code identifier in parentheses (`AGENTS.md`)."""
+    prefix = 'Pretrained' if init_mode == 'pretrained' else 'Random-init'
+    return f'{prefix} Ettin {scale.upper()} masked diffusion ({run_name})'
+
+
 @dataclass(frozen=True)
 class TrainConfig:
     """Full hyperparameter & IO specification for one Ettin MDLM training run."""
@@ -88,6 +97,7 @@ class TrainConfig:
     ema_decay: float = 0.999
     patience: int = 3
     early_stopping_threshold: float = 0.0
+    shuffle_slots: bool = True
     label_noise: float = edata.LABEL_NOISE_DEFAULT
     ask_dropout: float = edata.ASK_DROPOUT_DEFAULT
     seed: int = 0
@@ -107,6 +117,15 @@ class TrainConfig:
     resume: bool = False
     smoke: bool = False
     showdown_dir: str | None = None
+
+    def __post_init__(self) -> None:
+        if not (1 <= self.epochs <= MAX_EPOCHS):
+            raise ValueError(f'epochs must be in 1..{MAX_EPOCHS} (locked 80-epoch cap), got {self.epochs}')
+        if self.legality_teams < 1:
+            raise ValueError(
+                'legality_teams must be >= 1: every text diffusion training run must log '
+                f'per-epoch rule-breaking shares (AGENTS.md), got {self.legality_teams}'
+            )
 
 
 def resolve_device(requested: str = 'auto') -> torch.device:
@@ -555,7 +574,7 @@ def _train_one_epoch(
             batch, _, _ = batcher.assemble(
                 train_x[chunk],
                 train_w[chunk],
-                shuffle_slots=True,
+                shuffle_slots=cfg.shuffle_slots,
                 label_noise=cfg.label_noise,
                 ask_dropout=cfg.ask_dropout,
                 rng=epoch_rng,
@@ -631,11 +650,28 @@ def _wandb_stratum_scalars(entry: dict[str, Any]) -> dict[str, float]:
     return extra
 
 
+def _wandb_pad_diag_scalars(entry: dict[str, Any]) -> dict[str, float]:
+    pad_diag = entry.get('pad_diagnostics')
+    if not isinstance(pad_diag, dict):
+        return {}
+    extra: dict[str, float] = {}
+    for field, offsets in (pad_diag.get('mean_commit_rank_by_field_offset') or {}).items():
+        for idx, val in enumerate(offsets):
+            if val is not None and math.isfinite(float(val)):
+                extra[f'pad_diag/commit_rank_{field}_off{idx}'] = float(val)
+    for field, stats in (pad_diag.get('generated_name_lengths') or {}).items():
+        if not isinstance(stats, dict):
+            continue
+        for stat_name in ('mean', 'p50', 'p90', 'train_mean', 'mean_delta_vs_train'):
+            val = stats.get(stat_name)
+            if val is not None and math.isfinite(float(val)):
+                extra[f'pad_diag/name_len_{field}_{stat_name}'] = float(val)
+    return extra
+
+
 def _open_validator(cfg: TrainConfig, custom_validate: Callable[[str], str | None] | None):
     if custom_validate is not None:
         return custom_validate, None
-    if cfg.legality_teams <= 0:
-        return None, None
     from showdown_validator import Validator
 
     val = Validator(showdown=Path(cfg.showdown_dir) if cfg.showdown_dir else None)
@@ -699,7 +735,7 @@ def _log_entry(
 ) -> None:
     if tracker is None:
         return
-    merged = {**entry, **_wandb_stratum_scalars(entry)}
+    merged = {**entry, **_wandb_stratum_scalars(entry), **_wandb_pad_diag_scalars(entry)}
     tracker.log_epoch(merged, lr=lr, step=step, grad_norm=grad_norm, best_val_loss=best_val_loss)
 
 
@@ -708,7 +744,7 @@ def _run_eval_and_legality(
     batcher: edata.EttinFastBatcher,
     val_x: np.ndarray,
     val_w: np.ndarray,
-    validate_fn: Callable[[str], str | None] | None,
+    validate_fn: Callable[[str], str | None],
     *,
     cfg: TrainConfig,
     device: torch.device,
@@ -716,6 +752,11 @@ def _run_eval_and_legality(
     known_train_keys: set[tuple[tuple[Any, ...], ...]] | None,
     train_name_lengths: dict[str, dict[str, float]] | None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    if validate_fn is None or cfg.legality_teams < 1:
+        raise ValueError(
+            'validate_fn and legality_teams >= 1 are required: every text diffusion training run '
+            'must log per-epoch rule-breaking shares (AGENTS.md)'
+        )
     val_metrics = evaluate_deterministic_val(
         ema_model,
         batcher,
@@ -726,25 +767,21 @@ def _run_eval_and_legality(
         strata_t=cfg.val_strata_t,
         use_amp_bf16=use_amp_bf16,
     )
-    legality = (
-        esample.evaluate_epoch_legality(
-            ema_model,
-            batcher,
-            validate_fn,
-            device=device,
-            n_teams=cfg.legality_teams,
-            ask=cfg.legality_ask,
-            guidance=cfg.legality_guidance,
-            steps=cfg.legality_steps,
-            seed=cfg.legality_seed,
-            batch_size=cfg.legality_batch,
-            use_amp_bf16=use_amp_bf16,
-            known_train_keys=known_train_keys,
-            train_name_lengths=train_name_lengths,
-            keep_samples=3 if cfg.smoke else 0,
-        )
-        if validate_fn is not None and cfg.legality_teams > 0
-        else {}
+    legality = esample.evaluate_epoch_legality(
+        ema_model,
+        batcher,
+        validate_fn,
+        device=device,
+        n_teams=cfg.legality_teams,
+        ask=cfg.legality_ask,
+        guidance=cfg.legality_guidance,
+        steps=cfg.legality_steps,
+        seed=cfg.legality_seed,
+        batch_size=cfg.legality_batch,
+        use_amp_bf16=use_amp_bf16,
+        known_train_keys=known_train_keys,
+        train_name_lengths=train_name_lengths,
+        keep_samples=3 if cfg.smoke else 0,
     )
     return val_metrics, legality
 
@@ -823,6 +860,55 @@ def _save_epoch_checkpoints(
         )
 
 
+def _finalize_already_stopped(
+    cfg: TrainConfig,
+    spec: edata.EttinScaleSpec,
+    *,
+    out_dir: Path,
+    results_path: Path,
+    run_name: str,
+    ema_net: torch.nn.Module,
+    table_sha256: str,
+    n_train: int,
+    n_val: int,
+    device: torch.device,
+    use_amp_bf16: bool,
+    stopper: EarlyStopper,
+    start_epoch: int,
+    step: int,
+    curves: list[dict[str, Any]],
+    train_name_lengths: dict[str, dict[str, float]] | None,
+    tracker: wandb_track.WandbTracker | None,
+) -> dict[str, Any]:
+    """Repair missing final weights or stale run JSON when resuming after a terminal epoch."""
+    reason = 'early_stopping' if stopper.should_stop(start_epoch) else 'epoch_cap'
+    final_ckpt_path = out_dir / f'{run_name}_final.pt'
+    if not final_ckpt_path.exists():
+        _atomic_save_torch(
+            final_ckpt_path,
+            _ema_checkpoint_payload(ema_net, cfg, spec, epoch=start_epoch, step=step, best_val_loss=stopper.best),
+        )
+    existing = json.loads(results_path.read_text()) if results_path.exists() else None
+    stale_json = (
+        existing is None
+        or existing.get('stop_reason') == 'running'
+        or int(existing.get('stopped_epoch', -1)) < start_epoch
+        or len(existing.get('curves') or ()) < len(curves)
+    )
+    if not stale_json:
+        return existing
+    final_record = _build_run_record(
+        cfg, spec, table_sha256=table_sha256, n_train=n_train, n_val=n_val,
+        device=device, use_amp_bf16=use_amp_bf16, stopper=stopper, stopped_epoch=start_epoch,
+        stop_reason=reason, minutes=float((existing or {}).get('minutes', 0.0)),
+        curves=curves, train_name_lengths=train_name_lengths,
+    )
+    _atomic_write_json(results_path, final_record)
+    if tracker is not None:
+        tracker.log_summary(final_record, stop_reason=reason, checkpoint_name=f'{run_name}.pt')
+    return final_record
+
+
 def train_ettin_mdlm(
     cfg: TrainConfig,
     *,
@@ -846,7 +932,7 @@ def train_ettin_mdlm(
     data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
     train_x, train_w, val_x, val_w = _slice_dataset(data, cfg)
 
-    known_train_keys = edata.canonical_team_keys_from_npz(train_x, batcher.vocab) if cfg.legality_teams > 0 else None
+    known_train_keys = edata.canonical_team_keys_from_npz(train_x, batcher.vocab)
     train_name_lengths = edata.training_name_length_reference(batcher, train_x)
 
     net = (
@@ -880,13 +966,11 @@ def train_ettin_mdlm(
     results_path = out_dir / f'{run_name}.json'
     already_stopped = start_epoch > 0 and (stopper.should_stop(start_epoch) or start_epoch >= cfg.epochs)
     if already_stopped:
-        if results_path.exists():
-            return json.loads(results_path.read_text())
-        reason = 'early_stopping' if stopper.should_stop(start_epoch) else 'epoch_cap'
-        return _build_run_record(
-            cfg, spec, table_sha256=data['sha256'], n_train=len(train_x), n_val=len(val_x),
-            device=device, use_amp_bf16=use_amp, stopper=stopper, stopped_epoch=start_epoch,
-            stop_reason=reason, minutes=0.0, curves=curves, train_name_lengths=train_name_lengths,
+        return _finalize_already_stopped(
+            cfg, spec, out_dir=out_dir, results_path=results_path, run_name=run_name,
+            ema_net=ema_net, table_sha256=data['sha256'], n_train=len(train_x), n_val=len(val_x),
+            device=device, use_amp_bf16=use_amp, stopper=stopper, start_epoch=start_epoch,
+            step=step, curves=curves, train_name_lengths=train_name_lengths, tracker=tracker,
         )
 
     val_callable, owned_validator = _open_validator(cfg, validate_fn)
@@ -956,14 +1040,16 @@ def train_ettin_mdlm(
             _atomic_write_json(results_path, record)
             print(
                 f'[{run_name}] ep {epoch:02d}/{cfg.epochs} | step {step} | '
-                f'train {entry["train_loss"]:.4f} (val_tok {entry["train_value_ce"]:.3f}, pad {entry["train_pad_ce"]:.3f}) | '
-                f'val {entry["val_loss"]:.4f} (val_tok {entry["val_value_ce"]:.3f}, pad {entry["val_pad_ce"]:.3f}) | '
-                f'illegal {entry.get("illegal_share", float("nan")):.1%} | {entry["epoch_seconds"]:.1f}s',
+                f'train {entry["train_loss"]:.4f} (value-token {entry["train_value_ce"]:.3f}, pad-token {entry["train_pad_ce"]:.3f}) | '
+                f'validation {entry["val_loss"]:.4f} (value-token {entry["val_value_ce"]:.3f}, pad-token {entry["val_pad_ce"]:.3f}) | '
+                f'illegal {entry["illegal_share"]:.1%} | {entry["epoch_seconds"]:.1f}s',
                 flush=True,
             )
             if should_stop:
                 stop_reason = 'early_stopping'
                 break
+            if device.type == 'mps':
+                torch.mps.empty_cache()
 
         _atomic_save_torch(
             out_dir / f'{run_name}_final.pt',
@@ -984,6 +1070,22 @@ def train_ettin_mdlm(
             owned_validator.close()
 
 
+def _positive_int(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError(
+            f'must be >= 1 (every text diffusion training run must log per-epoch rule-breaking shares), got {n}'
+        )
+    return n
+
+
+def _epoch_cap_int(value: str) -> int:
+    n = int(value)
+    if not (1 <= n <= MAX_EPOCHS):
+        raise argparse.ArgumentTypeError(f'must be in 1..{MAX_EPOCHS} (locked 80-epoch cap), got {n}')
+    return n
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description='Train Ettin ModernBERT MDLM (pretrained or random-init).')
     p.add_argument('--scale', choices=tuple(edata.ETTIN_SCALES), default='17m')
@@ -991,7 +1093,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--table', required=True, help='Path to lossdata84_foul_play_ridge_214k.npz')
     p.add_argument('--out-dir', required=True, help='Directory for checkpoints and authoritative run JSON')
     p.add_argument('--run-name', default='', help='Override run name (default: enc_mdlm_full_<scale> / enc_mdlm_rand_<scale>)')
-    p.add_argument('--epochs', type=int, default=80)
+    p.add_argument('--epochs', type=_epoch_cap_int, default=MAX_EPOCHS, help=f'Epochs to train (1..{MAX_EPOCHS})')
     p.add_argument('--global-batch', type=int, default=128)
     p.add_argument('--micro-batch', type=int, default=0, help='0 uses scale default (32/16/8)')
     p.add_argument('--val-batch', type=int, default=32)
@@ -1006,7 +1108,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--device', default='auto')
     p.add_argument('--amp-bf16', action='store_true', help='Enable CUDA amp_bf16 (forbidden on MPS)')
     p.add_argument('--grad-checkpointing', action='store_true')
-    p.add_argument('--legality-teams', type=int, default=esample.DEFAULT_LEGALITY_TEAMS)
+    p.add_argument(
+        '--legality-teams',
+        type=_positive_int,
+        default=esample.DEFAULT_LEGALITY_TEAMS,
+        help='Fixed-seed teams sampled per epoch for rule-breaking log (must be >= 1)',
+    )
     p.add_argument('--legality-steps', type=int, default=esample.DEFAULT_STEPS)
     p.add_argument('--legality-batch', type=int, default=16)
     p.add_argument('--max-train-rows', type=int, default=None)
@@ -1059,9 +1166,10 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
 def main(argv: Sequence[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
     cfg = config_from_args(args)
+    display_name = reader_run_name(cfg.scale, cfg.init_mode, cfg.run_name)
     with wandb_track.from_cli_args(
         args,
-        name=cfg.run_name,
+        name=display_name,
         job_type='train',
         tags=['ettin', f'ettin-{cfg.scale}', cfg.init_mode, 'mdlm'],
         config=asdict(cfg),

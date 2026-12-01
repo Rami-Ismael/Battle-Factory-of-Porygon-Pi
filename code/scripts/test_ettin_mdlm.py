@@ -7,6 +7,8 @@ Uses zero pretrained weights, zero network access, zero GPU, and zero vault file
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import json
 import math
 import re
@@ -329,9 +331,12 @@ class DeterministicValAndSamplerTest(unittest.TestCase):
 
     def test_sampler_never_emits_mask_tracks_commit_ranks_and_mid_slot_pad(self):
         self.assertTrue(esample.has_mid_slot_pad([5, 0, 7], pad_id=0))
-        self.assertTrue(esample.has_mid_slot_pad([0, 7, 0], pad_id=0))
+        self.assertFalse(esample.has_mid_slot_pad([0, 7, 0], pad_id=0))
+        self.assertTrue(esample.has_leading_slot_pad([0, 7, 0], pad_id=0))
+        self.assertFalse(esample.has_leading_slot_pad([5, 0, 7], pad_id=0))
         self.assertFalse(esample.has_mid_slot_pad([5, 7, 0, 0], pad_id=0))
         self.assertFalse(esample.has_mid_slot_pad([0, 0, 0], pad_id=0))
+        self.assertFalse(esample.has_leading_slot_pad([0, 0, 0], pad_id=0))
 
         tok = FakeEttinTokenizer()
         vocab = edata.load_regmb_vocab(VOCAB_PATH)
@@ -357,6 +362,17 @@ class DeterministicValAndSamplerTest(unittest.TestCase):
         self.assertIn('species', diag['mean_commit_rank_by_field_offset'])
         self.assertIn('species', diag['generated_name_lengths'])
         self.assertGreaterEqual(diag['mid_slot_pad_rate'], 0.0)
+        self.assertGreaterEqual(diag['leading_slot_pad_rate'], 0.0)
+
+        previews = esample.decode_eye_read_previews(
+            model, batcher, lambda _p: None,
+            device=torch.device('cpu'), asks=(0.33, 0.53), steps=8, guidance=2.0, temperature=1.0,
+        )
+        self.assertEqual(len(previews), 2)
+        self.assertEqual(previews[0]['steps'], 8)
+        self.assertIn('Target win rate', previews[0]['prompt_header'])
+        self.assertIn('full_special_counts', previews[0]['emitted_special_tokens'])
+        self.assertIn('slot_special_counts', previews[0]['emitted_special_tokens'])
 
 
 class TrainerAndResumeTest(unittest.TestCase):
@@ -441,6 +457,88 @@ class TrainerAndResumeTest(unittest.TestCase):
             )
             self.assertEqual(len(rec2_again['curves']), 3)
             self.assertEqual(rec2_again['stopped_epoch'], 2)
+
+    def test_refuses_zero_or_negative_legality_teams_and_missing_validator(self):
+        for bad_n in (0, -4):
+            with self.assertRaises(ValueError):
+                etrain.TrainConfig(legality_teams=bad_n)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                etrain.build_arg_parser().parse_args(
+                    ['--table', 'dummy.npz', '--out-dir', 'out', '--legality-teams', str(bad_n)]
+                )
+
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        val_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(2)], axis=0)
+        val_w = np.array([0.4, 0.6], dtype=np.float32)
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+        cfg = etrain.TrainConfig(legality_teams=2, device='cpu')
+        with self.assertRaises(ValueError):
+            etrain._run_eval_and_legality(
+                model, batcher, val_x, val_w, None,  # type: ignore[arg-type]
+                cfg=cfg, device=torch.device('cpu'), use_amp_bf16=False,
+                known_train_keys=None, train_name_lengths=None,
+            )
+
+    def test_epoch_cap_wandb_pad_diag_and_resume_crash_finalization(self):
+        for bad_ep in (0, 81):
+            with self.assertRaises(ValueError):
+                etrain.TrainConfig(epochs=bad_ep)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                etrain.build_arg_parser().parse_args(
+                    ['--table', 'dummy.npz', '--out-dir', 'out', '--epochs', str(bad_ep)]
+                )
+
+        self.assertEqual(
+            etrain.reader_run_name('17m', 'pretrained', 'enc_mdlm_full_17m'),
+            'Pretrained Ettin 17M masked diffusion (enc_mdlm_full_17m)',
+        )
+        self.assertEqual(
+            etrain.reader_run_name('17m', 'random', 'enc_mdlm_rand_17m'),
+            'Random-init Ettin 17M masked diffusion (enc_mdlm_rand_17m)',
+        )
+
+        # Nested pad_diagnostics must flatten into finite scalars for W&B
+        flat = etrain._wandb_pad_diag_scalars({
+            'pad_diagnostics': {
+                'mean_commit_rank_by_field_offset': {'species': [0.2, 0.8]},
+                'generated_name_lengths': {'species': {'mean': 1.5, 'p50': 1.0, 'p90': 2.0, 'mean_delta_vs_train': -0.1}},
+            },
+        })
+        self.assertAlmostEqual(flat['pad_diag/commit_rank_species_off0'], 0.2)
+        self.assertAlmostEqual(flat['pad_diag/commit_rank_species_off1'], 0.8)
+        self.assertAlmostEqual(flat['pad_diag/name_len_species_mean'], 1.5)
+        self.assertAlmostEqual(flat['pad_diag/name_len_species_mean_delta_vs_train'], -0.1)
+
+        # Simulate Drive disconnect after writing _resume.pt at epoch cap before _final.pt / finalized JSON
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        train_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(4)], axis=0)
+        train_w = np.linspace(0.2, 0.7, 4, dtype=np.float32)
+        dataset = {'sha256': 'test-sha', 'train_x': train_x, 'train_w': train_w, 'val_x': train_x[:2], 'val_w': train_w[:2]}
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=str(out_dir),
+                run_name='crash_recover', epochs=1, global_batch=4, micro_batch=4, val_batch=2,
+                peak_lr=1e-3, min_lr=1e-4, warmup_steps=1, patience=3, seed=0, device='cpu',
+                legality_teams=2, legality_steps=4, legality_batch=2, val_strata_t=(0.5,),
+                matched_epochs=(1,), resume=True,
+            )
+            m1 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            etrain.train_ettin_mdlm(cfg, model=m1, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            # Corrupt state to mimic disconnect right after _save_resume_state
+            (out_dir / 'crash_recover_final.pt').unlink()
+            stale = json.loads((out_dir / 'crash_recover.json').read_text())
+            stale['stop_reason'] = 'running'
+            (out_dir / 'crash_recover.json').write_text(json.dumps(stale))
+
+            m2 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            recovered = etrain.train_ettin_mdlm(cfg, model=m2, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            self.assertTrue((out_dir / 'crash_recover_final.pt').exists())
+            self.assertEqual(recovered['stop_reason'], 'epoch_cap')
+            self.assertEqual(json.loads((out_dir / 'crash_recover.json').read_text())['stop_reason'], 'epoch_cap')
 
 
 class Net84TableFreeConfidenceTest(unittest.TestCase):
@@ -588,6 +686,50 @@ class MatchupCacheMetricsTest(unittest.TestCase):
         self.assertAlmostEqual(summary['overall']['exact_training_copy_rate'], 0.5)
         self.assertIn('12/24', summary['by_ask'])
 
+    def test_resume_self_battles_do_not_inflate_cache_and_cross_grid_prefixes_match(self):
+        con = self._make_db()
+        fmt = cache_metrics.DEFAULT_FORMAT_ID
+        con.execute('INSERT INTO team VALUES (1, ?, ?, ?)', (fmt, 'opp1', 'vgcpastes'))
+        con.execute('INSERT INTO team VALUES (2, ?, ?, ?)', (fmt, 'opp2', 'vgcpastes'))
+        # Team 3 inserted by an interrupted run of THIS EXACT cell
+        con.execute('INSERT INTO team VALUES (3, ?, ?, ?)', (fmt, 'h_resumed', 'fp_ridge_eval:ettin17m_a12of24_s1'))
+        # Team 4 inserted by the SAME model on the OTHER grid (Stage 5)
+        con.execute('INSERT INTO team VALUES (4, ?, ?, ?)', (fmt, 'h_other_grid', 'statpoints84:ettin17m_a12of24_s1'))
+        con.execute('INSERT INTO cell VALUES (10, 1, 3, 1)')
+        con.execute('INSERT INTO cell VALUES (10, 1, 4, 1)')
+        con.execute('INSERT INTO cell VALUES (10, 2, 4, 1)')
+        con.commit()
+
+        stats = cache_metrics.sqlite_cache_plan_stats(
+            con,
+            policy_id=10,
+            team_hashes=['h_resumed', 'h_other_grid'],
+            col_team_ids=[1, 2],
+            per_cell=1,
+            arm_origin_prefix=('fp_ridge_eval:ettin17m_', 'statpoints84:ettin17m_'),
+            cell_origin='fp_ridge_eval:ettin17m_a12of24_s1',
+        )
+        # Resumed cell's own earlier battle must NOT count as recalled cache hit or preexisting team
+        self.assertEqual(stats['resumed_self_teams'], 1)
+        self.assertEqual(stats['resumed_self_battles'], 1)
+        self.assertEqual(stats['preexisting_unique_teams'], 1)
+        self.assertEqual(stats['same_arm_prior_teams'], 1)
+        self.assertEqual(stats['cross_model_preexisting_teams'], 0)
+        self.assertAlmostEqual(stats['cross_model_team_overlap_rate'], 0.0)
+        # 2 battles recalled from other-grid same-arm team, 2 required for resumed team (not inflated to 3/4)
+        self.assertEqual(stats['recalled_unique_battles'], 2)
+        self.assertEqual(stats['new_battles_simulated'], 2)
+        self.assertAlmostEqual(stats['db_cache_hit_rate'], 0.5)
+
+        # Canonical slot hash neutralizes neutral natures (Quirky -> Serious) identically to matchup_db
+        slot_q = {'species': 'Tyranitar', 'item': 'Tyranitarite', 'ability': 'Sand Stream', 'nature': 'Quirky',
+                  'moves': ['Rock Slide', 'Protect'], 'evs': {'HP': 27, 'Atk': 26, 'Def': 1, 'SpA': 0, 'SpD': 0, 'Spe': 12}}
+        slot_s = dict(slot_q, nature='Serious', moves=['Protect', 'Rock Slide'])
+        self.assertEqual(
+            cache_metrics.canonical_hash_from_slots([slot_q]),
+            cache_metrics.canonical_hash_from_slots([slot_s]),
+        )
+
 
 class ColabBundleBuilderTest(unittest.TestCase):
     def test_notebook_cells_parse_as_valid_python_and_include_both_17m_arms(self):
@@ -606,6 +748,86 @@ class ColabBundleBuilderTest(unittest.TestCase):
             self.assertIn('--init-mode', joined)
             self.assertIn('cuda-preflight', joined)
             self.assertIn('--resume', joined)
+
+    def test_closing_summary_cell_prints_legality_curve_and_rule_shares(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nb_path = colab_bundle.build_notebook(root / 'test.ipynb', scale='17m')
+            nb = json.loads(nb_path.read_text())
+            summary_src = ''.join([c for c in nb['cells'] if c['cell_type'] == 'code'][-1]['source'])
+
+            arm_dir = root / 'outputs' / 'enc_mdlm_full_17m'
+            arm_dir.mkdir(parents=True)
+            mock_record = {
+                'stop_reason': 'early_stopping',
+                'best_epoch': 2,
+                'best_val_loss': 1.2345,
+                'stopped_epoch': 2,
+                'curves': [
+                    {
+                        'epoch': 0,
+                        'val_loss': 4.5,
+                        'val_value_ce': 4.1,
+                        'val_pad_ce': 5.2,
+                        'illegal_share': 1.0,
+                        'copied_share': 0.0,
+                        'mid_slot_pad_rate': 0.25,
+                        'rule_shares': {
+                            'does not parse as a team': 1.0,
+                            'item used more than once': None,
+                            'species used more than once': None,
+                        },
+                    },
+                    {
+                        'epoch': 1,
+                        'train_loss': 2.5,
+                        'val_loss': 2.0,
+                        'val_value_ce': 1.9,
+                        'val_pad_ce': 0.5,
+                        'illegal_share': 0.5,
+                        'copied_share': 0.0,
+                        'mid_slot_pad_rate': 0.05,
+                        'rule_shares': {
+                            'does not parse as a team': 0.25,
+                            'item used more than once': 0.5,
+                            'species used more than once': 0.0,
+                        },
+                    },
+                    {
+                        'epoch': 2,
+                        'train_loss': 1.4,
+                        'val_loss': 1.2345,
+                        'val_value_ce': 1.2,
+                        'val_pad_ce': 0.1,
+                        'illegal_share': 0.25,
+                        'copied_share': 0.0,
+                        'mid_slot_pad_rate': 0.0,
+                        'rule_shares': {
+                            'does not parse as a team': 0.0,
+                            'item used more than once': 0.25,
+                            'species used more than once': 0.0,
+                        },
+                    },
+                ],
+            }
+            (arm_dir / 'enc_mdlm_full_17m.json').write_text(json.dumps(mock_record))
+
+            patched_src = summary_src.replace(
+                "Path('/content/drive/MyDrive/vgc_ettin_17m/outputs')",
+                f'Path({str(root / "outputs")!r})',
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                exec(compile(patched_src, '<cell6>', 'exec'), {})
+            out = buf.getvalue()
+            self.assertIn('Rule-breaking curve over training:', out)
+            self.assertIn('ep 00 | train   n/a  | val 4.5000 | illegal 100.0%', out)
+            self.assertIn('ep 01 | train 2.5000 | val 2.0000 | illegal 50.0%', out)
+            self.assertIn('ep 02 | train 1.4000 | val 1.2345 | illegal 25.0%', out)
+            self.assertIn('Rule-by-rule violation shares (ep 00 -> best ep 02 -> last ep 02):', out)
+            self.assertIn('does not parse as a team', out)
+            self.assertIn('item used more than once', out)
+            self.assertIn('n/a', out)
 
     def test_bundle_packages_expected_files(self):
         with tempfile.TemporaryDirectory() as tmp:

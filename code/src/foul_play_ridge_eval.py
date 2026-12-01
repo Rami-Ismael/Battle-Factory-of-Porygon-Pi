@@ -98,14 +98,14 @@ ARMS = {
         color="#ea580c",
     ),
     "net84_foul_play_ridge_214k_conf_notables": dict(
-        reader="Matched-214k 84-field baseline, confidence-order table-free",
-        short="Ridge Foul Play (matched 214k, confidence order, no tables)",
+        reader="Confidence-order, table-free 84-field baseline (matched 214k)",
+        short="Confidence-order, no-tables Ridge Foul Play (matched 214k)",
         checkpoint="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
         table="lossdata84_foul_play_ridge_214k.npz",
         nats_key="foul_play_ridge_214k_no_table_loss",
         decoder="confidence_no_tables",
         repair=False,
-        max_tries=256,
+        max_tries=256,  # 8x redraw cap for KEEP=32 per cell (768 per 96-team ask)
         color="#0ea5e9",
     ),
 }
@@ -297,14 +297,28 @@ def init_private_db(path):
     return con
 
 
-def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=False):
+def _optional_training_hashes(table_name):
+    table_path = X.RES / table_name
+    return MCM.load_training_team_hashes(table_path) if table_path.exists() else None
+
+
+def _cell_scored_for_db(cell, target_db, use_shared):
+    if "y" not in cell or len(cell["y"]) != len(cell["pastes"]):
+        return False
+    if not use_shared:
+        return True
+    return cell.get("battle_db") == str(target_db)
+
+
+def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=True):
     if MDB.SLOT_ORDER != "shuffled":
         raise SystemExit(f"VGC_SLOT_ORDER={MDB.SLOT_ORDER}: Foul Play evaluation must shuffle slots")
     out_dir = Path(out_dir)
     path = state_path(out_dir, smoke)
     state = load_state(path)
-    target_db = MDB.DEFAULT_DB if (shared_db and not smoke) else db_path(out_dir, smoke)
-    con = MDB.connect(target_db) if (shared_db and not smoke) else init_private_db(target_db)
+    use_shared = bool(shared_db and not smoke)
+    target_db = MDB.DEFAULT_DB if use_shared else db_path(out_dir, smoke)
+    con = MDB.connect(target_db) if use_shared else init_private_db(target_db)
     ev_root = out_dir / f"evidence{'_smoke' if smoke else ''}"
     runner = RMR.RustMatchupRunner(
         policy="rust_foulplay_det",
@@ -323,17 +337,22 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=Fal
         samples=runner.samples,
         per_cell=PER_CELL,
         db=str(target_db),
-        shared_db=bool(shared_db and not smoke),
+        shared_db=use_shared,
     )
     save_state(path, state)
 
     selected = set(arms or ARMS)
     ordered_tags = sorted(t for t, c in state["cells"].items() if c["arm"] in selected)
+    hash_cache = {}
     for tag in ordered_tags:
         cell = state["cells"][tag]
-        if "y" in cell and len(cell["y"]) == len(cell["pastes"]):
+        if _cell_scored_for_db(cell, target_db, use_shared):
             continue
-        seed0 = state["arms"][cell["arm"]]["seed0"]
+        arm_key = cell["arm"]
+        table_name = ARMS[arm_key]["table"]
+        if table_name not in hash_cache:
+            hash_cache[table_name] = _optional_training_hashes(table_name)
+        seed0 = state["arms"][arm_key]["seed0"]
         t0 = time.perf_counter()
         scores, cmetrics = MCM.score_pastes_instrumented(
             con,
@@ -341,9 +360,10 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=Fal
             per_cell=PER_CELL,
             seed=seed0 + cell["seed"],
             origin=f"fp_ridge_eval:{tag}",
-            arm_origin_prefix=f"fp_ridge_eval:{cell['arm']}_",
+            arm_origin_prefix=(f"fp_ridge_eval:{arm_key}_", f"statpoints84:{arm_key}_"),
             policy_id=pid,
             runner=runner,
+            training_hashes=hash_cache[table_name],
         )
         ok = all(s["score"] is not None and s["coverage"] == s["columns"] and s["battles"] >= PER_CELL * s["columns"] for s in scores)
         if not ok:
@@ -353,6 +373,7 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=Fal
         cell["battles"] = int(sum(s["battles"] for s in scores))
         cell["team_ids"] = [int(s["team_id"]) for s in scores]
         cell["cache_metrics"] = cmetrics
+        cell["battle_db"] = str(target_db)
         save_state(path, state)
         print(
             f"  {tag:32s} FP win {np.mean(cell['y']):.3f} ({cell['battles']} battles, "
@@ -788,18 +809,27 @@ def _collect_nats_and_bc_grids():
     return nats_summary, bc_ask_grid
 
 
+def _table_line_ups(table_name, cache, fallback):
+    if table_name not in cache:
+        cache[table_name] = (
+            grid_novelty.training_line_ups(table_name) if (X.RES / table_name).exists() else fallback
+        )
+    return cache[table_name]
+
+
 def run_report(out_dir=OUT_DIR, smoke=False):
     out_dir = Path(out_dir)
     state = load_state(state_path(out_dir, smoke))
     train_lu_shared = grid_novelty.training_line_ups("lossdata84_shuffled_only.npz")
-    fp_table_exists = (X.RES / "lossdata84_foul_play_ridge.npz").exists()
-    train_lu_fp = grid_novelty.training_line_ups("lossdata84_foul_play_ridge.npz") if fp_table_exists else train_lu_shared
+    lu_cache = {"lossdata84_shuffled_only.npz": train_lu_shared}
+    hash_cache = {}
 
     arm_summaries = {}
-    for arm_key in ARMS:
+    for arm_key, meta in ARMS.items():
         cells = [c for c in state["cells"].values() if c["arm"] == arm_key and "y" in c]
         if cells:
-            own_lu = train_lu_fp if arm_key in ("fp_ridge_table_free", "fp_ridge_450k_ep80") else train_lu_shared
+            table_name = meta["table"]
+            own_lu = _table_line_ups(table_name, lu_cache, train_lu_shared)
             arm_sum = summarize_fp_arm(cells, train_lu_shared, own_lu)
             cache_recs = [
                 dict(
@@ -813,7 +843,11 @@ def run_report(out_dir=OUT_DIR, smoke=False):
                 if c.get("cache_metrics")
             ]
             if cache_recs:
-                arm_sum["repetition_and_cache"] = MCM.summarize_stage_repetition(cache_recs)
+                if table_name not in hash_cache:
+                    hash_cache[table_name] = _optional_training_hashes(table_name)
+                arm_sum["repetition_and_cache"] = MCM.summarize_stage_repetition(
+                    cache_recs, training_hashes=hash_cache[table_name]
+                )
             arm_summaries[arm_key] = arm_sum
 
     training_curves, training_summary = _collect_training_summaries()
@@ -844,13 +878,14 @@ def main(argv=None):
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--arms", default=None, help="comma-separated arm keys")
-    ap.add_argument("--shared-db", action="store_true", help="store battles in shared ~/vgc-data/matchup_regmb.sqlite")
+    ap.add_argument("--shared-db", action="store_true", default=True, help="store battles in shared ~/vgc-data/matchup_regmb.sqlite (default)")
+    ap.add_argument("--private-db", action="store_true", help="store battles in a run-local private SQLite database instead of shared matchup_regmb.sqlite")
     a = ap.parse_args(argv)
     arms = [x for x in a.arms.split(",") if x] if a.arms else None
     if a.cmd == "sample":
         run_sample(out_dir=a.out, smoke=a.smoke, arms=arms)
     elif a.cmd == "battle":
-        run_battle(out_dir=a.out, smoke=a.smoke, workers=a.workers, arms=arms, shared_db=a.shared_db)
+        run_battle(out_dir=a.out, smoke=a.smoke, workers=a.workers, arms=arms, shared_db=not a.private_db)
     elif a.cmd == "report":
         run_report(out_dir=a.out, smoke=a.smoke)
 

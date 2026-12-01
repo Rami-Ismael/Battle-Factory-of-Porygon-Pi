@@ -197,18 +197,105 @@ def sample_ettin_mdlm(
 
 
 def has_mid_slot_pad(slot_tokens: Sequence[int], pad_id: int) -> bool:
-    """True when a slot places `[PAD]` strictly before a non-`[PAD]` content token."""
+    """True strictly when `[PAD]` sits between two non-`[PAD]` content tokens (`[content][PAD][content]`)."""
+    seen_content = False
+    seen_pad_after_content = False
+    for tok in slot_tokens:
+        if int(tok) == pad_id:
+            if seen_content:
+                seen_pad_after_content = True
+        else:
+            if seen_pad_after_content:
+                return True
+            seen_content = True
+    return False
+
+
+def has_leading_slot_pad(slot_tokens: Sequence[int], pad_id: int) -> bool:
+    """True when a slot places `[PAD]` before its first non-`[PAD]` content token."""
     seen_pad = False
     for tok in slot_tokens:
         if int(tok) == pad_id:
             seen_pad = True
-        elif seen_pad:
-            return True
+        else:
+            return seen_pad
     return False
 
 
 def _content_token_count(slot_tokens: Sequence[int], pad_id: int) -> int:
     return sum(1 for tok in slot_tokens if int(tok) != pad_id)
+
+
+def inspect_sequence_special_tokens(
+    row_ids: Sequence[int],
+    slot_indices: Sequence[int],
+    tokenizer: Any,
+) -> dict[str, Any]:
+    """Summarize special/end token emissions across the full sequence and filled slot positions."""
+    ids = [int(t) for t in row_ids]
+    slot_vals = [ids[int(p)] for p in slot_indices]
+    special_ids = {
+        'cls': getattr(tokenizer, 'cls_token_id', None),
+        'sep': getattr(tokenizer, 'sep_token_id', None),
+        'eos': getattr(tokenizer, 'eos_token_id', None),
+        'pad': getattr(tokenizer, 'pad_token_id', None),
+        'mask': getattr(tokenizer, 'mask_token_id', None),
+    }
+    full_counts = {
+        name: sum(1 for t in ids if tid is not None and t == int(tid))
+        for name, tid in special_ids.items()
+        if tid is not None
+    }
+    slot_counts = {
+        name: sum(1 for t in slot_vals if tid is not None and t == int(tid))
+        for name, tid in special_ids.items()
+        if tid is not None
+    }
+    return {
+        'seq_len': len(ids),
+        'first_token_id': ids[0] if ids else None,
+        'last_token_id': ids[-1] if ids else None,
+        'full_special_counts': full_counts,
+        'slot_special_counts': slot_counts,
+        'slot_first_18_token_ids': slot_vals[:18],
+    }
+
+
+def _scan_slot_pad_and_lengths(
+    slot_toks: np.ndarray,
+    rank_np: np.ndarray,
+    slots: Sequence[diffusion_text.SlotSpan],
+    *,
+    pad_id: int,
+    denom: float,
+) -> tuple[dict[str, list[float]], int, int, int, list[int], list[int]]:
+    by_field_offset: dict[str, list[list[float]]] = {}
+    mid_pad_slots = 0
+    leading_pad_slots = 0
+    total_field_slots = 0
+    species_lens: list[int] = []
+    move_lens: list[int] = []
+    flat_cursor = 0
+    for slot in slots:
+        by_field_offset.setdefault(slot.field, [[] for _ in range(slot.length)])
+        block_toks = slot_toks[:, flat_cursor:flat_cursor + slot.length]
+        block_ranks = rank_np[:, flat_cursor:flat_cursor + slot.length] / denom
+        for off in range(slot.length):
+            by_field_offset[slot.field][off].extend(block_ranks[:, off].tolist())
+        for row_toks in block_toks:
+            total_field_slots += 1
+            mid_pad_slots += int(has_mid_slot_pad(row_toks, pad_id))
+            leading_pad_slots += int(has_leading_slot_pad(row_toks, pad_id))
+            if slot.field == 'species':
+                species_lens.append(_content_token_count(row_toks, pad_id))
+            elif slot.field == 'moves':
+                move_lens.append(_content_token_count(row_toks, pad_id))
+        flat_cursor += slot.length
+    rank_by_offset = {
+        field: [float(np.mean(vals)) if vals else 0.0 for vals in offsets]
+        for field, offsets in by_field_offset.items()
+    }
+    return rank_by_offset, mid_pad_slots, leading_pad_slots, total_field_slots, species_lens, move_lens
 
 
 def summarize_pad_diagnostics(
@@ -228,36 +315,12 @@ def summarize_pad_diagnostics(
     slot_pos = np.array([p for s in slots for p in range(s.first_token, s.first_token + s.length)], dtype=np.int64)
     slot_toks = ids_np[:, slot_pos]
     is_pad = slot_toks == int(pad_id)
-
     pad_ranks = rank_np[is_pad]
     content_ranks = rank_np[~is_pad]
-    by_field_offset: dict[str, list[list[float]]] = {}
-    mid_pad_slots = 0
-    total_field_slots = 0
-    species_lens: list[int] = []
-    move_lens: list[int] = []
 
-    flat_cursor = 0
-    for slot in slots:
-        by_field_offset.setdefault(slot.field, [[] for _ in range(slot.length)])
-        block_toks = slot_toks[:, flat_cursor:flat_cursor + slot.length]
-        block_ranks = rank_np[:, flat_cursor:flat_cursor + slot.length] / denom
-        for off in range(slot.length):
-            by_field_offset[slot.field][off].extend(block_ranks[:, off].tolist())
-        for row_toks in block_toks:
-            total_field_slots += 1
-            if has_mid_slot_pad(row_toks, pad_id):
-                mid_pad_slots += 1
-            if slot.field == 'species':
-                species_lens.append(_content_token_count(row_toks, pad_id))
-            elif slot.field == 'moves':
-                move_lens.append(_content_token_count(row_toks, pad_id))
-        flat_cursor += slot.length
-
-    rank_by_offset = {
-        field: [float(np.mean(vals)) if vals else 0.0 for vals in offsets]
-        for field, offsets in by_field_offset.items()
-    }
+    rank_by_offset, mid_pad_slots, leading_pad_slots, total_field_slots, species_lens, move_lens = (
+        _scan_slot_pad_and_lengths(slot_toks, rank_np, slots, pad_id=pad_id, denom=denom)
+    )
     gen_lengths: dict[str, dict[str, float]] = {
         'species': edata.length_summary(species_lens),
         'moves': edata.length_summary(move_lens),
@@ -278,6 +341,8 @@ def summarize_pad_diagnostics(
         'mean_content_commit_rank_raw': float(content_ranks.mean()) if content_ranks.size else None,
         'mid_slot_pad_rate': (mid_pad_slots / total_field_slots) if total_field_slots else 0.0,
         'mid_slot_pad_count': int(mid_pad_slots),
+        'leading_slot_pad_rate': (leading_pad_slots / total_field_slots) if total_field_slots else 0.0,
+        'leading_slot_pad_count': int(leading_pad_slots),
         'total_field_slots': int(total_field_slots),
         'mean_commit_rank_by_field_offset': rank_by_offset,
         'generated_name_lengths': gen_lengths,
@@ -349,6 +414,13 @@ def aggregate_legality_verdicts(verdicts: Sequence[dict[str, Any]]) -> dict[str,
 
 def _fork_devices(device: torch.device) -> list[int]:
     return [] if device.type == 'cpu' else [0]
+
+
+def _extract_prompt_header(text: str) -> str:
+    idx = text.find('Team:')
+    if idx != -1:
+        return text[:idx].strip()
+    return '\n'.join(text.splitlines()[:3]).strip()
 
 
 @torch.no_grad()
@@ -431,17 +503,89 @@ def evaluate_epoch_legality(
     summary['pad_diagnostics'] = pad_diag
     summary['pad_token_share'] = pad_diag['pad_token_share']
     summary['mid_slot_pad_rate'] = pad_diag['mid_slot_pad_rate']
+    summary['leading_slot_pad_rate'] = pad_diag['leading_slot_pad_rate']
     summary['mean_pad_commit_rank_norm'] = pad_diag['mean_pad_commit_rank_norm']
     summary['mean_content_commit_rank_norm'] = pad_diag['mean_content_commit_rank_norm']
     summary['legality_seconds'] = round(time.perf_counter() - t0, 3)
     if keep_samples > 0:
+        slot_pos = batcher.slot_indices.tolist()
+        filled_np = filled_ids.numpy()
+        prompt_header = _extract_prompt_header(built.text)
         summary['sample_previews'] = [
             {
+                'ask': ask,
+                'guidance': float(guidance),
+                'temperature': float(temperature),
+                'steps': int(steps),
+                'prompt_header': prompt_header,
                 'legal': v['legal'],
                 'failed': v['failed'],
                 'reasons': v['reasons'],
+                'special_dropped': v.get('special_dropped', 0),
+                'emitted_special_tokens': inspect_sequence_special_tokens(filled_np[idx].tolist(), slot_pos, batcher.tokenizer),
                 'text': v['text'],
             }
-            for v in verdicts[:keep_samples]
+            for idx, v in enumerate(verdicts[:keep_samples])
         ]
     return summary
+
+
+@torch.no_grad()
+def decode_eye_read_previews(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    validate: Callable[[str], str | None],
+    *,
+    device: torch.device,
+    asks: Sequence[float] = (0.33, 0.53, 0.67),
+    guidance: float = DEFAULT_GUIDANCE,
+    temperature: float = DEFAULT_TEMPERATURE,
+    steps: int = DEFAULT_STEPS,
+    seed: int = DEFAULT_LEGALITY_SEED,
+    use_amp_bf16: bool = False,
+) -> list[dict[str, Any]]:
+    """Decode 2-3 representative prompts at exact launch settings for eye-read audit (`AGENTS.md` #3)."""
+    was_training = model.training
+    model.eval()
+    blank_task = edata.make_blank_all6_task()
+    slot_pos = batcher.slot_indices.tolist()
+    uncond_row = torch.from_numpy(batcher.blank_canvas_ids(None)).unsqueeze(0).to(device=device)
+    previews: list[dict[str, Any]] = []
+    with torch.random.fork_rng(devices=_fork_devices(device), device_type=device.type):
+        for idx, ask in enumerate(asks):
+            gen = torch.Generator(device=device).manual_seed(int(seed) + idx)
+            built = diffusion_text.in_place_text(
+                blank_task, float(ask), batcher.tokenizer, edata.TEXT_LIMIT, null_ask=batcher.null_ask
+            )
+            cond_row = torch.from_numpy(batcher.blank_canvas_ids(float(ask))).unsqueeze(0).to(device=device)
+            res = sample_ettin_mdlm(
+                model,
+                cond_row,
+                batcher.slot_indices,
+                mask_id=batcher.mask_id,
+                canvas_uncond=uncond_row if float(guidance) != 1.0 else None,
+                guidance=guidance,
+                temperature=temperature,
+                steps=steps,
+                generator=gen,
+                use_amp_bf16=use_amp_bf16,
+            )
+            row_ids = res.ids[0].cpu().tolist()
+            verdict = decode_and_judge_samples([row_ids], built, blank_task, batcher.tokenizer, validate)[0]
+            previews.append({
+                'ask': round(float(ask), 4),
+                'guidance': float(guidance),
+                'temperature': float(temperature),
+                'steps': int(steps),
+                'null_ask': batcher.null_ask,
+                'prompt_header': _extract_prompt_header(built.text),
+                'legal': verdict['legal'],
+                'failed': verdict['failed'],
+                'reasons': verdict['reasons'],
+                'special_dropped': verdict.get('special_dropped', 0),
+                'emitted_special_tokens': inspect_sequence_special_tokens(row_ids, slot_pos, batcher.tokenizer),
+                'text': verdict['text'],
+            })
+    if was_training:
+        model.train()
+    return previews

@@ -147,7 +147,7 @@ MODELS["foul_play_ridge_214k_gidd_lr_no_table_loss"] = dict(MODELS["linear_maske
 # for apples-to-apples comparison against Ettin MDLM (8x redraw cap = 512 tries per 64-team cell).
 MODELS["net84_foul_play_ridge_214k_conf_notables"] = dict(
     MODELS["foul_play_ridge_214k_gidd_lr_no_table_loss"],
-    reader="Matched-214k 84-field baseline, confidence-order table-free",
+    reader="Confidence-order, table-free 84-field baseline (matched 214k)",
     decoder="confidence_no_tables",
     repair=False,
     max_tries=512,
@@ -399,8 +399,17 @@ def record_scores(cell, scores):
     cell["team_ids"] = [s["team_id"] for s in scores]
 
 
+def _optional_training_hashes():
+    if MODELS[MODEL].get("table65"):
+        return None
+    table_path = X.RES / table_of(MODELS[MODEL])
+    return MCM.load_training_team_hashes(table_path) if table_path.exists() else None
+
+
 def battle():
     require_shuffled(); con = MDB.connect(); out = load_out()
+    training_hashes = _optional_training_hashes()
+    arm_prefixes = (f"statpoints84:{MODEL}{SUFFIX}_", f"fp_ridge_eval:{MODEL}_")
     for t, c in out["cells"].items():
         if "y" in c: continue
         if not c["pastes"]:
@@ -409,7 +418,8 @@ def battle():
             continue
         sc, cmetrics = MCM.score_pastes_instrumented(
             con, c["pastes"], per_cell=BATTLES_PER_OPPONENT, seed=SEED0 + c["seed"],
-            origin=f"statpoints84:{t}", arm_origin_prefix=f"statpoints84:{MODEL}{SUFFIX}_",
+            origin=f"statpoints84:{t}", arm_origin_prefix=arm_prefixes,
+            training_hashes=training_hashes,
         )
         if not complete(sc): print(f"  {t} INCOMPLETE: left for the next run", flush=True); continue
         c["cache_metrics"] = cmetrics
@@ -511,6 +521,21 @@ def report():
                    battles=sum(c.get("battles", BATTLES_PER_OPPONENT * 49 * len(c.get("y", []))) for c in cells), rejections=reasons.most_common(10),
                    win_rate_definition="against the 49 distinct top-50 meta teams, behaviour-cloning policy on both sides, slots shuffled, one battle per opponent",
                    novelty=grid_novelty.from_cells(cells, grid_novelty.training_line_ups(table_of(MODELS[MODEL]))))
+    cache_recs = [
+        dict(
+            ask_key="unguided" if c.get("numerator") is None else f"{c['numerator']}/24",
+            tried=c.get("tried", 0),
+            kept=len(c.get("pastes", ())),
+            cap_hit=bool(len(c.get("pastes", ())) < KEEP and c.get("tried", 0) >= MAX_TRIES),
+            **(c.get("cache_metrics") or {}),
+        )
+        for c in cells
+        if c.get("cache_metrics")
+    ]
+    if cache_recs:
+        summary["repetition_and_cache"] = MCM.summarize_stage_repetition(
+            cache_recs, training_hashes=_optional_training_hashes()
+        )
     out["summary"] = summary; save(out)
     print(f"{out['reader']} ({MODEL}): {summary['teams']} teams, {summary['battles']} battles, legal {summary['legal']:.1%}")
     print(f"{'ask':>8s} {'win':>6s} {'95% interval':>17s} {'legal':>7s} {'eff species':>12s} {'line-ups':>9s} {'top share':>10s}")
@@ -519,6 +544,13 @@ def report():
     line = summary["line"]
     print(headline(line))
     print(grid_novelty.summary_line(summary["novelty"]))
+    if "repetition_and_cache" in summary:
+        ov = summary["repetition_and_cache"]["overall"]
+        cp = f" · train copy {ov['exact_training_copy_rate']:.1%}" if "exact_training_copy_rate" in ov else ""
+        print(
+            f"cache/repetition: drafts/legal {ov['drafts_per_legal_team']:.2f} · dup {ov['within_model_duplicate_rate']:.1%}"
+            f" · db cache hit {ov['db_cache_hit_rate']:.1%} · cross-model {ov['cross_model_team_overlap_rate']:.1%}{cp}"
+        )
     print("line:", json.dumps(line)); print("Stat Points:", json.dumps(summary["stat_points"]))
     print("AG84_REPORT_DONE")
 

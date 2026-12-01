@@ -291,13 +291,14 @@ except Exception:
 print('Workspace ready:', WORK)
 print('Drive outputs:  ', OUT_DRIVE)
 """),
-        _code_cell(f"""# Cell 3: Mandatory CUDA preflight (SHA-256, amp_bf16 parity < 0.5, synchronized 128-pass Classifier-Free Guidance benchmark)
+        _code_cell(f"""# Cell 3: Mandatory CUDA preflight (SHA-256, amp_bf16 parity < 0.5, 128-pass benchmark, 3 eye-read smoke decodes)
 import subprocess, sys
 from pathlib import Path
 
 WORK = Path('/content/ettin_work')
 OUT_DRIVE = Path('/content/drive/MyDrive/{drive_folder}/outputs')
 TABLE = WORK / 'results/lossdata84_foul_play_ridge_214k.npz'
+VALIDATOR_DIR = WORK / 'runtime/validator-913da36'
 
 cmd = [
     sys.executable, '-u',
@@ -306,13 +307,14 @@ cmd = [
     '--scale', '{scale}',
     '--table', str(TABLE),
     '--out-dir', str(OUT_DRIVE),
+    '--showdown-dir', str(VALIDATOR_DIR),
 ]
 rc = subprocess.call(cmd, cwd=str(WORK / 'repo/code'))
 assert rc == 0, f'CUDA preflight failed with exit code {{rc}} — STOP before training!'
 """),
         _train_arm_cell(4, scale=scale, init_mode='pretrained', spec=spec, drive_folder=drive_folder),
         _train_arm_cell(5, scale=scale, init_mode='random', spec=spec, drive_folder=drive_folder),
-        _code_cell(f"""# Cell 6: Verify finished run JSONs & list checkpoints ready to copy back to Mac for #504
+        _code_cell(f"""# Cell 6: Verify finished run JSONs, inspect rule-breaking curves, & list checkpoints for #504
 import json
 from pathlib import Path
 
@@ -321,18 +323,62 @@ ARMS = (
     ('Pretrained Ettin {scale.upper()}', '{arm_pre}'),
     ('Random-init Ettin {scale.upper()}', '{arm_rnd}'),
 )
+
+
+def _fmt_pct(value):
+    return 'n/a' if value is None else f'{{value:.1%}}'
+
+
 for label, arm in ARMS:
     jpath = OUT_DRIVE / arm / f'{{arm}}.json'
     if not jpath.exists():
         print(f'[pending] {{label}} ({{arm}}): {{jpath}} not found yet')
         continue
     res = json.loads(jpath.read_text())
-    last = res['curves'][-1] if res.get('curves') else {{}}
+    curves = res.get('curves') or []
+    last = curves[-1] if curves else {{}}
+    best_ep = res.get('best_epoch')
+    best = next((c for c in curves if c.get('epoch') == best_ep), last)
+    best_val = res.get('best_val_loss')
+    best_val_s = f'{{best_val:.4f}}' if best_val is not None else 'n/a'
     print(f'=== {{label}} ({{arm}}, {{res.get("stop_reason")}}) ===')
-    print(f"  Best epoch: {{res.get('best_epoch')}} | Best validation loss: {{res.get('best_val_loss'):.4f}} | Stopped epoch: {{res.get('stopped_epoch')}}")
-    print(f"  Last epoch {{last.get('epoch')}}: validation loss={{last.get('val_loss'):.4f}} (value-token CE={{last.get('val_value_ce'):.3f}}, [PAD]-token CE={{last.get('val_pad_ce'):.3f}})")
-    print(f"  Illegal share: {{last.get('illegal_share')}} | Copied share: {{last.get('copied_share')}} | Mid-slot [PAD] rate: {{last.get('mid_slot_pad_rate')}}")
-    print(f"  Copy outputs/{{arm}}/ back to ~/vgc-data/ettin_{scale}_runs/{{arm}}/ for local 5-stage evaluation (#504).")
+    print(f'  Best epoch: {{best_ep}} | Best validation loss: {{best_val_s}} | Stopped epoch: {{res.get("stopped_epoch")}}')
+    if last:
+        print(
+            f"  Last epoch {{last.get('epoch')}}: validation loss={{last['val_loss']:.4f}} "
+            f"(value-token CE={{last['val_value_ce']:.3f}}, [PAD]-token CE={{last['val_pad_ce']:.3f}})"
+        )
+        print(
+            f"  Illegal share: {{_fmt_pct(last.get('illegal_share'))}} | "
+            f"Copied share: {{_fmt_pct(last.get('copied_share'))}} | "
+            f"Mid-slot [PAD] rate: {{_fmt_pct(last.get('mid_slot_pad_rate'))}}"
+        )
+    print('  Rule-breaking curve over training:')
+    for row in curves:
+        tr = f"{{row['train_loss']:.4f}}" if 'train_loss' in row else '  n/a '
+        rshares = row.get('rule_shares') or {{}}
+        active = sorted(
+            ((r, v) for r, v in rshares.items() if v is not None and v > 0),
+            key=lambda kv: (-kv[1], kv[0]),
+        )
+        top_rules = ', '.join(f'{{r}}={{v:.1%}}' for r, v in active[:4]) or 'none'
+        print(
+            f"    ep {{row.get('epoch', 0):02d}} | train {{tr}} | val {{row['val_loss']:.4f}} | "
+            f"illegal {{_fmt_pct(row.get('illegal_share'))}} | top rules: {{top_rules}}"
+        )
+    first = curves[0] if curves else {{}}
+    rule_names = list((last.get('rule_shares') or first.get('rule_shares') or {{}}).keys())
+    if rule_names:
+        print(
+            f"  Rule-by-rule violation shares "
+            f"(ep {{first.get('epoch', 0):02d}} -> best ep {{best.get('epoch', 0):02d}} -> last ep {{last.get('epoch', 0):02d}}):"
+        )
+        for rule in rule_names:
+            s0 = _fmt_pct((first.get('rule_shares') or {{}}).get(rule))
+            sb = _fmt_pct((best.get('rule_shares') or {{}}).get(rule))
+            sl = _fmt_pct((last.get('rule_shares') or {{}}).get(rule))
+            print(f'    {{rule:34s}}: {{s0:>6s}} -> {{sb:>6s}} -> {{sl:>6s}}')
+    print(f'  Copy outputs/{{arm}}/ back to ~/vgc-data/ettin_{scale}_runs/{{arm}}/ for local 5-stage evaluation (#504).')
 """),
     ]
 
