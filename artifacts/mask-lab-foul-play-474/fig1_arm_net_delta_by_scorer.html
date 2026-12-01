@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mask Lab 270-task net win-rate delta across scorers</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:440px}
+</style>
+</head>
+<body>
+<main>
+<h1>Mask Lab 270-task net win-rate delta across scorers</h1>
+<p class="sub">Net Δ vs. unmasked starting team across all 270 tasks (illegal completion = 0 Δ), 49 distinct top-50 meta teams.</p>
+<div id="chart"></div>
+<p class="note">Issue #474. Shuffled-slot Foul Play deterministic argmax (policy_id = 10) vs. issue #419 ridge predictors and behaviour-cloning baselines.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "valueFormatter": "js:v => (v >= 0 ? '+' : '') + v.toFixed(2) + ' pp'"}, "legend": {"top": 4, "itemGap": 14}, "grid": {"left": 70, "right": 24, "top": 88, "bottom": 40}, "xAxis": {"type": "category", "data": ["Inkling 2 Mini", "Ling 3.0 Flash VL", "Diffusion v3", "Random fill"]}, "yAxis": {"type": "value", "name": "Net win-rate gain vs. unmasked (pp)", "nameLocation": "middle", "nameGap": 48}, "series": [{"name": "Measured Foul Play battles, shuffled slots (ground truth)", "type": "bar", "barGap": "15%", "itemStyle": {"color": "#0f766e"}, "emphasis": {"focus": "series"}, "label": {"show": true, "fontSize": 10, "formatter": "js:p => (p.value >= 0 ? '+' : '') + p.value.toFixed(2)"}, "labelLayout": {"hideOverlap": true}, "data": [{"value": 1.504, "label": {"position": "top"}}, {"value": 1.591, "label": {"position": "top"}}, {"value": 1.922, "label": {"position": "top"}}, {"value": -0.193, "label": {"position": "bottom"}}]}, {"name": "Predicted Foul Play, team fields only", "type": "bar", "barGap": "15%", "itemStyle": {"color": "#d97706"}, "emphasis": {"focus": "series"}, "label": {"show": true, "fontSize": 10, "formatter": "js:p => (p.value >= 0 ? '+' : '') + p.value.toFixed(2)"}, "labelLayout": {"hideOverlap": true}, "data": [{"value": 0.864, "label": {"position": "top"}}, {"value": 0.988, "label": {"position": "top"}}, {"value": 3.643, "label": {"position": "top"}}, {"value": -0.066, "label": {"position": "bottom"}}]}, {"name": "Predicted Foul Play, team fields + behaviour cloning", "type": "bar", "barGap": "15%", "itemStyle": {"color": "#2563eb"}, "emphasis": {"focus": "series"}, "label": {"show": true, "fontSize": 10, "formatter": "js:p => (p.value >= 0 ? '+' : '') + p.value.toFixed(2)"}, "labelLayout": {"hideOverlap": true}, "data": [{"value": 1.394, "label": {"position": "top"}}, {"value": 1.5, "label": {"position": "top"}}, {"value": 2.673, "label": {"position": "top"}}, {"value": 0.021, "label": {"position": "top"}}]}, {"name": "Measured behaviour cloning, shuffled slots", "type": "bar", "barGap": "15%", "itemStyle": {"color": "#7c3aed"}, "emphasis": {"focus": "series"}, "label": {"show": true, "fontSize": 10, "formatter": "js:p => (p.value >= 0 ? '+' : '') + p.value.toFixed(2)"}, "labelLayout": {"hideOverlap": true}, "data": [{"value": 2.122, "label": {"position": "top"}}, {"value": 1.974, "label": {"position": "top"}}, {"value": 2.774, "label": {"position": "top"}}, {"value": 0.415, "label": {"position": "top"}}]}, {"name": "Measured behaviour cloning, listed slots (legacy)", "type": "bar", "barGap": "15%", "itemStyle": {"color": "#9ca3af"}, "emphasis": {"focus": "series"}, "label": {"show": true, "fontSize": 10, "formatter": "js:p => (p.value >= 0 ? '+' : '') + p.value.toFixed(2)"}, "labelLayout": {"hideOverlap": true}, "data": [{"value": 1.296, "label": {"position": "top"}}, {"value": 0.489, "label": {"position": "top"}}, {"value": 1.081, "label": {"position": "top"}}, {"value": -1.563, "label": {"position": "bottom"}}]}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
