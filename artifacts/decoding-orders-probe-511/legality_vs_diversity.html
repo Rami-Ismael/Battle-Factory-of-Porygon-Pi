@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Decoding orders without the legal Pokémon construction filter: legality vs. distinct line-ups</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:480px}
+</style>
+</head>
+<body>
+<main>
+<h1>Decoding orders without the legal Pokémon construction filter: legality vs. distinct line-ups</h1>
+<p class="sub">Upper-right is better: high first-try legality without losing line-up diversity. Dashed lines mark the 50% legality bar and Fixed species-first (control).</p>
+<div id="chart"></div>
+<p class="note">Full-corpus 450k ridge Foul Play labels, table-free 5e-4 model (epoch 80), legal Pokémon construction filter off, lookahead off, value temperature 1.0, nucleus share 1.0, guidance 2.0. Asks 4/24, 10/24, 16/24 x 3 sampling seeds.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"grid": {"left": 64, "right": 32, "top": 88, "bottom": 56}, "legend": {"top": 0}, "dataZoom": [{"type": "inside", "xAxisIndex": 0}, {"type": "inside", "yAxisIndex": 0}], "tooltip": {"trigger": "item", "formatter": "js:p => p.data.name + ' (' + p.data.code + ')<br>576-try legal: ' + p.data.value[0] + '% · 256-team (ask 0.531): ' + p.data.cut256 + '%<br>Distinct line-ups: ' + p.data.value[1] + ' · Effective species: ' + p.data.eff + '<br>Novel vs. 450k corpus: ' + p.data.novel + '% · Redraw tries per cell: ' + p.data.redraw"}, "xAxis": {"type": "value", "min": 30, "max": 100, "name": "First-try Showdown legality (576 tries, %)", "nameLocation": "middle", "nameGap": 34}, "yAxis": {"type": "value", "min": 0, "max": 260, "name": "Distinct line-ups (of 288 legal teams)", "nameLocation": "middle", "nameGap": 46}, "series": [{"type": "scatter", "name": "Adaptive (draw-first)", "color": "#dc2626", "symbolSize": 13, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "right", "distance": 6, "fontSize": 10.5, "formatter": "js:p => p.data.name"}, "labelLayout": {"moveOverlap": "shiftY", "hideOverlap": true}, "data": [{"value": [93.92, 38], "name": "Surest-draw", "code": "surest_draw", "cut256": 99.6, "eff": 7.8, "novel": 6.9, "redraw": 33.7}], "markLine": {"silent": true, "symbol": "none", "lineStyle": {"type": "dashed", "color": "#6f6e69", "width": 1.2}, "data": [{"xAxis": 50, "label": {"formatter": "50% bar", "position": "insideEndTop"}}, {"xAxis": 68.58, "label": {"formatter": "Control legality", "position": "insideEndTop"}}, {"yAxis": 176, "label": {"formatter": "Control line-ups", "position": "insideEndTop"}}]}}, {"type": "scatter", "name": "Domain + adaptive", "color": "#059669", "symbolSize": 13, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "right", "distance": 6, "fontSize": 10.5, "formatter": "js:p => p.data.name"}, "labelLayout": {"moveOverlap": "shiftY", "hideOverlap": true}, "data": [{"value": [71.7, 192], "name": "Confidence set after species", "code": "species_then_confidence", "cut256": 90.2, "eff": 13.2, "novel": 28.8, "redraw": 46.6}]}, {"type": "scatter", "name": "Adaptive (pick-then-draw)", "color": "#7c3aed", "symbolSize": 13, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "right", "distance": 6, "fontSize": 10.5, "formatter": "js:p => p.data.name"}, "labelLayout": {"moveOverlap": "shiftY", "hideOverlap": true}, "data": [{"value": [69.44, 191], "name": "Top-2 probability margin", "code": "margin", "cut256": 85.9, "eff": 13.1, "novel": 26.0, "redraw": 54.0}, {"value": [68.06, 188], "name": "Top-probability confidence", "code": "confidence", "cut256": 87.9, "eff": 13.0, "novel": 27.8, "redraw": 54.6}, {"value": [68.06, 183], "name": "Lowest raw entropy", "code": "entropy", "cut256": 85.5, "eff": 12.6, "novel": 24.0, "redraw": 52.9}, {"value": [67.01, 188], "name": "Normalized entropy", "code": "norm_entropy", "cut256": 79.3, "eff": 12.8, "novel": 24.0, "redraw": 55.8}]}, {"type": "scatter", "name": "Domain + random", "color": "#0891b2", "symbolSize": 13, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "right", "distance": 6, "fontSize": 10.5, "formatter": "js:p => p.data.name"}, "labelLayout": {"moveOverlap": "shiftY", "hideOverlap": true}, "data": [{"value": [69.1, 174], "name": "Random set after species", "code": "species_then_random_perm", "cut256": 85.5, "eff": 12.8, "novel": 31.2, "redraw": 49.6}]}, {"type": "scatter", "name": "Fixed domain", "color": "#2563eb", "symbolSize": 13, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "right", "distance": 6, "fontSize": 10.5, "formatter": "js:p => p.data.name"}, "labelLayout": {"moveOverlap": "shiftY", "hideOverlap": true}, "data": [{"value": [68.58, 176], "name": "Fixed species-first", "code": "species_first", "cut256": 86.7, "eff": 13.0, "novel": 29.9, "redraw": 48.7}, {"value": [66.84, 187], "name": "Fixed Pokémon-by-Pokémon", "code": "pokemon_by_pokemon", "cut256": 85.2, "eff": 13.6, "novel": 31.6, "redraw": 53.3}]}, {"type": "scatter", "name": "Diagnostic", "color": "#94a3b8", "symbolSize": 13, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "right", "distance": 6, "fontSize": 10.5, "formatter": "js:p => p.data.name"}, "labelLayout": {"moveOverlap": "shiftY", "hideOverlap": true}, "data": [{"value": [67.19, 174], "name": "Entropy-first confidence, temperature 1", "code": "entropy_init_t1", "cut256": 85.9, "eff": 12.5, "novel": 21.5, "redraw": 55.7}, {"value": [50.17, 194], "name": "Binomial random, LLaDA Algorithm 4", "code": "rand_plain", "cut256": 66.8, "eff": 13.0, "novel": 31.6, "redraw": 77.2}, {"value": [46.01, 208], "name": "Fixed reverse, species last", "code": "reverse_species_last", "cut256": 67.2, "eff": 12.4, "novel": 25.7, "redraw": 150.2}]}, {"type": "scatter", "name": "Adaptive (stochastic order)", "color": "#d97706", "symbolSize": 13, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "right", "distance": 6, "fontSize": 10.5, "formatter": "js:p => p.data.name"}, "labelLayout": {"moveOverlap": "shiftY", "hideOverlap": true}, "data": [{"value": [65.45, 199], "name": "Position-tempered confidence, position temperature 1", "code": "tempered_confidence_t1", "cut256": 78.1, "eff": 13.0, "novel": 26.7, "redraw": 61.3}]}, {"type": "scatter", "name": "Random", "color": "#64748b", "symbolSize": 13, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "right", "distance": 6, "fontSize": 10.5, "formatter": "js:p => p.data.name"}, "labelLayout": {"moveOverlap": "shiftY", "hideOverlap": true}, "data": [{"value": [63.72, 191], "name": "Random permutation", "code": "random_perm", "cut256": 80.1, "eff": 12.8, "novel": 25.3, "redraw": 64.0}]}], "animation": false}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
