@@ -51,6 +51,7 @@ from checkpoints import load_checkpoint
 from ask_line import headline, line_measures
 from label_noise import flagged_checkpoint, flagged_row
 import heldout as HO
+import matchup_cache_metrics as MCM
 import matchup_db as MDB
 import team84 as T
 import top50 as T50
@@ -142,6 +143,15 @@ MODELS["foul_play_ridge_214k_gidd_lr_no_table_loss"] = dict(MODELS["linear_maske
                                                             reader="Ridge-predicted Foul Play labels, matched 214k rows, table-free 5e-4 recipe",
                                                             stopped="early stopping on validation loss (patience 3, threshold 0, cap 80)",
                                                             table="lossdata84_foul_play_ridge_214k.npz")
+# Issue #502/#503: matched table-free confidence-order re-sample of Net84 (tables=False, lookahead=False, repair=False)
+# for apples-to-apples comparison against Ettin MDLM (8x redraw cap = 512 tries per 64-team cell).
+MODELS["net84_foul_play_ridge_214k_conf_notables"] = dict(
+    MODELS["foul_play_ridge_214k_gidd_lr_no_table_loss"],
+    reader="Matched-214k 84-field baseline, confidence-order table-free",
+    decoder="confidence_no_tables",
+    repair=False,
+    max_tries=512,
+)
 MODELS["udlm_loglinear_gidd_lr"] = dict(MODELS["udlm_loglinear_nofilter"], checkpoint="stat84_udlm_loglinear_lr5e4_min5e5_es3_cap80",
                                         reader="Uniform, shared GIDD-style recipe", stopped=GIDD_LR_STOPPED, passes=None, max_tries=20_000)
 for _passes in (84, 128, 256):
@@ -256,6 +266,7 @@ def load_sampler(w=None):
         return S.Sampler84(w, decoder, lookahead=True)
     if decoder == "random_no_lookahead": return S.Sampler84(w, "random", lookahead=False)
     if decoder == "species_first_no_tables": return S.Sampler84(w, "species_first", tables=False)
+    if decoder == "confidence_no_tables": return S.Sampler84(w, "confidence", tables=False, lookahead=False)
     raise ValueError(f"unknown decoder {decoder!r}")
 
 
@@ -310,10 +321,11 @@ def log_draft(ask, seed, paste, err):
     DRAFTS_LOG.write(json.dumps(dict(ask=ask, seed=seed, status=status, reason=None if err is None else reason(err), paste=paste)) + "\n")
 
 
-def draw(w, ask, seed):
+def draw(w, ask, seed, repair=None):
     """Sample until KEEP teams pass Showdown and are not held-out teams, counting every try and every rejection.
     An arm that keeps last_refusals also gives counts["refusals"]; a uniform sampler keeping last_revisions also gives
     counts["revisions"] with per-field-type summaries over all tries and over kept teams."""
+    use_repair = MODELS[MODEL].get("repair", True) if repair is None else bool(repair)
     torch.manual_seed(SEED0 + seed)
     val = Validator(); kept, stats, tried, rejected, heldout, reasons = [], [], 0, 0, 0, Counter()
     refusals, all_rev, kept_rev, last_tracker = [], [], [], None
@@ -326,7 +338,7 @@ def draw(w, ask, seed):
             for i, r in enumerate(rows):
                 tried += 1
                 if rev_records is not None: all_rev.append(rev_records[i])
-                p, slots = w.to_paste(r, repair=True)
+                p, slots = w.to_paste(r, repair=use_repair)
                 err = val(p)
                 log_draft(ask, seed, p, err)
                 if err is not None: rejected += 1; reasons[reason(err)] += 1
@@ -395,8 +407,12 @@ def battle():
             if MODEL.startswith("udlm_loglinear_gidd_lr"):
                 record_scores(c, []); save(out)
             continue
-        sc = MDB.score_pastes(con, c["pastes"], per_cell=BATTLES_PER_OPPONENT, seed=SEED0 + c["seed"], origin=f"statpoints84:{t}")
+        sc, cmetrics = MCM.score_pastes_instrumented(
+            con, c["pastes"], per_cell=BATTLES_PER_OPPONENT, seed=SEED0 + c["seed"],
+            origin=f"statpoints84:{t}", arm_origin_prefix=f"statpoints84:{MODEL}{SUFFIX}_",
+        )
         if not complete(sc): print(f"  {t} INCOMPLETE: left for the next run", flush=True); continue
+        c["cache_metrics"] = cmetrics
         record_scores(c, sc); save(out); print(f"  {t:32s} win {np.mean(c['y']):.3f}", flush=True)
 
 
@@ -527,11 +543,12 @@ def _normalized_parsed_slots(text):
     ]
 
 
-def round_trip(w, rows):
-    """Every generated field reaches the paste: re-read the paste, compare everything except the repaired Stat Alignment."""
+def round_trip(w, rows, repair=None):
+    """Every generated field reaches the paste: re-read the paste, compare everything except any repaired Stat Alignment."""
+    use_repair = MODELS[MODEL].get("repair", True) if repair is None else bool(repair)
     bad = 0
     for r in rows:
-        p, _ = w.to_paste(r, repair=True)
+        p, _ = w.to_paste(r, repair=use_repair)
         try:
             back = T.decode(w.V, T.encode(w.V, parse_team_text(p, blank_ends_slot=True)))
         except ValueError:
@@ -615,8 +632,9 @@ def preflight():
                           explanation="teams the legal Pokémon construction tables reject are dropped before training")
     gen_slots = [T.decode(V, r) for r in rows]
     rng = np.random.default_rng(0); real_slots = [T.decode(V, tr[i]) for i in rng.choice(len(tr), 256, replace=False)]
-    pf["decoder"] = dict(name=MODELS[MODEL].get("decoder", "species_first"), sampler=type(sampler).__name__, guidance=GUIDANCE)
-    pf["read_teams"] = dict(pastes=[w.to_paste(r, repair=True)[0] for r in rows[:20]],
+    use_repair = MODELS[MODEL].get("repair", True)
+    pf["decoder"] = dict(name=MODELS[MODEL].get("decoder", "species_first"), sampler=type(sampler).__name__, guidance=GUIDANCE, repair=use_repair)
+    pf["read_teams"] = dict(pastes=[w.to_paste(r, repair=use_repair)[0] for r in rows[:20]],
                             **{f"{f}_generated": shares(f, gen_slots) for f in ("species", "item", "ability", "moves")},
                             **{f"{f}_training": shares(f, real_slots) for f in ("species", "item", "ability", "moves")})
     pf.setdefault("training_smoke", dict(skipped="the checkpoint is already trained; the loss curve is in the training log and the tracer covers the pipeline"))

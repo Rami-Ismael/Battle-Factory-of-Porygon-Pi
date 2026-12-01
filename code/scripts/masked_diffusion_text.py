@@ -160,15 +160,19 @@ def chat_template(tokenizer: Any) -> ChatTemplate | None:
     return CHAT_TEMPLATES.get(getattr(tokenizer, 'name_or_path', None))
 
 
-def ask_text(ask: float | None) -> str:
-    return 'unknown' if ask is None else f'{ask:.2f}'
+def ask_text(ask: float | None, *, null_ask: str = 'unknown') -> str:
+    return null_ask if ask is None else f'{ask:.2f}'
 
 
 def header_parts(ask: float | None, statement: str | None = None, example: str | None = None,
-                 rules: str | None = None, filler: str | None = None) -> dict[str, str]:
+                 rules: str | None = None, filler: str | None = None, *,
+                 null_ask: str = 'unknown') -> dict[str, str]:
     if rules is not None and filler is not None:
         raise ValueError('pass rules or filler, not both')
-    parts = {'format and rules': f'Format: {FORMAT_NAME}.\nRules: {RULES}.\n', 'ask': ASK_LINE.format(ask=ask_text(ask)) + '\n'}
+    parts = {
+        'format and rules': f'Format: {FORMAT_NAME}.\nRules: {RULES}.\n',
+        'ask': ASK_LINE.format(ask=ask_text(ask, null_ask=null_ask)) + '\n',
+    }
     for name, text in (('task statement', statement), ('rules line', rules), ('filler line', filler),
                        ('example team', example)):
         if text is not None:
@@ -322,13 +326,14 @@ def _count_parts(spans: list[tuple[int, int]], parts: dict[str, str]) -> dict[st
 
 def in_place_text(task: dict[str, Any], ask: float | None, tokenizer: Tokenizer, limit: int,
                   statement: str | None = None, example: str | None = None,
-                  rules: str | None = None, filler: str | None = None) -> InPlaceText:
+                  rules: str | None = None, filler: str | None = None, *,
+                  null_ask: str = 'unknown') -> InPlaceText:
     """The text the model fills for one Mask Lab task, with optional lines (statement, rules or filler, example)
     between the header and the team when given. Refuses text over limit tokens, naming each part's size."""
     hidden = hidden_values(task)
     _check_masked_team(task, hidden)
     lengths = slot_lengths(tokenizer)
-    parts = header_parts(ask, statement, example, rules, filler)
+    parts = header_parts(ask, statement, example, rules, filler, null_ask=null_ask)
     chat = chat_template(tokenizer)
     if chat is not None:
         parts = in_chat(parts, chat)
@@ -367,10 +372,11 @@ def team_text(text: str, tail: str = '') -> tuple[str, bool]:
 
 def training_target(task: dict[str, Any], ask: float | None, tokenizer: Tokenizer, limit: int, pad: str,
                     statement: str | None = None, example: str | None = None,
-                    rules: str | None = None, filler: str | None = None) -> str:
+                    rules: str | None = None, filler: str | None = None, *,
+                    null_ask: str = 'unknown') -> str:
     """The in-place text with each hidden field's real value in its slot, followed by pad up to the slot length.
     Checked to have the same tokens as the in-place text everywhere outside the slots."""
-    built = in_place_text(task, ask, tokenizer, limit, statement, example, rules, filler)
+    built = in_place_text(task, ask, tokenizer, limit, statement, example, rules, filler, null_ask=null_ask)
     original = json_pieces(task['original'])
     real = {piece[0]: piece[1] for piece in original if not isinstance(piece, str)}
     counts = value_tokens(tokenizer, original)

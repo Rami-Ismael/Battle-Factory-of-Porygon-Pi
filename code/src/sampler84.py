@@ -370,7 +370,8 @@ def sample_random(w, n, ask, arm="rand_plain", stats=None, guidance=2.0, tempera
     return x
 
 
-def _score_confidence_pass(w, x, lp, lpn, al, masked, columns, guidance, guided, temps, top_ps, lookahead, by_entropy, first_temperature):
+def _score_confidence_pass(w, x, lp, lpn, al, masked, columns, guidance, guided, temps, top_ps, lookahead, by_entropy,
+                           first_temperature, tables=True):
     score = torch.full((len(x), M.COLS), -1.0, device=M.DEV); parts = {}
     for c in columns:
         base_temp = _field_setting(c, temps)
@@ -378,7 +379,7 @@ def _score_confidence_pass(w, x, lp, lpn, al, masked, columns, guidance, guided,
         p_keep = _field_setting(c, top_ps)
         lc = w._column(lp, c)
         if guided: lc = guidance * lc + (1 - guidance) * w._column(lpn, c)
-        legal, plain, kept, fallback = w._legal_parts(x, c, lookahead, al=al)
+        legal, plain, kept, fallback = _legal_parts_of(w, x, c, lookahead=lookahead, tables=tables, al=al)
         logits = lc.masked_fill(~legal, -float("inf"))
         if p_keep < 1.0: logits = logits.masked_fill(~top_p_keep(torch.softmax(logits / base_temp, -1), p_keep), -float("inf"))
         p = torch.softmax(logits / base_temp, -1)
@@ -391,11 +392,15 @@ def _score_confidence_pass(w, x, lp, lpn, al, masked, columns, guidance, guided,
 
 @torch.no_grad()
 def sample_confidence(w, n, ask=None, guidance=1.0, temperature=1.0, lookahead=True, refusals=None, order=None,
-                      first_pick="confidence", first_temperature=None, passes=None, score_log=None, top_p=1.0):
+                      first_pick="confidence", first_temperature=None, passes=None, score_log=None, top_p=1.0,
+                      tables=True):
     """(teams [n, COLS], fill order [n, COLS], non-top [n, COLS]). Each pass, every team fills the masked field whose
     drawing distribution puts the most probability on one value, and draws that field's value from the distribution.
     Ties go to the lower column. first_pick="entropy": pass 1 instead fills the masked field whose drawing distribution
-    at `temperature` has the highest entropy, -sum p log p, and draws its value at first_temperature (issue #333)."""
+    at `temperature` has the highest entropy, -sum p log p, and draws its value at first_temperature (issue #333).
+    tables=False draws without legal Pokémon construction tables or Stat Point budget masks (issue #503)."""
+    if not tables and lookahead:
+        raise ValueError("the lookahead works on the legal Pokémon construction tables; draw with tables=True")
     if first_pick not in ("confidence", "entropy"): raise ValueError(f"unknown first pick {first_pick!r}")
     temps, top_ps = _pair(temperature), _pair(top_p)
     ask_w = torch.full((n,), M.NAN if ask is None else ask, device=M.DEV)
@@ -407,11 +412,12 @@ def sample_confidence(w, n, ask=None, guidance=1.0, temperature=1.0, lookahead=T
     for step in range(M.COLS if passes is None else passes):
         by_entropy = step == 0 and first_pick == "entropy" and order is None
         t = torch.full((n,), 1.0 - step / M.COLS, device=M.DEV)
-        lp = w._logprobs(x, t, ask_w); lpn = w._logprobs(x, t, null_w) if guided else None
-        al, masked = M.allowed(w.tables, x), x == 0
+        lp = w._logprobs(x, t, ask_w) if tables else w._logprobs(x, t, ask_w, tables=False)
+        lpn = (w._logprobs(x, t, null_w) if tables else w._logprobs(x, t, null_w, tables=False)) if guided else None
+        al, masked = (M.allowed(w.tables, x) if tables else None), x == 0
         columns = [order[step]] if order is not None else masked.any(0).nonzero().flatten().tolist()
         score, parts = _score_confidence_pass(w, x, lp, lpn, al, masked, columns, guidance, guided, temps, top_ps,
-                                              lookahead, by_entropy, first_temperature)
+                                              lookahead, by_entropy, first_temperature, tables=tables)
         if score_log is not None: score_log.append(score.cpu())
         pick = torch.full((n,), order[step], device=M.DEV) if order is not None else score.argmax(1)
         before = x.clone()
@@ -460,7 +466,8 @@ class Sampler84:
         self.decoder = resolved_decoder
         self.arm = resolved_arm
         self.corrected_t = bool(corrected_t or mode_corrected_t)
-        self.lookahead = (resolved_decoder in ("confidence", "entropy_init")) if lookahead is None else bool(lookahead)
+        self.tables = bool(tables)
+        self.lookahead = (self.tables and resolved_decoder in ("confidence", "entropy_init")) if lookahead is None else bool(lookahead)
         self.order = order
         self.first_pick = "confidence" if first_pick is None else first_pick
         self.first_temperature = first_temperature
@@ -470,7 +477,6 @@ class Sampler84:
         self.remask_share = remask_share
         self.record_draws = bool(record_draws)
         self.loops = loops
-        self.tables = bool(tables)
         self.stats = {}
         self.last_refusals = None
 
@@ -487,7 +493,7 @@ class Sampler84:
             if seed is not None: torch.manual_seed(seed)
             x, _, _ = sample_confidence(self.w, n, ask=ask, guidance=g, temperature=temp, lookahead=self.lookahead,
                                         refusals=rec, order=self.order, first_pick=self.first_pick,
-                                        first_temperature=self.first_temperature, top_p=self.top_p)
+                                        first_temperature=self.first_temperature, top_p=self.top_p, tables=self.tables)
         elif self.arm in REMASK_ARMS:
             if seed is not None: torch.manual_seed(seed)
             x = sample_remask(self.w, n, ask, self.arm, self.stats, guidance=g, temperature=temp,

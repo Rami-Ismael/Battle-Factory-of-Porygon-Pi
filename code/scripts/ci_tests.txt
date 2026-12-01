@@ -67,5 +67,6 @@ test_rust_matchup_runner.py
 test_foul_play_label_pilot.py
 test_foul_play_matchup_predictor.py
 test_foul_play_stat_points.py
+test_ettin_mdlm.py
 test_slot_binding_circuit84.py
 test_udlm_unguided_compare84.py

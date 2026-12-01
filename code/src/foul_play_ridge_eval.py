@@ -42,6 +42,7 @@ import grid_novelty
 import grid_seeds
 import heldout as HO
 import line_up_yield as LY
+import matchup_cache_metrics as MCM
 import matchup_db as MDB
 import rust_matchup_runner as RMR
 import top50 as T50
@@ -95,6 +96,17 @@ ARMS = {
         table="lossdata84_foul_play_ridge.npz",
         nats_key="foul_play_ridge_no_table_loss",
         color="#ea580c",
+    ),
+    "net84_foul_play_ridge_214k_conf_notables": dict(
+        reader="Matched-214k 84-field baseline, confidence-order table-free",
+        short="Ridge Foul Play (matched 214k, confidence order, no tables)",
+        checkpoint="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
+        table="lossdata84_foul_play_ridge_214k.npz",
+        nats_key="foul_play_ridge_214k_no_table_loss",
+        decoder="confidence_no_tables",
+        repair=False,
+        max_tries=256,
+        color="#0ea5e9",
     ),
 }
 BC_MASKED_REFERENCE = dict(
@@ -154,7 +166,19 @@ def subset_diversity(pastes, seed, subsets=200, size=5):
     )
 
 
-def draw_cell(model, ask, seed0, seed, keep, batch, max_tries):
+def load_arm_sampler(arm, ck_path):
+    """Load the model for `arm`, wrapping it in Sampler84 when the arm selects a non-default decoder."""
+    model = M.Model84.load(ck_path)
+    decoder = ARMS[arm].get("decoder", "species_first")
+    if decoder == "species_first":
+        return model
+    import sampler84 as S
+    if decoder == "confidence_no_tables":
+        return S.Sampler84(model, "confidence", tables=False, lookahead=False)
+    raise ValueError(f"unknown decoder {decoder!r} for arm {arm!r}")
+
+
+def draw_cell(model, ask, seed0, seed, keep, batch, max_tries, *, repair=True):
     torch.manual_seed(seed0 + seed)
     val = Validator()
     kept, stats, tried, rejected, heldout, reasons = [], [], 0, 0, 0, Counter()
@@ -163,7 +187,7 @@ def draw_cell(model, ask, seed0, seed, keep, batch, max_tries):
             rows = model.sample(batch, ask=ask, guidance=GUIDANCE).cpu().numpy()
             for r in rows:
                 tried += 1
-                p, slots = model.to_paste(r, repair=True)
+                p, slots = model.to_paste(r, repair=repair)
                 err = val(p)
                 if err is not None:
                     rejected += 1
@@ -182,6 +206,8 @@ def draw_cell(model, ask, seed0, seed, keep, batch, max_tries):
         rejected=rejected,
         heldout_dropped=heldout,
         legal=(tried - rejected) / max(tried, 1),
+        drafts_per_legal_team=tried / len(kept) if kept else None,
+        cap_hit=len(kept) < keep and tried >= max_tries,
         reasons=reasons.most_common(10),
     )
 
@@ -222,14 +248,16 @@ def run_sample(out_dir=OUT_DIR, smoke=False, arms=None):
         if not need_any:
             print(f"[{arm}] all {len(asks) * len(seeds)} cells already sampled", flush=True)
             continue
-        model = M.Model84.load(ck)
+        model = load_arm_sampler(arm, ck)
+        arm_repair = bool(ARMS[arm].get("repair", True))
+        arm_max_tries = max_tries if smoke else int(ARMS[arm].get("max_tries", max_tries))
         for s in seeds:
             for k in asks:
                 tag = cell_tag(arm, k, s)
                 if tag in state["cells"]:
                     continue
                 t0 = time.perf_counter()
-                kept, stats, counts = draw_cell(model, k / 24, seed0, s, keep, batch, max_tries)
+                kept, stats, counts = draw_cell(model, k / 24, seed0, s, keep, batch, arm_max_tries, repair=arm_repair)
                 state["cells"][tag] = dict(
                     arm=arm,
                     numerator=k,
@@ -269,13 +297,14 @@ def init_private_db(path):
     return con
 
 
-def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None):
+def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=False):
     if MDB.SLOT_ORDER != "shuffled":
         raise SystemExit(f"VGC_SLOT_ORDER={MDB.SLOT_ORDER}: Foul Play evaluation must shuffle slots")
     out_dir = Path(out_dir)
     path = state_path(out_dir, smoke)
     state = load_state(path)
-    con = init_private_db(db_path(out_dir, smoke))
+    target_db = MDB.DEFAULT_DB if (shared_db and not smoke) else db_path(out_dir, smoke)
+    con = MDB.connect(target_db) if (shared_db and not smoke) else init_private_db(target_db)
     ev_root = out_dir / f"evidence{'_smoke' if smoke else ''}"
     runner = RMR.RustMatchupRunner(
         policy="rust_foulplay_det",
@@ -293,7 +322,8 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None):
         iterations=runner.iterations,
         samples=runner.samples,
         per_cell=PER_CELL,
-        db=str(db_path(out_dir, smoke)),
+        db=str(target_db),
+        shared_db=bool(shared_db and not smoke),
     )
     save_state(path, state)
 
@@ -305,12 +335,13 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None):
             continue
         seed0 = state["arms"][cell["arm"]]["seed0"]
         t0 = time.perf_counter()
-        scores = MDB.score_pastes(
+        scores, cmetrics = MCM.score_pastes_instrumented(
             con,
             cell["pastes"],
             per_cell=PER_CELL,
             seed=seed0 + cell["seed"],
             origin=f"fp_ridge_eval:{tag}",
+            arm_origin_prefix=f"fp_ridge_eval:{cell['arm']}_",
             policy_id=pid,
             runner=runner,
         )
@@ -321,8 +352,13 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None):
         cell["y"] = [float(s["score"]) for s in scores]
         cell["battles"] = int(sum(s["battles"] for s in scores))
         cell["team_ids"] = [int(s["team_id"]) for s in scores]
+        cell["cache_metrics"] = cmetrics
         save_state(path, state)
-        print(f"  {tag:32s} FP win {np.mean(cell['y']):.3f} ({cell['battles']} battles, {(time.perf_counter() - t0)/60:.1f} min)", flush=True)
+        print(
+            f"  {tag:32s} FP win {np.mean(cell['y']):.3f} ({cell['battles']} battles, "
+            f"cache {cmetrics['db_cache_hit_rate']:.1%}, {(time.perf_counter() - t0)/60:.1f} min)",
+            flush=True,
+        )
     print("FP_RIDGE_BATTLE_DONE", flush=True)
 
 
@@ -760,11 +796,25 @@ def run_report(out_dir=OUT_DIR, smoke=False):
     train_lu_fp = grid_novelty.training_line_ups("lossdata84_foul_play_ridge.npz") if fp_table_exists else train_lu_shared
 
     arm_summaries = {}
-    for arm_key in ("bc_table_free", "fp_ridge_table_free"):
+    for arm_key in ARMS:
         cells = [c for c in state["cells"].values() if c["arm"] == arm_key and "y" in c]
         if cells:
-            own_lu = train_lu_fp if arm_key == "fp_ridge_table_free" else train_lu_shared
-            arm_summaries[arm_key] = summarize_fp_arm(cells, train_lu_shared, own_lu)
+            own_lu = train_lu_fp if arm_key in ("fp_ridge_table_free", "fp_ridge_450k_ep80") else train_lu_shared
+            arm_sum = summarize_fp_arm(cells, train_lu_shared, own_lu)
+            cache_recs = [
+                dict(
+                    ask_key=f"{c['numerator']}/24",
+                    tried=c.get("tried", 0),
+                    kept=len(c.get("pastes", ())),
+                    cap_hit=bool(c.get("cap_hit")),
+                    **(c.get("cache_metrics") or {}),
+                )
+                for c in cells
+                if c.get("cache_metrics")
+            ]
+            if cache_recs:
+                arm_sum["repetition_and_cache"] = MCM.summarize_stage_repetition(cache_recs)
+            arm_summaries[arm_key] = arm_sum
 
     training_curves, training_summary = _collect_training_summaries()
     nats_summary, bc_ask_grid = _collect_nats_and_bc_grids()
@@ -794,12 +844,13 @@ def main(argv=None):
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--arms", default=None, help="comma-separated arm keys")
+    ap.add_argument("--shared-db", action="store_true", help="store battles in shared ~/vgc-data/matchup_regmb.sqlite")
     a = ap.parse_args(argv)
     arms = [x for x in a.arms.split(",") if x] if a.arms else None
     if a.cmd == "sample":
         run_sample(out_dir=a.out, smoke=a.smoke, arms=arms)
     elif a.cmd == "battle":
-        run_battle(out_dir=a.out, smoke=a.smoke, workers=a.workers, arms=arms)
+        run_battle(out_dir=a.out, smoke=a.smoke, workers=a.workers, arms=arms, shared_db=a.shared_db)
     elif a.cmd == "report":
         run_report(out_dir=a.out, smoke=a.smoke)
 
