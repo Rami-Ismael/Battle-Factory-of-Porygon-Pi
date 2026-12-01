@@ -21,7 +21,7 @@ h1,.sub,.note{white-space:pre-line}
 <h1>Mask Lab 270-task net win-rate change across scorers</h1>
 <p class="sub">Mean net win-rate change in percentage points (pp) relative to unmasked starting teams across all 270 tasks (illegal completions fall back to 0 pp); both language-model arms use the Regulation M-B prompt.</p>
 <div id="chart"></div>
-<p class="note">Legal-only Foul Play win rates: Inkling 2 Mini 4.47% (127/270 scored), Ling 3.0 Flash VL 4.17% (149/270), Diffusion v3 3.22% (270/270), Random fill 1.11% (270/270). Whiskers show 95% confidence intervals resampling tasks and starting-team baseline battles.</p>
+<p class="note">Whiskers show 95% confidence intervals resampling tasks and starting-team baseline battles. Unmatched legal-only Foul Play means (not directly comparable across arms because each arm passes a different mix of task families and mask depths): Inkling 2 Mini 4.47% (127/270 scored; 17.3% Whole Pokémon), Ling 3.0 Flash VL 4.17% (149/270; 10.7% Whole Pokémon), Diffusion v3 3.22% (270/270; 11.1% Whole Pokémon; 3.82% on Inkling&#x27;s 127 legal tasks), Random fill 1.11% (270/270).</p>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
 <script>

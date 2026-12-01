@@ -1557,11 +1557,12 @@ def write_figures(results, out_dirs):  # noqa: C901
     if has_fp:
         fp_arms = scorers["foul_play_det_top50"]["arms"]
         legal_note = (
-            f"Legal-only Foul Play win rates: Inkling 2 Mini {100*fp_arms['inkling_regmb']['cond_win_rate']:.2f}% "
-            f"(127/270 scored), Ling 3.0 Flash VL {100*fp_arms['ling_regmb']['cond_win_rate']:.2f}% (149/270), "
-            f"Diffusion v3 {100*fp_arms['diffusion_v3']['cond_win_rate']:.2f}% (270/270), "
-            f"Random fill {100*fp_arms['random_fill']['cond_win_rate']:.2f}% (270/270). "
-            f"Whiskers show 95% confidence intervals resampling tasks and starting-team baseline battles."
+            f"Whiskers show 95% confidence intervals resampling tasks and starting-team baseline battles. "
+            f"Unmatched legal-only Foul Play means (not directly comparable across arms because each arm passes a different mix of task families and mask depths): "
+            f"Inkling 2 Mini {100*fp_arms['inkling_regmb']['cond_win_rate']:.2f}% (127/270 scored; 17.3% Whole Pokémon), "
+            f"Ling 3.0 Flash VL {100*fp_arms['ling_regmb']['cond_win_rate']:.2f}% (149/270; 10.7% Whole Pokémon), "
+            f"Diffusion v3 {100*fp_arms['diffusion_v3']['cond_win_rate']:.2f}% (270/270; 11.1% Whole Pokémon; 3.82% on Inkling's 127 legal tasks), "
+            f"Random fill {100*fp_arms['random_fill']['cond_win_rate']:.2f}% (270/270)."
         )
     else:
         legal_note = "Both language-model arms use the Regulation M-B prompt."
@@ -1838,7 +1839,7 @@ def format_markdown_report(results):  # noqa: C901
         "",
         "## 1. Arm-level net win-rate change vs. unmasked starting teams across all 270 Mask Lab tasks",
         "",
-        "All primary scorers evaluate the exact same 776 Showdown-legal teams (127/270 scored for Inkling 2 Mini). Illegal completions fall back to the unmasked starting team (0 percentage points). Measured Foul Play 95% confidence intervals resample both tasks and starting-team baseline battles (10,000 resamples).",
+        "All primary scorers evaluate the exact same 776 Showdown-legal teams (127/270 scored for Inkling 2 Mini). Illegal completions fall back to the unmasked starting team (0 percentage points). Measured Foul Play 95% confidence intervals resample both tasks and starting-team baseline battles (10,000 resamples). Warning: legal-only win rates average over different task subsets per arm (selection bias across families and mask depths) and are not directly comparable; use the paired jointly legal table below for matched-task comparisons.",
         "",
         f"| Arm | Legal (scored) | {SCORER_NAMES['foul_play_det_top50']} [95% CI] | Legal-only Foul Play win rate | {SCORER_NAMES['predictor_team_only']} | {SCORER_NAMES['predictor_team_bc']} | {SCORER_NAMES['bc_shuffled_top50']} | {SCORER_NAMES['bc_listed_legacy']} |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
