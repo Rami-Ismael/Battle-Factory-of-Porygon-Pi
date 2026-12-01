@@ -81,32 +81,22 @@ RULE_SHORT = {
     "other item the species can't hold": "Other illegal item",
 }
 RULE_ORDER = tuple(RULE_SHORT.keys())
-FAMILY_COLORS = {
-    "Fixed domain": "#2563eb",
-    "Random": "#64748b",
-    "Domain + random": "#0891b2",
-    "Adaptive (pick-then-draw)": "#7c3aed",
-    "Adaptive (stochastic order)": "#d97706",
-    "Adaptive (draw-first)": "#dc2626",
-    "Domain + adaptive": "#059669",
-    "Diagnostic": "#94a3b8",
-}
 
 ARMS = (
-    dict(code="species_first", reader="Fixed species-first", family="Fixed domain", role="control"),
-    dict(code="pokemon_by_pokemon", reader="Fixed Pokémon-by-Pokémon", family="Fixed domain", role="candidate"),
+    dict(code="species_first", reader="Species-first", family="Fixed domain", role="control"),
+    dict(code="pokemon_by_pokemon", reader="Pokémon-by-Pokémon", family="Fixed domain", role="candidate"),
     dict(code="random_perm", reader="Random permutation", family="Random", role="candidate"),
     dict(code="species_then_random_perm", reader="Random set after species", family="Domain + random", role="candidate"),
     dict(code="confidence", reader="Top-probability confidence", family="Adaptive (pick-then-draw)", role="candidate"),
     dict(code="margin", reader="Top-2 probability margin", family="Adaptive (pick-then-draw)", role="candidate"),
-    dict(code="entropy", reader="Lowest raw entropy", family="Adaptive (pick-then-draw)", role="candidate"),
-    dict(code="norm_entropy", reader="Normalized entropy", family="Adaptive (pick-then-draw)", role="candidate"),
-    dict(code="tempered_confidence_t1", reader="Position-tempered confidence, position temperature 1", family="Adaptive (stochastic order)", role="candidate"),
+    dict(code="entropy", reader="Lowest entropy", family="Adaptive (pick-then-draw)", role="candidate"),
+    dict(code="norm_entropy", reader="Vocabulary-normalized entropy", family="Adaptive (pick-then-draw)", role="candidate"),
+    dict(code="tempered_confidence_t1", reader="Position-tempered confidence (position temperature 1)", family="Adaptive (stochastic order)", role="candidate"),
     dict(code="surest_draw", reader="Surest-draw", family="Adaptive (draw-first)", role="candidate"),
     dict(code="species_then_confidence", reader="Confidence set after species", family="Domain + adaptive", role="candidate"),
-    dict(code="reverse_species_last", reader="Fixed reverse, species last", family="Diagnostic", role="diagnostic"),
-    dict(code="entropy_init_t1", reader="Entropy-first confidence, temperature 1", family="Diagnostic", role="diagnostic"),
-    dict(code="rand_plain", reader="Binomial random, LLaDA Algorithm 4", family="Diagnostic", role="diagnostic"),
+    dict(code="reverse_species_last", reader="Reverse, species last", family="Diagnostic", role="diagnostic"),
+    dict(code="entropy_init_t1", reader="Entropy-first confidence (temperature 1)", family="Diagnostic", role="diagnostic"),
+    dict(code="rand_plain", reader="Binomial random, independent unmasking", family="Diagnostic", role="diagnostic"),
 )
 ARM_BY_CODE = {a["code"]: a for a in ARMS}
 
@@ -257,30 +247,30 @@ def _species_and_field_timing(all_orders):
     )
 
 
-def _within_order_edit(cells):
-    """Mean pairwise normalized Levenshtein edit distance (/84) within each ask on first-try teams."""
+def _balanced_orders_by_ask(cells, cap_per_ask):
+    """Group first-try fill orders by ask, sampling evenly across all sampling seeds up to cap_per_ask."""
     by_ask = {}
     for c in cells:
         by_ask.setdefault(c["numerator"], []).append(c["first_orders"])
-    per_ask = {}
+    out = {}
     for k, chunks in sorted(by_ask.items()):
-        arr = np.concatenate(chunks, axis=0)
-        if len(arr) > 48:
-            arr = arr[:48]
-        per_ask[str(k)] = float(EI.edit_distances(arr).mean() / M.COLS) if len(arr) > 1 else 0.0
-    return dict(mean=float(np.mean(list(per_ask.values()))), by_ask=per_ask)
+        per_seed = max(1, cap_per_ask // len(chunks))
+        out[k] = np.concatenate([ch[:per_seed] for ch in chunks], axis=0)[:cap_per_ask]
+    return out
+
+
+def _within_order_edit(cells):
+    """Mean pairwise normalized Levenshtein edit distance (/84) within each ask, balanced across sampling seeds."""
+    per_ask = {
+        str(k): (float(EI.edit_distances(arr).mean() / M.COLS) if len(arr) > 1 else 0.0)
+        for k, arr in _balanced_orders_by_ask(cells, 48).items()
+    }
+    return dict(mean=float(np.mean(list(per_ask.values()))) if per_ask else 0.0, by_ask=per_ask)
 
 
 def _select_sample_orders(cells, per_ask=SIM_PER_ASK):
-    """Collect up to `per_ask` first-try fill orders per ask for fast cross-order similarity."""
-    by_ask = {}
-    for c in cells:
-        by_ask.setdefault(c["numerator"], []).append(c["first_orders"])
-    picked = []
-    for k in sorted(by_ask):
-        arr = np.concatenate(by_ask[k], axis=0)
-        picked.append(arr[:per_ask])
-    return np.concatenate(picked, axis=0).tolist()
+    """Collect up to `per_ask` first-try fill orders per ask, balanced across all sampling seeds."""
+    return np.concatenate(list(_balanced_orders_by_ask(cells, per_ask).values()), axis=0).tolist()
 
 
 def _summarize_arm(spec, cells, cut_256, train_lu_450k, train_lu_214k, train_keys_450k):
@@ -330,7 +320,7 @@ def _summarize_arm(spec, cells, cut_256, train_lu_450k, train_lu_214k, train_key
         legal_kept=len(all_pastes),
         distinct_lineups=len(set(all_lus)),
         peak_ask_distinct_lineups=per_ask[peak_k]["distinct_lineups"],
-        effective_species=float(np.mean([c["div"]["effective_species"] for c in cells if c.get("div")])),
+        effective_species=float(np.mean(eff_vals)) if (eff_vals := [c["div"]["effective_species"] for c in cells if c.get("div")]) else 0.0,
         novel_450k=float(np.mean([lu not in train_lu_450k for lu in all_lus])) if all_lus else 0.0,
         novel_214k=float(np.mean([lu not in train_lu_214k for lu in all_lus])) if all_lus else 0.0,
         exact_copy_450k=float(np.mean([EL.team_key(r) in train_keys_450k for r in all_rows])) if all_rows else 0.0,
@@ -491,9 +481,11 @@ def run_probe(out_dir=OUT_DIR, smoke=False, selected_modes=None, fresh=False):
                 f"{time.perf_counter() - t0:.1f}s",
                 flush=True,
             )
-        state["preflight"] = _run_preflight(model, val, state["arms"], ck_path, rt_rows)
+        if rt_rows or "preflight" not in state:
+            state["preflight"] = _run_preflight(model, val, state["arms"], ck_path, rt_rows)
         state["pairwise_similarity"] = compute_pairwise_similarity(state["arms"])
-        state["total_wall_seconds"] = round(time.perf_counter() - t_all, 1)
+        if rt_rows or "total_wall_seconds" not in state:
+            state["total_wall_seconds"] = round(time.perf_counter() - t_all, 1)
         _save_json(res_path, state)
     finally:
         val.close()
@@ -513,15 +505,25 @@ def _sync_arm_metadata(arms_out):
                 entry[k] = ARM_BY_CODE[code][k]
 
 
+def _probe_counts(ordered):
+    first_n = ordered[0]["first_try_tries"] if ordered else 0
+    cut_n = ordered[0]["cut_256"]["teams"] if ordered else 0
+    kept_n = max((a["legal_kept"] for a in ordered), default=0)
+    top_ask = max((int(k) for a in ordered for k in a.get("per_ask", {})), default=16)
+    top_ask_kept = max((a["per_ask"].get(str(top_ask), {}).get("kept", 0) for a in ordered), default=0)
+    return first_n, cut_n, kept_n, top_ask, top_ask_kept
+
+
 def format_summary_markdown(data):
     _sync_arm_metadata(data["arms"])
     ordered = _sorted_arms(data["arms"])
+    first_n, cut_n, _kept_n, top_ask, _top_ask_kept = _probe_counts(ordered)
     lines = [
         "### Main Probe Comparison Table",
         "",
-        "*Shared by every arm: 84 passes (1 field per pass except binomial random), plain masking with carry-over, value temperature 1.0, nucleus share 1.0, classifier-free guidance 2.0, legal Pokémon construction filter off, lookahead off, Showdown validator redraw, on the Full-corpus 450k ridge Foul Play labels, table-free 5e-4 model (epoch 80).*",
+        "*Shared by every arm: 84 passes (1 field per pass except binomial random), plain masking with carry-over, value temperature 1.0, nucleus share 1.0, classifier-free guidance 2.0, legal Pokémon construction filter off, lookahead off, Showdown validator redraw, on the Full-corpus 450k ridge Foul Play labels, table-free 5e-4 model (epoch 80). Novelty compares legal line-ups against the 450k ridge-labelled and 214k shuffled training corpora.*",
         "",
-        "| Decoding order | Role | Code ID | 576-try legal | 256-team (ask 0.531) legal | Errors / team | Redraw tries / cell (cap hits) | Legal kept | Distinct line-ups (peak ask 16/24) | Effective species | Novel (450k / 214k) | Mean Stat Points (=66) | 1st / 6th species draw | Non-top draws | Within-order edit distance | Seconds / 96 teams |",
+        f"| Decoding order | Role | Code ID | {first_n}-try legal | {cut_n}-team (ask 0.531) legal | Errors / team | Redraw tries / cell (cap hits) | Legal kept | Distinct line-ups (highest ask {top_ask}/24) | Effective species (5-team subsets) | Novel (450k ridge / 214k shuffled) | Mean Stat Points (=66) | 1st / 6th species draw | Non-top draws | Within-order edit distance | Seconds / 96 teams |",
         "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for a in ordered:
@@ -537,9 +539,9 @@ def format_summary_markdown(data):
         )
     lines += [
         "",
-        "### Rule-by-Rule Violation Shares (576 First-Try Draws)",
+        f"### Rule-by-Rule Violation Shares ({first_n} First-Try Draws)",
         "",
-        "| Decoding order | 576-try legal | " + " | ".join(RULE_SHORT[r] for r in RULE_ORDER) + " |",
+        f"| Decoding order | {first_n}-try legal | " + " | ".join(RULE_SHORT[r] for r in RULE_ORDER) + " |",
         "| --- | ---: | " + " | ".join("---:" for _ in RULE_ORDER) + " |",
     ]
     for a in ordered:
@@ -562,6 +564,26 @@ def _pareto_frontier(items):
     return list(reversed(front))
 
 
+def _pareto_subtitle(cand_front, candidates, ctrl, first_n):
+    """Dynamic factual subtitle describing the sample Pareto frontier and its binomial standard error."""
+    se_pp = 100.0 * (0.68 * 0.32 / max(first_n, 1)) ** 0.5
+    best_non_collapsed = max((a for a in cand_front if a["distinct_lineups"] >= ctrl["distinct_lineups"]),
+                             key=lambda a: a["first_try_legal"], default=None)
+    if best_non_collapsed is None:
+        return f"Upper-right is higher legality and higher line-up diversity ({len(cand_front)} >50% candidates on the sample frontier; SE ~{se_pp:.1f} pp per arm)."
+    beaten = [
+        a for a in candidates
+        if a["code"] not in (best_non_collapsed["code"], ctrl["code"])
+        and a["first_try_legal"] <= best_non_collapsed["first_try_legal"]
+        and a["distinct_lineups"] <= best_non_collapsed["distinct_lineups"]
+    ]
+    return (
+        f"Upper-right is higher legality and higher line-up diversity ({len(cand_front)} >50% candidates on the sample frontier; "
+        f"binomial SE ~{se_pp:.1f} pp per arm). {best_non_collapsed['reader']} sits ahead of {ctrl['reader']} (control) "
+        f"and {len(beaten)} other candidates on both sample axes."
+    )
+
+
 def _scatter_point(a, label_pos="right"):
     return dict(
         value=[round(a["first_try_legal"] * 100, 2), a["distinct_lineups"]],
@@ -577,14 +599,15 @@ def _scatter_point(a, label_pos="right"):
 
 
 def _chart_legality_vs_diversity(ordered, fig_dirs):
+    first_n, cut_n, kept_n, top_ask, top_ask_kept = _probe_counts(ordered)
     candidates = [a for a in ordered if a["role"] != "diagnostic" and a["first_try_legal"] >= 0.5]
     cand_front = _pareto_frontier(candidates)
     front_codes = {a["code"] for a in cand_front}
     ctrl = next((a for a in ordered if a["code"] == "species_first"), ordered[0])
     diag_rev = next((a for a in ordered if a["code"] == "reverse_species_last"), None)
 
-    dominated_cands = [a for a in ordered if a["role"] == "candidate" and a["code"] not in front_codes]
-    diagnostics = [a for a in ordered if a["role"] == "diagnostic"]
+    dominated_cands = [a for a in candidates if a["role"] == "candidate" and a["code"] not in front_codes]
+    diagnostics = [a for a in ordered if a["role"] == "diagnostic" or (a["role"] == "candidate" and a["first_try_legal"] < 0.5)]
 
     series = [
         dict(
@@ -594,6 +617,7 @@ def _chart_legality_vs_diversity(ordered, fig_dirs):
             symbol="none",
             lineStyle=dict(width=2.6),
             areaStyle=dict(color="#059669", opacity=0.07),
+            emphasis=dict(focus="series"),
             tooltip=dict(show=False),
             data=[[round(a["first_try_legal"] * 100, 2), a["distinct_lineups"]] for a in cand_front],
         ),
@@ -612,7 +636,7 @@ def _chart_legality_vs_diversity(ordered, fig_dirs):
         ),
         dict(
             type="scatter",
-            name="Fixed species-first (control)",
+            name=f"{ctrl['reader']} (control)",
             color="#2563eb",
             symbol="diamond",
             symbolSize=15,
@@ -623,7 +647,7 @@ def _chart_legality_vs_diversity(ordered, fig_dirs):
         ),
         dict(
             type="scatter",
-            name="Dominated candidates",
+            name="Dominated candidates (>50% legal)",
             color="#7c3aed",
             symbolSize=10,
             itemStyle=dict(opacity=0.72),
@@ -650,6 +674,7 @@ def _chart_legality_vs_diversity(ordered, fig_dirs):
             color="#94a3b8",
             symbol="none",
             lineStyle=dict(width=1.4, type="dashed"),
+            emphasis=dict(focus="series"),
             tooltip=dict(show=False),
             data=[
                 [round(diag_rev["first_try_legal"] * 100, 2), diag_rev["distinct_lineups"]],
@@ -662,16 +687,23 @@ def _chart_legality_vs_diversity(ordered, fig_dirs):
         lineStyle=dict(type="dashed", color="#6f6e69", width=1.2),
         data=[dict(xAxis=50, label=dict(formatter="50% legality bar", position="insideStartBottom", distance=6))],
     )
+    x_min = min(40, max(0, int(min(a["first_try_legal"] * 100 for a in ordered)) - 5))
+    y_max = max(240, max(a["distinct_lineups"] for a in ordered) + 25)
     opt = dict(
         grid=dict(left=64, right=32, top=84, bottom=56),
         legend=dict(top=0),
         dataZoom=[dict(type="inside", xAxisIndex=0), dict(type="inside", yAxisIndex=0)],
         tooltip=dict(
             trigger="item",
-            formatter="js:p => p.data.name + ' (' + p.data.code + ')<br>576-try legal: ' + p.data.value[0] + '% · 256-team (ask 0.531): ' + p.data.cut256 + '%<br>Distinct line-ups: ' + p.data.value[1] + ' (peak ask 16/24: ' + p.data.peak16 + '/96)<br>Effective species: ' + p.data.eff + ' · Novel vs. 450k: ' + p.data.novel + '%<br>Redraw tries per cell: ' + p.data.redraw",
+            formatter=(
+                f"js:p => p.data.name + ' (' + p.data.code + ')<br>{first_n}-try legal: ' + p.data.value[0] + "
+                f"'% · {cut_n}-team (ask 0.531): ' + p.data.cut256 + '%<br>Distinct line-ups: ' + p.data.value[1] + "
+                f"' (highest ask {top_ask}/24: ' + p.data.peak16 + '/{top_ask_kept})<br>Effective species (5-team subsets): ' + "
+                "p.data.eff + ' · Novel vs. 450k ridge corpus: ' + p.data.novel + '%<br>Redraw tries per cell: ' + p.data.redraw"
+            ),
         ),
-        xAxis=dict(type="value", min=40, max=100, name="First-try Showdown legality (576 tries, %)", nameLocation="middle", nameGap=34),
-        yAxis=dict(type="value", min=0, max=240, name="Distinct line-ups (of 288 legal teams)", nameLocation="middle", nameGap=46),
+        xAxis=dict(type="value", min=x_min, max=100, name=f"First-try Showdown legality ({first_n} tries, %)", nameLocation="middle", nameGap=34),
+        yAxis=dict(type="value", min=0, max=y_max, name=f"Distinct line-ups (up to {kept_n} legal teams)", nameLocation="middle", nameGap=46),
         series=series,
         animation=False,
     )
@@ -680,13 +712,14 @@ def _chart_legality_vs_diversity(ordered, fig_dirs):
             opt,
             Path(d) / "legality_vs_diversity.html",
             title="Pareto frontier of decoding orders without the legal Pokémon construction filter",
-            subtitle="Upper-right is better. Only three >50% candidates sit on the frontier; Confidence set after species dominates Fixed species-first (control) and 8 other candidates on both axes.",
+            subtitle=_pareto_subtitle(cand_front, candidates, ctrl, first_n),
             note="Full-corpus 450k ridge Foul Play labels, table-free 5e-4 model (epoch 80), legal Pokémon construction filter off, lookahead off, value temperature 1.0, nucleus share 1.0, guidance 2.0. Hover any purple dot for dominated candidates; scroll to zoom.",
             height=480,
         )
 
 
 def _chart_rule_violations(ordered, fig_dirs):
+    first_n, *_ = _probe_counts(ordered)
     names = [a["reader"] for a in reversed(ordered)]
     colors = ["#dc2626", "#ea580c", "#f59e0b", "#7c3aed", "#2563eb", "#0891b2", "#059669", "#64748b"]
     series = [
@@ -701,10 +734,10 @@ def _chart_rule_violations(ordered, fig_dirs):
         for idx, r in enumerate(RULE_ORDER)
     ]
     opt = dict(
-        grid=dict(left=270, right=28, top=84, bottom=48),
+        grid=dict(left=285, right=28, top=84, bottom=48),
         legend=dict(top=0),
         tooltip=dict(trigger="axis", axisPointer=dict(type="shadow"), valueFormatter="js:v => v.toFixed(1) + '%'"),
-        xAxis=dict(type="value", name="Sum of rule violation shares across 576 first-try draws (%)", nameLocation="middle", nameGap=30),
+        xAxis=dict(type="value", name=f"Sum of rule violation shares across {first_n} first-try draws (%)", nameLocation="middle", nameGap=30),
         yAxis=dict(type="category", data=names, axisLabel=dict(fontSize=11)),
         series=series,
         animation=False,
@@ -713,14 +746,15 @@ def _chart_rule_violations(ordered, fig_dirs):
         EC.write_chart(
             opt,
             Path(d) / "rule_violations_breakdown.html",
-            title="Rule-by-rule violation breakdown across decoding orders (filter off, 576 first-try draws)",
-            subtitle="Teams can break multiple rules at once; each segment is the share of 576 draws breaking that rule. Ordered by first-try legality (highest at top).",
+            title=f"Rule-by-rule violation breakdown across decoding orders (filter off, {first_n} first-try draws)",
+            subtitle=f"Teams can break multiple rules at once; each segment is the share of {first_n} draws breaking that rule. Ordered by first-try legality (highest at top).",
             note="Measured directly on raw 84-field tokens via per-rule token compatibility checks on the Full-corpus 450k ridge Foul Play labels, table-free 5e-4 model (epoch 80).",
             height=520,
         )
 
 
 def _chart_field_timing(ordered, fig_dirs):
+    first_n, *_ = _probe_counts(ordered)
     names = [a["reader"] for a in reversed(ordered)]
     ft_colors = {
         "species": "#2563eb",
@@ -751,7 +785,7 @@ def _chart_field_timing(ordered, fig_dirs):
         data=[[round(a["timing"]["sixth_species_pass"], 1), idx] for idx, a in enumerate(reversed(ordered))],
     ))
     opt = dict(
-        grid=dict(left=270, right=28, top=64, bottom=52),
+        grid=dict(left=285, right=28, top=64, bottom=52),
         legend=dict(top=0),
         tooltip=dict(trigger="axis", axisPointer=dict(type="shadow"), valueFormatter="js:v => 'Draw ' + (Array.isArray(v) ? v[0] : v)"),
         xAxis=dict(type="value", min=1, max=84, name="Mean fill order position (1 = first draw, 84 = last draw)", nameLocation="middle", nameGap=32),
@@ -764,8 +798,8 @@ def _chart_field_timing(ordered, fig_dirs):
             opt,
             Path(d) / "field_timing_and_species_pass.html",
             title="When each decoding order fills species versus set fields and Stat Points (draws 1–84)",
-            subtitle="Each dot is the mean draw index of that field type over 576 first-try draws; black diamond marks the 6th (last) species draw.",
-            note="Draw index equals pass index 1–84 for all 13 strict 1-field-per-pass orders; Binomial random, LLaDA Algorithm 4 breaks same-pass multi-field ties in species-first order. Legal Pokémon construction filter off, guidance 2.0.",
+            subtitle=f"Each dot is the mean draw index of that field type over {first_n} first-try draws; black diamond marks the 6th (last) species draw.",
+            note="Draw index equals pass index 1–84 for strict 1-field-per-pass orders; Binomial random, independent unmasking breaks same-pass multi-field ties in species-first order. Legal Pokémon construction filter off, guidance 2.0.",
             height=520,
         )
 
@@ -782,7 +816,7 @@ def _chart_cross_similarity(data, fig_dirs):
         for j in range(len(codes))
     ]
     opt = dict(
-        grid=dict(left=260, right=72, top=28, bottom=190),
+        grid=dict(left=275, right=72, top=28, bottom=195),
         tooltip=dict(
             position="top",
             formatter="js:p => 'Spearman rho: ' + p.data.value[2].toFixed(2) + ' · Fill-order edit distance: ' + p.data.value[3].toFixed(2) + '<br>' + p.name",
@@ -814,7 +848,7 @@ def _chart_cross_similarity(data, fig_dirs):
             Path(d) / "cross_order_similarity.html",
             title="Pairwise decoding-order similarity: column fill-order Spearman correlation and edit distance",
             subtitle="Cell value is Spearman rho between two orders' 84-column mean fill positions (+1 = same progression, -1 = reversed); hover for normalized Levenshtein fill-order edit distance.",
-            note="Diagonal edit distance is within-order mean pairwise edit distance across teams at the same ask (0.00 for fixed orders). Binomial random breaks same-pass multi-field ties in species-first order.",
+            note="Diagonal edit distance is within-order mean pairwise edit distance across teams at the same ask (0.00 for fixed orders). Random permutation column means are flat near 42.5 (small Spearman entries are sampling noise); Binomial random breaks same-pass ties in species-first order.",
             height=640,
         )
 

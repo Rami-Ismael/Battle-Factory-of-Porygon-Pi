@@ -373,6 +373,33 @@ class ProbeDiagnostics(unittest.TestCase):
         self.assertEqual(P._cross_edit_distance([M.ORDER], [M.ORDER]), 0.0)
         self.assertGreater(P._cross_edit_distance([M.ORDER], [S.REVERSE_ORDER]), 0.9)
 
+    def test_balanced_orders_span_all_seeds_and_arm_precedence_preserved(self):
+        import numpy as np
+        import tables_off_orders_probe84 as P
+
+        cells = [
+            dict(numerator=4, first_orders=np.full((64, 84), seed, dtype=np.int16))
+            for seed in (1, 2, 3)
+        ]
+        sampled = P._balanced_orders_by_ask(cells, 18)[4]
+        self.assertEqual(set(sampled[:, 0].tolist()), {1, 2, 3})
+
+        model = FakeModel84()
+        # Preserves original precedence: a mode with a resolved arm keeps its resolved arm
+        self.assertEqual(S.Sampler84(model, decoder="random", arm="rand_remask_conf", tables=True).arm, "rand_plain")
+        self.assertEqual(S.Sampler84(model, "rand_remask_conf", tables=True).arm, "rand_remask_conf")
+
+    def test_new_modes_work_with_tables_true_on_permissive_model(self):
+        class PermissiveModel(FakeModel84):
+            def _legal_parts(self, x, c, lookahead=False, al=None):
+                return self._unmasked_parts(x, c)
+
+        model = PermissiveModel()
+        with mock.patch.object(M, "allowed", return_value={}):
+            for mode in ("margin", "norm_entropy", "surest_draw", "random_perm"):
+                x = S.Sampler84(model, mode, tables=True, lookahead=False).sample(3, ask=0.5, guidance=2.0, seed=4)
+                self.assertFalse(bool((x == 0).any()), f"{mode} left [MASK] with tables=True")
+
 
 if __name__ == "__main__":
     unittest.main()

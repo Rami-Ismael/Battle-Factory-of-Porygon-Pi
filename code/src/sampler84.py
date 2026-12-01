@@ -638,7 +638,8 @@ class Sampler84:
         self.w = self.model = w
         self.mode = chosen
         self.decoder = spec["decoder"]
-        self.arm = spec.get("arm") if arm is None else arm
+        resolved_arm = spec.get("arm")
+        self.arm = arm if (arm is not None and resolved_arm is None) else resolved_arm
         self.tables = bool(tables)
         self.corrected_t = bool(corrected_t or spec.get("corrected_t", False))
         default_lookahead = self.tables and self.decoder in ("confidence", "entropy_init")
