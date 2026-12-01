@@ -551,55 +551,127 @@ def format_summary_markdown(data):
     return "\n".join(lines) + "\n"
 
 
+def _pareto_frontier(items):
+    """Upper-right Pareto frontier maximizing (first_try_legal, distinct_lineups), sorted by legality ascending."""
+    pts = sorted(items, key=lambda a: (-a["first_try_legal"], -a["distinct_lineups"]))
+    front, best_lu = [], -1
+    for a in pts:
+        if a["distinct_lineups"] > best_lu:
+            front.append(a)
+            best_lu = a["distinct_lineups"]
+    return list(reversed(front))
+
+
+def _scatter_point(a, label_pos="right"):
+    return dict(
+        value=[round(a["first_try_legal"] * 100, 2), a["distinct_lineups"]],
+        name=a["reader"],
+        code=a["code"],
+        cut256=round(a["cut_256"]["legal_share"] * 100, 1),
+        eff=round(a["effective_species"], 1),
+        novel=round(a["novel_450k"] * 100, 1),
+        peak16=a["peak_ask_distinct_lineups"],
+        redraw=round(a["redraw_tries_mean"], 1),
+        label=dict(position=label_pos),
+    )
+
+
 def _chart_legality_vs_diversity(ordered, fig_dirs):
-    by_fam = {}
-    for a in ordered:
-        by_fam.setdefault(a["family"], []).append(a)
+    candidates = [a for a in ordered if a["role"] != "diagnostic" and a["first_try_legal"] >= 0.5]
+    cand_front = _pareto_frontier(candidates)
+    front_codes = {a["code"] for a in cand_front}
     ctrl = next((a for a in ordered if a["code"] == "species_first"), ordered[0])
-    series = []
-    for fam, items in by_fam.items():
-        pts = [
-            dict(
-                value=[round(a["first_try_legal"] * 100, 2), a["distinct_lineups"]],
-                name=a["reader"],
-                code=a["code"],
-                cut256=round(a["cut_256"]["legal_share"] * 100, 1),
-                eff=round(a["effective_species"], 1),
-                novel=round(a["novel_450k"] * 100, 1),
-                redraw=round(a["redraw_tries_mean"], 1),
-            )
-            for a in items
-        ]
-        series.append(dict(
+    diag_rev = next((a for a in ordered if a["code"] == "reverse_species_last"), None)
+
+    dominated_cands = [a for a in ordered if a["role"] == "candidate" and a["code"] not in front_codes]
+    diagnostics = [a for a in ordered if a["role"] == "diagnostic"]
+
+    series = [
+        dict(
+            type="line",
+            name="Candidate Pareto frontier (>50% legal)",
+            color="#059669",
+            symbol="none",
+            lineStyle=dict(width=2.6),
+            areaStyle=dict(color="#059669", opacity=0.07),
+            tooltip=dict(show=False),
+            data=[[round(a["first_try_legal"] * 100, 2), a["distinct_lineups"]] for a in cand_front],
+        ),
+        dict(
             type="scatter",
-            name=fam,
-            color=FAMILY_COLORS.get(fam, "#475569"),
-            symbolSize=13,
+            name="On candidate Pareto frontier",
+            color="#059669",
+            symbolSize=15,
+            itemStyle=dict(borderColor="#ffffff", borderWidth=1.5),
             emphasis=dict(focus="series"),
-            label=dict(show=True, position="right", distance=6, fontSize=10.5, formatter="js:p => p.data.name"),
-            labelLayout=dict(moveOverlap="shiftY", hideOverlap=True),
-            data=pts,
+            label=dict(show=True, distance=8, fontSize=11, fontWeight="bold", formatter="js:p => p.data.name"),
+            data=[
+                _scatter_point(a, "left" if a["code"] == "surest_draw" else "top" if a["code"] == "tempered_confidence_t1" else "right")
+                for a in cand_front
+            ],
+        ),
+        dict(
+            type="scatter",
+            name="Fixed species-first (control)",
+            color="#2563eb",
+            symbol="diamond",
+            symbolSize=15,
+            itemStyle=dict(borderColor="#ffffff", borderWidth=1.5),
+            emphasis=dict(focus="series"),
+            label=dict(show=True, position="bottom", distance=8, fontSize=11, fontWeight="bold", formatter="js:p => p.data.name"),
+            data=[_scatter_point(ctrl, "bottom")],
+        ),
+        dict(
+            type="scatter",
+            name="Dominated candidates",
+            color="#7c3aed",
+            symbolSize=10,
+            itemStyle=dict(opacity=0.72),
+            emphasis=dict(focus="series"),
+            label=dict(show=False),
+            data=[_scatter_point(a) for a in dominated_cands],
+        ),
+        dict(
+            type="scatter",
+            name="Diagnostics",
+            color="#94a3b8",
+            symbol="rect",
+            symbolSize=10,
+            itemStyle=dict(opacity=0.8),
+            emphasis=dict(focus="series"),
+            label=dict(show=True, position="top", distance=6, fontSize=10, formatter="js:p => p.data.code === 'reverse_species_last' ? p.data.name : ''"),
+            data=[_scatter_point(a, "top") for a in diagnostics],
+        ),
+    ]
+    if diag_rev is not None and cand_front:
+        series.insert(1, dict(
+            type="line",
+            name="Extension below 50% bar",
+            color="#94a3b8",
+            symbol="none",
+            lineStyle=dict(width=1.4, type="dashed"),
+            tooltip=dict(show=False),
+            data=[
+                [round(diag_rev["first_try_legal"] * 100, 2), diag_rev["distinct_lineups"]],
+                [round(cand_front[0]["first_try_legal"] * 100, 2), cand_front[0]["distinct_lineups"]],
+            ],
         ))
     series[0]["markLine"] = dict(
         silent=True,
         symbol="none",
         lineStyle=dict(type="dashed", color="#6f6e69", width=1.2),
-        data=[
-            dict(xAxis=50, label=dict(formatter="50% bar", position="insideEndTop")),
-            dict(xAxis=round(ctrl["first_try_legal"] * 100, 2), label=dict(formatter="Control legality", position="insideEndTop")),
-            dict(yAxis=ctrl["distinct_lineups"], label=dict(formatter="Control line-ups", position="insideEndTop")),
-        ],
+        data=[dict(xAxis=50, label=dict(formatter="50% legality bar", position="insideStartBottom", distance=6))],
     )
     opt = dict(
-        grid=dict(left=64, right=32, top=88, bottom=56),
+        grid=dict(left=64, right=32, top=84, bottom=56),
         legend=dict(top=0),
         dataZoom=[dict(type="inside", xAxisIndex=0), dict(type="inside", yAxisIndex=0)],
         tooltip=dict(
             trigger="item",
-            formatter="js:p => p.data.name + ' (' + p.data.code + ')<br>576-try legal: ' + p.data.value[0] + '% · 256-team (ask 0.531): ' + p.data.cut256 + '%<br>Distinct line-ups: ' + p.data.value[1] + ' · Effective species: ' + p.data.eff + '<br>Novel vs. 450k corpus: ' + p.data.novel + '% · Redraw tries per cell: ' + p.data.redraw",
+            formatter="js:p => p.data.name + ' (' + p.data.code + ')<br>576-try legal: ' + p.data.value[0] + '% · 256-team (ask 0.531): ' + p.data.cut256 + '%<br>Distinct line-ups: ' + p.data.value[1] + ' (peak ask 16/24: ' + p.data.peak16 + '/96)<br>Effective species: ' + p.data.eff + ' · Novel vs. 450k: ' + p.data.novel + '%<br>Redraw tries per cell: ' + p.data.redraw",
         ),
-        xAxis=dict(type="value", min=30, max=100, name="First-try Showdown legality (576 tries, %)", nameLocation="middle", nameGap=34),
-        yAxis=dict(type="value", min=0, max=260, name="Distinct line-ups (of 288 legal teams)", nameLocation="middle", nameGap=46),
+        xAxis=dict(type="value", min=40, max=100, name="First-try Showdown legality (576 tries, %)", nameLocation="middle", nameGap=34),
+        yAxis=dict(type="value", min=0, max=240, name="Distinct line-ups (of 288 legal teams)", nameLocation="middle", nameGap=46),
         series=series,
         animation=False,
     )
@@ -607,9 +679,9 @@ def _chart_legality_vs_diversity(ordered, fig_dirs):
         EC.write_chart(
             opt,
             Path(d) / "legality_vs_diversity.html",
-            title="Decoding orders without the legal Pokémon construction filter: legality vs. distinct line-ups",
-            subtitle="Upper-right is better: high first-try legality without losing line-up diversity. Dashed lines mark the 50% legality bar and Fixed species-first (control).",
-            note="Full-corpus 450k ridge Foul Play labels, table-free 5e-4 model (epoch 80), legal Pokémon construction filter off, lookahead off, value temperature 1.0, nucleus share 1.0, guidance 2.0. Asks 4/24, 10/24, 16/24 x 3 sampling seeds.",
+            title="Pareto frontier of decoding orders without the legal Pokémon construction filter",
+            subtitle="Upper-right is better. Only three >50% candidates sit on the frontier; Confidence set after species dominates Fixed species-first (control) and 8 other candidates on both axes.",
+            note="Full-corpus 450k ridge Foul Play labels, table-free 5e-4 model (epoch 80), legal Pokémon construction filter off, lookahead off, value temperature 1.0, nucleus share 1.0, guidance 2.0. Hover any purple dot for dominated candidates; scroll to zoom.",
             height=480,
         )
 
