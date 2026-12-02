@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Opponent-Panel Bootstrap — Regional Swiss Room Explainer</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+  tailwind.config = {
+    darkMode: 'media',
+    theme: {
+      extend: {
+        fontFamily: {
+          sans: ['system-ui', '-apple-system', '"Segoe UI"', 'Roboto', 'sans-serif'],
+          serif: ['Georgia', '"Times New Roman"', 'serif'],
+          mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'monospace'],
+        }
+      }
+    }
+  };
+</script>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bs-bg: #fafaf8;
+    --bs-surface: #ffffff;
+    --bs-surface-2: #f2f3f0;
+    --bs-ink: #171a1c;
+    --bs-ink-2: #4b555c;
+    --bs-muted: #5d676e;
+    --bs-line: #d9dde1;
+    --bs-line-strong: #9ca5ae;
+    --bs-accent: #0e7c66;
+    --bs-accent-soft: #e6f4f0;
+    --bs-pos: #0e7c66;
+    --bs-neg: #b91c1c;
+    --bs-hl: #fef3c7;
+    --bs-hl-ring: #d97706;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bs-bg: #111417;
+      --bs-surface: #181c20;
+      --bs-surface-2: #21262c;
+      --bs-ink: #eceff2;
+      --bs-ink-2: #b4bec7;
+      --bs-muted: #93a0ab;
+      --bs-line: #2d343c;
+      --bs-line-strong: #56616d;
+      --bs-accent: #34d399;
+      --bs-accent-soft: rgba(52, 211, 153, 0.14);
+      --bs-pos: #34d399;
+      --bs-neg: #f87171;
+      --bs-hl: rgba(251, 191, 36, 0.16);
+      --bs-hl-ring: #fbbf24;
+    }
+  }
+
+  html, body {
+    background: var(--bs-bg);
+    color: var(--bs-ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Typography scale on 4px grid */
+  .bs-h1 { font: 700 32px/40px Georgia, "Times New Roman", serif; letter-spacing: -0.015em; }
+  .bs-h2 { font: 700 24px/32px system-ui, -apple-system, sans-serif; letter-spacing: -0.01em; }
+  .bs-h3 { font: 600 20px/24px system-ui, -apple-system, sans-serif; }
+  .bs-body { font: 400 16px/24px system-ui, -apple-system, sans-serif; max-width: 35rem; color: var(--bs-ink-2); }
+  .bs-label { font: 600 12px/16px system-ui, -apple-system, sans-serif; letter-spacing: 0.04em; text-transform: uppercase; color: var(--bs-muted); }
+  .bs-cap { font: 400 12px/16px system-ui, -apple-system, sans-serif; color: var(--bs-muted); }
+  .bs-num { font-variant-numeric: tabular-nums; text-align: right; }
+
+  .bs-surface { background: var(--bs-surface); border: 1px solid var(--bs-line); }
+  .bs-surface-2 { background: var(--bs-surface-2); border: 1px solid var(--bs-line); }
+  .bs-border { border-color: var(--bs-line); }
+
+  /* Sprites: six PokéAPI sprites with Smogon held items */
+  .bs-team-strip { display: inline-flex; align-items: center; gap: 2px; flex-wrap: nowrap; }
+  .bs-mon-slot { position: relative; width: 32px; height: 32px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; }
+  .bs-mon-slot.bs-sm { width: 26px; height: 26px; }
+  .bs-mon-slot img.bs-sp { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; display: block; }
+  .bs-mon-slot img.bs-it {
+    position: absolute; right: -2px; bottom: -2px; width: 14px; height: 14px;
+    object-fit: contain; image-rendering: pixelated;
+    background: var(--bs-surface); border-radius: 999px;
+    box-shadow: 0 0 0 1px var(--bs-line);
+  }
+  .bs-mon-slot.bs-sm img.bs-it { width: 12px; height: 12px; right: -1px; bottom: -1px; }
+
+  /* Controls & tactile feedback */
+  .bs-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 8px 14px; border-radius: 8px;
+    font: 600 14px/16px system-ui, -apple-system, sans-serif;
+    border: 1px solid var(--bs-line-strong);
+    background: var(--bs-surface); color: var(--bs-ink);
+    cursor: pointer; user-select: none; -webkit-user-select: none;
+    transition: transform 150ms var(--ease-out), background-color 150ms ease, border-color 150ms ease;
+  }
+  .bs-btn:active { transform: scale(0.97); }
+  .bs-btn:focus-visible { outline: 2px solid var(--bs-accent); outline-offset: 2px; }
+  .bs-btn-primary {
+    background: var(--bs-accent); border-color: var(--bs-accent); color: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    .bs-btn-primary { color: #062118; }
+  }
+  .bs-btn[aria-pressed="true"] {
+    background: var(--bs-accent-soft); border-color: var(--bs-accent); color: var(--bs-accent);
+  }
+  .bs-btn-sm { padding: 4px 10px; font-size: 12px; line-height: 16px; border-radius: 6px; }
+  @media (hover: hover) and (pointer: fine) {
+    .bs-btn:hover { border-color: var(--bs-ink); }
+    .bs-btn-primary:hover { filter: brightness(1.06); border-color: var(--bs-accent); }
+  }
+
+  /* Motion primitives: transform & opacity only, never scale(0) */
+  @keyframes bsCardEnter {
+    from { opacity: 0; transform: translateY(10px) scale(0.95); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes bsBadgePop {
+    0% { transform: scale(0.92); opacity: 0.7; }
+    60% { transform: scale(1.12); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+  .bs-enter { animation: bsCardEnter 260ms var(--ease-out) both; }
+  .bs-pop { animation: bsBadgePop 220ms var(--ease-out) both; }
+
+  .bs-col-cell {
+    transition: background-color 180ms ease, opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
+  }
+  .bs-col-linked { background: var(--bs-hl) !important; box-shadow: inset 0 0 0 1.5px var(--bs-hl-ring); }
+  .bs-dimmed { opacity: 0.34; }
+
+  .bs-ghost {
+    font-size: 12px; line-height: 16px; color: var(--bs-muted);
+    text-decoration: line-through; opacity: 0.72;
+    font-variant-numeric: tabular-nums;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bs-enter, .bs-pop { animation: bsFadeOnly 180ms ease both; }
+    .bs-btn:active { transform: none; }
+    .bs-col-cell { transition: opacity 160ms ease, background-color 160ms ease; }
+  }
+  @keyframes bsFadeOnly {
+    from { opacity: 0.3; }
+    to { opacity: 1; }
+  }
+</style>
+</head>
+<body class="min-h-screen pb-12">
+  <div class="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 pt-8">
+    <header class="mb-8 border-b bs-border pb-6">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <span class="bs-label">Issue #474 · Mask Lab Uncertainty Explainer</span>
+        <span class="bs-cap font-mono" id="bs-meta-tag"></span>
+      </div>
+      <h1 class="bs-h1 mb-2">What does Step 1 of opponent-panel bootstrap actually do?</h1>
+      <p class="bs-body">
+        Every Mask Lab arm was battled against the same 49 top-50 meta teams. Step 1 asks how much the arm scores would move if a different tournament field showed up: draw a new room of meta opponents <strong>with replacement</strong>, and score every arm against that <strong>exact same room</strong>.
+      </p>
+    </header>
+
+    <main>
+      <figure class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <aside class="lg:col-span-4 space-y-4">
+          <div class="bs-surface rounded-xl p-4 sm:p-6">
+            <span class="bs-label">Staged derivation</span>
+            <h2 class="bs-h2 mt-1 mb-2">Regional Swiss Room</h2>
+            <p class="bs-body mb-4" id="sr-prose"></p>
+
+            <div class="flex flex-wrap gap-2 mb-4" role="group" aria-label="Derivation stages">
+              <button class="bs-btn bs-btn-sm" data-sr-step="1" aria-pressed="true">1. Fixed 4</button>
+              <button class="bs-btn bs-btn-sm" data-sr-step="2" aria-pressed="false">2. Draw room</button>
+              <button class="bs-btn bs-btn-sm" data-sr-step="3" aria-pressed="false">3. Same seats</button>
+              <button class="bs-btn bs-btn-sm" data-sr-step="4" aria-pressed="false">4. Full 49</button>
+            </div>
+
+            <div class="flex flex-wrap gap-2 pt-3 border-t bs-border">
+              <button class="bs-btn bs-btn-primary" id="sr-scout">Scout new field</button>
+              <button class="bs-btn" id="sr-next">Next stage →</button>
+              <button class="bs-btn" id="sr-reset">Reset fixed</button>
+            </div>
+            <p class="bs-cap mt-3">
+              Hover or click any opponent seat column to see every arm face that exact same team. Click <strong>2×</strong> or <strong>0×</strong> on a seat to test how the room moves the scores.
+            </p>
+          </div>
+
+          <div class="bs-surface rounded-xl p-4">
+            <div class="flex items-baseline justify-between gap-2 mb-2">
+              <span class="bs-label" id="sr-chart-title">10,000 real bootstrap rooms</span>
+              <span class="bs-cap">Pin = current room</span>
+            </div>
+            <div id="sr-chart" style="width:100%;height:240px;"></div>
+            <p class="bs-cap mt-2" id="sr-chart-cap"></p>
+          </div>
+        </aside>
+
+        <div class="lg:col-span-8 bs-surface rounded-xl p-4 sm:p-6">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <span class="bs-label" id="sr-room-label">Stage 1 of 4 · 4-opponent mini-room</span>
+              <h3 class="bs-h3 mt-1" id="sr-room-title">Fixed room: each of the 4 meta teams appears 1×</h3>
+            </div>
+            <div class="bs-surface-2 rounded-lg px-3 py-2 text-right">
+              <div class="bs-label">Room seats</div>
+              <div class="text-base font-bold bs-num" id="sr-seat-summary">4 seats · 4/4 unique</div>
+            </div>
+          </div>
+
+          <!-- Stage 3 paired callout (shown in Stage 3) -->
+          <div id="sr-paired-callout" class="hidden bs-surface-2 rounded-lg p-3 mb-4 border-l-4" style="border-left-color:var(--bs-accent)">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-sm font-semibold">Shared-room paired gap (Inkling 2 Mini − Diffusion v3)</span>
+              <span class="text-sm font-bold bs-num" id="sr-paired-val"></span>
+            </div>
+            <p class="bs-cap mt-1">
+              Across all 10,000 joint 49-opponent draws, facing the same room narrows this paired gap to <strong class="bs-num" id="sr-paired-joint"></strong> vs. separate rooms <strong class="bs-num" id="sr-paired-indep"></strong> (on primary tasks+baseline CI it remains unresolved at [−1.18, +0.35] pp).
+            </p>
+          </div>
+
+          <!-- Stage 4 quick field filters (shown in Stage 4) -->
+          <div id="sr-stage4-controls" class="hidden flex-wrap gap-2 mb-4">
+            <button class="bs-btn bs-btn-sm" id="sr-s4-actual">Actual Top-50 (w=50)</button>
+            <button class="bs-btn bs-btn-sm" id="sr-s4-train39">39 Training opponents</button>
+            <button class="bs-btn bs-btn-sm" id="sr-s4-val10">10 Validation opponents</button>
+          </div>
+
+          <!-- Stage 1-3 visual: The 4 drawn tournament seats -->
+          <div id="sr-seats-strip" class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5"></div>
+
+          <!-- Derivation table (Stages 1-3) OR full 49-team grid (Stage 4) -->
+          <div id="sr-table-wrap" class="overflow-x-auto"></div>
+
+          <!-- Live 4-arm comparison bar -->
+          <div id="sr-arm-totals" class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-4 border-t bs-border"></div>
+
+          <p class="bs-cap mt-4 pt-4 border-t bs-border" id="sr-caption"></p>
+        </div>
+      </figure>
+    </main>
+  </div>
+
+<script src="data.js"></script>
+<script>
+(function () {
+  const D = window.BOOTSTRAP_DATA;
+  const ARMS = D.arm_order;
+  const OPPS = D.opponents;
+  const SPOT4 = D.spotlight_4;
+
+  document.getElementById('bs-meta-tag').textContent =
+    `${D.meta.n_tasks} tasks · ${D.meta.n_opponents} meta opponents (w=${D.meta.total_weight}) · ${D.meta.n_boot.toLocaleString()} draws`;
+  document.getElementById('sr-chart-title').textContent = `${D.meta.n_boot.toLocaleString()} real bootstrap rooms`;
+  document.getElementById('sr-chart-cap').innerHTML =
+    `Distribution of net win-rate change across ${D.meta.n_boot.toLocaleString()} joint 49-opponent draws (<code class="font-mono">results.json</code>).`;
+  document.getElementById('sr-caption').innerHTML =
+    `Win rate is wins against the 49 top-50 meta teams (team #405 weighted 2×, total weight 50), with the shuffled-slot Foul Play deterministic argmax battle policy (<code class="font-mono">policy_id = 10</code>) on both sides. Net change is measured across all ${D.meta.n_tasks} Mask Lab tasks relative to the 5 unmasked teams (${D.meta.unmasked_mean_pct.toFixed(2)}% baseline win rate; illegal candidates fall back to 0 pp). Source data: <code class="font-mono">${D.meta.source_results}</code> (${D.meta.git_commit || 'HEAD'}) and <code class="font-mono">${D.meta.source_db}</code>. On a 4-seat slice, averages reflect only those 4 real opponents; switch to Stage 4 to score the full 49-opponent room.`;
+
+  function isDark() {
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+
+  function armColor(arm) {
+    const dark = isDark();
+    const map = dark
+      ? { diffusion_v3: '#34d399', ling_regmb: '#60a5fa', inkling_regmb: '#fbbf24', random_fill: '#9ca3af' }
+      : { diffusion_v3: '#0e7c66', ling_regmb: '#2563eb', inkling_regmb: '#b45309', random_fill: '#5c6670' };
+    return map[arm];
+  }
+
+  function fmtPP(v) {
+    return `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2)} pp`;
+  }
+
+  function fmtShort(v) {
+    return `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2)}`;
+  }
+
+  function teamSpritesHTML(mons, small = false) {
+    const cls = small ? 'bs-mon-slot bs-sm' : 'bs-mon-slot';
+    return `<span class="bs-team-strip">${mons.map((m) => {
+      const it = m.it
+        ? `<img class="bs-it" src="../item-sprites/item-${m.it}.png" alt="${m.item}" title="${m.name} @ ${m.item}">`
+        : '';
+      return `<span class="${cls}" title="${m.name}${m.item ? ' @ ' + m.item : ''}">` +
+        `<img class="bs-sp" src="../search-loop/sprites/${m.sp}.png" alt="${m.name}">${it}</span>`;
+    }).join('')}</span>`;
+  }
+
+  function scoreFromCounts(mult) {
+    let wSum = 0;
+    const sums = { diffusion_v3: 0, ling_regmb: 0, inkling_regmb: 0, random_fill: 0 };
+    for (let i = 0; i < OPPS.length; i++) {
+      const c = mult[i];
+      if (!c) continue;
+      const w = c * OPPS[i].weight;
+      wSum += w;
+      for (const arm of ARMS) sums[arm] += w * OPPS[i].deltas[arm];
+    }
+    const out = {};
+    for (const arm of ARMS) out[arm] = wSum > 0 ? sums[arm] / wSum : 0;
+    return { scores: out, totalWeight: wSum };
+  }
+
+  function countsFromDrawIndices(indices) {
+    const mult = new Array(OPPS.length).fill(0);
+    for (const oi of indices) mult[oi]++;
+    return mult;
+  }
+
+  function randomIndices(pool, k) {
+    const out = [];
+    for (let i = 0; i < k; i++) out.push(pool[Math.floor(Math.random() * pool.length)]);
+    return out;
+  }
+
+  function tickValue(el, fromVal, toVal, formatter = fmtPP) {
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced || Math.abs(toVal - fromVal) < 0.001) {
+      el.textContent = formatter(toVal);
+      return;
+    }
+    const start = performance.now();
+    const dur = 260;
+    function step(now) {
+      const t = Math.min(1, (now - start) / dur);
+      const ease = 1 - Math.pow(1 - t, 3);
+      el.textContent = formatter(fromVal + (toVal - fromVal) * ease);
+      if (t < 1) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  }
+
+  const proseMap = {
+    1: 'Start tiny: four real top-50 meta teams sit at Tables 1–4. Each column holds every Mask Lab arm’s real net Foul Play win-rate change against that exact six-Pokémon team.',
+    2: 'Now run Step 1: put those four opponent teams in a tournament pairings hat and draw four seats with replacement. One meta archetype can show up twice (2×) while another stays home (0×).',
+    3: 'The key rule: every arm plays the exact same drawn seats. Because Diffusion v3 and Inkling 2 Mini share the tough and easy columns together, their paired gap moves less than each arm alone.',
+    4: `Now scale the exact same column draw to all 49 top-50 meta teams (50 weighted slots). Repeating this draw ${D.meta.n_boot.toLocaleString()} times builds the 95% opponent-panel confidence intervals shown below.`
+  };
+
+  const initParam = parseInt(new URLSearchParams(location.search).get('stage'), 10);
+  let stageNum = initParam >= 1 && initParam <= 4 ? initParam : 1;
+  let currentSeats = stageNum === 2 || stageNum === 3 ? [SPOT4[0], SPOT4[0], SPOT4[2], SPOT4[3]] : [...SPOT4];
+  let fullCounts = stageNum === 4 ? countsFromDrawIndices(D.sample_draws[0]) : new Array(OPPS.length).fill(1);
+  let drawCounter = stageNum >= 2 ? 1 : 0;
+  let stage4Label = '';
+  let prevScores = null;
+  let linkedOpp = null;
+  let chart = null;
+
+  document.getElementById('sr-paired-joint').textContent =
+    `[${fmtShort(D.paired_ink_diff.joint_ci95_pp[0])}, ${fmtShort(D.paired_ink_diff.joint_ci95_pp[1])}] pp`;
+  document.getElementById('sr-paired-indep').textContent =
+    `[${fmtShort(D.paired_ink_diff.indep_ci95_pp[0])}, ${fmtShort(D.paired_ink_diff.indep_ci95_pp[1])}] pp`;
+
+  function getActiveCounts() {
+    return stageNum < 4 ? countsFromDrawIndices(currentSeats) : fullCounts;
+  }
+
+  function renderChart(liveScores) {
+    const el = document.getElementById('sr-chart');
+    if (!el || !window.echarts) return;
+    if (!chart) {
+      chart = echarts.init(el);
+      if (window.ResizeObserver) {
+        new ResizeObserver(() => { try { chart.resize(); } catch (_) {} }).observe(el);
+      }
+      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => render(false));
+    }
+    const dark = isDark();
+    const textCol = dark ? '#b4bec7' : '#4b555c';
+    const gridCol = dark ? '#2d343c' : '#e5e7eb';
+    const edges = D.arm_hists.edges;
+    const centers = edges.slice(0, -1).map((e, i) => Number(((e + edges[i + 1]) / 2).toFixed(2)));
+    const nearestBin = (val) => {
+      let best = 0, dist = Infinity;
+      centers.forEach((c, i) => {
+        if (Math.abs(c - val) < dist) { dist = Math.abs(c - val); best = i; }
+      });
+      return best;
+    };
+    const series = ARMS.map((arm) => ({
+      name: D.arms[arm].short,
+      type: 'line',
+      smooth: 0.25,
+      symbol: 'none',
+      lineStyle: { width: 2, color: armColor(arm) },
+      itemStyle: { color: armColor(arm) },
+      emphasis: { focus: 'series' },
+      data: D.arm_hists.counts[arm],
+      markLine: stageNum === 4 ? {
+        silent: true,
+        symbol: 'none',
+        label: { show: false },
+        lineStyle: { type: 'dashed', width: 1.5, color: armColor(arm) },
+        data: [{ xAxis: nearestBin(liveScores[arm]) }]
+      } : undefined
+    }));
+    chart.setOption({
+      animationDuration: 240,
+      tooltip: { trigger: 'axis' },
+      legend: { top: 0, textStyle: { color: textCol, fontSize: 11 }, itemWidth: 12, itemHeight: 6 },
+      grid: { left: 36, right: 10, top: 32, bottom: 26 },
+      xAxis: {
+        type: 'category',
+        data: centers,
+        axisLabel: { color: textCol, fontSize: 10, interval: 7, formatter: (v) => (v >= 0 ? '+' : '') + v },
+        axisLine: { lineStyle: { color: gridCol } }
+      },
+      yAxis: {
+        type: 'value',
+        splitNumber: 3,
+        axisLabel: { color: textCol, fontSize: 10 },
+        splitLine: { lineStyle: { color: gridCol } }
+      },
+      series
+    }, true);
+  }
+
+  function render(animateCards = false) {
+    const proseEl = document.getElementById('sr-prose');
+    const lblEl = document.getElementById('sr-room-label');
+    const titleEl = document.getElementById('sr-room-title');
+    const summaryEl = document.getElementById('sr-seat-summary');
+    const seatsEl = document.getElementById('sr-seats-strip');
+    const tblWrap = document.getElementById('sr-table-wrap');
+    const totalsEl = document.getElementById('sr-arm-totals');
+    const pairedBox = document.getElementById('sr-paired-callout');
+    const s4Ctrl = document.getElementById('sr-stage4-controls');
+
+    proseEl.textContent = proseMap[stageNum];
+    document.querySelectorAll('[data-sr-step]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(Number(b.dataset.srStep) === stageNum));
+    });
+
+    const mult = getActiveCounts();
+    const { scores, totalWeight } = scoreFromCounts(mult);
+    const prev = prevScores || scores;
+
+    pairedBox.classList.toggle('hidden', stageNum !== 3);
+    if (stageNum === 3) {
+      document.getElementById('sr-paired-val').textContent = fmtPP(scores.inkling_regmb - scores.diffusion_v3);
+    }
+
+    s4Ctrl.classList.toggle('hidden', stageNum !== 4);
+    s4Ctrl.classList.toggle('flex', stageNum === 4);
+
+    if (stageNum < 4) {
+      lblEl.textContent = `Stage ${stageNum} of 4 · 4-opponent mini-room`;
+      const uniq = SPOT4.filter((oi) => mult[oi] > 0).length;
+      summaryEl.textContent = `${currentSeats.length} seats · ${uniq}/4 unique`;
+      titleEl.textContent = stageNum === 1 && drawCounter === 0
+        ? 'Fixed room: each of the 4 meta teams appears 1×'
+        : `Resampled room #${drawCounter || 1}: ${uniq} of 4 opponents showed up`;
+
+      seatsEl.style.display = 'grid';
+      seatsEl.innerHTML = currentSeats.map((oi, seatIdx) => {
+        const opp = OPPS[oi];
+        const count = mult[oi];
+        const isLinked = linkedOpp === oi;
+        const animCls = animateCards ? 'bs-enter' : '';
+        const animStyle = animateCards ? `style="animation-delay:${seatIdx * 45}ms"` : '';
+        return `
+          <div class="bs-surface-2 rounded-lg p-3 ${animCls} bs-col-cell ${isLinked ? 'bs-col-linked' : ''}"
+               ${animStyle} data-sr-link="${oi}">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="bs-label">Table ${seatIdx + 1} · Team #${opp.team_id}</span>
+              <span class="px-2 py-0.5 rounded-full text-xs font-bold bs-num ${animateCards ? 'bs-pop' : ''}"
+                    style="background:var(--bs-accent-soft);color:var(--bs-accent)">${count}× in room</span>
+            </div>
+            <div class="mb-1.5">${teamSpritesHTML(opp.mons, true)}</div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium truncate">${opp.label}</span>
+              <span class="bs-cap bs-num">Diff ${fmtShort(opp.deltas.diffusion_v3)} · Ink ${fmtShort(opp.deltas.inkling_regmb)}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      tblWrap.innerHTML = `
+        <table class="w-full border-collapse text-sm">
+          <thead>
+            <tr class="border-b bs-border">
+              <th class="text-left py-2 pr-3 bs-label">Mask Lab arm</th>
+              ${SPOT4.map((oi) => {
+                const opp = OPPS[oi];
+                const c = mult[oi];
+                const dim = c === 0 ? 'bs-dimmed' : '';
+                const lnk = linkedOpp === oi ? 'bs-col-linked' : '';
+                return `<th class="py-2 px-1 bs-num bs-col-cell rounded-t-lg ${dim} ${lnk}" data-sr-link="${oi}">
+                  <div class="flex flex-col items-end gap-1">
+                    <span class="text-xs font-semibold" style="color:var(--bs-ink)">#${opp.team_id}</span>
+                    <div class="flex gap-0.5">
+                      <button class="bs-btn bs-btn-sm !px-1.5" data-sr-set-opp="${oi}" data-sr-set-val="0" aria-pressed="${c === 0}">0×</button>
+                      <button class="bs-btn bs-btn-sm !px-1.5" data-sr-set-opp="${oi}" data-sr-set-val="1" aria-pressed="${c === 1}">1×</button>
+                      <button class="bs-btn bs-btn-sm !px-1.5" data-sr-set-opp="${oi}" data-sr-set-val="2" aria-pressed="${c >= 2}">2×</button>
+                    </div>
+                  </div>
+                </th>`;
+              }).join('')}
+              <th class="py-2 pl-3 bs-num bs-label">Room avg</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${ARMS.map((arm) => `
+              <tr class="border-b bs-border">
+                <td class="py-2.5 pr-3 font-semibold whitespace-nowrap">
+                  <span class="inline-block w-2.5 h-2.5 rounded-full mr-2" style="background:${armColor(arm)}"></span>${D.arms[arm].short}
+                </td>
+                ${SPOT4.map((oi) => {
+                  const opp = OPPS[oi];
+                  const c = mult[oi];
+                  const v = opp.deltas[arm];
+                  const dim = c === 0 ? 'bs-dimmed' : '';
+                  const lnk = linkedOpp === oi ? 'bs-col-linked' : '';
+                  const col = v >= 0 ? 'var(--bs-pos)' : 'var(--bs-neg)';
+                  return `<td class="py-2.5 px-1 bs-num bs-col-cell ${dim} ${lnk}" data-sr-link="${oi}">
+                    <span class="font-semibold" style="color:${col}">${fmtShort(v)}</span>
+                    <span class="bs-cap block">${c}×</span>
+                  </td>`;
+                }).join('')}
+                <td class="py-2.5 pl-3 bs-num font-bold whitespace-nowrap">
+                  <span data-sr-tick="${arm}">${fmtPP(scores[arm])}</span>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `;
+    } else {
+      lblEl.textContent = 'Stage 4 of 4 · All 49 top-50 meta opponents';
+      const shown = OPPS.filter((o) => mult[o.idx] > 0).length;
+      const maxC = Math.max(...mult);
+      summaryEl.textContent = `${shown}/49 active · w=${totalWeight}`;
+      titleEl.textContent = stage4Label || (drawCounter === 0
+        ? 'Actual Top-50 meta room (49 teams, #405 weighted 2×)'
+        : `Full 49-opponent bootstrap draw #${drawCounter} (max ${maxC}×)`);
+      seatsEl.style.display = 'none';
+
+      tblWrap.innerHTML = `
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2 max-h-[420px] overflow-y-auto pr-1">
+          ${OPPS.map((opp) => {
+            const c = mult[opp.idx];
+            const dim = c === 0 ? 'bs-dimmed' : '';
+            const ring = c >= 3 ? 'border-amber-500' : '';
+            return `
+              <div class="bs-surface-2 rounded-lg p-2.5 bs-col-cell ${dim} ${ring}">
+                <div class="flex items-center justify-between gap-1 mb-1">
+                  <span class="text-xs font-semibold truncate">#${opp.team_id} ${opp.label}</span>
+                  <span class="px-1.5 py-0.5 rounded text-xs font-bold bs-num"
+                        style="background:${c > 0 ? 'var(--bs-accent-soft)' : 'transparent'};color:${c > 0 ? 'var(--bs-accent)' : 'var(--bs-muted)'}">${c}×</span>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  ${teamSpritesHTML(opp.mons, true)}
+                  <button class="bs-btn bs-btn-sm" data-sr-bump-full="${opp.idx}" title="Cycle copies in room">+1</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    totalsEl.innerHTML = ARMS.map((arm) => {
+      const cur = scores[arm];
+      const old = prev[arm];
+      const ci = D.arms[arm].opp_ci95_pp;
+      const showGhost = Math.abs(cur - old) >= 0.01;
+      return `
+        <div class="bs-surface-2 rounded-lg p-3">
+          <div class="flex items-center gap-1.5 mb-1">
+            <span class="w-2.5 h-2.5 rounded-full" style="background:${armColor(arm)}"></span>
+            <span class="text-xs font-semibold truncate">${D.arms[arm].short}</span>
+          </div>
+          <div class="flex items-baseline gap-2">
+            <span class="text-lg font-bold bs-num" data-sr-card-val="${arm}">${fmtPP(cur)}</span>
+            ${showGhost ? `<span class="bs-ghost">${fmtShort(old)}</span>` : ''}
+          </div>
+          <div class="bs-cap bs-num mt-0.5">49-opp CI [${fmtShort(ci[0])}, ${fmtShort(ci[1])}]</div>
+        </div>
+      `;
+    }).join('');
+
+    ARMS.forEach((arm) => {
+      const cEl = totalsEl.querySelector(`[data-sr-card-val="${arm}"]`);
+      if (cEl) tickValue(cEl, prev[arm], scores[arm], fmtPP);
+      const tEl = tblWrap.querySelector(`[data-sr-tick="${arm}"]`);
+      if (tEl) tickValue(tEl, prev[arm], scores[arm], fmtPP);
+    });
+
+    prevScores = { ...scores };
+    renderChart(scores);
+
+    // Wire dynamic buttons inside tblWrap
+    tblWrap.querySelectorAll('[data-sr-set-opp]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const oi = Number(btn.dataset.srSetOpp);
+        const val = Number(btn.dataset.srSetVal);
+        const next = currentSeats.filter((x) => x !== oi);
+        for (let k = 0; k < val; k++) next.push(oi);
+        if (next.length === 0) next.push(SPOT4.find((x) => x !== oi));
+        currentSeats = next;
+        if (stageNum === 1) setStage(2, false);
+        drawCounter++;
+        render(true);
+      };
+    });
+
+    tblWrap.querySelectorAll('[data-sr-bump-full]').forEach((btn) => {
+      btn.onclick = () => {
+        const oi = Number(btn.dataset.srBumpFull);
+        fullCounts[oi] = (fullCounts[oi] + 1) % 5;
+        if (fullCounts.every((x) => x === 0)) fullCounts[oi] = 1;
+        stage4Label = `Custom 49-opponent room (#${OPPS[oi].team_id} → ${fullCounts[oi]}×)`;
+        drawCounter++;
+        render(false);
+      };
+    });
+
+    document.querySelectorAll('[data-sr-link]').forEach((el) => {
+      el.onmouseenter = () => {
+        const oi = Number(el.dataset.srLink);
+        if (linkedOpp === oi) return;
+        linkedOpp = oi;
+        document.querySelectorAll('[data-sr-link]').forEach((n) => {
+          n.classList.toggle('bs-col-linked', Number(n.dataset.srLink) === oi);
+        });
+      };
+      el.onmouseleave = () => {
+        linkedOpp = null;
+        document.querySelectorAll('[data-sr-link]').forEach((n) => n.classList.remove('bs-col-linked'));
+      };
+    });
+  }
+
+  function setStage(next, triggerRender = true) {
+    stageNum = next;
+    stage4Label = '';
+    const url = new URL(location);
+    url.searchParams.set('stage', String(next));
+    history.replaceState(null, '', url);
+    if (next === 1) {
+      currentSeats = [...SPOT4];
+      drawCounter = 0;
+    } else if (next === 2 && drawCounter === 0) {
+      currentSeats = [SPOT4[0], SPOT4[0], SPOT4[2], SPOT4[3]];
+      drawCounter = 1;
+    } else if (next === 4 && drawCounter <= 1) {
+      fullCounts = countsFromDrawIndices(D.sample_draws[0]);
+      drawCounter = 1;
+    }
+    if (triggerRender) render(true);
+  }
+
+  document.querySelectorAll('[data-sr-step]').forEach((btn) => {
+    btn.onclick = () => setStage(Number(btn.dataset.srStep));
+  });
+
+  document.getElementById('sr-scout').onclick = () => {
+    drawCounter++;
+    stage4Label = '';
+    if (stageNum < 4) {
+      if (stageNum === 1) setStage(2, false);
+      currentSeats = randomIndices(SPOT4, 4);
+    } else {
+      const sample = drawCounter < D.sample_draws.length
+        ? D.sample_draws[drawCounter]
+        : randomIndices(OPPS.map((o) => o.idx), OPPS.length);
+      fullCounts = countsFromDrawIndices(sample);
+    }
+    render(true);
+  };
+
+  document.getElementById('sr-next').onclick = () => setStage((stageNum % 4) + 1);
+
+  document.getElementById('sr-reset').onclick = () => {
+    drawCounter = 0;
+    stage4Label = '';
+    if (stageNum < 4) {
+      setStage(1, true);
+    } else {
+      fullCounts = new Array(OPPS.length).fill(1);
+      render(false);
+    }
+  };
+
+  document.getElementById('sr-s4-actual').onclick = () => {
+    fullCounts = new Array(OPPS.length).fill(1);
+    stage4Label = 'Actual Top-50 meta room (49 teams, #405 weighted 2×)';
+    render(false);
+  };
+  document.getElementById('sr-s4-train39').onclick = () => {
+    fullCounts = OPPS.map((o) => (o.split === 'train' ? 1 : 0));
+    stage4Label = '39 Training opponents only';
+    render(false);
+  };
+  document.getElementById('sr-s4-val10').onclick = () => {
+    fullCounts = OPPS.map((o) => (o.split === 'val' ? 1 : 0));
+    stage4Label = '10 Unseen Validation opponents only';
+    render(false);
+  };
+
+  render(false);
+})();
+</script>
+</body>
+</html>
