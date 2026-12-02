@@ -345,7 +345,6 @@ def _fig1_html(summary: dict) -> str:
     split = summary["opponent_split"]
     target = summary["cost_scenarios"][1]
     stress = summary["cost_scenarios"][3]
-    prompt_drop = round(100.0 * (1.0 - merc_m["mean_in"] / ink["mean_prompt_tokens"]), 1)
     esc = html.escape
     return f"""<!doctype html>
 <html lang="en">
@@ -449,7 +448,7 @@ code {{
     <div class="step">
       <div class="step-num"><span class="badge b-blue">Step 1</span> Signature</div>
       <h2><code>CompleteMaskedTeam</code></h2>
-      <p>Typed inputs: <code>format</code>, <code>opponents</code> (Showdown pastes), <code>masked_team</code>, <code>requested_paths</code>. Replaces 51.3k JSON with ~21.1k tokens (<strong>&minus;{prompt_drop}%</strong>).</p>
+      <p>Typed inputs: <code>format</code>, <code>opponents</code> (Showdown pastes), <code>masked_team</code>, <code>requested_paths</code>. Mercury DSPy averages {merc_m["mean_in"]:,} tokens vs. Inkling's {ink["mean_prompt_tokens"]:,.0f} JSON prompt.</p>
     </div>
     <div class="step">
       <div class="step-num"><span class="badge b-teal">Step 2</span> Schema</div>
@@ -738,17 +737,18 @@ def write_all(out_dir: Path = OUT_DIR, inkling_jsonl: Path | None = DEFAULT_INKL
     write_chart(
         _fig2_option(summary),
         out_dir / "fig2_failures_and_mercury_lift.html",
-        title="Inkling 2 Mini failure anatomy vs. Mercury 2.5 DSPy lift on the 270-task Mask Lab grid",
+        title="Inkling 2 Mini failure anatomy vs. Mercury 2.5 DSPy lift across 270-task Mask Lab grids",
         subtitle=(
-            "Top: 140 of 142 base Inkling 2 Mini failures (98.6%) are closed-book rule misses (96), reasoning-loop truncations (40), "
-            "or unmasked-field edits (4). Bottom: on the same 270 tasks, Mercury 2.5 shape-aware DSPy raised medium legality "
-            "from 55.2% to 81.1% and high from 67.8% to 93.3%."
+            "Top: 140 of 142 base Inkling 2 Mini failures on 5 random HPS starters (98.6% target; recipe not yet run on Inkling) are closed-book rule misses (96), "
+            "reasoning-loop truncations (40), or unmasked-field edits (4). Bottom: on a parallel 270-mask tournament-starter grid of the same family mix, "
+            "Mercury 2.5 shape-aware DSPy raised medium legality from 55.2% to 81.1% and high from 67.8% to 93.3%."
         ),
         note=(
-            f"Base Inkling 2 Mini (regmb@16384, darkbloom/nvfp4): {ink['legal']}/{ink['tasks']} legal (47.4%), "
+            f"Base Inkling 2 Mini (regmb@16384, darkbloom/nvfp4, 5 random HPS starters): {ink['legal']}/{ink['tasks']} legal (47.4%), "
             f"{ink['mean_prompt_tokens']:,.0f} mean prompt tokens (73.8% cached), ${ink['cost_usd']:.4f} total; "
             "18 retried transport errors excluded from per-task outcomes. "
-            "Mercury 2.5 DSPy (dspy-optimize-luna4-20261016): 21,089 mean prompt tokens (-58.9% vs. Inkling base), $0.680 total across all 4 reasoning settings."
+            "Mercury 2.5 DSPy (dspy-optimize-luna4-20261016, 5 held-out tournament starters, 0/270 task-ID overlap): "
+            "21,089 mean prompt tokens, $0.680 total across all 4 reasoning settings."
         ),
         height=690,
         dark={"#5eead4": "#14b8a6", "#94a3b8": "#64748b"},

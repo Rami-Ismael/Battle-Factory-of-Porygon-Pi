@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Inkling 2 Mini failure anatomy vs. Mercury 2.5 DSPy lift on the 270-task Mask Lab grid</title>
+<title>Inkling 2 Mini failure anatomy vs. Mercury 2.5 DSPy lift across 270-task Mask Lab grids</title>
 <style>
 :root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
 @media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
@@ -18,10 +18,10 @@ h1,.sub,.note{white-space:pre-line}
 </head>
 <body>
 <main>
-<h1>Inkling 2 Mini failure anatomy vs. Mercury 2.5 DSPy lift on the 270-task Mask Lab grid</h1>
-<p class="sub">Top: 140 of 142 base Inkling 2 Mini failures (98.6%) are closed-book rule misses (96), reasoning-loop truncations (40), or unmasked-field edits (4). Bottom: on the same 270 tasks, Mercury 2.5 shape-aware DSPy raised medium legality from 55.2% to 81.1% and high from 67.8% to 93.3%.</p>
+<h1>Inkling 2 Mini failure anatomy vs. Mercury 2.5 DSPy lift across 270-task Mask Lab grids</h1>
+<p class="sub">Top: 140 of 142 base Inkling 2 Mini failures on 5 random HPS starters (98.6% target; recipe not yet run on Inkling) are closed-book rule misses (96), reasoning-loop truncations (40), or unmasked-field edits (4). Bottom: on a parallel 270-mask tournament-starter grid of the same family mix, Mercury 2.5 shape-aware DSPy raised medium legality from 55.2% to 81.1% and high from 67.8% to 93.3%.</p>
 <div id="chart"></div>
-<p class="note">Base Inkling 2 Mini (regmb@16384, darkbloom/nvfp4): 128/270 legal (47.4%), 51,282 mean prompt tokens (73.8% cached), $0.5251 total; 18 retried transport errors excluded from per-task outcomes. Mercury 2.5 DSPy (dspy-optimize-luna4-20261016): 21,089 mean prompt tokens (-58.9% vs. Inkling base), $0.680 total across all 4 reasoning settings.</p>
+<p class="note">Base Inkling 2 Mini (regmb@16384, darkbloom/nvfp4, 5 random HPS starters): 128/270 legal (47.4%), 51,282 mean prompt tokens (73.8% cached), $0.5251 total; 18 retried transport errors excluded from per-task outcomes. Mercury 2.5 DSPy (dspy-optimize-luna4-20261016, 5 held-out tournament starters, 0/270 task-ID overlap): 21,089 mean prompt tokens, $0.680 total across all 4 reasoning settings.</p>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
 <script>
