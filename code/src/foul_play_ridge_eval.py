@@ -302,16 +302,7 @@ def _optional_training_hashes(table_name):
     return MCM.load_training_team_hashes(table_path) if table_path.exists() else None
 
 
-def _cell_scored_for_db(cell, target_db, use_shared, *, force_rebattle=False):
-    if force_rebattle:
-        return False
-    if "y" not in cell or len(cell["y"]) != len(cell["pastes"]):
-        return False
-    # Preserve legacy cells already scored before `battle_db` tracking existed (never overwrite stored reference arms)
-    recorded_db = cell.get("battle_db")
-    if recorded_db is None or not use_shared:
-        return True
-    return recorded_db == str(target_db)
+_cell_scored_for_db = MCM.cell_scored_for_db
 
 
 def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=True, force_rebattle=False):

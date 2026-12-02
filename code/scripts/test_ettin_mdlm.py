@@ -20,6 +20,7 @@ import types
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import numpy as np
 import torch
@@ -783,10 +784,15 @@ class MatchupCacheMetricsTest(unittest.TestCase):
             "Tyranitar @ Tyranitarite\nAbility: Sand Stream\nLevel: 50\n"
             "EVs: 27 HP / 26 Atk / 1 Def / 12 Spe\nQuirky Nature\n- Rock Slide\n- Protect\n"
         )
-        self.assertEqual(
-            cache_metrics.canonical_hash_from_slots([slot_q]),
-            mdb.canon_hash(mdb.canonical_paste(paste_q)),
-        )
+        if Path('/tmp/vgc-pilot/data/pokedex.json').exists():
+            mdb_hash = mdb.canon_hash(mdb.canonical_paste(paste_q))
+        else:
+            # CI has no /tmp/vgc-pilot/data/pokedex.json; stub only corpus.parse_team_text so matchup_db's
+            # neutral-nature normalization, move sorting, slot_text formatting, and SHA-256 still execute.
+            fake_corpus = types.SimpleNamespace(parse_team_text=lambda _block: [dict(slot_q)])
+            with mock.patch.object(mdb, '_corpus', return_value=fake_corpus):
+                mdb_hash = mdb.canon_hash(mdb.canonical_paste(paste_q))
+        self.assertEqual(cache_metrics.canonical_hash_from_slots([slot_q]), mdb_hash)
 
     def test_nested_arm_prefix_isolation_corpus_split_and_pre_battle_snapshot(self):
         con = sqlite3.connect(':memory:')
@@ -817,16 +823,24 @@ class MatchupCacheMetricsTest(unittest.TestCase):
         self.assertEqual(stats['corpus_preexisting_teams'], 1)
 
     def test_legacy_foul_play_cells_without_battle_db_stay_scored(self):
-        try:
-            import foul_play_ridge_eval as fpre
-        except ModuleNotFoundError as exc:
-            self.skipTest(f'foul_play_ridge_eval dependency missing in this venv: {exc}')
-
         legacy_cell = {'pastes': ['p1', 'p2'], 'y': [0.5, 0.6]}
-        self.assertTrue(fpre._cell_scored_for_db(legacy_cell, '/shared.sqlite', True))
-        self.assertFalse(fpre._cell_scored_for_db(legacy_cell, '/shared.sqlite', True, force_rebattle=True))
+        self.assertTrue(cache_metrics.cell_scored_for_db(legacy_cell, '/shared.sqlite', True))
+        self.assertFalse(cache_metrics.cell_scored_for_db(legacy_cell, '/shared.sqlite', True, force_rebattle=True))
         unscored_cell = {'pastes': ['p1', 'p2']}
-        self.assertFalse(fpre._cell_scored_for_db(unscored_cell, '/shared.sqlite', True))
+        self.assertFalse(cache_metrics.cell_scored_for_db(unscored_cell, '/shared.sqlite', True))
+        partial_cell = {'pastes': ['p1', 'p2'], 'y': [0.5]}
+        self.assertFalse(cache_metrics.cell_scored_for_db(partial_cell, '/shared.sqlite', True))
+        tracked_cell = {'pastes': ['p1', 'p2'], 'y': [0.5, 0.6], 'battle_db': '/shared.sqlite'}
+        self.assertTrue(cache_metrics.cell_scored_for_db(tracked_cell, '/shared.sqlite', True))
+        self.assertFalse(cache_metrics.cell_scored_for_db(tracked_cell, '/other.sqlite', True))
+        self.assertTrue(cache_metrics.cell_scored_for_db(tracked_cell, '/other.sqlite', False))
+
+        if Path('/tmp/vgc-pilot/data/pokedex.json').exists():
+            try:
+                import foul_play_ridge_eval as fpre
+            except ModuleNotFoundError:
+                return
+            self.assertIs(fpre._cell_scored_for_db, cache_metrics.cell_scored_for_db)
 
 
 class RegressionSafetyTest(unittest.TestCase):

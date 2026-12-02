@@ -484,6 +484,25 @@ def _aggregate_records(
     return summary
 
 
+def cell_scored_for_db(
+    cell: Mapping[str, Any],
+    target_db: str | Path,
+    use_shared: bool,
+    *,
+    force_rebattle: bool = False,
+) -> bool:
+    """Return whether a saved Foul Play cell already has valid scores for `target_db`."""
+    if force_rebattle:
+        return False
+    if "y" not in cell or len(cell["y"]) != len(cell["pastes"]):
+        return False
+    # Preserve legacy cells already scored before `battle_db` tracking existed (never overwrite stored reference arms)
+    recorded_db = cell.get("battle_db")
+    if recorded_db is None or not use_shared:
+        return True
+    return recorded_db == str(target_db)
+
+
 def summarize_stage_repetition(
     cell_records: Sequence[dict[str, Any]],
     *,
