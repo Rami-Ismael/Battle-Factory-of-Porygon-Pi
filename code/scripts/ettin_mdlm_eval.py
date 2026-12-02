@@ -1,0 +1,1452 @@
+"""Five-stage evaluation harness for Ettin ModernBERT MDLM vs. 84-field baseline (#502, #504, #505).
+
+Implements all five pre-registered evaluation measurements from `code/docs/ettin-encoder-diffusion.md`:
+  - Stage 1 (`stage1`): Per-epoch unconstrained `rule_shares` comparison across Pretrained Ettin,
+    Random-init Ettin, and matched-epoch `Net84` (`foul_play_ridge_214k_gidd_lr_no_table_loss`),
+    including early-epoch Gen 3-9 Pokémon rule transfer vs. Champions arithmetic and `[PAD]` diagnostics.
+  - Stage 2 (`stage2` / `stage2-net84`): Within-model deterministic fixed-`t` held-out diffusion bound
+    on the pinned 1,024 `nats_check` held-out teams (`code/data/nats_check_1024.npz`, `sha256: 5a0878ed...`,
+    explicitly no cross-model nats) + 256-candidate unconstrained first-try legality (`ask = 0.53`,
+    `guidance = 2.0`, `temperature = 1.0`, `128` passes) + Gate A (`>= 50.0%` first-try legality).
+  - Stage 3 (`stage3`): 270-mask Mask Lab held-out infill grid (`5` ranks 51-100 teams x `54` cells,
+    `ask = n/a`, `guidance = 1.0`, first-try only) broken down by task family and mask size `k`,
+    plus targeted adjacent-vs-distant duplicate species/item infill probe across Ettin's `±64` local
+    vs. global layers `[0, 3, 6]`.
+  - Stage 4 (`stage4-sample`, `stage4-battle`): 8-ask Foul Play deterministic argmax head-to-head
+    (`768` legal non-held-out teams, `37,632` shuffled-slot battles in shared `~/vgc-data/matchup_regmb.sqlite`,
+    `8x` redraw cap, full repetition/yield/cache-hit/copy-rate logging).
+  - Stage 5 (`stage5-sample`, `stage5-battle`): 23-ask behaviour-cloning cross-judge grid
+    (`4,416` legal non-held-out teams, `216,384` shuffled-slot battles in shared `~/vgc-data/matchup_regmb.sqlite`,
+    `8x` redraw cap, full repetition/yield/cache-hit/copy-rate logging).
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import math
+import os
+import sys
+import time
+from collections import Counter
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+import checkpoints as ckpt_io
+import ettin_mdlm_data as edata
+import ettin_mdlm_sample as esample
+import ettin_mdlm_train as etrain
+import inplace_prompt_grid as ipg
+import mask_paste
+import masked_diffusion_text as diffusion_text
+import masked_lora_trainer as lora_t
+import matchup_cache_metrics as mcm
+
+GATE_A_LEGAL_THRESHOLD = 0.50
+STAGE2_LEGALITY_TEAMS = 256
+STAGE2_LEGALITY_ASK = 0.53
+STAGE2_LEGALITY_SEED = 20261202
+STAGE3_SEED = 2026
+STAGE3_PROBE_SEEDS = (0, 1, 2, 3)
+STAGE4_ASKS: tuple[int, ...] = edata.FOUL_PLAY_ASK_NUMERATORS
+STAGE5_ASKS: tuple[int, ...] = edata.BC_ASK_NUMERATORS
+DEFAULT_SEEDS: tuple[int, ...] = (1, 2, 3)
+STAGE4_KEEP = 32
+STAGE4_MAX_TRIES = 256   # 8x redraw cap for 32 legal teams/cell (768 per 96-team ask)
+STAGE5_KEEP = 64
+STAGE5_MAX_TRIES = 512   # 8x redraw cap for 64 legal teams/cell (1,536 per 192-team ask)
+
+# Shared rule names that appear verbatim in both `inplace_prompt_grid.RULES` and `epoch_legality.RULES`
+SHARED_RULES: tuple[str, ...] = (
+    'item used more than once',
+    'wrong Mega Stone',
+    'species used more than once',
+    "ability the species can't have",
+    "move the species can't learn",
+    'same move twice on one Pokémon',
+    'Stat Points over 66',
+)
+GEN3_9_RULES: tuple[str, ...] = (
+    "move the species can't learn",
+    "ability the species can't have",
+    'wrong Mega Stone',
+)
+CHAMPIONS_RULES: tuple[str, ...] = ('Stat Points over 66',)
+TASK_FAMILY_LABELS: dict[str, str] = {
+    'items': 'Items',
+    'abilities': 'Abilities',
+    'natures': 'Stat Alignments',
+    'stats': 'Stat Points',
+    'moves': 'Moves',
+    'pokemon': 'Whole Pokémon',
+}
+
+
+def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(payload, indent=2) + '\n')
+    os.replace(tmp, path)
+
+
+def wilson_ci(successes: int, total: int, z: float = 1.959963984540054) -> dict[str, float | int | None]:
+    """95% Wilson score interval for a binomial proportion."""
+    if total <= 0:
+        return {'rate': None, 'lo': None, 'hi': None, 'k': 0, 'n': 0}
+    p = successes / total
+    denom = 1.0 + (z * z) / total
+    center = (p + (z * z) / (2.0 * total)) / denom
+    half = (z * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * total)) / total)) / denom
+    return {
+        'rate': float(p),
+        'lo': float(max(0.0, center - half)),
+        'hi': float(min(1.0, center + half)),
+        'k': int(successes),
+        'n': int(total),
+    }
+
+
+def paired_diff_bootstrap(
+    a_vals: Sequence[float],
+    b_vals: Sequence[float],
+    *,
+    n_boot: int = 10_000,
+    seed: int = 20261202,
+) -> dict[str, float | int | None]:
+    """Paired bootstrap 95% CI for `mean(a_vals - b_vals)`."""
+    a = np.asarray(a_vals, dtype=np.float64)
+    b = np.asarray(b_vals, dtype=np.float64)
+    if len(a) == 0 or len(a) != len(b):
+        return {'diff': None, 'lo': None, 'hi': None, 'n': 0}
+    d = a - b
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(d), size=(n_boot, len(d)))
+    means = d[idx].mean(axis=1)
+    lo, hi = np.quantile(means, [0.025, 0.975])
+    return {'diff': float(d.mean()), 'lo': float(lo), 'hi': float(hi), 'n': len(d)}
+
+
+def load_ettin_ema_checkpoint(
+    ckpt_path: Path,
+    *,
+    device: torch.device,
+) -> tuple[torch.nn.Module, dict[str, Any]]:
+    """Load an Ettin MDLM EMA checkpoint into a freshly constructed ModernBertForMaskedLM."""
+    ck = ckpt_io.load_checkpoint(ckpt_path, trusted_objects=True, map_location='cpu')
+    scale = str(ck['scale'])
+    null_ask = str(ck.get('null_ask', edata.NULL_ASK))
+    if null_ask != edata.NULL_ASK:
+        raise ValueError(f'Checkpoint {ckpt_path} used null_ask={null_ask!r}, expected {edata.NULL_ASK!r}')
+    model = etrain.build_ettin_model(scale, init_mode='random', seed=0)
+    model.load_state_dict(ck['model_state_dict'], strict=True)
+    etrain.clear_embedding_padding_idx(model)
+    if not etrain.verify_tied_embeddings(model):
+        model.tie_weights()
+    model.to(device).eval()
+    meta = {
+        'checkpoint_path': str(ckpt_path),
+        'checkpoint_sha256': hashlib.sha256(ckpt_path.read_bytes()).hexdigest(),
+        'scale': scale,
+        'init_mode': str(ck.get('init_mode', 'unknown')),
+        'repo': str(ck.get('repo', edata.ETTIN_SCALES[scale].repo)),
+        'revision': str(ck.get('revision', edata.ETTIN_SCALES[scale].revision)),
+        'epoch': int(ck.get('epoch', -1)),
+        'step': int(ck.get('step', -1)),
+        'best_val_loss': ck.get('best_val_loss'),
+        'null_ask': null_ask,
+    }
+    return model, meta
+
+
+def _team_48_key(team: mask_paste.Team) -> tuple[tuple[Any, ...], ...]:
+    """48-field canonical team identity matching `heldout.py` and `masked_lora_trainer.row_48_key`."""
+    neutral = {'bashful', 'docile', 'hardy', 'quirky', 'serious'}
+    slots = []
+    for mon in team:
+        nat = ipg.to_id(mon.get('nature') or '')
+        nat = '' if nat in neutral else nat
+        moves = tuple(sorted(ipg.to_id(m) for m in (mon.get('moves') or ())))
+        slots.append((
+            ipg.to_id(mon.get('species') or ''),
+            ipg.to_id(mon.get('ability') or ''),
+            ipg.to_id(mon.get('item') or ''),
+            moves,
+            nat,
+        ))
+    return tuple(sorted(slots))
+
+
+def load_heldout_48_keys(path: Path = edata.EXCLUDED_TEAMS_FILE) -> set[tuple[tuple[Any, ...], ...]]:
+    """Load ranks 51-100 (`ranks51_100`) 48-field keys so held-out exclusion works on Colab & laptop."""
+    groups = lora_t.load_excluded_groups(path)
+    return set(groups.get('ranks51_100', ()))
+
+
+# ---------------------------------------------------------------------------
+# Stage 1: Per-epoch unconstrained rule_shares & matched-epoch comparison
+# ---------------------------------------------------------------------------
+
+def _index_curves_by_epoch(curves: Sequence[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    return {int(row['epoch']): row for row in curves if 'epoch' in row}
+
+
+def _compact_epoch_row(row: dict[str, Any]) -> dict[str, Any]:
+    rs = row.get('rule_shares') or {}
+    return {
+        'epoch': int(row['epoch']),
+        'step': row.get('step'),
+        'val_loss': row.get('val_loss'),
+        'val_value_ce': row.get('val_value_ce'),
+        'val_pad_ce': row.get('val_pad_ce'),
+        'train_loss': row.get('train_loss'),
+        'illegal_share': row.get('illegal_share'),
+        'legal_share': (1.0 - float(row['illegal_share'])) if row.get('illegal_share') is not None else None,
+        'unreadable_share': row.get('unreadable_share'),
+        'copied_share': row.get('copied_share'),
+        'mid_slot_pad_rate': row.get('mid_slot_pad_rate'),
+        'mean_pad_commit_rank_norm': row.get('mean_pad_commit_rank_norm'),
+        'mean_content_commit_rank_norm': row.get('mean_content_commit_rank_norm'),
+        'shared_rule_shares': {r: rs.get(r) for r in SHARED_RULES},
+        'all_rule_shares': dict(rs),
+    }
+
+
+def _early_epoch_rule_mean(
+    by_epoch: dict[int, dict[str, Any]],
+    rules: Sequence[str],
+    epochs: Sequence[int] = tuple(range(1, 11)),
+) -> dict[str, float | None]:
+    out: dict[str, float | None] = {}
+    for rule in rules:
+        vals = [
+            float((by_epoch[ep].get('rule_shares') or {})[rule])
+            for ep in epochs
+            if ep in by_epoch and (by_epoch[ep].get('rule_shares') or {}).get(rule) is not None
+        ]
+        out[rule] = float(np.mean(vals)) if vals else None
+    return out
+
+
+def summarize_stage1(
+    arm_run_jsons: dict[str, dict[str, Any]],
+    *,
+    matched_epochs: Sequence[int] = edata.MATCHED_EPOCHS,
+) -> dict[str, Any]:
+    """Compare per-epoch training/validation loss, unconstrained legality, and `rule_shares`."""
+    arms_out: dict[str, Any] = {}
+    for arm_key, run_data in arm_run_jsons.items():
+        curves = list(run_data.get('curves') or ())
+        by_ep = _index_curves_by_epoch(curves)
+        best_ep = run_data.get('best_epoch')
+        final_ep = int(curves[-1]['epoch']) if curves else None
+        matched = {str(ep): _compact_epoch_row(by_ep[ep]) for ep in matched_epochs if ep in by_ep}
+        arms_out[arm_key] = {
+            'reader_name': run_data.get('reader_name', arm_key),
+            'best_epoch': best_ep,
+            'best_val_loss': run_data.get('best_val_loss'),
+            'stopped_epoch': run_data.get('stopped_epoch', final_ep),
+            'stop_reason': run_data.get('stop_reason'),
+            'minutes': run_data.get('minutes'),
+            'n_epochs_logged': len(curves),
+            'best_epoch_row': _compact_epoch_row(by_ep[int(best_ep)]) if best_ep is not None and int(best_ep) in by_ep else None,
+            'final_epoch_row': _compact_epoch_row(by_ep[final_ep]) if final_ep is not None and final_ep in by_ep else None,
+            'matched_epochs': matched,
+            'early_ep1_10_gen3_9_rules': _early_epoch_rule_mean(by_ep, GEN3_9_RULES),
+            'early_ep1_10_champions_rules': _early_epoch_rule_mean(by_ep, CHAMPIONS_RULES),
+        }
+
+    pretrained_vs_random: dict[str, Any] = {}
+    if 'enc_mdlm_full_17m' in arms_out and 'enc_mdlm_rand_17m' in arms_out:
+        pre = arms_out['enc_mdlm_full_17m']
+        rnd = arms_out['enc_mdlm_rand_17m']
+        for group_key in ('early_ep1_10_gen3_9_rules', 'early_ep1_10_champions_rules'):
+            deltas = {}
+            for rule, p_val in pre[group_key].items():
+                r_val = rnd[group_key].get(rule)
+                deltas[rule] = (p_val - r_val) if (p_val is not None and r_val is not None) else None
+            pretrained_vs_random[f'{group_key}_delta_pre_minus_rand'] = deltas
+
+    return {
+        'stage': 'stage1_per_epoch_rule_shares',
+        'matched_epochs': list(matched_epochs),
+        'shared_rules': list(SHARED_RULES),
+        'arms': arms_out,
+        'pretrained_vs_random_early': pretrained_vs_random,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Stage 2: Within-model held-out diffusion bound & 256-candidate legality
+# ---------------------------------------------------------------------------
+
+def run_stage2_ettin(
+    ckpt_path: Path,
+    *,
+    table_path: Path,
+    device: torch.device,
+    use_amp_bf16: bool,
+    n_teams: int = STAGE2_LEGALITY_TEAMS,
+    ask: float = STAGE2_LEGALITY_ASK,
+    guidance: float = esample.DEFAULT_GUIDANCE,
+    temperature: float = esample.DEFAULT_TEMPERATURE,
+    steps: int = esample.DEFAULT_STEPS,
+    seed: int = STAGE2_LEGALITY_SEED,
+    val_batch: int = 32,
+    sample_batch: int = 16,
+    showdown_dir: str | None = None,
+    validate_fn: Callable[[str], str | None] | None = None,
+    model_and_meta: tuple[torch.nn.Module, dict[str, Any]] | None = None,
+    tokenizer: Any = None,
+) -> dict[str, Any]:
+    """Run Stage 2 on one Ettin checkpoint: 1,024 held-out diffusion bound + 256-team legality + Gate A."""
+    model, ckpt_meta = load_ettin_ema_checkpoint(ckpt_path, device=device) if model_and_meta is None else model_and_meta
+    scale = ckpt_meta['scale']
+    tok = etrain.load_ettin_tokenizer(scale) if tokenizer is None else tokenizer
+    batcher = edata.EttinFastBatcher(tok)
+    use_amp = etrain.resolve_amp_bf16(use_amp_bf16, device)
+
+    nats_rows, nats_sha = edata.load_nats_check_1024()
+    if nats_sha != edata.NATS_CHECK_1024_SHA256:
+        raise ValueError(f'nats_check_1024 SHA mismatch: {nats_sha} != {edata.NATS_CHECK_1024_SHA256}')
+
+    data = edata.load_214k_npz(table_path)
+    known_train_keys = edata.canonical_team_keys_from_npz(data['train_x'], batcher.vocab)
+    train_name_lengths = edata.training_name_length_reference(batcher, data['train_x'])
+    val_keys = edata.canonical_team_keys_from_npz(data['val_x'], batcher.vocab)
+    nats_keys = [edata.canonical_team_key_84(r) for r in nats_rows]
+    train_overlap = sum(1 for k in nats_keys if k in known_train_keys)
+    val_overlap = sum(1 for k in nats_keys if k in val_keys)
+    if train_overlap != 0 or val_overlap != 0:
+        raise ValueError(
+            f'Held-out contamination detected: nats_check overlap train={train_overlap}, val={val_overlap}'
+        )
+
+    t0 = time.perf_counter()
+    uncond_w = np.full(len(nats_rows), np.nan, dtype=np.float32)
+    diffusion_bound = etrain.evaluate_deterministic_val(
+        model,
+        batcher,
+        nats_rows,
+        uncond_w,
+        device=device,
+        batch_size=val_batch,
+        strata_t=edata.VAL_STRATA_T,
+        use_amp_bf16=use_amp,
+        base_seed=20261114,
+    )
+    bound_seconds = round(time.perf_counter() - t0, 3)
+
+    owned_val = None
+    if validate_fn is None:
+        from showdown_validator import Validator
+
+        owned_val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
+        validate_fn = owned_val
+    try:
+        legality = esample.evaluate_epoch_legality(
+            model,
+            batcher,
+            validate_fn,
+            device=device,
+            n_teams=n_teams,
+            ask=ask,
+            guidance=guidance,
+            temperature=temperature,
+            steps=steps,
+            seed=seed,
+            batch_size=sample_batch,
+            use_amp_bf16=use_amp,
+            known_train_keys=known_train_keys,
+            train_name_lengths=train_name_lengths,
+            keep_samples=3,
+        )
+    finally:
+        if owned_val is not None:
+            owned_val.close()
+
+    legal_n = int(legality['legal_count'])
+    total_n = int(legality['legality_teams'])
+    first_try_ci = wilson_ci(legal_n, total_n)
+    gate_a_passed = bool((first_try_ci['rate'] or 0.0) >= GATE_A_LEGAL_THRESHOLD)
+
+    return {
+        'stage': 'stage2_heldout_bound_and_256_legality',
+        'checkpoint': ckpt_meta,
+        'device': device.type,
+        'amp_dtype': 'bfloat16' if use_amp else 'float32',
+        'nats_check_1024': {
+            'sha256': nats_sha,
+            'n_teams': len(nats_rows),
+            'train_overlap': int(train_overlap),
+            'val_overlap': int(val_overlap),
+            'ask_mode': 'unconditional_n/a',
+            'cross_model_nats_comparable': False,
+            'note': 'Within-model Ettin diffusion bound only; never compare against Net84 exact field nats.',
+            'seconds': bound_seconds,
+            'metrics': diffusion_bound,
+        },
+        'unconstrained_256': {
+            'ask': float(ask),
+            'guidance': float(guidance),
+            'temperature': float(temperature),
+            'steps': int(steps),
+            'seed': int(seed),
+            'first_try_legal': first_try_ci,
+            'gate_a_threshold': GATE_A_LEGAL_THRESHOLD,
+            'gate_a_passed': gate_a_passed,
+            'legality': legality,
+        },
+    }
+
+
+def run_stage2_net84(
+    *,
+    n_teams: int = STAGE2_LEGALITY_TEAMS,
+    ask: float = STAGE2_LEGALITY_ASK,
+    guidance: float = esample.DEFAULT_GUIDANCE,
+    seed: int = STAGE2_LEGALITY_SEED,
+    batch_size: int = 64,
+) -> dict[str, Any]:
+    """Matched 256-candidate unconstrained first-try legality for `net84_foul_play_ridge_214k_conf_notables`."""
+    sys.path.insert(0, '/tmp/vgc-pilot/src')
+    import diffusion84 as M
+    import epoch_legality as EL
+    import foul_play_ridge_eval as fpe
+    import sampler84 as S
+    from hps_generate import Validator
+
+    arm = 'net84_foul_play_ridge_214k_conf_notables'
+    ck = fpe.checkpoint_path(arm)
+    model = M.Model84.load(ck)
+    sampler = S.Sampler84(model, 'confidence', tables=False, lookahead=False)
+    train_hashes = mcm.load_training_team_hashes(fpe.X.RES / fpe.ARMS[arm]['table'])
+
+    t0 = time.perf_counter()
+    torch.manual_seed(int(seed))
+    rows_list = []
+    remaining = int(n_teams)
+    while remaining > 0:
+        bsz = min(int(batch_size), remaining)
+        rows_list.append(sampler.sample(bsz, ask=float(ask), guidance=float(guidance)).cpu().numpy())
+        remaining -= bsz
+    rows = np.concatenate(rows_list, axis=0)
+    rule_arrays = EL.rule_breaks(model, rows)
+    rule_shares = {rule: float(arr.mean()) for rule, arr in rule_arrays.items()}
+
+    val = Validator()
+    legal_n = 0
+    copied_n = 0
+    reasons: Counter[str] = Counter()
+    try:
+        for r in rows:
+            paste, slots = model.to_paste(r, repair=False)
+            err = val(paste)
+            if err is None:
+                legal_n += 1
+            else:
+                reasons[EL.reason(err)] += 1
+            if mcm.canonical_hash_from_slots(slots) in train_hashes:
+                copied_n += 1
+    finally:
+        val.close()
+
+    ci = wilson_ci(legal_n, len(rows))
+    return {
+        'stage': 'stage2_net84_conf_notables_256_legality',
+        'arm': arm,
+        'reader_name': fpe.ARMS[arm]['reader'],
+        'checkpoint_file': ck.name,
+        'ask': float(ask),
+        'guidance': float(guidance),
+        'decoder': 'confidence_no_tables',
+        'repair': False,
+        'seed': int(seed),
+        'seconds': round(time.perf_counter() - t0, 3),
+        'first_try_legal': ci,
+        'gate_a_threshold': GATE_A_LEGAL_THRESHOLD,
+        'gate_a_passed': bool((ci['rate'] or 0.0) >= GATE_A_LEGAL_THRESHOLD),
+        'illegal_share': 1.0 - float(ci['rate'] or 0.0),
+        'copied_share': copied_n / max(len(rows), 1),
+        'rule_shares': rule_shares,
+        'rejection_reasons': reasons.most_common(10),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Stage 3a: 270-mask Mask Lab held-out infill grid
+# ---------------------------------------------------------------------------
+
+def _summarize_mask_lab_bucket(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    n = len(rows)
+    legal_n = sum(1 for r in rows if r['legal'])
+    sd_n = sum(1 for r in rows if r['showdown_accepts'])
+    rec_n = sum(1 for r in rows if r['recovered'])
+    counts = ipg.rule_counts(rows)
+    shares = {
+        rule: (counts[rule]['broken'] / counts[rule]['of']) if counts[rule]['of'] > 0 else None
+        for rule in ipg.RULES
+    }
+    return {
+        'n': n,
+        'legal': wilson_ci(legal_n, n),
+        'showdown_accepts_share': (sd_n / n) if n else None,
+        'recovered_share': (rec_n / n) if n else None,
+        'mean_copied_visible': float(np.mean([r['copied_visible'] for r in rows])) if n else None,
+        'rule_shares': shares,
+    }
+
+
+def summarize_mask_lab_rows(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Summarize 270 Mask Lab rows overall, by task family, by mask size `k`, and by `(family, k)`."""
+    by_family: dict[str, list[dict[str, Any]]] = {}
+    by_size: dict[int, list[dict[str, Any]]] = {}
+    by_family_size: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        fam = str(row['task'])
+        k = int(row['k'])
+        by_family.setdefault(fam, []).append(row)
+        by_size.setdefault(k, []).append(row)
+        by_family_size.setdefault(f'{fam}:k={k}', []).append(row)
+    return {
+        'overall': _summarize_mask_lab_bucket(rows),
+        'by_family': {
+            fam: {'label': TASK_FAMILY_LABELS.get(fam, fam), **_summarize_mask_lab_bucket(items)}
+            for fam, items in sorted(by_family.items())
+        },
+        'by_size': {
+            str(k): _summarize_mask_lab_bucket(items)
+            for k, items in sorted(by_size.items())
+        },
+        'by_family_and_size': {
+            key: _summarize_mask_lab_bucket(items)
+            for key, items in sorted(by_family_size.items())
+        },
+    }
+
+
+def _fill_one_mask_lab_task(
+    model: torch.nn.Module,
+    tokenizer: Any,
+    mask_id: int,
+    task: dict[str, Any],
+    validate: Callable[[str], str | None],
+    names: dict[str, frozenset[str]],
+    *,
+    device: torch.device,
+    use_amp_bf16: bool,
+    steps: int,
+    temperature: float,
+    seed: int,
+) -> dict[str, Any]:
+    built = diffusion_text.in_place_text(
+        task, None, tokenizer, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK
+    )
+    ids = list(tokenizer(built.text, add_special_tokens=False)['input_ids'])
+    spans = [list(range(s.first_token, s.first_token + s.length)) for s in built.slots]
+    flat_slots = [p for sp in spans for p in sp]
+    if not all(ids[p] == mask_id for p in flat_slots) or ids.count(mask_id) != len(flat_slots):
+        raise ValueError(f"{task['id']}: mask token positions do not match built slots")
+
+    canvas = torch.tensor([ids], dtype=torch.long, device=device)
+    mseed = ipg.mask_seed(seed, str(task['id']))
+    gen = torch.Generator(device=device).manual_seed(mseed)
+    res = esample.sample_ettin_mdlm(
+        model,
+        canvas,
+        flat_slots,
+        mask_id=mask_id,
+        canvas_uncond=None,
+        guidance=1.0,
+        temperature=temperature,
+        steps=steps,
+        generator=gen,
+        use_amp_bf16=use_amp_bf16,
+    )
+    filled_ids = res.ids[0].cpu().tolist()
+    values, dropped = ipg.slot_values(tokenizer, filled_ids, spans)
+    verdict = ipg.judge(task, built, values, validate, names)
+    copy_info = ipg.copies(task, built, values)
+    return {
+        'id': str(task['id']),
+        'source': str(task['source']),
+        'task': str(task['task']),
+        'k': int(task['k']),
+        'n_mask_tokens': len(flat_slots),
+        'steps_run': int(res.steps_run),
+        'seed': int(mseed),
+        'legal': bool(verdict['legal']),
+        'showdown_accepts': bool(verdict['showdown_accepts']),
+        'reads_as_team': bool(verdict['reads_as_team']),
+        'failed': verdict['failed'],
+        'reasons': list(verdict['reasons']),
+        'rules': verdict['rules'],
+        'recovered': bool(copy_info['recovered']),
+        'copied_visible': int(copy_info['copied_visible']),
+        'special_dropped': int(dropped),
+    }
+
+
+def run_stage3_mask_lab(
+    model: torch.nn.Module,
+    tokenizer: Any,
+    *,
+    out_dir: Path,
+    device: torch.device,
+    use_amp_bf16: bool,
+    steps: int = esample.DEFAULT_STEPS,
+    temperature: float = esample.DEFAULT_TEMPERATURE,
+    seed: int = STAGE3_SEED,
+    limit: int | None = None,
+    showdown_dir: str | None = None,
+    validate_fn: Callable[[str], str | None] | None = None,
+    tasks: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Run the 270-mask Mask Lab held-out infill grid (`ask = n/a`, `guidance = 1.0`, resumable JSONL)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fills_path = out_dir / 'mask_lab_270_fills.jsonl'
+    all_tasks = ipg.grid_tasks() if tasks is None else list(tasks)
+    if limit is not None:
+        all_tasks = all_tasks[: int(limit)]
+
+    done: dict[str, dict[str, Any]] = {}
+    if fills_path.exists():
+        for line in fills_path.read_text().splitlines():
+            if line.strip():
+                rec = json.loads(line)
+                done[str(rec['id'])] = rec
+
+    names = ipg.vocabulary()
+    mask_id = int(tokenizer.mask_token_id)
+    owned_val = None
+    if validate_fn is None:
+        from showdown_validator import Validator
+
+        owned_val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
+        validate_fn = owned_val
+
+    t0 = time.perf_counter()
+    try:
+        with fills_path.open('a') as fh:
+            for idx, task in enumerate(all_tasks):
+                tid = str(task['id'])
+                if tid in done:
+                    continue
+                row = _fill_one_mask_lab_task(
+                    model, tokenizer, mask_id, task, validate_fn, names,
+                    device=device, use_amp_bf16=use_amp_bf16, steps=steps, temperature=temperature, seed=seed,
+                )
+                done[tid] = row
+                fh.write(json.dumps(row) + '\n')
+                fh.flush()
+                if (idx + 1) % 30 == 0 or idx + 1 == len(all_tasks):
+                    legal_so_far = sum(1 for r in done.values() if r['legal'])
+                    print(
+                        f'  [stage3 mask-lab] {len(done)}/{len(all_tasks)} done | '
+                        f'legal {legal_so_far}/{len(done)} ({legal_so_far / len(done):.1%})',
+                        flush=True,
+                    )
+    finally:
+        if owned_val is not None:
+            owned_val.close()
+
+    ordered_rows = [done[str(t['id'])] for t in all_tasks if str(t['id']) in done]
+    return {
+        'n_tasks': len(ordered_rows),
+        'ask': edata.NULL_ASK,
+        'guidance': 1.0,
+        'temperature': float(temperature),
+        'steps': int(steps),
+        'seed': int(seed),
+        'seconds': round(time.perf_counter() - t0, 3),
+        'fills_jsonl': str(fills_path),
+        'summary': summarize_mask_lab_rows(ordered_rows),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Stage 3b: Adjacent-vs-distant duplicate species/item infill probe
+# ---------------------------------------------------------------------------
+
+def _permute_team_for_pair(
+    base_team: mask_paste.Team,
+    anchor_orig_idx: int,
+    target_orig_idx: int,
+    anchor_slot: int,
+    target_slot: int,
+) -> mask_paste.Team:
+    """Place `anchor_orig_idx` at `anchor_slot` and `target_orig_idx` at `target_slot`, preserving other slots."""
+    others = [i for i in range(6) if i not in (anchor_orig_idx, target_orig_idx)]
+    order: list[int] = [-1] * 6
+    order[anchor_slot] = anchor_orig_idx
+    order[target_slot] = target_orig_idx
+    cursor = 0
+    for s in range(6):
+        if order[s] == -1:
+            order[s] = others[cursor]
+            cursor += 1
+    out: mask_paste.Team = []
+    for new_s, orig_i in enumerate(order):
+        mon = copy.deepcopy(base_team[orig_i])
+        mon['slot'] = new_s + 1
+        out.append(mon)
+    return out
+
+
+def _make_duplicate_probe_task(
+    source_id: str,
+    permuted_team: mask_paste.Team,
+    *,
+    probe_mode: str,
+    distance_group: str,
+    pair_key: str,
+    anchor_slot: int,
+    target_slot: int,
+) -> dict[str, Any]:
+    masked_team: list[Any] = copy.deepcopy(permuted_team)
+    if probe_mode == 'whole_pokemon':
+        masked_team[target_slot] = None
+        masked_paths = [f'team[{target_slot}]']
+    elif probe_mode == 'single_item':
+        masked_team[target_slot]['item'] = None
+        masked_paths = [f'team[{target_slot}].item']
+    else:
+        raise ValueError(f'Unknown probe_mode {probe_mode!r}')
+    anchor = permuted_team[anchor_slot]
+    return {
+        'id': f'dup_{probe_mode}_{pair_key}_{distance_group}_a{anchor_slot}t{target_slot}',
+        'pair_key': pair_key,
+        'probe_mode': probe_mode,
+        'distance_group': distance_group,
+        'source': source_id,
+        'task': 'pokemon' if probe_mode == 'whole_pokemon' else 'items',
+        'k': 1,
+        'anchor_slot': anchor_slot,
+        'target_slot': target_slot,
+        'anchor_species_id': ipg.to_id(anchor['species']),
+        'anchor_item_id': ipg.to_id(anchor['item']),
+        'masked_paths': masked_paths,
+        'masked_team': masked_team,
+        'original': permuted_team,
+    }
+
+
+def build_duplicate_probe_tasks(
+    base_teams: dict[str, mask_paste.Team],
+    *,
+    modes: Sequence[str] = ('whole_pokemon', 'single_item'),
+) -> list[dict[str, Any]]:
+    """Build matched adjacent vs. distant slot-permutation tasks from held-out teams.
+
+    Each pair places the exact same anchor Pokémon and target Pokémon at:
+      - `adjacent`: `(anchor=0, target=1)` or `(anchor=4, target=5)` (~100 tokens apart, near `±64` local window)
+      - `distant`:  `(anchor=0, target=5)` or `(anchor=4, target=1)` (~350-520 tokens apart, strictly global-only)
+    """
+    tasks: list[dict[str, Any]] = []
+    pair_configs = (
+        ('slot1_anchor', (0, 1), (0, 5)),
+        ('slot5_anchor', (4, 5), (4, 1)),
+    )
+    for source_id, team in sorted(base_teams.items()):
+        for anchor_i in range(6):
+            target_i = (anchor_i + 1) % 6
+            for cfg_name, adj_slots, dist_slots in pair_configs:
+                for mode in modes:
+                    if mode == 'single_item' and not ipg.to_id(team[anchor_i].get('item') or ''):
+                        continue
+                    pair_key = f'{source_id}_a{anchor_i}_t{target_i}_{cfg_name}'
+                    for group_name, (a_slot, t_slot) in (('adjacent', adj_slots), ('distant', dist_slots)):
+                        perm = _permute_team_for_pair(team, anchor_i, target_i, a_slot, t_slot)
+                        tasks.append(
+                            _make_duplicate_probe_task(
+                                source_id, perm, probe_mode=mode, distance_group=group_name,
+                                pair_key=pair_key, anchor_slot=a_slot, target_slot=t_slot,
+                            )
+                        )
+    return tasks
+
+
+def _token_distance_anchor_to_target(
+    built: diffusion_text.InPlaceText,
+    tokenizer: Any,
+    anchor_slot: int,
+    target_slot: int,
+) -> int:
+    """Approximate token offset between anchor Pokémon start and target first masked slot."""
+    anchor_marker = f'"slot":{anchor_slot + 1},'
+    pos = built.text.find(anchor_marker)
+    if pos < 0 or not built.slots:
+        return abs(target_slot - anchor_slot) * 105
+    prefix_tokens = len(tokenizer(built.text[:pos], add_special_tokens=False)['input_ids'])
+    return abs(int(built.slots[0].first_token) - prefix_tokens)
+
+
+def _eval_duplicate_probe_task_batch(
+    model: torch.nn.Module,
+    tokenizer: Any,
+    mask_id: int,
+    task: dict[str, Any],
+    draw_seeds: Sequence[int],
+    validate: Callable[[str], str | None],
+    names: dict[str, frozenset[str]],
+    base_species_map: dict[str, str],
+    *,
+    device: torch.device,
+    use_amp_bf16: bool,
+    steps: int,
+    temperature: float,
+) -> list[dict[str, Any]]:
+    built = diffusion_text.in_place_text(
+        task, None, tokenizer, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK
+    )
+    ids = list(tokenizer(built.text, add_special_tokens=False)['input_ids'])
+    spans = [list(range(s.first_token, s.first_token + s.length)) for s in built.slots]
+    flat_slots = [p for sp in spans for p in sp]
+    tok_dist = _token_distance_anchor_to_target(built, tokenizer, task['anchor_slot'], task['target_slot'])
+
+    bsz = len(draw_seeds)
+    canvas = torch.tensor([ids], dtype=torch.long, device=device).expand(bsz, -1).contiguous()
+    mseed = ipg.mask_seed(STAGE3_SEED, str(task['id']))
+    gen = torch.Generator(device=device).manual_seed(mseed)
+    res = esample.sample_ettin_mdlm(
+        model, canvas, flat_slots, mask_id=mask_id, canvas_uncond=None,
+        guidance=1.0, temperature=temperature, steps=steps, generator=gen, use_amp_bf16=use_amp_bf16,
+    )
+    anchor_sp_base = base_species_map.get(task['anchor_species_id'], task['anchor_species_id'])
+    anchor_it = task['anchor_item_id']
+    rows: list[dict[str, Any]] = []
+    for idx, ds in enumerate(draw_seeds):
+        filled_ids = res.ids[idx].cpu().tolist()
+        values, _ = ipg.slot_values(tokenizer, filled_ids, spans)
+        verdict = ipg.judge(task, built, values, validate, names)
+        dup_anchor_species = False
+        dup_anchor_item = False
+        if verdict.get('team') is not None:
+            filled_mon = verdict['team'][task['target_slot']]
+            sp_id = ipg.to_id(filled_mon.get('species') or '')
+            it_id = ipg.to_id(filled_mon.get('item') or '')
+            dup_anchor_species = bool(sp_id and base_species_map.get(sp_id, sp_id) == anchor_sp_base)
+            dup_anchor_item = bool(anchor_it and it_id == anchor_it)
+        rules = verdict.get('rules') or {}
+        rows.append({
+            'id': f"{task['id']}_d{ds}",
+            'pair_key': task['pair_key'],
+            'probe_mode': task['probe_mode'],
+            'distance_group': task['distance_group'],
+            'draw_seed': int(ds),
+            'anchor_slot': int(task['anchor_slot']),
+            'target_slot': int(task['target_slot']),
+            'token_distance': int(tok_dist),
+            'legal': bool(verdict['legal']),
+            'reads_as_team': bool(verdict['reads_as_team']),
+            'dup_anchor_species': bool(dup_anchor_species),
+            'dup_anchor_item': bool(dup_anchor_item),
+            'any_species_clause_broken': bool(rules.get('species used more than once')),
+            'any_item_clause_broken': bool(rules.get('item used more than once')),
+        })
+    return rows
+
+
+def summarize_duplicate_probe(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Summarize adjacent vs. distant duplicate infill probe with paired bootstrap 95% CIs."""
+    out: dict[str, Any] = {}
+    modes = sorted({str(r['probe_mode']) for r in rows})
+    for mode in modes:
+        mode_rows = [r for r in rows if r['probe_mode'] == mode]
+        by_group = {g: [r for r in mode_rows if r['distance_group'] == g] for g in ('adjacent', 'distant')}
+        group_stats = {}
+        for g, items in by_group.items():
+            n = len(items)
+            group_stats[g] = {
+                'n': n,
+                'mean_token_distance': float(np.mean([r['token_distance'] for r in items])) if n else None,
+                'legal': wilson_ci(sum(1 for r in items if r['legal']), n),
+                'dup_anchor_species': wilson_ci(sum(1 for r in items if r['dup_anchor_species']), n),
+                'dup_anchor_item': wilson_ci(sum(1 for r in items if r['dup_anchor_item']), n),
+                'any_species_clause_broken': wilson_ci(sum(1 for r in items if r['any_species_clause_broken']), n),
+                'any_item_clause_broken': wilson_ci(sum(1 for r in items if r['any_item_clause_broken']), n),
+            }
+        # Match by (pair_key, draw_seed) for paired bootstrap CI of distant - adjacent
+        adj_map = {(r['pair_key'], r['draw_seed']): r for r in by_group['adjacent']}
+        dist_map = {(r['pair_key'], r['draw_seed']): r for r in by_group['distant']}
+        shared_keys = sorted(set(adj_map) & set(dist_map))
+        paired_gaps = {}
+        for metric in ('dup_anchor_species', 'dup_anchor_item', 'any_species_clause_broken', 'any_item_clause_broken', 'legal'):
+            paired_gaps[f'{metric}_distant_minus_adjacent'] = paired_diff_bootstrap(
+                [float(dist_map[k][metric]) for k in shared_keys],
+                [float(adj_map[k][metric]) for k in shared_keys],
+            )
+        out[mode] = {'groups': group_stats, 'paired_distant_minus_adjacent': paired_gaps}
+    return out
+
+
+def _load_jsonl_by_id(path: Path) -> dict[str, dict[str, Any]]:
+    if not path.exists():
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for line in path.read_text().splitlines():
+        if line.strip():
+            rec = json.loads(line)
+            out[str(rec['id'])] = rec
+    return out
+
+
+def _default_heldout_base_teams() -> dict[str, mask_paste.Team]:
+    base_teams: dict[str, mask_paste.Team] = {}
+    for t in ipg.grid_tasks():
+        base_teams.setdefault(str(t['source']), t['original'])
+    return base_teams
+
+
+def run_stage3_duplicate_probe(
+    model: torch.nn.Module,
+    tokenizer: Any,
+    *,
+    out_dir: Path,
+    device: torch.device,
+    use_amp_bf16: bool,
+    steps: int = esample.DEFAULT_STEPS,
+    temperature: float = esample.DEFAULT_TEMPERATURE,
+    draw_seeds: Sequence[int] = STAGE3_PROBE_SEEDS,
+    probe_limit: int | None = None,
+    showdown_dir: str | None = None,
+    validate_fn: Callable[[str], str | None] | None = None,
+    base_teams: dict[str, mask_paste.Team] | None = None,
+) -> dict[str, Any]:
+    """Run the adjacent-vs-distant duplicate species/item infill probe across held-out teams."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    probe_path = out_dir / 'duplicate_probe_fills.jsonl'
+    probe_tasks = build_duplicate_probe_tasks(_default_heldout_base_teams() if base_teams is None else base_teams)
+    if probe_limit is not None:
+        probe_tasks = probe_tasks[: int(probe_limit)]
+    done = _load_jsonl_by_id(probe_path)
+
+    names = ipg.vocabulary()
+    _, base_species_map = ipg.dex()
+    mask_id = int(tokenizer.mask_token_id)
+    owned_val = None
+    if validate_fn is None:
+        from showdown_validator import Validator
+
+        owned_val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
+        validate_fn = owned_val
+
+    t0 = time.perf_counter()
+    total_draws = len(probe_tasks) * len(draw_seeds)
+    try:
+        with probe_path.open('a') as fh:
+            for task in probe_tasks:
+                rids = [f"{task['id']}_d{ds}" for ds in draw_seeds]
+                if all(r in done for r in rids):
+                    continue
+                batch_rows = _eval_duplicate_probe_task_batch(
+                    model, tokenizer, mask_id, task, draw_seeds, validate_fn, names, base_species_map,
+                    device=device, use_amp_bf16=use_amp_bf16, steps=steps, temperature=temperature,
+                )
+                for row in batch_rows:
+                    if row['id'] not in done:
+                        done[row['id']] = row
+                        fh.write(json.dumps(row) + '\n')
+                fh.flush()
+    finally:
+        if owned_val is not None:
+            owned_val.close()
+
+    ordered = [done[f"{t['id']}_d{ds}"] for t in probe_tasks for ds in draw_seeds if f"{t['id']}_d{ds}" in done]
+    return {
+        'n_draws': len(ordered),
+        'expected_draws': total_draws,
+        'draw_seeds': list(draw_seeds),
+        'seconds': round(time.perf_counter() - t0, 3),
+        'fills_jsonl': str(probe_path),
+        'summary': summarize_duplicate_probe(ordered),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Stage 4 & Stage 5: Sampling (Gate A enforced, 8x redraw cap, held-out filtered)
+# ---------------------------------------------------------------------------
+
+def check_gate_a(stage2_json_path: Path | None, *, ignore_gate: bool = False) -> dict[str, Any]:
+    """Verify Gate A (`>= 50.0%` unconstrained first-try legality on Stage 2) before battle stages."""
+    if stage2_json_path is None:
+        if ignore_gate:
+            return {'checked': False, 'gate_a_passed': False, 'override': True}
+        raise ValueError('Stage 4/5 requires --stage2-json to enforce Gate A (>= 50% first-try legality)')
+    receipt = json.loads(stage2_json_path.read_text())
+    u256 = receipt.get('unconstrained_256') or {}
+    rate = (u256.get('first_try_legal') or {}).get('rate')
+    passed = bool(u256.get('gate_a_passed'))
+    if not passed and not ignore_gate:
+        raise RuntimeError(
+            f'Gate A FAILED ({rate:.1%} < {GATE_A_LEGAL_THRESHOLD:.0%}) on {stage2_json_path}; '
+            'contract stops this checkpoint after Stage 3.'
+        )
+    return {'checked': True, 'first_try_legal_rate': rate, 'gate_a_passed': passed, 'override': bool(ignore_gate and not passed)}
+
+
+def draw_ettin_cell(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    validate: Callable[[str], str | None],
+    heldout_keys: set[tuple[tuple[Any, ...], ...]],
+    *,
+    ask: float,
+    seed: int,
+    keep: int,
+    max_tries: int,
+    batch_size: int,
+    device: torch.device,
+    use_amp_bf16: bool,
+    guidance: float = esample.DEFAULT_GUIDANCE,
+    temperature: float = esample.DEFAULT_TEMPERATURE,
+    steps: int = esample.DEFAULT_STEPS,
+) -> tuple[list[str], list[list[tuple[str, dict[str, int]]]], dict[str, Any]]:
+    """Draw up to `keep` Showdown-legal, non-held-out teams within `max_tries` (8x redraw cap)."""
+    blank_task = edata.make_blank_all6_task()
+    built = diffusion_text.in_place_text(
+        blank_task, float(ask), batcher.tokenizer, edata.TEXT_LIMIT, null_ask=batcher.null_ask
+    )
+    names = ipg.vocabulary()
+    cond_row = torch.from_numpy(batcher.blank_canvas_ids(float(ask))).to(device=device)
+    uncond_row = (
+        torch.from_numpy(batcher.blank_canvas_ids(None)).to(device=device)
+        if float(guidance) != 1.0
+        else None
+    )
+
+    kept_pastes: list[str] = []
+    kept_stats: list[list[tuple[str, dict[str, int]]]] = []
+    tried = 0
+    rejected = 0
+    heldout_dropped = 0
+    reasons: Counter[str] = Counter()
+    gen = torch.Generator(device=device).manual_seed(int(seed))
+
+    while len(kept_pastes) < keep and tried < max_tries:
+        bsz = min(int(batch_size), int(max_tries - tried))
+        res = esample.sample_ettin_mdlm(
+            model,
+            cond_row.unsqueeze(0).expand(bsz, -1),
+            batcher.slot_indices,
+            mask_id=batcher.mask_id,
+            canvas_uncond=None if uncond_row is None else uncond_row.unsqueeze(0).expand(bsz, -1),
+            guidance=guidance,
+            temperature=temperature,
+            steps=steps,
+            generator=gen,
+            use_amp_bf16=use_amp_bf16,
+        )
+        verdicts = esample.decode_and_judge_samples(
+            res.ids.cpu().numpy(), built, blank_task, batcher.tokenizer, validate, regmb_names=names,
+        )
+        for v in verdicts:
+            tried += 1
+            if not v['legal'] or v.get('team') is None:
+                rejected += 1
+                for r in v.get('reasons') or ['rejected']:
+                    reasons[str(r)] += 1
+            elif _team_48_key(v['team']) in heldout_keys:
+                heldout_dropped += 1
+            else:
+                team = v['team']
+                kept_pastes.append(mask_paste.team_paste(team))
+                kept_stats.append([(str(m['species']), dict(m['statPoints'])) for m in team])
+            if len(kept_pastes) >= keep or tried >= max_tries:
+                break
+
+    counts = {
+        'tried': int(tried),
+        'rejected': int(rejected),
+        'heldout_dropped': int(heldout_dropped),
+        'kept': len(kept_pastes),
+        'legal': (tried - rejected) / max(tried, 1),
+        'drafts_per_legal_team': (tried / len(kept_pastes)) if kept_pastes else None,
+        'cap_hit': bool(len(kept_pastes) < keep and tried >= max_tries),
+        'reasons': reasons.most_common(10),
+    }
+    return kept_pastes, kept_stats, counts
+
+
+def run_ettin_grid_sample(
+    ckpt_path: Path,
+    *,
+    arm_key: str,
+    stage_name: str,
+    asks: Sequence[int],
+    seeds: Sequence[int],
+    keep: int,
+    max_tries: int,
+    state_path: Path,
+    device: torch.device,
+    use_amp_bf16: bool,
+    batch_size: int = 32,
+    steps: int = esample.DEFAULT_STEPS,
+    guidance: float = esample.DEFAULT_GUIDANCE,
+    temperature: float = esample.DEFAULT_TEMPERATURE,
+    stage2_json: Path | None = None,
+    ignore_gate: bool = False,
+    showdown_dir: str | None = None,
+) -> dict[str, Any]:
+    """Resumably sample Stage 4 (8-ask) or Stage 5 (23-ask) legal candidates for one Ettin checkpoint."""
+    gate_info = check_gate_a(stage2_json, ignore_gate=ignore_gate)
+    model, ckpt_meta = load_ettin_ema_checkpoint(ckpt_path, device=device)
+    tok = etrain.load_ettin_tokenizer(ckpt_meta['scale'])
+    batcher = edata.EttinFastBatcher(tok)
+    use_amp = etrain.resolve_amp_bf16(use_amp_bf16, device)
+    heldout_keys = load_heldout_48_keys()
+
+    state = json.loads(state_path.read_text()) if state_path.exists() else {'arms': {}, 'cells': {}}
+    prev = state['arms'].get(arm_key)
+    if prev and prev.get('checkpoint_sha256') not in (None, ckpt_meta['checkpoint_sha256']):
+        raise SystemExit(f'{arm_key}: {state_path} already holds teams from a different checkpoint SHA')
+    seed0 = int(prev['seed0']) if prev and prev.get('seed0') else int(
+        hashlib.sha256(f'{stage_name}:{arm_key}'.encode()).hexdigest()[:8], 16
+    ) % 100_000
+    state['arms'][arm_key] = {
+        'arm': arm_key,
+        'reader_name': etrain.reader_run_name(ckpt_meta['scale'], ckpt_meta['init_mode'], arm_key),
+        'stage': stage_name,
+        **ckpt_meta,
+        'seed0': seed0,
+        'asks': list(asks),
+        'seeds': list(seeds),
+        'keep': int(keep),
+        'max_tries': int(max_tries),
+        'guidance': float(guidance),
+        'temperature': float(temperature),
+        'steps': int(steps),
+        'gate_a': gate_info,
+    }
+    atomic_write_json(state_path, state)
+
+    from showdown_validator import Validator
+
+    val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
+    try:
+        for s in seeds:
+            for k in asks:
+                tag = f'{arm_key}_a{k:02d}of24_s{s}'
+                if tag in state['cells']:
+                    continue
+                t0 = time.perf_counter()
+                cell_seed = seed0 * 1000 + k * 10 + s
+                pastes, stats, counts = draw_ettin_cell(
+                    model, batcher, val, heldout_keys,
+                    ask=k / 24.0, seed=cell_seed, keep=keep, max_tries=max_tries,
+                    batch_size=batch_size, device=device, use_amp_bf16=use_amp,
+                    guidance=guidance, temperature=temperature, steps=steps,
+                )
+                state['cells'][tag] = {
+                    'arm': arm_key,
+                    'numerator': int(k),
+                    'ask': float(k / 24.0),
+                    'seed': int(s),
+                    'cell_seed': int(cell_seed),
+                    **counts,
+                    'pastes': pastes,
+                    'stat_points': stats,
+                }
+                atomic_write_json(state_path, state)
+                print(
+                    f'  [{stage_name}] {tag:34s} kept {len(pastes):2d}/{keep} | '
+                    f'legal {counts["legal"]:5.1%} | cap_hit={counts["cap_hit"]} ({time.perf_counter() - t0:.1f}s)',
+                    flush=True,
+                )
+    finally:
+        val.close()
+    return state
+
+
+def run_ettin_grid_battle(
+    *,
+    arm_key: str,
+    stage_name: str,
+    state_path: Path,
+    table_path: Path,
+    policy: str,
+    workers: int = 8,
+    shared_db: bool = True,
+    private_db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Battle sampled Ettin candidates in shared `matchup_regmb.sqlite` with full cache/copy instrumentation."""
+    sys.path.insert(0, '/tmp/vgc-pilot/src')
+    import matchup_db as MDB
+
+    if MDB.SLOT_ORDER != 'shuffled':
+        raise SystemExit(f'VGC_SLOT_ORDER={MDB.SLOT_ORDER}: evaluation battles must shuffle slots')
+
+    state = json.loads(state_path.read_text())
+    target_db = MDB.DEFAULT_DB if shared_db else Path(private_db_path or state_path.with_suffix('.sqlite'))
+    con = MDB.connect(target_db)
+    training_hashes = mcm.load_training_team_hashes(table_path)
+    origin_ns = 'ettin_fp' if policy == 'foulplay' else 'ettin_bc'
+    arm_prefixes = (f'ettin_fp:{arm_key}_', f'ettin_bc:{arm_key}_')
+
+    runner = None
+    policy_id: int | None = None
+    if policy == 'foulplay':
+        import rust_matchup_runner as RMR
+
+        runner = RMR.RustMatchupRunner(
+            policy='rust_foulplay_det', samples=1, iterations=30_000, workers=workers, flush_every=100, evidence=None,
+        )
+        RMR.EVIDENCE = state_path.parent / f'evidence_{stage_name}'
+        policy_id = int(runner.register(con))
+
+    ordered_tags = sorted(t for t, c in state['cells'].items() if c['arm'] == arm_key)
+    for tag in ordered_tags:
+        cell = state['cells'][tag]
+        if mcm.cell_scored_for_db(cell, target_db, shared_db):
+            continue
+        pastes = list(cell.get('pastes') or ())
+        if not pastes:
+            cell['y'] = []
+            cell['battles'] = 0
+            cell['team_ids'] = []
+            cell['battle_db'] = str(target_db)
+            atomic_write_json(state_path, state)
+            continue
+
+        t0 = time.perf_counter()
+        if 'cache_plan' not in cell:
+            cell['cache_plan'] = mcm.plan_pastes_cache_metrics(
+                con, pastes, per_cell=1, origin=f'{origin_ns}:{tag}',
+                arm_origin_prefix=arm_prefixes, policy_id=policy_id, training_hashes=training_hashes,
+            )
+            atomic_write_json(state_path, state)
+        scores, cmetrics = mcm.score_pastes_instrumented(
+            con, pastes, per_cell=1, seed=int(cell.get('cell_seed', cell['seed'])),
+            origin=f'{origin_ns}:{tag}', arm_origin_prefix=arm_prefixes,
+            policy_id=policy_id, runner=runner, training_hashes=training_hashes,
+            pre_battle_plan=cell['cache_plan'],
+        )
+        ok = all(s['score'] is not None and s['coverage'] == s['columns'] and s['battles'] >= s['columns'] for s in scores)
+        if not ok:
+            print(f'  [{stage_name}] {tag} INCOMPLETE; left for resume', flush=True)
+            continue
+        cell['y'] = [float(s['score']) for s in scores]
+        cell['battles'] = int(sum(s['battles'] for s in scores))
+        cell['team_ids'] = [int(s['team_id']) for s in scores]
+        cell['cache_metrics'] = cmetrics
+        cell.pop('cache_plan', None)
+        cell['battle_db'] = str(target_db)
+        atomic_write_json(state_path, state)
+        print(
+            f'  [{stage_name}] {tag:34s} win {np.mean(cell["y"]):.3f} ({cell["battles"]} battles, '
+            f'cache {cmetrics["db_cache_hit_rate"]:.1%}, {(time.perf_counter() - t0) / 60:.1f} min)',
+            flush=True,
+        )
+    return state
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def _cmd_stage1(args: argparse.Namespace) -> None:
+    runs: dict[str, dict[str, Any]] = {}
+    for spec in args.run:
+        key, path_s = spec.split('=', 1)
+        runs[key] = json.loads(Path(path_s).read_text())
+    summary = summarize_stage1(runs)
+    atomic_write_json(Path(args.out), summary)
+    print(f'STAGE1_DONE -> {args.out}', flush=True)
+
+
+def _cmd_stage2(args: argparse.Namespace) -> None:
+    device = etrain.resolve_device(args.device)
+    res = run_stage2_ettin(
+        Path(args.checkpoint),
+        table_path=Path(args.table),
+        device=device,
+        use_amp_bf16=bool(args.amp_bf16),
+        n_teams=int(args.n_teams),
+        val_batch=int(args.val_batch),
+        sample_batch=int(args.sample_batch),
+        showdown_dir=args.showdown_dir,
+    )
+    atomic_write_json(Path(args.out), res)
+    u = res['unconstrained_256']
+    b = res['nats_check_1024']['metrics']
+    print(
+        f"STAGE2_DONE | bound_loss={b['loss']:.4f} (val_ce={b['value_ce']:.3f}, pad_ce={b['pad_ce']:.3f}) | "
+        f"first_try_legal={u['first_try_legal']['rate']:.1%} | gate_a={u['gate_a_passed']}",
+        flush=True,
+    )
+
+
+def _cmd_stage2_net84(args: argparse.Namespace) -> None:
+    res = run_stage2_net84(n_teams=int(args.n_teams), batch_size=int(args.sample_batch))
+    atomic_write_json(Path(args.out), res)
+    print(
+        f"STAGE2_NET84_DONE | first_try_legal={res['first_try_legal']['rate']:.1%} | "
+        f"gate_a={res['gate_a_passed']} | copied={res['copied_share']:.2%}",
+        flush=True,
+    )
+
+
+def _cmd_stage3(args: argparse.Namespace) -> None:
+    device = etrain.resolve_device(args.device)
+    model, ckpt_meta = load_ettin_ema_checkpoint(Path(args.checkpoint), device=device)
+    tok = etrain.load_ettin_tokenizer(ckpt_meta['scale'])
+    use_amp = etrain.resolve_amp_bf16(bool(args.amp_bf16), device)
+    out_dir = Path(args.out_dir)
+    ml = run_stage3_mask_lab(
+        model, tok, out_dir=out_dir, device=device, use_amp_bf16=use_amp,
+        limit=args.limit, showdown_dir=args.showdown_dir,
+    )
+    probe = run_stage3_duplicate_probe(
+        model, tok, out_dir=out_dir, device=device, use_amp_bf16=use_amp,
+        draw_seeds=tuple(range(int(args.probe_draws))), probe_limit=args.probe_limit,
+        showdown_dir=args.showdown_dir,
+    )
+    payload = {
+        'stage': 'stage3_mask_lab_and_duplicate_probe',
+        'checkpoint': ckpt_meta,
+        'device': device.type,
+        'amp_dtype': 'bfloat16' if use_amp else 'float32',
+        'mask_lab_270': ml,
+        'duplicate_probe': probe,
+    }
+    atomic_write_json(out_dir / 'stage3_summary.json', payload)
+    print(
+        f"STAGE3_DONE | mask_lab_270 legal={ml['summary']['overall']['legal']['rate']:.1%} | "
+        f"probe_draws={probe['n_draws']}",
+        flush=True,
+    )
+
+
+def _cmd_stage4_sample(args: argparse.Namespace) -> None:
+    device = etrain.resolve_device(args.device)
+    asks = (4, 12) if args.smoke else STAGE4_ASKS
+    seeds = (1,) if args.smoke else DEFAULT_SEEDS
+    keep = 2 if args.smoke else STAGE4_KEEP
+    max_tries = 16 if args.smoke else STAGE4_MAX_TRIES
+    run_ettin_grid_sample(
+        Path(args.checkpoint), arm_key=args.arm, stage_name='stage4_foul_play',
+        asks=asks, seeds=seeds, keep=keep, max_tries=max_tries,
+        state_path=Path(args.state), device=device, use_amp_bf16=bool(args.amp_bf16),
+        batch_size=int(args.sample_batch),
+        stage2_json=Path(args.stage2_json) if args.stage2_json else None,
+        ignore_gate=bool(args.ignore_gate), showdown_dir=args.showdown_dir,
+    )
+    print('STAGE4_SAMPLE_DONE', flush=True)
+
+
+def _cmd_stage4_battle(args: argparse.Namespace) -> None:
+    run_ettin_grid_battle(
+        arm_key=args.arm, stage_name='stage4_foul_play', state_path=Path(args.state),
+        table_path=Path(args.table), policy='foulplay', workers=int(args.workers),
+        shared_db=bool(args.shared_db),
+    )
+    print('STAGE4_BATTLE_DONE', flush=True)
+
+
+def _cmd_stage5_sample(args: argparse.Namespace) -> None:
+    device = etrain.resolve_device(args.device)
+    asks = (12,) if args.smoke else STAGE5_ASKS
+    seeds = (1,) if args.smoke else DEFAULT_SEEDS
+    keep = 4 if args.smoke else STAGE5_KEEP
+    max_tries = 32 if args.smoke else STAGE5_MAX_TRIES
+    run_ettin_grid_sample(
+        Path(args.checkpoint), arm_key=args.arm, stage_name='stage5_bc_grid',
+        asks=asks, seeds=seeds, keep=keep, max_tries=max_tries,
+        state_path=Path(args.state), device=device, use_amp_bf16=bool(args.amp_bf16),
+        batch_size=int(args.sample_batch),
+        stage2_json=Path(args.stage2_json) if args.stage2_json else None,
+        ignore_gate=bool(args.ignore_gate), showdown_dir=args.showdown_dir,
+    )
+    print('STAGE5_SAMPLE_DONE', flush=True)
+
+
+def _cmd_stage5_battle(args: argparse.Namespace) -> None:
+    run_ettin_grid_battle(
+        arm_key=args.arm, stage_name='stage5_bc_grid', state_path=Path(args.state),
+        table_path=Path(args.table), policy='bc', workers=int(args.workers),
+        shared_db=bool(args.shared_db),
+    )
+    print('STAGE5_BATTLE_DONE', flush=True)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description='Five-stage Ettin MDLM evaluation harness (#504).')
+    sub = p.add_subparsers(dest='cmd', required=True)
+
+    s1 = sub.add_parser('stage1', help='Summarize per-epoch rule_shares across arms.')
+    s1.add_argument('--run', action='append', required=True, help='arm_key=/path/to/run.json')
+    s1.add_argument('--out', required=True)
+    s1.set_defaults(func=_cmd_stage1)
+
+    s2 = sub.add_parser('stage2', help='Run 1,024 held-out diffusion bound + 256-team legality + Gate A.')
+    s2.add_argument('--checkpoint', required=True)
+    s2.add_argument('--table', required=True)
+    s2.add_argument('--out', required=True)
+    s2.add_argument('--device', default='auto')
+    s2.add_argument('--amp-bf16', action='store_true')
+    s2.add_argument('--n-teams', type=int, default=STAGE2_LEGALITY_TEAMS)
+    s2.add_argument('--val-batch', type=int, default=32)
+    s2.add_argument('--sample-batch', type=int, default=16)
+    s2.add_argument('--showdown-dir', default=None)
+    s2.set_defaults(func=_cmd_stage2)
+
+    s2n = sub.add_parser('stage2-net84', help='Run matched 256-team unconstrained legality on Net84 conf_notables.')
+    s2n.add_argument('--out', required=True)
+    s2n.add_argument('--n-teams', type=int, default=STAGE2_LEGALITY_TEAMS)
+    s2n.add_argument('--sample-batch', type=int, default=64)
+    s2n.set_defaults(func=_cmd_stage2_net84)
+
+    s3 = sub.add_parser('stage3', help='Run 270-mask Mask Lab held-out grid + adjacent-vs-distant duplicate probe.')
+    s3.add_argument('--checkpoint', required=True)
+    s3.add_argument('--out-dir', required=True)
+    s3.add_argument('--device', default='auto')
+    s3.add_argument('--amp-bf16', action='store_true')
+    s3.add_argument('--limit', type=int, default=None)
+    s3.add_argument('--probe-draws', type=int, default=len(STAGE3_PROBE_SEEDS))
+    s3.add_argument('--probe-limit', type=int, default=None)
+    s3.add_argument('--showdown-dir', default=None)
+    s3.set_defaults(func=_cmd_stage3)
+
+    for name, fn in (('stage4-sample', _cmd_stage4_sample), ('stage5-sample', _cmd_stage5_sample)):
+        sp = sub.add_parser(name)
+        sp.add_argument('--checkpoint', required=True)
+        sp.add_argument('--arm', required=True)
+        sp.add_argument('--state', required=True)
+        sp.add_argument('--stage2-json', default=None)
+        sp.add_argument('--ignore-gate', action='store_true')
+        sp.add_argument('--device', default='auto')
+        sp.add_argument('--amp-bf16', action='store_true')
+        sp.add_argument('--sample-batch', type=int, default=32)
+        sp.add_argument('--smoke', action='store_true')
+        sp.add_argument('--showdown-dir', default=None)
+        sp.set_defaults(func=fn)
+
+    for name, fn in (('stage4-battle', _cmd_stage4_battle), ('stage5-battle', _cmd_stage5_battle)):
+        bp = sub.add_parser(name)
+        bp.add_argument('--arm', required=True)
+        bp.add_argument('--state', required=True)
+        bp.add_argument('--table', required=True)
+        bp.add_argument('--workers', type=int, default=8)
+        bp.add_argument('--shared-db', action=argparse.BooleanOptionalAction, default=True)
+        bp.set_defaults(func=fn)
+
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_arg_parser().parse_args(argv)
+    args.func(args)
+
+
+if __name__ == '__main__':
+    main()
