@@ -202,7 +202,7 @@ def apply_fill(start_team, task, fill):
     return team
 
 
-def load_mask_lab_dataset(data_json=DEFAULT_DATA_JSON, inkling_jsonl=None):  # noqa: C901
+def load_mask_lab_dataset(data_json=DEFAULT_DATA_JSON, inkling_jsonl=None, *, require_panels=True):  # noqa: C901
     """Load the 5 unmasked starts, 270 tasks, and all 4 arm outputs with canonical pastes and hashes."""
     data_path = Path(data_json)
     ink_path = resolve_inkling_jsonl(inkling_jsonl)
@@ -231,6 +231,10 @@ def load_mask_lab_dataset(data_json=DEFAULT_DATA_JSON, inkling_jsonl=None):  # n
     if missing_ink:
         raise ValueError(f"{len(missing_ink)} Mask Lab tasks missing from {ink_path}: {missing_ink[:5]}")
 
+    if require_panels and not panels_path.exists():
+        raise FileNotFoundError(
+            f"Missing historical Inkling panels file {panels_path}; pass require_panels=False only when legacy BC scores are intentionally omitted."
+        )
     ink_panels = json.loads(panels_path.read_text()) if panels_path.exists() else {}
     teams_by_hash = {}
 
@@ -340,6 +344,7 @@ def load_mask_lab_dataset(data_json=DEFAULT_DATA_JSON, inkling_jsonl=None):  # n
             "inkling_jsonl": str(ink_path),
             "inkling_jsonl_sha256": sha256_file(ink_path),
             "inkling_panels": str(panels_path) if panels_path.exists() else None,
+            "inkling_panels_sha256": sha256_file(panels_path) if panels_path.exists() else None,
         },
         "starts": starts,
         "tasks": tasks,
@@ -381,27 +386,57 @@ def opponent_sets(con, pilot_dir=FPM.PILOT_DIR, split_json=DEFAULT_OPPONENT_SPLI
     if set(train39) | set(val10) != set(weights):
         raise ValueError("train39 + val10 does not equal top50 set_members")
 
-    # Cross-check against pinned opponent-split.json if available
-    if split_json is not None and Path(split_json).exists():
-        sp = json.loads(Path(split_json).read_text())
-        if len(sp.get("training", ())) != EXPECTED_TRAIN_OPPS or len(sp.get("validation", ())) != EXPECTED_VAL_OPPS:
-            raise ValueError(f"Unexpected split sizes in {split_json}")
+    # Cross-check exact membership against pinned opponent-split.json via team_source
+    if split_json is not None:
+        split_path = Path(split_json)
+        if not split_path.exists():
+            raise FileNotFoundError(f"Pinned opponent split file not found: {split_path}")
+        sp = json.loads(split_path.read_text())
+        sp_train = sp.get("training") or ()
+        sp_val = sp.get("validation") or ()
+        if len(sp_train) != EXPECTED_TRAIN_OPPS or len(sp_val) != EXPECTED_VAL_OPPS:
+            raise ValueError(f"Unexpected split sizes in {split_path}: {len(sp_train)}/{len(sp_val)}")
+        sid_to_tid = {
+            sid: int(tid)
+            for tid, sid in con.execute(
+                "SELECT ts.team_id, s.source_id FROM team_set ts "
+                "JOIN team_source s ON s.team_id = ts.team_id "
+                "WHERE ts.set_name='top50' AND s.source='vgcpastes'"
+            )
+        }
+        missing_sids = sorted((set(sp_train) | set(sp_val)) - set(sid_to_tid))
+        if missing_sids:
+            raise ValueError(f"Opponent split IDs missing from team_source: {missing_sids[:5]}")
+        expected_train_tids = {sid_to_tid[sid] for sid in sp_train}
+        expected_val_tids = {sid_to_tid[sid] for sid in sp_val}
+        if set(train39) != expected_train_tids or set(val10) != expected_val_tids:
+            raise ValueError(
+                f"Pilot opponent split does not match {split_path}: "
+                f"train diff={sorted(set(train39) ^ expected_train_tids)}, "
+                f"val diff={sorted(set(val10) ^ expected_val_tids)}"
+            )
     return weights, train39, val10
 
 
-def fit_pilot_predictors(con, pilot_dir=FPM.PILOT_DIR, *, candidate_hashes=None):
+def fit_pilot_predictors(con, pilot_dir=FPM.PILOT_DIR, *, candidate_hashes=None, split_json=DEFAULT_OPPONENT_SPLIT):
     """Verify pilot contract (500 distinct teams, policy_id=10, 0 held-out, 0 candidate overlap) then fit both ridge arms."""
     pilot_meta = json.loads((Path(pilot_dir) / "pilot_teams.json").read_text())
-    if int(pilot_meta.get("foul_play_policy_id", FP_POLICY)) != FP_POLICY:
-        raise ValueError(f"Pilot manifest policy_id={pilot_meta.get('foul_play_policy_id')}, expected {FP_POLICY}")
-    opponent_sets(con, pilot_dir=pilot_dir)
+    if "behaviour_cloning_policy_id" in pilot_meta and int(pilot_meta["behaviour_cloning_policy_id"]) != BC_POLICY:
+        raise ValueError(
+            f"Pilot manifest behaviour_cloning_policy_id={pilot_meta['behaviour_cloning_policy_id']}, expected {BC_POLICY}"
+        )
+    opponent_sets(con, pilot_dir=pilot_dir, split_json=split_json)
 
     pilot = FPM.load_pilot_dataset(con, Path(pilot_dir))
     ids = pilot["team_ids"]
     if len(ids) != EXPECTED_PILOT_N or len(set(ids)) != EXPECTED_PILOT_N:
         raise ValueError(f"Expected {EXPECTED_PILOT_N} unique pilot teams, got {len(ids)} ({len(set(ids))} unique)")
-    if int(pilot.get("fp_policy_id", FP_POLICY)) != FP_POLICY:
-        raise ValueError(f"Pilot dataset loaded policy_id={pilot.get('fp_policy_id')}, expected {FP_POLICY}")
+    if "policy_id" not in pilot:
+        raise KeyError("Pilot dataset missing required 'policy_id' key")
+    if int(pilot["policy_id"]) != FP_POLICY:
+        raise ValueError(f"Pilot dataset loaded policy_id={pilot['policy_id']}, expected {FP_POLICY}")
+    if "bc_policy_id" in pilot and int(pilot["bc_policy_id"]) != BC_POLICY:
+        raise ValueError(f"Pilot dataset loaded bc_policy_id={pilot['bc_policy_id']}, expected {BC_POLICY}")
 
     held_ids = HO.team_ids(con)
     pilot_held = sorted(set(ids) & held_ids)
@@ -480,15 +515,29 @@ def score_team_bc_ridge(model_bc, teams_by_hash, bc_stats_by_hash, hashes=None):
 
 
 # ---------------------------------------------------------------- preflight probes & gating
-def preflight_fingerprint(con, ds, pilot_dir=FPM.PILOT_DIR):
+def preflight_fingerprint(con, ds, pilot_dir=FPM.PILOT_DIR, split_json=DEFAULT_OPPONENT_SPLIT):
     db_path = str(con.execute("PRAGMA database_list").fetchone()[2])
-    pilot_manifest = Path(pilot_dir) / "pilot_teams.json"
+    pilot_dir_p = Path(pilot_dir)
+    pilot_manifest = pilot_dir_p / "pilot_teams.json"
+    pilot_report = pilot_dir_p / "report_pilot.json"
+    split_path = Path(split_json) if split_json is not None else None
+    pol_sig = None
+    try:
+        r = con.execute("SELECT row_policy, simulator FROM policy WHERE policy_id=?", (FP_POLICY,)).fetchone()
+        if r:
+            pol_sig = hashlib.sha256(f"{r[0]}|{r[1]}".encode()).hexdigest()[:16]
+    except sqlite3.OperationalError:
+        pol_sig = None
     return {
         "data_json_sha256": ds["inputs"]["data_json_sha256"],
         "inkling_jsonl_sha256": ds["inputs"]["inkling_jsonl_sha256"],
+        "inkling_panels_sha256": ds["inputs"].get("inkling_panels_sha256"),
+        "opponent_split_sha256": sha256_file(split_path) if (split_path and split_path.exists()) else None,
         "pilot_manifest_sha256": sha256_file(pilot_manifest) if pilot_manifest.exists() else None,
+        "pilot_report_sha256": sha256_file(pilot_report) if pilot_report.exists() else None,
         "db_path": db_path,
         "fp_policy_id": FP_POLICY,
+        "fp_policy_sig": pol_sig,
         "bc_policy_id": BC_POLICY,
     }
 
@@ -555,7 +604,33 @@ def _check_invariance(model_only, teams_by_hash, n=50):
     return {"passed": diff == 0.0, "checked": len(hashes), "max_abs_diff": diff}
 
 
-def _check_controls(con, pilot, out_dir, run_smoke=True):
+def _pilot_seat_balance(pilot_dir, policy_id=FP_POLICY):
+    """Measure empirical p1 vs p2 win rate across seat-balanced policy_id evidence logs."""
+    ev_root = Path(pilot_dir) / "evidence"
+    if not ev_root.exists():
+        return None
+    p1_w = p2_w = 0
+    for jf in sorted(ev_root.rglob("battles.jsonl")):
+        cfg_p = jf.parent / "config.json"
+        if cfg_p.exists():
+            cfg = json.loads(cfg_p.read_text())
+            if cfg.get("policy_id") != policy_id:
+                continue
+        for line in jf.read_text().splitlines():
+            if not line.strip():
+                continue
+            w = json.loads(line).get("winner")
+            if w == "p1":
+                p1_w += 1
+            elif w == "p2":
+                p2_w += 1
+    total = p1_w + p2_w
+    if total == 0:
+        return None
+    return {"battles": total, "p1_wins": p1_w, "p2_wins": p2_w, "p1_win_rate": round(p1_w / total, 4)}
+
+
+def _check_controls(con, pilot, out_dir, *, pilot_dir=FPM.PILOT_DIR, run_smoke=True):
     folds = FPM.make_folds(pilot["team_ids"], k=FPM.K_FOLDS, seed=FPM.SEED)
     oof_only, oof_bc, y_all = [], [], []
     for test_ids in folds:
@@ -583,18 +658,18 @@ def _check_controls(con, pilot, out_dir, run_smoke=True):
     ).fetchone()
     pid = int(hit[0]) if hit else None
 
-    # Meta x meta coverage and lo-side balance under policy_id = 10
+    # Meta x meta coverage + empirical p1/p2 seat balance from seat-balanced policy_id=10 evidence logs
     meta = MDB.set_members(con, "top50")
     ph = ",".join("?" * len(meta))
     w_row = con.execute(
-        f"SELECT SUM(lo_wins), SUM(hi_wins), SUM(ties), SUM(battles), COUNT(*) FROM cell "
+        f"SELECT SUM(battles), COUNT(*) FROM cell "
         f"WHERE policy_id=? AND lo IN ({ph}) AND hi IN ({ph})",
         [FP_POLICY, *meta, *meta],
     ).fetchone()
-    lo_w, _hi_w, ties_m, meta_battles, meta_cells = (int(x or 0) for x in w_row)
-    lo_rate = (lo_w + 0.5 * ties_m) / max(meta_battles, 1)
-    # By symmetry over all ordered meta pairs, average win rate across all 49 teams is identically 0.500 when cells are full.
-    meta_balance_ok = meta_battles >= 9000 and meta_cells >= 1176 and abs(lo_rate - 0.5) < 0.05
+    meta_battles, meta_cells = (int(x or 0) for x in w_row)
+    seat_bal = _pilot_seat_balance(pilot_dir, policy_id=FP_POLICY)
+    seat_ok = seat_bal is None or abs(seat_bal["p1_win_rate"] - 0.5) < 0.02
+    meta_ok = meta_battles >= 9000 and meta_cells >= 1176 and seat_ok
 
     smoke_res = {"skipped": True}
     if run_smoke:
@@ -630,7 +705,7 @@ def _check_controls(con, pilot, out_dir, run_smoke=True):
         abs(rmse_only - 0.09130) < 0.00015
         and abs(rmse_bc - 0.08182) < 0.00015
         and pid == FP_POLICY
-        and meta_balance_ok
+        and meta_ok
         and (smoke_res.get("passed", True))
     )
     return {
@@ -640,7 +715,7 @@ def _check_controls(con, pilot, out_dir, run_smoke=True):
         "matched_rust_policy_id": pid,
         "stored_meta_x_meta_battles": meta_battles,
         "stored_meta_x_meta_cells": meta_cells,
-        "stored_meta_lo_win_rate": round(lo_rate, 4),
+        "pilot_seat_balance": seat_bal,
         "smoke": smoke_res,
     }
 
@@ -662,13 +737,17 @@ def run_preflight(con, ds, *, pilot_dir=FPM.PILOT_DIR, mask_db=DEFAULT_MASK_DB, 
         and illegal_task_hits == [EXPECTED_ILLEGAL_TASK]
     )
 
-    # Check hash parity against mask_lab_matrix.sqlite if present
+    # Check hash parity against mask_lab_matrix.sqlite (fail closed unless explicitly disabled with mask_db=None)
     missing_mask_db = None
-    if mask_db is not None and Path(mask_db).exists():
-        mcon = sqlite3.connect(f"file:{mask_db}?mode=ro", uri=True)
-        mhashes = {r[0] for r in mcon.execute("SELECT canon_hash FROM team")}
-        mcon.close()
-        missing_mask_db = sum(1 for h in teams if h not in mhashes)
+    mask_db_checked = mask_db is not None
+    if mask_db_checked:
+        if Path(mask_db).exists():
+            mcon = sqlite3.connect(f"file:{mask_db}?mode=ro", uri=True)
+            mhashes = {r[0] for r in mcon.execute("SELECT canon_hash FROM team")}
+            mcon.close()
+            missing_mask_db = sum(1 for h in teams if h not in mhashes)
+        else:
+            missing_mask_db = -1
 
     # Separation: held-out ranks 51-100 and pilot training teams (verified before fitting!)
     held_hits = [h for h, info in teams.items() if HO.is_heldout_text(info["canon_paste"])]
@@ -681,6 +760,7 @@ def run_preflight(con, ds, *, pilot_dir=FPM.PILOT_DIR, mask_db=DEFAULT_MASK_DB, 
     s2 = score_team_only_ridge(m_only_2, teams)
     repeat_diff = max(abs(s1[h]["pred"] - s2[h]["pred"]) for h in teams)
 
+    mask_db_ok = (not mask_db_checked) or (missing_mask_db == 0)
     probes = {
         "inputs_and_coverage": {
             "passed": (
@@ -688,7 +768,7 @@ def run_preflight(con, ds, *, pilot_dir=FPM.PILOT_DIR, mask_db=DEFAULT_MASK_DB, 
                 and len(ds["tasks"]) == EXPECTED_TASKS
                 and len(teams) == 777
                 and illegal_matches_pinned
-                and (missing_mask_db in (None, 0))
+                and mask_db_ok
             ),
             "starts": len(ds["starts"]),
             "tasks": len(ds["tasks"]),
@@ -706,7 +786,7 @@ def run_preflight(con, ds, *, pilot_dir=FPM.PILOT_DIR, mask_db=DEFAULT_MASK_DB, 
         },
         "invariance": _check_invariance(m_only, teams),
         "repeat": {"passed": repeat_diff == 0.0, "max_abs_diff": repeat_diff},
-        "controls": _check_controls(con, pilot, out_dir, run_smoke=run_smoke),
+        "controls": _check_controls(con, pilot, out_dir, pilot_dir=pilot_dir, run_smoke=run_smoke),
         "skipped": {
             "training_smoke": "Fixed already-generated candidates; no generative model trained.",
             "condition": "No generative conditioning ask varied in this evaluation.",
@@ -932,7 +1012,11 @@ def bootstrap_mean_ci(values, seed=SEED, n_boot=BOOTSTRAP):
 
 
 def _draw_start_baselines(starts_meta, n_boot, rng):
-    """Draw n_boot resampled win rates for each starting team by resampling its opponent-level battle outcomes."""
+    """Draw n_boot pooled-binomial resampled baseline win rates for each starting team.
+
+    Approximates fixed-panel starting-team repeatability on each starter's total battles (b_tot = 196)
+    at its weighted panel win rate; complementary to the joint opponent-panel bootstrap below.
+    """
     n_s = len(starts_meta)
     draws = np.empty((n_boot, n_s), dtype=np.float64)
     for si, sm in enumerate(starts_meta):
@@ -940,10 +1024,6 @@ def _draw_start_baselines(starts_meta, n_boot, rng):
         if not cells:
             draws[:, si] = sm["wr"]
             continue
-        # Resample each start's pooled wins using Binomial(battles, wr) scaled by exact opponent weights
-        # via per-opponent Binomial(b_o, p_o) when p_o is smoothed slightly? Actually resampling the 49 opponent
-        # columns directly preserves exact per-opponent heterogeneity; for fixed-panel battle repeatability we draw
-        # Binomial(b_tot, wr)/b_tot on the start's 196 battles (matching Claude B2 & exact SE = sqrt(p(1-p)/196)).
         b_tot = int(sm["battles"])
         p_hat = min(max(float(sm["wr"]), 0.0), 1.0)
         draws[:, si] = rng.binomial(b_tot, p_hat, size=n_boot) / max(b_tot, 1)
@@ -1161,6 +1241,8 @@ def summarize_scorer(  # noqa: C901
         by_fam = {f: {"cond_w": [], "cond_orig": [], "net_d": [], "cand": [], "sidx": [], "legal": 0, "n": 0} for f in FAMILIES}
         by_starter = {s["id"]: [] for s in ds["starts"]}
         legal_showdown = 0
+        legal_unscored = 0
+        diff_on_arm_legal = []
 
         for t in ds["tasks"]:
             fam = t["family"]
@@ -1174,21 +1256,29 @@ def summarize_scorer(  # noqa: C901
             if ae["ok"]:
                 legal_showdown += 1
             val = score_lookup.get(ae["canon_hash"]) if (ae["ok"] and ae["canon_hash"]) else None
+            if ae["ok"] and val is None:
+                legal_unscored += 1
             if val is not None and orig_s is not None:
                 delta = val - orig_s
+                is_noop = ae["canon_hash"] == t["start_hash"]
+                # Identical-to-starter completions have exact 0.0 delta (no baseline resampling noise).
+                boot_cand_val = np.nan if is_noop else val
                 cond_w.append(val)
                 cond_orig.append(delta)
                 if rand_s is not None:
                     cond_rand.append(val - rand_s)
+                diff_entry = t["arms"].get("diffusion_v3")
+                if diff_entry and diff_entry["ok"] and diff_entry["canon_hash"] in score_lookup:
+                    diff_on_arm_legal.append(score_lookup[diff_entry["canon_hash"]])
                 net_d.append(delta)
-                cand_arr.append(val)
+                cand_arr.append(boot_cand_val)
                 sidx_arr.append(si)
                 by_starter[sid].append(delta)
                 by_fam[fam]["legal"] += 1
                 by_fam[fam]["cond_w"].append(val)
                 by_fam[fam]["cond_orig"].append(delta)
                 by_fam[fam]["net_d"].append(delta)
-                by_fam[fam]["cand"].append(val)
+                by_fam[fam]["cand"].append(boot_cand_val)
                 by_fam[fam]["sidx"].append(si)
             elif orig_s is not None:
                 net_d.append(0.0)
@@ -1238,13 +1328,17 @@ def summarize_scorer(  # noqa: C901
                 kept = [v for sid, vals in by_starter.items() if sid != drop_sid for v in vals]
                 loso[drop_sid] = round(100.0 * float(np.mean(kept)), 3)
 
+        pk_legal = by_fam["pokemon"]["legal"]
         arms_out[arm] = {
             "reader_name": ARM_NAMES[arm],
             "tasks": len(ds["tasks"]),
             "legal_showdown": legal_showdown,
             "legal_scored": len(cond_w),
+            "legal_unscored": legal_unscored,
             "legal_rate": round(legal_showdown / len(ds["tasks"]), 4),
             "legal_ci95": wilson_ci(legal_showdown, len(ds["tasks"])),
+            "legal_whole_pokemon_share": round(pk_legal / len(cond_w), 4) if cond_w else None,
+            "diffusion_on_arm_legal_win_rate": round(float(np.mean(diff_on_arm_legal)), 5) if diff_on_arm_legal else None,
             "cond_win_rate": round(float(np.mean(cond_w)), 5) if cond_w else None,
             "cond_win_ci95": bootstrap_mean_ci(cond_w, seed=SEED + 1),
             "cond_delta_vs_orig_pp": round(100.0 * float(np.mean(cond_orig)), 3) if cond_orig else None,
@@ -1347,6 +1441,24 @@ def evaluate_surrogate_vs_truth(ds, pred_lookup, fp_scores, split_key="top50", *
         if len(non_pk) >= 2
         else None
     )
+
+    # Within-starter Pearson r (distinct teams descending from each starting team)
+    within_starter_r = {}
+    for s in ds["starts"]:
+        sid = s["id"]
+        sh_set = {s["canon_hash"]}
+        for t in ds["tasks"]:
+            if t["start_id"] != sid:
+                continue
+            for arm in ARM_ORDER:
+                h = t["arms"][arm]["canon_hash"]
+                if t["arms"][arm]["ok"] and h:
+                    sh_set.add(h)
+        s_hashes = sorted(h for h in sh_set if h in fp_scores and h in pred_lookup)
+        if len(s_hashes) >= 2:
+            sr = pearson_r([pred_lookup[h] for h in s_hashes], [fp_scores[h][split_key]["wr"] for h in s_hashes])
+            if sr is not None:
+                within_starter_r[sid] = round(sr, 4)
 
     # By arm (distinct teams belonging to each arm)
     by_arm = {}
@@ -1453,6 +1565,7 @@ def evaluate_surrogate_vs_truth(ds, pred_lookup, fp_scores, split_key="top50", *
         "zero_clipped_count": clipped_zero_count,
         "zero_clipped_share": round(clipped_zero_count / len(p), 4),
         "excluding_pokemon": excl_pokemon,
+        "within_starter_r": within_starter_r,
         "by_arm": by_arm,
         "delta_vs_unmasked": {
             "overall": delta_overall,
@@ -1554,15 +1667,36 @@ def write_figures(results, out_dirs):  # noqa: C901
         },
         "series": series_1,
     }
+    n_battle_legal = (results.get("counts") or {}).get("battle_legal")
+    n_legal_str = str(n_battle_legal) if n_battle_legal is not None else "all"
     if has_fp:
         fp_arms = scorers["foul_play_det_top50"]["arms"]
+
+        def _arm_note(arm_key, include_diff_on_ink=False):
+            a = fp_arms[arm_key]
+            n_t = a.get("tasks", EXPECTED_TASKS)
+            n_s = a.get("legal_scored", 0)
+            pk_sh = a.get("legal_whole_pokemon_share")
+            parts = [f"{n_s}/{n_t} scored"]
+            if pk_sh is not None:
+                parts.append(f"{100.0 * pk_sh:.1f}% Whole Pokémon")
+            if include_diff_on_ink:
+                ink_a = fp_arms["inkling_regmb"]
+                d_on_ink = ink_a.get("diffusion_on_arm_legal_win_rate")
+                if d_on_ink is not None:
+                    parts.append(f"{100.0 * d_on_ink:.2f}% on Inkling's {ink_a.get('legal_scored', 0)} legal tasks")
+            return f"{ARM_SHORT[arm_key]} {100.0 * a['cond_win_rate']:.2f}% ({'; '.join(parts)})"
+
         legal_note = (
-            f"Whiskers show 95% confidence intervals resampling tasks and starting-team baseline battles. "
-            f"Unmatched legal-only Foul Play means (not directly comparable across arms because each arm passes a different mix of task families and mask depths): "
-            f"Inkling 2 Mini {100*fp_arms['inkling_regmb']['cond_win_rate']:.2f}% (127/270 scored; 17.3% Whole Pokémon), "
-            f"Ling 3.0 Flash VL {100*fp_arms['ling_regmb']['cond_win_rate']:.2f}% (149/270; 10.7% Whole Pokémon), "
-            f"Diffusion v3 {100*fp_arms['diffusion_v3']['cond_win_rate']:.2f}% (270/270; 11.1% Whole Pokémon; 3.82% on Inkling's 127 legal tasks), "
-            f"Random fill {100*fp_arms['random_fill']['cond_win_rate']:.2f}% (270/270)."
+            "Whiskers show 95% confidence intervals resampling tasks and starting-team baseline battles. "
+            "Unmatched legal-only Foul Play means (not directly comparable across arms because each arm passes a different mix of task families and mask depths): "
+            + ", ".join([
+                _arm_note("inkling_regmb"),
+                _arm_note("ling_regmb"),
+                _arm_note("diffusion_v3", include_diff_on_ink=True),
+                _arm_note("random_fill"),
+            ])
+            + "."
         )
     else:
         legal_note = "Both language-model arms use the Regulation M-B prompt."
@@ -1810,7 +1944,7 @@ def write_figures(results, out_dirs):  # noqa: C901
                     out_dir / "fig2_ridge_vs_foul_play_scatter.html",
                     title="Foul Play ridge predictors versus measured shuffled-slot Foul Play win rate",
                     subtitle=sub2,
-                    note="Root mean squared error (RMSE), Pearson correlation (r), and Spearman rank correlation across all 776 battle-legal teams (1 battle per opponent for completions, 4 per opponent for the 5 unmasked starts). Shared teams are colored by first-listed arm.",
+                    note=f"Root mean squared error (RMSE), Pearson correlation (r), and Spearman rank correlation across {n_legal_str} battle-legal teams (1 battle per opponent for completions, 4 per opponent for the 5 unmasked starts). Shared teams are colored by first-listed arm.",
                     height=480,
                 )
             )
@@ -1822,7 +1956,7 @@ def write_figures(results, out_dirs):  # noqa: C901
                 if has_fp
                 else "Net win-rate change by masked family (Team-only ridge predictor)",
                 subtitle="Mean net win-rate change in percentage points (pp) relative to unmasked starting teams across the 6 Mask Lab families (120 move tasks; 30 tasks each for the other five families).",
-                note="Illegal completions contribute 0 percentage points (fallback to the unmasked starting team) on the exact same 776 battle-legal teams across both panels.",
+                note=f"Illegal completions contribute 0 percentage points (fallback to the unmasked starting team) on the exact same {n_legal_str} battle-legal teams across both panels.",
                 height=height_3,
             )
         )
@@ -1830,21 +1964,23 @@ def write_figures(results, out_dirs):  # noqa: C901
 
 
 def format_markdown_report(results):  # noqa: C901
+    sc = results["scorers"]
+    n_legal = results["counts"]["battle_legal"]
+    ink_ref = sc.get("foul_play_det_top50", sc["predictor_team_only"])["arms"]["inkling_regmb"]
     lines = [
-        "# Issue #474: Mask Lab 270-Task Foul Play Ridge Predictor & Shuffled-Slot Foul Play Battle Baseline",
+        "# Issue #474: Mask Lab 270-task Foul Play ridge predictor and shuffled-slot Foul Play battle baseline",
         "",
         f"- **Generated:** {results['generated_at']} (`git {results['git_commit']}`, script dirty: `{results.get('script_dirty')}`)",
         f"- **Database:** `{results['db_path']}` (ground truth: `policy_id = {FP_POLICY}`, shuffled-slot Foul Play deterministic argmax; shuffled-slot behaviour cloning: `policy_id = {BC_POLICY}`)",
-        f"- **Teams:** {results['counts']['distinct_teams']} distinct canonical teams ({results['counts']['battle_legal']} Showdown-legal; 1 documented neutral-nature 0-Stat-Point edge case: task `{EXPECTED_ILLEGAL_TASK}`, canonical hash `{EXPECTED_ILLEGAL_HASH[:16]}…`)",
+        f"- **Teams:** {results['counts']['distinct_teams']} distinct canonical teams ({n_legal} Showdown-legal; 1 documented neutral-nature 0-Stat-Point edge case: task `{EXPECTED_ILLEGAL_TASK}`, canonical hash `{EXPECTED_ILLEGAL_HASH[:16]}…`)",
         "",
         "## 1. Arm-level net win-rate change vs. unmasked starting teams across all 270 Mask Lab tasks",
         "",
-        "All primary scorers evaluate the exact same 776 Showdown-legal teams (127/270 scored for Inkling 2 Mini). Illegal completions fall back to the unmasked starting team (0 percentage points). Measured Foul Play 95% confidence intervals resample both tasks and starting-team baseline battles (10,000 resamples). Warning: legal-only win rates average over different task subsets per arm (selection bias across families and mask depths) and are not directly comparable; use the paired jointly legal table below for matched-task comparisons.",
+        f"All primary scorers evaluate the exact same {n_legal} Showdown-legal teams ({ink_ref['legal_scored']}/{ink_ref['tasks']} canonical-paste-legal and scored for Inkling 2 Mini out of {ink_ref['legal_showdown']}/{ink_ref['tasks']} source-legal). Illegal completions fall back to the unmasked starting team (0 percentage points). Measured Foul Play 95% confidence intervals resample both tasks and starting-team baseline battles (10,000 resamples). Warning: legal-only win rates average over different task subsets per arm (selection bias across families and mask depths) and are not directly comparable; use the paired jointly legal table below for matched-task comparisons.",
         "",
-        f"| Arm | Legal (scored) | {SCORER_NAMES['foul_play_det_top50']} [95% CI] | Legal-only Foul Play win rate | {SCORER_NAMES['predictor_team_only']} | {SCORER_NAMES['predictor_team_bc']} | {SCORER_NAMES['bc_shuffled_top50']} | {SCORER_NAMES['bc_listed_legacy']} |",
+        f"| Arm | Source-legal (scored) | {SCORER_NAMES['foul_play_det_top50']} [95% CI] | Legal-only Foul Play win rate | {SCORER_NAMES['predictor_team_only']} | {SCORER_NAMES['predictor_team_bc']} | {SCORER_NAMES['bc_shuffled_top50']} | {SCORER_NAMES['bc_listed_legacy']} |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    sc = results["scorers"]
 
     def fmt_net(k, arm):
         if k not in sc:
@@ -1920,7 +2056,9 @@ def format_markdown_report(results):  # noqa: C901
             "",
             "## 2. Surrogate calibration and ranking against Measured Foul Play battles, shuffled slots",
             "",
-            "| Surrogate vs. target | n | Raw RMSE (binom. UB ref.) | Bias | Pearson *r* [95% CI] | Spearman ρ | Clipped at 0% | Pairwise acc. (ties=0.5 / strict) | Top-1 pick gain vs. random |",
+            "Calibration and top-1 pick CIs use i.i.d. resampling over teams/tasks (conditioned on the 5 starters and 49 opponents). Pairwise concordance drops measured ties, credits prediction ties at 0.5 (strict counts only strict prediction wins over the same denominator of non-tied measured pairs).",
+            "",
+            "| Surrogate vs. target | n | Raw RMSE (pooled binom. ref.) | Bias | Pearson *r* [95% CI] | Spearman ρ | Zero share | Pairwise acc. (ties=0.5 / strict) | Top-1 pick gain vs. random |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         for key, label in (
@@ -1938,13 +2076,38 @@ def format_markdown_report(results):  # noqa: C901
             ov = ev["overall"]
             sel = ev["within_task_selection"]
             rci = ov["pearson_r_ci95"]
+            zero_lbl = (
+                f"{100.0 * ev['zero_clipped_share']:.1f}% (obs. 0%)"
+                if key == "bc_shuffled_vs_fp_top50"
+                else f"{100.0 * ev['zero_clipped_share']:.1f}% (clipped)"
+            )
             lines.append(
                 f"| {label} | {ov['n']} | {ov['rmse']:.4f} ({ov.get('binomial_upper_bound_rmse_floor', 0):.4f}) | "
                 f"{ov['bias']:+.4f} | **{ov['pearson_r']:.3f}** [{rci[0]:.3f}, {rci[1]:.3f}] | {ov['spearman_rho']:.3f} | "
-                f"{100.0 * ev['zero_clipped_share']:.1f}% | "
+                f"{zero_lbl} | "
                 f"{100.0 * sel['pairwise_concordance']:.1f}% / {100.0 * sel['pairwise_concordance_strict']:.1f}% (n={sel['pairwise_n']}, ties={sel['pairwise_pred_ties']}) | "
                 f"{sel['gain_over_random_pp']:+.2f} pp |"
             )
+
+        ev_only = results["surrogate_vs_truth"].get("predictor_team_only_vs_fp_top50") or {}
+        ev_bc = results["surrogate_vs_truth"].get("predictor_team_bc_vs_fp_top50") or {}
+        diag_parts = []
+        d_only = ((ev_only.get("delta_vs_unmasked") or {}).get("overall") or {}).get("pearson_r")
+        d_bc = ((ev_bc.get("delta_vs_unmasked") or {}).get("overall") or {}).get("pearson_r")
+        if d_only is not None:
+            bc_txt = f", team + BC ridge **r = {d_bc:.3f}**" if d_bc is not None else ""
+            diag_parts.append(f"Delta vs. unmasked across legal task-arm completions: team-only ridge **r = {d_only:.3f}**{bc_txt}")
+        ex_pk = (ev_only.get("excluding_pokemon") or {}).get("pearson_r")
+        if ex_pk is not None:
+            diag_parts.append(
+                f"Excluding Whole Pokémon (n={ev_only['excluding_pokemon']['n']}): team-only ridge **r = {ex_pk:.3f}**"
+            )
+        ws_r = ev_only.get("within_starter_r") or {}
+        if ws_r:
+            vals_r = list(ws_r.values())
+            diag_parts.append(f"Within-starter team-only ridge *r* across the {len(vals_r)} starters: **{min(vals_r):.3f}–{max(vals_r):.3f}**")
+        if diag_parts:
+            lines += ["", "- " + "\n- ".join(diag_parts)]
 
     ref_k = "foul_play_det_top50" if "foul_play_det_top50" in sc else "predictor_team_only"
     lines += [
@@ -1968,10 +2131,38 @@ def _verify_complete_coverage(ds, legal_hashes, scores, policy_id):
         )
     start_hashes = {s["canon_hash"] for s in ds["starts"]}
     for h in legal_hashes:
-        min_b = 49 * (PER_CELL_START if h in start_hashes else PER_CELL_CAND)
-        got_b = scores[h]["top50"]["battles"]
+        req_per_cell = PER_CELL_START if h in start_hashes else PER_CELL_CAND
+        top50 = scores[h]["top50"]
+        cells = top50.get("cells") or {}
+        if len(cells) != 49:
+            raise RuntimeError(
+                f"Incomplete policy_id={policy_id} opponent coverage for team {h[:12]}: {len(cells)}/49 cells."
+            )
+        underfilled = [(opp, int(rec[2])) for opp, rec in cells.items() if int(rec[2]) < req_per_cell]
+        if underfilled:
+            opp, got = underfilled[0]
+            raise RuntimeError(
+                f"Underfilled policy_id={policy_id} cell for team {h[:12]} vs opp {opp}: "
+                f"{got} battles < expected {req_per_cell} ({len(underfilled)} underfilled cells)."
+            )
+        min_b = 49 * req_per_cell
+        got_b = top50["battles"]
         if got_b < min_b:
             raise RuntimeError(f"Underfilled policy_id={policy_id} team {h[:12]}: {got_b} battles < expected {min_b}.")
+
+
+def _verify_legal_unscored(scorers):
+    """Fail if any primary scorer silently dropped legal completions beyond the single pinned canonicalization edge case."""
+    for sk in ("predictor_team_only", "predictor_team_bc", "bc_shuffled_top50", "foul_play_det_top50", "bc_listed_legacy"):
+        if sk not in scorers:
+            continue
+        for arm in ARM_ORDER:
+            max_allowed = 1 if arm == "inkling_regmb" else 0
+            got = int(scorers[sk]["arms"][arm].get("legal_unscored", 0))
+            if got > max_allowed:
+                raise RuntimeError(
+                    f"Scorer {sk} left {got} legal completions unscored for arm {arm} (max allowed: {max_allowed})."
+                )
 
 
 def build_report(  # noqa: C901
@@ -2084,6 +2275,9 @@ def build_report(  # noqa: C901
             opp_ids=val10,
             opp_weights={o: 1.0 for o in val10},
         )
+
+    if require_complete:
+        _verify_legal_unscored(scorers)
 
     surrogate_vs_truth = {}
     paired_surrogates = {}

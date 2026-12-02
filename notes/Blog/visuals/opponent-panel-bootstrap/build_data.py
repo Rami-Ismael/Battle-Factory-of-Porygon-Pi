@@ -74,7 +74,7 @@ def main() -> None:
     res = json.loads(RESULTS_PATH.read_text())
 
     ds = m474.load_mask_lab_dataset()
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     opp_weights, train_ids, val_ids = m474.opponent_sets(con)
     val_id_set = set(val_ids)
     top50_rows = con.execute(
@@ -163,16 +163,17 @@ def main() -> None:
     i_lo, i_hi = np.quantile(indep_diff, [0.025, 0.975])
     print(f"Paired Inkling - Diffusion: joint CI=[{j_lo:+.3f}, {j_hi:+.3f}], indep CI=[{i_lo:+.3f}, {i_hi:+.3f}]")
 
-    # Build histogram bins for ECharts (arms and paired diff)
+    # Build histogram bins for ECharts (arms and paired diff); clamp extremes into edge bins so all 10,000 draws count
     arm_bins_edges = np.linspace(-1.5, 3.5, 41)  # 40 bins, 0.125 pp each
     arm_hists = {}
     for arm in ARM_ORDER:
-        counts, _ = np.histogram(boot_draws_pp[arm], bins=arm_bins_edges)
+        clipped = np.clip(boot_draws_pp[arm], arm_bins_edges[0], arm_bins_edges[-1])
+        counts, _ = np.histogram(clipped, bins=arm_bins_edges)
         arm_hists[arm] = [int(c) for c in counts]
 
     diff_edges = np.linspace(-2.0, 1.2, 33)  # 32 bins, 0.10 pp each
-    joint_counts, _ = np.histogram(joint_diff, bins=diff_edges)
-    indep_counts, _ = np.histogram(indep_diff, bins=diff_edges)
+    joint_counts, _ = np.histogram(np.clip(joint_diff, diff_edges[0], diff_edges[-1]), bins=diff_edges)
+    indep_counts, _ = np.histogram(np.clip(indep_diff, diff_edges[0], diff_edges[-1]), bins=diff_edges)
 
     # Verify sprites and build opponent cards
     sp_avail = {p.stem for p in SPRITE_DIR.glob("*.png")}
@@ -210,7 +211,7 @@ def main() -> None:
     # 1) Biggest Diffusion v3 advantage over Inkling
     # 2) Biggest Inkling 2 Mini advantage over Diffusion v3
     # 3) Biggest Ling 3.0 Flash VL advantage (distinct from #1 and #2)
-    # 4) Toughest / flattest opponent where all arms stay near 0 or negative
+    # 4) Highest average gain across all three learned models (distinct from #1-#3)
     chosen: list[int] = []
     cand1 = max(opponents, key=lambda o: o["deltas"]["diffusion_v3"] - o["deltas"]["inkling_regmb"])
     chosen.append(cand1["idx"])
