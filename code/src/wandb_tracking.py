@@ -155,7 +155,8 @@ def _parse_tags(base_tags, extra_tags):
     return list(dict.fromkeys(tags))
 
 
-def from_cli_args(args, *, name, job_type="train", tags=None, config=None, smoke=False, notes=None, wandb_module=None):
+def from_cli_args(args, *, name, job_type="train", tags=None, config=None, smoke=False, notes=None, wandb_module=None,
+                  run_id=None, resume=None, dir=None):
     """Build a WandbTracker from parsed CLI args, or a disabled tracker when args is None."""
     if args is None:
         return WandbTracker(disabled=True)
@@ -170,7 +171,10 @@ def from_cli_args(args, *, name, job_type="train", tags=None, config=None, smoke
         mode=args.wandb_mode,
         disabled=args.no_wandb,
         smoke=smoke,
+        dir=dir,
         notes=notes,
+        run_id=run_id,
+        resume=resume,
         wandb_module=wandb_module,
     )
 
@@ -183,7 +187,8 @@ class WandbTracker:
     """
 
     def __init__(self, *, name=None, project=None, entity=None, group=None, job_type="train", tags=None, config=None,
-                 mode=None, disabled=False, smoke=False, dir=None, notes=None, wandb_module=None, env=None):
+                 mode=None, disabled=False, smoke=False, dir=None, notes=None, run_id=None, resume=None,
+                 wandb_module=None, env=None):
         self.name = name
         self.project = resolve_project(project, env=env)
         self.entity = resolve_entity(entity, env=env)
@@ -194,6 +199,8 @@ class WandbTracker:
         self.mode = resolve_mode(mode, disabled=disabled, smoke=smoke, env=env)
         self.dir = default_wandb_dir(env=env) if dir is None and self.mode != "disabled" else dir
         self.notes = notes
+        self.run_id = run_id
+        self.resume = resume
         self._wandb = wandb_module
         self.run = None
         self.active = False
@@ -230,6 +237,10 @@ class WandbTracker:
             kw["dir"] = self.dir
         if self.notes:
             kw["notes"] = self.notes
+        if self.run_id:
+            kw["id"] = self.run_id
+        if self.resume:
+            kw["resume"] = self.resume
         return kw
 
     def _open_run(self, wandb):
