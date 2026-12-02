@@ -41,6 +41,8 @@ LABEL_NOISE_DEFAULT = 1.0 / 48.0
 ASK_DROPOUT_DEFAULT = 0.15
 VOCAB_FILE = Path(__file__).resolve().parents[1] / 'data/regmb-vocabulary.json'
 EXCLUDED_TEAMS_FILE = Path(__file__).resolve().parents[1] / 'data/masked-lora-excluded-teams.json'
+NATS_CHECK_1024_FILE = Path(__file__).resolve().parents[1] / 'data/nats_check_1024.npz'
+NATS_CHECK_1024_SHA256 = '5a0878ed971b0604bc50856c40296d54f3c0dfa780f89913a87d90e2816f0231'
 EXPECTED_TABLE_SHA256 = '91908441ab0d4f524a15369a62a9649b880f7e9434a1fea382d3382dbe8a7e4c'
 VAL_STRATA_T: tuple[float, ...] = (0.0625, 0.1875, 0.3125, 0.4375, 0.5625, 0.6875, 0.8125, 0.9375)
 FOUL_PLAY_ASK_NUMERATORS: tuple[int, ...] = (2, 4, 6, 8, 10, 12, 14, 16)
@@ -327,14 +329,19 @@ class EttinFastBatcher:
             )
         return tables
 
+    @staticmethod
+    def _ask_bucket_index(ask: float) -> int:
+        """Map continuous ask in [0, 1] to 0..100 using exact Python `f'{ask:.2f}'` tie rounding."""
+        clipped = float(np.clip(float(ask), 0.0, 1.0))
+        return round(float(f'{clipped:.2f}') * 100.0)
+
     def blank_canvas_ids(self, ask: float | None) -> np.ndarray:
         """One 644-token blank-team canvas with all 324 slot tokens set to `[MASK]`."""
         out = self.blank_ids.copy()
         if ask is None or not np.isfinite(ask):
             out[:self.prefix_end] = self.null_prefix
         else:
-            key = round(float(np.clip(ask, 0.0, 1.0)) * 100.0)
-            out[:self.prefix_end] = self.ask_prefixes[key]
+            out[:self.prefix_end] = self.ask_prefixes[self._ask_bucket_index(ask)]
         return out
 
     def _fill_headers(
@@ -360,7 +367,7 @@ class EttinFastBatcher:
         out[:, :self.prefix_end] = self.null_prefix[None, :]
         keep_idx = np.flatnonzero(~drop)
         if len(keep_idx) > 0:
-            ask_keys = np.rint(np.clip(asks[keep_idx], 0.0, 1.0) * 100.0).astype(np.int64)
+            ask_keys = np.array([self._ask_bucket_index(v) for v in asks[keep_idx]], dtype=np.int64)
             out[keep_idx, :self.prefix_end] = self.ask_prefixes[ask_keys]
         return asks
 
@@ -451,21 +458,59 @@ def deterministic_stratum_u_mask(
     return torch.from_numpy(out)
 
 
-def load_214k_npz(npz_path: Path) -> dict[str, Any]:
-    """Load `lossdata84_foul_play_ridge_214k.npz` into train/val arrays plus SHA-256."""
+def load_nats_check_1024(nats_path: Path = NATS_CHECK_1024_FILE) -> tuple[np.ndarray, str]:
+    """Load the pinned 1,024 `nats_check` held-out teams (exact int16 rows + SHA-256)."""
+    if not nats_path.exists():
+        raise FileNotFoundError(
+            f'Pinned nats_check 1,024 held-out file missing: {nats_path}. '
+            'Cannot build leak-free validation split without it.'
+        )
+    with np.load(nats_path) as data:
+        rows = np.ascontiguousarray(data['rows'])
+    sha = hashlib.sha256(rows.tobytes()).hexdigest()
+    return rows, sha
+
+
+def load_214k_npz(
+    npz_path: Path,
+    *,
+    exclude_nats_heldout: bool = True,
+    nats_path: Path = NATS_CHECK_1024_FILE,
+) -> dict[str, Any]:
+    """Load `lossdata84_foul_play_ridge_214k.npz`, excluding the 1,024 `nats_check` teams from validation by default."""
     raw_bytes = npz_path.read_bytes()
     sha256 = hashlib.sha256(raw_bytes).hexdigest()
     with np.load(npz_path) as data:
         all_x = np.ascontiguousarray(data['all_X'])
         all_w = np.ascontiguousarray(data['all_W'], dtype=np.float32)
         all_val = np.ascontiguousarray(data['all_val'], dtype=bool)
+
+    train_x = np.ascontiguousarray(all_x[~all_val])
+    train_w = np.ascontiguousarray(all_w[~all_val])
+    val_x = np.ascontiguousarray(all_x[all_val])
+    val_w = np.ascontiguousarray(all_w[all_val])
+    n_val_raw = len(val_x)
+    n_val_excluded = 0
+    nats_sha: str | None = None
+
+    if exclude_nats_heldout:
+        nats_rows, nats_sha = load_nats_check_1024(nats_path)
+        nats_keys = {canonical_team_key_84(r) for r in nats_rows}
+        keep_mask = np.array([canonical_team_key_84(r) not in nats_keys for r in val_x], dtype=bool)
+        n_val_excluded = int((~keep_mask).sum())
+        val_x = np.ascontiguousarray(val_x[keep_mask])
+        val_w = np.ascontiguousarray(val_w[keep_mask])
+
     return {
         'path': str(npz_path),
         'sha256': sha256,
-        'train_x': np.ascontiguousarray(all_x[~all_val]),
-        'train_w': np.ascontiguousarray(all_w[~all_val]),
-        'val_x': np.ascontiguousarray(all_x[all_val]),
-        'val_w': np.ascontiguousarray(all_w[all_val]),
+        'train_x': train_x,
+        'train_w': train_w,
+        'val_x': val_x,
+        'val_w': val_w,
+        'n_val_raw': int(n_val_raw),
+        'n_val_nats_excluded': int(n_val_excluded),
+        'nats_check_1024_sha256': nats_sha,
     }
 
 

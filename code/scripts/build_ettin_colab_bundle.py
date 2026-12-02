@@ -36,6 +36,14 @@ DEFAULT_TABLE = RESULTS / 'lossdata84_foul_play_ridge_214k.npz'
 DEFAULT_BUNDLE_OUT = HOME / 'vgc-data/ettin_17m_colab_bundle.tar.gz'
 DEFAULT_NOTEBOOK_OUT = CODE_DIR / 'notebooks/train_ettin_17m_mdlm_colab.ipynb'
 
+
+def default_bundle_out(scale: str) -> Path:
+    return HOME / f'vgc-data/ettin_{scale}_colab_bundle.tar.gz'
+
+
+def default_notebook_out(scale: str) -> Path:
+    return CODE_DIR / f'notebooks/train_ettin_{scale}_mdlm_colab.ipynb'
+
 REPO_SCRIPT_FILES: tuple[str, ...] = (
     'ettin_mdlm_data.py',
     'ettin_mdlm_sample.py',
@@ -60,6 +68,7 @@ REPO_DATA_FILES: tuple[str, ...] = (
     'pokedex.json',
     'masked-lora-excluded-teams.json',
     'inplace-example-team.json',
+    'nats_check_1024.npz',
 )
 VALIDATOR_ENTRIES: tuple[str, ...] = (
     'dist',
@@ -154,21 +163,31 @@ def _train_arm_cell(
 ) -> dict:
     arm = spec.arm_code(init_mode)
     label = (
-        f'Pretrained Ettin {scale.upper()} ({arm})'
+        f'Pretrained Ettin {scale.upper()} masked diffusion ({arm})'
         if init_mode == 'pretrained'
-        else f'Random-init Ettin {scale.upper()} ({arm}, paired control)'
+        else f'Random-init Ettin {scale.upper()} masked diffusion ({arm})'
     )
     return _code_cell(f"""# Cell {cell_num}: Train {label}, up to 80 epochs, auto-resumable on Google Drive
-import os, subprocess, sys
+import json, os, subprocess, sys
 from pathlib import Path
 
 WORK = Path('/content/ettin_work')
 OUT_DRIVE = Path('/content/drive/MyDrive/{drive_folder}/outputs')
 TABLE = WORK / 'results/lossdata84_foul_play_ridge_214k.npz'
 VALIDATOR_DIR = WORK / 'runtime/validator-913da36'
+PREFLIGHT_JSON = OUT_DRIVE / 'cuda_preflight_{scale}.json'
 ARM = '{arm}'
 
-env = dict(os.environ, PYTHONUNBUFFERED='1')
+assert PREFLIGHT_JSON.exists(), f'Missing CUDA preflight receipt {{PREFLIGHT_JSON}}; run Cell 3 first!'
+pf_receipt = json.loads(PREFLIGHT_JSON.read_text())
+assert pf_receipt.get('passed') is True, 'CUDA preflight receipt did not pass — STOP before training!'
+assert globals().get('CONFIRM_CUDA_EYE_READ', False) is True, (
+    'Inspect the 3 raw eye-read smoke decodes printed by Cell 3 and set CONFIRM_CUDA_EYE_READ = True in Cell 3b before launching paid training.'
+)
+
+wandb_dir = OUT_DRIVE / 'wandb'
+wandb_dir.mkdir(parents=True, exist_ok=True)
+env = dict(os.environ, PYTHONUNBUFFERED='1', WANDB_DIR=str(wandb_dir))
 cmd = [
     sys.executable, '-u',
     str(WORK / 'repo/code/scripts/ettin_mdlm_train.py'),
@@ -219,16 +238,16 @@ def _notebook_cells(scale: str = '17m') -> list[dict]:
         _md_cell(f"""# Train Ettin {scale.upper()} Masked Diffusion Language Model on Colab L4/A100 (`#503` / `#504`)
 
 Trains both paired arms from the locked pre-registration (`code/docs/ettin-encoder-diffusion.md`):
-1. **Pretrained Ettin {scale.upper()}** (`{arm_pre}`): `from_pretrained` (`{spec.repo}@{spec.revision[:8]}`)
-2. **Random-init Ettin {scale.upper()}** (`{arm_rnd}`): `from_config` (identical tokenizer, data, seed, schedule)
+1. **Pretrained Ettin {scale.upper()} masked diffusion** (`{arm_pre}`): `from_pretrained` (`{spec.repo}@{spec.revision[:8]}`)
+2. **Random-init Ettin {scale.upper()} masked diffusion** (`{arm_rnd}`): `from_config` (identical tokenizer, data, seed, schedule)
 
-Shared contract: `lossdata84_foul_play_ridge_214k.npz` (`214,055` train / `4,368` val), 644-token fixed-width JSON template with fixed-width `n/a` null ask, pure token-level absorbing Masked Diffusion Language Modeling (MDLM), global batch `128`, Generalized Interpolating Discrete Diffusion (GIDD) cosine learning rate `{spec.peak_lr:g} -> {spec.min_lr:g}` (`1,000`-step warmup), **80-epoch cap** with deterministic 8-stratum fixed-`t` validation early stopping (`patience = 3`), and per-epoch 64-team unconstrained Classifier-Free Guidance (CFG) `rule_shares` + `[PAD]` commit-rank logging into authoritative run JSON and Weights & Biases (`rule_shares/<rule>`).
+Shared contract: `lossdata84_foul_play_ridge_214k.npz` (`214,055` train / `3,344` validation rows after excluding all `1,024` shared `nats_check` held-out teams), 644-token fixed-width JSON template with fixed-width `n/a` null ask, pure token-level absorbing Masked Diffusion Language Modeling (MDLM), global batch `128`, Generalized Interpolating Discrete Diffusion (GIDD) cosine learning rate `{spec.peak_lr:g} -> {spec.min_lr:g}` (`1,000`-step warmup), **80-epoch cap** with deterministic 8-stratum fixed-`t` validation early stopping (`patience = 3`), and per-epoch 64-team table-free Classifier-Free Guidance (CFG) rule-breaking (`rule_shares`) + `[PAD]` commit-rank logging into authoritative run JSON and Weights & Biases (`rule_shares/<rule>`, stored on Google Drive when offline).
 
 ### Before running
 1. In Colab: **Runtime -> Change runtime type -> L4 GPU** (or **A100 GPU**; avoid T4, which lacks native `bf16`).
 2. Upload `{bundle_name}` to Google Drive at `MyDrive/{drive_folder}/{bundle_name}` (or upload when prompted in Cell 2).
-3. Optional: store `WANDB_API_KEY` in Colab **Secrets** (key icon in left sidebar) for online Weights & Biases mirroring.
-4. Click **Runtime -> Run all**. Every epoch streams checkpoints and results JSON directly into Google Drive so disconnects resume cleanly with `--resume`.
+3. Store `WANDB_API_KEY` in Colab **Secrets** (key icon in left sidebar) for online Weights & Biases mirroring (without a key, W&B mirrors offline under `MyDrive/{drive_folder}/outputs/wandb/`).
+4. **Do not blindly Run All past Cell 3:** run Cells 1–3 first, inspect the 3 raw CUDA eye-read smoke decodes printed by Cell 3, then set `CONFIRM_CUDA_EYE_READ = True` in Cell 3b before running Cells 4–6. Every epoch streams checkpoints and results JSON directly to Google Drive so disconnects resume cleanly with `--resume`.
 """),
         _code_cell(f"""# Cell 1: Mount Google Drive and verify CUDA GPU (L4/A100) + Node.js
 import os, shutil, subprocess, torch
@@ -269,16 +288,21 @@ WORK.mkdir(parents=True)
 
 print(f'Extracting {{BUNDLE}} ({{BUNDLE.stat().st_size / 1e6:.1f}} MB)...')
 with tarfile.open(BUNDLE, 'r:gz') as tf:
-    tf.extractall(WORK)
+    if hasattr(tarfile, 'data_filter'):
+        tf.extractall(WORK, filter='data')
+    else:
+        tf.extractall(WORK)
 
 OUT_DRIVE = DRIVE_DIR / 'outputs'
 OUT_DRIVE.mkdir(parents=True, exist_ok=True)
 (OUT_DRIVE / 'logs').mkdir(parents=True, exist_ok=True)
+(OUT_DRIVE / 'wandb').mkdir(parents=True, exist_ok=True)
+os.environ['WANDB_DIR'] = str(OUT_DRIVE / 'wandb')
 
 # Keep Colab's preinstalled CUDA PyTorch; pin transformers==4.57.3 to match audited ModernBERT version
 subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'transformers==4.57.3', 'wandb'])
 
-# Optional Weights & Biases key from Colab Secrets
+# Weights & Biases key from Colab Secrets (falls back to persistent offline dir on Drive)
 try:
     from google.colab import userdata
     wb_key = userdata.get('WANDB_API_KEY')
@@ -286,19 +310,20 @@ try:
         os.environ['WANDB_API_KEY'] = wb_key
         print('Loaded WANDB_API_KEY from Colab Secrets (online W&B enabled).')
 except Exception:
-    print('No WANDB_API_KEY secret found; W&B will fall back cleanly to offline/disabled.')
+    print('No WANDB_API_KEY secret found; W&B will mirror offline under', os.environ['WANDB_DIR'])
 
 print('Workspace ready:', WORK)
 print('Drive outputs:  ', OUT_DRIVE)
 """),
-        _code_cell(f"""# Cell 3: Mandatory CUDA preflight (SHA-256, amp_bf16 parity < 0.5, 128-pass benchmark, 3 eye-read smoke decodes)
-import subprocess, sys
+        _code_cell(f"""# Cell 3: Mandatory CUDA preflight (SHA-256, amp_bf16 parity < 0.5, 128-pass benchmark, 3 raw eye-read smoke decodes)
+import json, subprocess, sys
 from pathlib import Path
 
 WORK = Path('/content/ettin_work')
 OUT_DRIVE = Path('/content/drive/MyDrive/{drive_folder}/outputs')
 TABLE = WORK / 'results/lossdata84_foul_play_ridge_214k.npz'
 VALIDATOR_DIR = WORK / 'runtime/validator-913da36'
+PREFLIGHT_JSON = OUT_DRIVE / 'cuda_preflight_{scale}.json'
 
 cmd = [
     sys.executable, '-u',
@@ -311,17 +336,27 @@ cmd = [
 ]
 rc = subprocess.call(cmd, cwd=str(WORK / 'repo/code'))
 assert rc == 0, f'CUDA preflight failed with exit code {{rc}} — STOP before training!'
+receipt = json.loads(PREFLIGHT_JSON.read_text())
+assert receipt.get('passed') is True, 'CUDA preflight JSON reported passed=False — STOP before training!'
+print('CUDA preflight receipt verified:', PREFLIGHT_JSON)
+"""),
+        _code_cell("""# Cell 3b: Manual eye-read confirmation gate (AGENTS.md)
+# Read the 3 raw decoded sequences and special/end-token counts printed above by Cell 3.
+# Only change this to True after verifying template alignment and zero unexpected special tokens.
+CONFIRM_CUDA_EYE_READ = False
+assert CONFIRM_CUDA_EYE_READ, 'Review Cell 3 eye-read decodes above, then set CONFIRM_CUDA_EYE_READ = True and rerun this cell.'
+print('Eye-read confirmation acknowledged; ready to launch Cells 4 and 5.')
 """),
         _train_arm_cell(4, scale=scale, init_mode='pretrained', spec=spec, drive_folder=drive_folder),
         _train_arm_cell(5, scale=scale, init_mode='random', spec=spec, drive_folder=drive_folder),
-        _code_cell(f"""# Cell 6: Verify finished run JSONs, inspect rule-breaking curves, & list checkpoints for #504
+        _code_cell(f"""# Cell 6: Verify finished run JSONs, inspect full rule-breaking curves, & list checkpoints for #504
 import json
 from pathlib import Path
 
 OUT_DRIVE = Path('/content/drive/MyDrive/{drive_folder}/outputs')
 ARMS = (
-    ('Pretrained Ettin {scale.upper()}', '{arm_pre}'),
-    ('Random-init Ettin {scale.upper()}', '{arm_rnd}'),
+    ('Pretrained Ettin {scale.upper()} masked diffusion', '{arm_pre}'),
+    ('Random-init Ettin {scale.upper()} masked diffusion', '{arm_rnd}'),
 )
 
 
@@ -353,24 +388,27 @@ for label, arm in ARMS:
             f"Copied share: {{_fmt_pct(last.get('copied_share'))}} | "
             f"Mid-slot [PAD] rate: {{_fmt_pct(last.get('mid_slot_pad_rate'))}}"
         )
-    print('  Rule-breaking curve over training:')
+    print('  Rule-breaking curve over training (all active rules each epoch):')
     for row in curves:
         tr = f"{{row['train_loss']:.4f}}" if 'train_loss' in row else '  n/a '
         rshares = row.get('rule_shares') or {{}}
+        rcounts = row.get('rule_counts') or {{}}
         active = sorted(
             ((r, v) for r, v in rshares.items() if v is not None and v > 0),
             key=lambda kv: (-kv[1], kv[0]),
         )
-        top_rules = ', '.join(f'{{r}}={{v:.1%}}' for r, v in active[:4]) or 'none'
+        all_active = ', '.join(
+            f"{{r}}={{v:.1%}} (of {{rcounts.get(r, {{}}).get('of', '?')}})" for r, v in active
+        ) or 'none'
         print(
             f"    ep {{row.get('epoch', 0):02d}} | train {{tr}} | val {{row['val_loss']:.4f}} | "
-            f"illegal {{_fmt_pct(row.get('illegal_share'))}} | top rules: {{top_rules}}"
+            f"illegal {{_fmt_pct(row.get('illegal_share'))}} | rules: {{all_active}}"
         )
     first = curves[0] if curves else {{}}
     rule_names = list((last.get('rule_shares') or first.get('rule_shares') or {{}}).keys())
     if rule_names:
         print(
-            f"  Rule-by-rule violation shares "
+            f"  Rule-by-rule violation shares across all {{len(rule_names)}} rules "
             f"(ep {{first.get('epoch', 0):02d}} -> best ep {{best.get('epoch', 0):02d}} -> last ep {{last.get('epoch', 0):02d}}):"
         )
         for rule in rule_names:
@@ -406,15 +444,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     p = argparse.ArgumentParser(description='Package Ettin MDLM Google Colab L4/A100 training bundle & notebook.')
     p.add_argument('--scale', choices=tuple(edata.ETTIN_SCALES), default='17m')
     p.add_argument('--table', default=str(DEFAULT_TABLE))
-    p.add_argument('--bundle-out', default=str(DEFAULT_BUNDLE_OUT))
-    p.add_argument('--notebook-out', default=str(DEFAULT_NOTEBOOK_OUT))
+    p.add_argument('--bundle-out', default=None)
+    p.add_argument('--notebook-out', default=None)
     p.add_argument('--notebook-only', action='store_true')
     args = p.parse_args(argv)
 
-    nb_path = build_notebook(Path(args.notebook_out), scale=args.scale)
+    bundle_out = Path(args.bundle_out) if args.bundle_out else default_bundle_out(args.scale)
+    notebook_out = Path(args.notebook_out) if args.notebook_out else default_notebook_out(args.scale)
+    nb_path = build_notebook(notebook_out, scale=args.scale)
     print(f'Wrote notebook: {nb_path}')
     if not args.notebook_only:
-        bundle_path = build_bundle(Path(args.bundle_out), table_path=Path(args.table))
+        bundle_path = build_bundle(bundle_out, table_path=Path(args.table))
         print(f'Wrote bundle:   {bundle_path} ({os.path.getsize(bundle_path) / 1e6:.1f} MB)')
 
 

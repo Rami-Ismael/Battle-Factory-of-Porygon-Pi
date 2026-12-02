@@ -134,31 +134,65 @@ def _count_team_battles(
     return recalled, needed
 
 
+_CELL_TAG_SUFFIX_RE = None
+
+
+def _is_cell_tag_suffix(suffix: str) -> bool:
+    """True when the remainder after `<grid>:<arm>_` starts a cell tag (e.g. `ask12_s1`, `a12of24_s1`, `unguided_s1`)."""
+    import re
+
+    global _CELL_TAG_SUFFIX_RE
+    if _CELL_TAG_SUFFIX_RE is None:
+        _CELL_TAG_SUFFIX_RE = re.compile(r"^(?:ask\d+|a\d+(?:of\d+)?|unguided|s\d+|\d+)(?:$|[_:\-])")
+    return bool(_CELL_TAG_SUFFIX_RE.match(suffix))
+
+
+def _origin_matches_prefix(origin: str, prefix: str) -> bool:
+    if not prefix or not origin.startswith(prefix):
+        return False
+    if prefix.endswith("_"):
+        rest = origin[len(prefix):]
+        # Avoid nested-name collisions such as `model_` matching `model_no_table_loss_ask12`
+        if not _is_cell_tag_suffix(rest):
+            return False
+    return True
+
+
 def _origin_matches_prefixes(origin: str, arm_origin_prefix: str | Sequence[str] | None) -> bool:
     if not arm_origin_prefix:
         return False
     if isinstance(arm_origin_prefix, str):
-        return origin.startswith(arm_origin_prefix)
-    return any(bool(p) and origin.startswith(p) for p in arm_origin_prefix)
+        return _origin_matches_prefix(origin, arm_origin_prefix)
+    return any(_origin_matches_prefix(origin, p) for p in arm_origin_prefix)
+
+
+_EVAL_ORIGIN_PREFIXES = ("statpoints84:", "fp_ridge_eval:", "ettin:", "eval:", "eval")
+
+
+def _is_eval_origin(origin: str) -> bool:
+    return any(origin.startswith(p) for p in _EVAL_ORIGIN_PREFIXES)
 
 
 def _classify_preexisting(
     existing_teams: dict[str, tuple[int, str]],
     arm_origin_prefix: str | Sequence[str] | None,
     cell_origin: str | None = None,
-) -> tuple[int, int, int]:
-    """Split preexisting teams into `(cross_model_count, same_arm_prior_count, resumed_self_count)`."""
+) -> tuple[int, int, int, int]:
+    """Split preexisting teams into `(cross_model, same_arm_prior, resumed_self, corpus_pool)`."""
     resumed_self = 0
     same_arm = 0
     cross_model = 0
+    corpus_pool = 0
     for _, origin in existing_teams.values():
         if cell_origin and origin == cell_origin:
             resumed_self += 1
         elif _origin_matches_prefixes(origin, arm_origin_prefix):
             same_arm += 1
-        else:
+        elif _is_eval_origin(origin):
             cross_model += 1
-    return cross_model, same_arm, resumed_self
+        else:
+            corpus_pool += 1
+    return cross_model, same_arm, resumed_self, corpus_pool
 
 
 def sqlite_cache_plan_stats(
@@ -212,7 +246,7 @@ def sqlite_cache_plan_stats(
             seen.add(h)
 
     unique_total_battles = recalled_unique + new_unique
-    cross_model_count, same_arm_prior, resumed_self_teams = _classify_preexisting(
+    cross_model_count, same_arm_prior, resumed_self_teams, corpus_pool_teams = _classify_preexisting(
         existing_teams, arm_origin_prefix, cell_origin=cell_origin
     )
     dup_stats = within_model_duplicate_stats(team_hashes)
@@ -220,10 +254,12 @@ def sqlite_cache_plan_stats(
         **dup_stats,
         "preexisting_unique_teams": len(existing_teams) - resumed_self_teams,
         "cross_model_preexisting_teams": cross_model_count,
+        "corpus_preexisting_teams": corpus_pool_teams,
         "same_arm_prior_teams": same_arm_prior,
         "resumed_self_teams": resumed_self_teams,
         "resumed_self_battles": resumed_self_battles,
         "cross_model_team_overlap_rate": (cross_model_count / len(unique_hashes)) if unique_hashes else 0.0,
+        "corpus_team_overlap_rate": (corpus_pool_teams / len(unique_hashes)) if unique_hashes else 0.0,
         "unique_required_battles": unique_total_battles,
         "recalled_unique_battles": recalled_unique,
         "new_battles_simulated": new_unique,
@@ -332,21 +368,19 @@ def load_training_team_hashes(
     return hashes
 
 
-def score_pastes_instrumented(
+def plan_pastes_cache_metrics(
     con: sqlite3.Connection,
     pastes: Sequence[str],
     *,
     per_cell: int = 1,
-    seed: int | None = None,
     origin: str = "eval",
     arm_origin_prefix: str | Sequence[str] | None = None,
     set_name: str = "top50",
     policy_id: int | None = None,
-    runner: Any = None,
     training_hashes: AbstractSet[str] | None = None,
     canonicalize: Callable[[str], str] | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Measure pre-battle SQLite cache-hit and repetition stats, then score pastes via `matchup_db`."""
+) -> dict[str, Any]:
+    """Compute a read-only pre-battle snapshot of cache/repetition metrics to persist before battling."""
     import matchup_db as mdb
 
     pid = mdb.get_policy(con) if policy_id is None else int(policy_id)
@@ -364,6 +398,42 @@ def score_pastes_instrumented(
     )
     if training_hashes is not None:
         metrics.update(training_copy_stats(hashes, training_hashes))
+    return metrics
+
+
+def score_pastes_instrumented(
+    con: sqlite3.Connection,
+    pastes: Sequence[str],
+    *,
+    per_cell: int = 1,
+    seed: int | None = None,
+    origin: str = "eval",
+    arm_origin_prefix: str | Sequence[str] | None = None,
+    set_name: str = "top50",
+    policy_id: int | None = None,
+    runner: Any = None,
+    training_hashes: AbstractSet[str] | None = None,
+    canonicalize: Callable[[str], str] | None = None,
+    pre_battle_plan: Mapping[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Measure (or reuse persisted) pre-battle SQLite cache-hit & repetition stats, then score via `matchup_db`."""
+    import matchup_db as mdb
+
+    pid = mdb.get_policy(con) if policy_id is None else int(policy_id)
+    if pre_battle_plan is not None:
+        metrics = dict(pre_battle_plan)
+    else:
+        metrics = plan_pastes_cache_metrics(
+            con,
+            pastes,
+            per_cell=per_cell,
+            origin=origin,
+            arm_origin_prefix=arm_origin_prefix,
+            set_name=set_name,
+            policy_id=pid,
+            training_hashes=training_hashes,
+            canonicalize=canonicalize,
+        )
     scores = mdb.score_pastes(
         con,
         list(pastes),

@@ -126,6 +126,12 @@ class TrainConfig:
                 'legality_teams must be >= 1: every text diffusion training run must log '
                 f'per-epoch rule-breaking shares (AGENTS.md), got {self.legality_teams}'
             )
+        for field_name in ('global_batch', 'micro_batch', 'val_batch', 'patience', 'legality_steps', 'legality_batch'):
+            val = int(getattr(self, field_name))
+            if val < 1:
+                raise ValueError(f'{field_name} must be >= 1, got {val}')
+        if not self.val_strata_t:
+            raise ValueError('val_strata_t must be non-empty')
 
 
 def resolve_device(requested: str = 'auto') -> torch.device:
@@ -650,15 +656,28 @@ def _wandb_stratum_scalars(entry: dict[str, Any]) -> dict[str, float]:
     return extra
 
 
+def _flatten_offset_ranks(pad_diag: dict[str, Any], map_key: str, prefix: str, out: dict[str, float]) -> None:
+    for field, offsets in (pad_diag.get(map_key) or {}).items():
+        for idx, val in enumerate(offsets):
+            if val is not None and math.isfinite(float(val)):
+                out[f'pad_diag/{prefix}_{field}_off{idx}'] = float(val)
+
+
 def _wandb_pad_diag_scalars(entry: dict[str, Any]) -> dict[str, float]:
     pad_diag = entry.get('pad_diagnostics')
     if not isinstance(pad_diag, dict):
         return {}
     extra: dict[str, float] = {}
-    for field, offsets in (pad_diag.get('mean_commit_rank_by_field_offset') or {}).items():
-        for idx, val in enumerate(offsets):
-            if val is not None and math.isfinite(float(val)):
-                extra[f'pad_diag/commit_rank_{field}_off{idx}'] = float(val)
+    for scalar_key in ('mid_slot_pad_rate_multitoken', 'leading_slot_pad_rate_multitoken'):
+        val = pad_diag.get(scalar_key)
+        if val is not None and math.isfinite(float(val)):
+            extra[f'pad_diag/{scalar_key}'] = float(val)
+    for map_key, prefix in (
+        ('mean_commit_rank_by_field_offset', 'commit_rank'),
+        ('mean_pad_commit_rank_by_field_offset', 'pad_commit_rank'),
+        ('mean_content_commit_rank_by_field_offset', 'content_commit_rank'),
+    ):
+        _flatten_offset_ranks(pad_diag, map_key, prefix, extra)
     for field, stats in (pad_diag.get('generated_name_lengths') or {}).items():
         if not isinstance(stats, dict):
             continue
@@ -667,6 +686,56 @@ def _wandb_pad_diag_scalars(entry: dict[str, Any]) -> dict[str, float]:
             if val is not None and math.isfinite(float(val)):
                 extra[f'pad_diag/name_len_{field}_{stat_name}'] = float(val)
     return extra
+
+
+def _git_head_sha() -> str | None:
+    import subprocess
+
+    try:
+        out = subprocess.check_output(
+            ['git', 'rev-parse', '--short=12', 'HEAD'],
+            cwd=str(Path(__file__).resolve().parent),
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha256: str) -> dict[str, Any]:
+    return {
+        'scale': cfg.scale,
+        'init_mode': cfg.init_mode,
+        'repo': spec.repo,
+        'revision': spec.revision,
+        'table_sha256': table_sha256,
+        'epochs': int(cfg.epochs),
+        'global_batch': int(cfg.global_batch),
+        'peak_lr': float(cfg.peak_lr),
+        'min_lr': float(cfg.min_lr),
+        'warmup_steps': int(cfg.warmup_steps),
+        'seed': int(cfg.seed),
+        'val_strata_t': [float(t) for t in cfg.val_strata_t],
+    }
+
+
+def _verify_resume_provenance(saved: dict[str, Any] | None, current: dict[str, Any], resume_path: Path) -> None:
+    if not isinstance(saved, dict):
+        raise ValueError(
+            f'Resume checkpoint {resume_path} is missing provenance metadata; refusing to splice '
+            'unknown state into the current experiment.'
+        )
+    mismatches = [
+        f'{k}: saved={saved.get(k)!r} vs current={current.get(k)!r}'
+        for k in current
+        if saved.get(k) != current.get(k)
+    ]
+    if mismatches:
+        raise ValueError(
+            f'Resume checkpoint {resume_path} provenance mismatch (refusing to splice runs): '
+            + '; '.join(mismatches)
+        )
 
 
 def _open_validator(cfg: TrainConfig, custom_validate: Callable[[str], str | None] | None):
@@ -686,10 +755,12 @@ def _maybe_resume_state(
     stopper: EarlyStopper,
     *,
     device: torch.device,
+    expected_provenance: dict[str, Any],
 ) -> tuple[int, int, list[dict[str, Any]]]:
     if not resume_path.exists():
         return 0, 0, []
     ck = ckpt_io.load_checkpoint(resume_path, trusted_objects=True, map_location='cpu')
+    _verify_resume_provenance(ck.get('provenance'), expected_provenance, resume_path)
     model.load_state_dict(ck['model_state_dict'])
     ema_model.load_state_dict(ck['ema_state_dict'])
     model.to(device)
@@ -709,12 +780,16 @@ def _save_resume_state(
     epoch: int,
     step: int,
     curves: list[dict[str, Any]],
+    provenance: dict[str, Any],
+    wandb_run_id: str | None = None,
 ) -> None:
     _atomic_save_torch(
         resume_path,
         {
             'epoch': int(epoch),
             'step': int(step),
+            'provenance': provenance,
+            'wandb_run_id': wandb_run_id,
             'model_state_dict': {k: v.detach().cpu() for k, v in model.state_dict().items()},
             'ema_state_dict': {k: v.detach().cpu() for k, v in ema_model.state_dict().items()},
             'optimizer_state_dict': optimizer.state_dict(),
@@ -801,17 +876,23 @@ def _build_run_record(
     minutes: float,
     curves: list[dict[str, Any]],
     train_name_lengths: dict[str, dict[str, float]] | None,
+    tracker: wandb_track.WandbTracker | None = None,
+    nats_excluded_from_val: int = 0,
 ) -> dict[str, Any]:
+    run_name = cfg.run_name or spec.arm_code(cfg.init_mode)
     return {
-        'run_name': cfg.run_name or spec.arm_code(cfg.init_mode),
+        'run_name': run_name,
+        'reader_name': reader_run_name(cfg.scale, cfg.init_mode, run_name),
         'arm_code': spec.arm_code(cfg.init_mode),
         'scale': cfg.scale,
         'init_mode': cfg.init_mode,
         'repo': spec.repo,
         'revision': spec.revision,
+        'git_commit': _git_head_sha(),
         'table_sha256': table_sha256,
         'n_train': int(n_train),
         'val_rows': int(n_val),
+        'val_nats_1024_excluded': int(nats_excluded_from_val),
         'device': device.type,
         'amp_dtype': 'bfloat16' if use_amp_bf16 else 'float32',
         'best_epoch': stopper.best_index,
@@ -819,6 +900,7 @@ def _build_run_record(
         'stopped_epoch': int(stopped_epoch),
         'stop_reason': stop_reason,
         'minutes': round(float(minutes), 3),
+        'wandb': tracker.metadata() if tracker is not None else None,
         'config': asdict(cfg),
         'train_name_lengths': train_name_lengths,
         'curves': curves,
@@ -901,7 +983,7 @@ def _finalize_already_stopped(
         cfg, spec, table_sha256=table_sha256, n_train=n_train, n_val=n_val,
         device=device, use_amp_bf16=use_amp_bf16, stopper=stopper, stopped_epoch=start_epoch,
         stop_reason=reason, minutes=float((existing or {}).get('minutes', 0.0)),
-        curves=curves, train_name_lengths=train_name_lengths,
+        curves=curves, train_name_lengths=train_name_lengths, tracker=tracker,
     )
     _atomic_write_json(results_path, final_record)
     if tracker is not None:
@@ -957,8 +1039,14 @@ def train_ettin_mdlm(
     )
 
     resume_path = out_dir / f'{run_name}_resume.pt'
+    provenance = _resume_provenance(cfg, spec, data['sha256'])
+    nats_excluded = int(data.get('n_val_nats_excluded', 0))
+    display_name = reader_run_name(cfg.scale, cfg.init_mode, run_name)
+    wandb_run_id = getattr(getattr(tracker, 'run', None), 'id', None) if tracker is not None else None
     start_epoch, step, curves = (
-        _maybe_resume_state(resume_path, net, ema_net, optimizer, stopper, device=device)
+        _maybe_resume_state(
+            resume_path, net, ema_net, optimizer, stopper, device=device, expected_provenance=provenance
+        )
         if cfg.resume
         else (0, 0, [])
     )
@@ -1000,6 +1088,7 @@ def train_ettin_mdlm(
                     device=device, use_amp_bf16=use_amp, stopper=stopper, stopped_epoch=0,
                     stop_reason='running', minutes=(time.perf_counter() - t_start) / 60.0,
                     curves=curves, train_name_lengths=train_name_lengths,
+                    tracker=tracker, nats_excluded_from_val=nats_excluded,
                 ),
             )
 
@@ -1029,17 +1118,21 @@ def train_ettin_mdlm(
                 ema_net, cfg, spec, out_dir, run_name,
                 epoch=epoch, step=step, is_best=is_best, best_val_loss=stopper.best,
             )
-            _save_resume_state(resume_path, net, ema_net, optimizer, stopper, epoch=epoch, step=step, curves=curves)
+            _save_resume_state(
+                resume_path, net, ema_net, optimizer, stopper,
+                epoch=epoch, step=step, curves=curves, provenance=provenance, wandb_run_id=wandb_run_id,
+            )
             record = _build_run_record(
                 cfg, spec, table_sha256=data['sha256'], n_train=len(train_x), n_val=len(val_x),
                 device=device, use_amp_bf16=use_amp, stopper=stopper, stopped_epoch=stopped_epoch,
                 stop_reason='early_stopping' if should_stop else 'running',
                 minutes=(time.perf_counter() - t_start) / 60.0,
                 curves=curves, train_name_lengths=train_name_lengths,
+                tracker=tracker, nats_excluded_from_val=nats_excluded,
             )
             _atomic_write_json(results_path, record)
             print(
-                f'[{run_name}] ep {epoch:02d}/{cfg.epochs} | step {step} | '
+                f'[{display_name}] ep {epoch:02d}/{cfg.epochs} | step {step} | '
                 f'train {entry["train_loss"]:.4f} (value-token {entry["train_value_ce"]:.3f}, pad-token {entry["train_pad_ce"]:.3f}) | '
                 f'validation {entry["val_loss"]:.4f} (value-token {entry["val_value_ce"]:.3f}, pad-token {entry["val_pad_ce"]:.3f}) | '
                 f'illegal {entry["illegal_share"]:.1%} | {entry["epoch_seconds"]:.1f}s',
@@ -1060,6 +1153,7 @@ def train_ettin_mdlm(
             device=device, use_amp_bf16=use_amp, stopper=stopper, stopped_epoch=stopped_epoch,
             stop_reason=stop_reason, minutes=(time.perf_counter() - t_start) / 60.0,
             curves=curves, train_name_lengths=train_name_lengths,
+            tracker=tracker, nats_excluded_from_val=nats_excluded,
         )
         _atomic_write_json(results_path, final_record)
         if tracker is not None:
@@ -1166,6 +1260,11 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
 def main(argv: Sequence[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
     cfg = config_from_args(args)
+    out_dir = Path(cfg.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    wandb_id_file = out_dir / f'{cfg.run_name}_wandb_id.txt'
+    saved_run_id = wandb_id_file.read_text().strip() if (cfg.resume and wandb_id_file.exists()) else None
+    wandb_dir = os.environ.get('WANDB_DIR') or str(out_dir / 'wandb')
     display_name = reader_run_name(cfg.scale, cfg.init_mode, cfg.run_name)
     with wandb_track.from_cli_args(
         args,
@@ -1174,7 +1273,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         tags=['ettin', f'ettin-{cfg.scale}', cfg.init_mode, 'mdlm'],
         config=asdict(cfg),
         smoke=cfg.smoke,
+        run_id=saved_run_id or None,
+        resume='allow' if saved_run_id else None,
+        dir=wandb_dir,
     ) as tracker:
+        if tracker.run is not None and getattr(tracker.run, 'id', None):
+            wandb_id_file.write_text(str(tracker.run.id) + '\n')
         train_ettin_mdlm(cfg, tracker=tracker)
 
 

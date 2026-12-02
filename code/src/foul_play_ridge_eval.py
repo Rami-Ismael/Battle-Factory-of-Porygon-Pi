@@ -98,8 +98,8 @@ ARMS = {
         color="#ea580c",
     ),
     "net84_foul_play_ridge_214k_conf_notables": dict(
-        reader="Confidence-order, table-free 84-field baseline (matched 214k)",
-        short="Confidence-order, no-tables Ridge Foul Play (matched 214k)",
+        reader="Confidence-order, sampling tables off, no repair (matched 214k)",
+        short="Confidence-order, sampling tables off, no repair",
         checkpoint="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
         table="lossdata84_foul_play_ridge_214k.npz",
         nats_key="foul_play_ridge_214k_no_table_loss",
@@ -302,15 +302,19 @@ def _optional_training_hashes(table_name):
     return MCM.load_training_team_hashes(table_path) if table_path.exists() else None
 
 
-def _cell_scored_for_db(cell, target_db, use_shared):
+def _cell_scored_for_db(cell, target_db, use_shared, *, force_rebattle=False):
+    if force_rebattle:
+        return False
     if "y" not in cell or len(cell["y"]) != len(cell["pastes"]):
         return False
-    if not use_shared:
+    # Preserve legacy cells already scored before `battle_db` tracking existed (never overwrite stored reference arms)
+    recorded_db = cell.get("battle_db")
+    if recorded_db is None or not use_shared:
         return True
-    return cell.get("battle_db") == str(target_db)
+    return recorded_db == str(target_db)
 
 
-def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=True):
+def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=True, force_rebattle=False):
     if MDB.SLOT_ORDER != "shuffled":
         raise SystemExit(f"VGC_SLOT_ORDER={MDB.SLOT_ORDER}: Foul Play evaluation must shuffle slots")
     out_dir = Path(out_dir)
@@ -346,7 +350,7 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=Tru
     hash_cache = {}
     for tag in ordered_tags:
         cell = state["cells"][tag]
-        if _cell_scored_for_db(cell, target_db, use_shared):
+        if _cell_scored_for_db(cell, target_db, use_shared, force_rebattle=force_rebattle):
             continue
         arm_key = cell["arm"]
         table_name = ARMS[arm_key]["table"]
@@ -354,6 +358,17 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=Tru
             hash_cache[table_name] = _optional_training_hashes(table_name)
         seed0 = state["arms"][arm_key]["seed0"]
         t0 = time.perf_counter()
+        if "cache_plan" not in cell:
+            cell["cache_plan"] = MCM.plan_pastes_cache_metrics(
+                con,
+                cell["pastes"],
+                per_cell=PER_CELL,
+                origin=f"fp_ridge_eval:{tag}",
+                arm_origin_prefix=(f"fp_ridge_eval:{arm_key}_", f"statpoints84:{arm_key}_"),
+                policy_id=pid,
+                training_hashes=hash_cache[table_name],
+            )
+            save_state(path, state)
         scores, cmetrics = MCM.score_pastes_instrumented(
             con,
             cell["pastes"],
@@ -364,6 +379,7 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=Tru
             policy_id=pid,
             runner=runner,
             training_hashes=hash_cache[table_name],
+            pre_battle_plan=cell["cache_plan"],
         )
         ok = all(s["score"] is not None and s["coverage"] == s["columns"] and s["battles"] >= PER_CELL * s["columns"] for s in scores)
         if not ok:
@@ -373,6 +389,7 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=Tru
         cell["battles"] = int(sum(s["battles"] for s in scores))
         cell["team_ids"] = [int(s["team_id"]) for s in scores]
         cell["cache_metrics"] = cmetrics
+        cell.pop("cache_plan", None)
         cell["battle_db"] = str(target_db)
         save_state(path, state)
         print(
@@ -878,14 +895,22 @@ def main(argv=None):
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--arms", default=None, help="comma-separated arm keys")
-    ap.add_argument("--shared-db", action="store_true", default=True, help="store battles in shared ~/vgc-data/matchup_regmb.sqlite (default)")
-    ap.add_argument("--private-db", action="store_true", help="store battles in a run-local private SQLite database instead of shared matchup_regmb.sqlite")
+    ap.add_argument("--shared-db", action=argparse.BooleanOptionalAction, default=True, help="store battles in shared ~/vgc-data/matchup_regmb.sqlite (default: True)")
+    ap.add_argument("--private-db", action="store_true", help="alias for --no-shared-db")
+    ap.add_argument("--force-rebattle", action="store_true", help="re-score cells even if y is already stored")
     a = ap.parse_args(argv)
     arms = [x for x in a.arms.split(",") if x] if a.arms else None
     if a.cmd == "sample":
         run_sample(out_dir=a.out, smoke=a.smoke, arms=arms)
     elif a.cmd == "battle":
-        run_battle(out_dir=a.out, smoke=a.smoke, workers=a.workers, arms=arms, shared_db=not a.private_db)
+        run_battle(
+            out_dir=a.out,
+            smoke=a.smoke,
+            workers=a.workers,
+            arms=arms,
+            shared_db=bool(a.shared_db and not a.private_db),
+            force_rebattle=bool(a.force_rebattle),
+        )
     elif a.cmd == "report":
         run_report(out_dir=a.out, smoke=a.smoke)
 

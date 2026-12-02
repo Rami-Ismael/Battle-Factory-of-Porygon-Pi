@@ -163,36 +163,65 @@ def sample_ettin_mdlm(
     commit_rank = torch.full((batch_size, num_slots), -1, dtype=torch.long, device=device)
     commit_step = torch.full((batch_size, num_slots), -1, dtype=torch.long, device=device)
 
-    plan = memory_bench.schedule(num_slots, int(steps))
-    committed_so_far = 0
+    init_masked = x_cond.index_select(1, slot_idx) == mask_id
+    per_row_masked = init_masked.sum(dim=1)
+    max_masked = int(per_row_masked.max().item()) if batch_size > 0 and num_slots > 0 else 0
+    if max_masked == 0:
+        return SampleResult(
+            ids=x_cond,
+            slot_indices=slot_idx,
+            commit_rank=commit_rank,
+            commit_step=commit_step,
+            steps_run=0,
+        )
+
+    n_steps = max(1, min(int(steps), max_masked))
+    plan = memory_bench.schedule(max_masked, n_steps)
+    committed_per_row = torch.zeros(batch_size, dtype=torch.long, device=device)
+    steps_run = 0
     for step_idx, k in enumerate(plan):
+        current = x_cond.index_select(1, slot_idx)
+        still_masked = current == mask_id
+        rem_per_row = still_masked.sum(dim=1)
+        if int(rem_per_row.max().item()) == 0:
+            break
+        steps_run += 1
         guided = _step_guided_logits(
             model, x_cond, x_uncond, slot_idx,
             guidance=guidance, mask_id=mask_id, use_amp_bf16=use_amp_bf16,
         )
         x0 = memory_bench.gumbel_argmax(guided, float(temperature), generator)
         conf = torch.softmax(guided, dim=-1).gather(-1, x0.unsqueeze(-1)).squeeze(-1)
-        current = x_cond.index_select(1, slot_idx)
-        conf = torch.where(current == mask_id, conf, torch.full_like(conf, -math.inf))
-        chosen = conf.topk(k, dim=1).indices
-        picked = x0.gather(1, chosen)
+        conf = torch.where(still_masked, conf, torch.full_like(conf, -math.inf))
 
-        updated = current.scatter(1, chosen, picked)
+        k_eff = min(k, num_slots)
+        chosen = conf.topk(k_eff, dim=1).indices
+        picked = x0.gather(1, chosen)
+        # Never overwrite already-visible tokens: only apply picks that are strictly within remaining masked slots
+        pos_in_step = torch.arange(k_eff, dtype=torch.long, device=device).unsqueeze(0)
+        valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
+
+        cur_at_chosen = current.gather(1, chosen)
+        new_at_chosen = torch.where(valid_pick, picked, cur_at_chosen)
+        updated = current.scatter(1, chosen, new_at_chosen)
         x_cond[:, slot_idx] = updated
         if x_uncond is not None:
             x_uncond[:, slot_idx] = updated
 
-        ranks = torch.arange(committed_so_far, committed_so_far + k, dtype=torch.long, device=device)
-        commit_rank.scatter_(1, chosen, ranks.unsqueeze(0).expand(batch_size, k))
-        commit_step.scatter_(1, chosen, torch.full((batch_size, k), step_idx, dtype=torch.long, device=device))
-        committed_so_far += k
+        cand_ranks = committed_per_row.unsqueeze(1) + pos_in_step
+        cur_ranks = commit_rank.gather(1, chosen)
+        commit_rank.scatter_(1, chosen, torch.where(valid_pick, cand_ranks, cur_ranks))
+        cur_steps = commit_step.gather(1, chosen)
+        step_fill = torch.full((batch_size, k_eff), step_idx, dtype=torch.long, device=device)
+        commit_step.scatter_(1, chosen, torch.where(valid_pick, step_fill, cur_steps))
+        committed_per_row = committed_per_row + valid_pick.sum(dim=1)
 
     return SampleResult(
         ids=x_cond,
         slot_indices=slot_idx,
         commit_rank=commit_rank,
         commit_step=commit_step,
-        steps_run=len(plan),
+        steps_run=steps_run,
     )
 
 
@@ -268,22 +297,35 @@ def _scan_slot_pad_and_lengths(
     *,
     pad_id: int,
     denom: float,
-) -> tuple[dict[str, list[float]], int, int, int, list[int], list[int]]:
+) -> dict[str, Any]:
     by_field_offset: dict[str, list[list[float]]] = {}
+    pad_by_field_offset: dict[str, list[list[float]]] = {}
+    content_by_field_offset: dict[str, list[list[float]]] = {}
     mid_pad_slots = 0
     leading_pad_slots = 0
     total_field_slots = 0
+    multitoken_field_slots = 0
     species_lens: list[int] = []
     move_lens: list[int] = []
     flat_cursor = 0
     for slot in slots:
         by_field_offset.setdefault(slot.field, [[] for _ in range(slot.length)])
+        pad_by_field_offset.setdefault(slot.field, [[] for _ in range(slot.length)])
+        content_by_field_offset.setdefault(slot.field, [[] for _ in range(slot.length)])
         block_toks = slot_toks[:, flat_cursor:flat_cursor + slot.length]
         block_ranks = rank_np[:, flat_cursor:flat_cursor + slot.length] / denom
         for off in range(slot.length):
-            by_field_offset[slot.field][off].extend(block_ranks[:, off].tolist())
+            col_ranks = block_ranks[:, off]
+            col_is_pad = block_toks[:, off] == int(pad_id)
+            by_field_offset[slot.field][off].extend(col_ranks.tolist())
+            if bool(col_is_pad.any()):
+                pad_by_field_offset[slot.field][off].extend(col_ranks[col_is_pad].tolist())
+            if bool((~col_is_pad).any()):
+                content_by_field_offset[slot.field][off].extend(col_ranks[~col_is_pad].tolist())
         for row_toks in block_toks:
             total_field_slots += 1
+            if slot.length > 1:
+                multitoken_field_slots += 1
             mid_pad_slots += int(has_mid_slot_pad(row_toks, pad_id))
             leading_pad_slots += int(has_leading_slot_pad(row_toks, pad_id))
             if slot.field == 'species':
@@ -291,11 +333,30 @@ def _scan_slot_pad_and_lengths(
             elif slot.field == 'moves':
                 move_lens.append(_content_token_count(row_toks, pad_id))
         flat_cursor += slot.length
-    rank_by_offset = {
-        field: [float(np.mean(vals)) if vals else 0.0 for vals in offsets]
-        for field, offsets in by_field_offset.items()
+
+    def _mean_or_none(vals: list[float]) -> float | None:
+        return float(np.mean(vals)) if vals else None
+
+    return {
+        'rank_by_offset': {
+            field: [float(np.mean(vals)) if vals else 0.0 for vals in offsets]
+            for field, offsets in by_field_offset.items()
+        },
+        'pad_rank_by_offset': {
+            field: [_mean_or_none(vals) for vals in offsets]
+            for field, offsets in pad_by_field_offset.items()
+        },
+        'content_rank_by_offset': {
+            field: [_mean_or_none(vals) for vals in offsets]
+            for field, offsets in content_by_field_offset.items()
+        },
+        'mid_pad_slots': mid_pad_slots,
+        'leading_pad_slots': leading_pad_slots,
+        'total_field_slots': total_field_slots,
+        'multitoken_field_slots': multitoken_field_slots,
+        'species_lens': species_lens,
+        'move_lens': move_lens,
     }
-    return rank_by_offset, mid_pad_slots, leading_pad_slots, total_field_slots, species_lens, move_lens
 
 
 def summarize_pad_diagnostics(
@@ -318,12 +379,10 @@ def summarize_pad_diagnostics(
     pad_ranks = rank_np[is_pad]
     content_ranks = rank_np[~is_pad]
 
-    rank_by_offset, mid_pad_slots, leading_pad_slots, total_field_slots, species_lens, move_lens = (
-        _scan_slot_pad_and_lengths(slot_toks, rank_np, slots, pad_id=pad_id, denom=denom)
-    )
+    scan = _scan_slot_pad_and_lengths(slot_toks, rank_np, slots, pad_id=pad_id, denom=denom)
     gen_lengths: dict[str, dict[str, float]] = {
-        'species': edata.length_summary(species_lens),
-        'moves': edata.length_summary(move_lens),
+        'species': edata.length_summary(scan['species_lens']),
+        'moves': edata.length_summary(scan['move_lens']),
     }
     if train_name_lengths:
         for field in ('species', 'moves'):
@@ -333,18 +392,27 @@ def summarize_pad_diagnostics(
                     gen_lengths[field]['mean'] - float(train_name_lengths[field]['mean'])
                 )
 
+    total_slots = int(scan['total_field_slots'])
+    multi_slots = int(scan['multitoken_field_slots'])
+    mid_pad = int(scan['mid_pad_slots'])
+    lead_pad = int(scan['leading_pad_slots'])
     return {
         'pad_token_share': float(is_pad.mean()) if is_pad.size else 0.0,
         'mean_pad_commit_rank_norm': float(pad_ranks.mean() / denom) if pad_ranks.size else None,
         'mean_content_commit_rank_norm': float(content_ranks.mean() / denom) if content_ranks.size else None,
         'mean_pad_commit_rank_raw': float(pad_ranks.mean()) if pad_ranks.size else None,
         'mean_content_commit_rank_raw': float(content_ranks.mean()) if content_ranks.size else None,
-        'mid_slot_pad_rate': (mid_pad_slots / total_field_slots) if total_field_slots else 0.0,
-        'mid_slot_pad_count': int(mid_pad_slots),
-        'leading_slot_pad_rate': (leading_pad_slots / total_field_slots) if total_field_slots else 0.0,
-        'leading_slot_pad_count': int(leading_pad_slots),
-        'total_field_slots': int(total_field_slots),
-        'mean_commit_rank_by_field_offset': rank_by_offset,
+        'mid_slot_pad_rate': (mid_pad / total_slots) if total_slots else 0.0,
+        'mid_slot_pad_rate_multitoken': (mid_pad / multi_slots) if multi_slots else 0.0,
+        'mid_slot_pad_count': mid_pad,
+        'leading_slot_pad_rate': (lead_pad / total_slots) if total_slots else 0.0,
+        'leading_slot_pad_rate_multitoken': (lead_pad / multi_slots) if multi_slots else 0.0,
+        'leading_slot_pad_count': lead_pad,
+        'total_field_slots': total_slots,
+        'multitoken_field_slots': multi_slots,
+        'mean_commit_rank_by_field_offset': scan['rank_by_offset'],
+        'mean_pad_commit_rank_by_field_offset': scan['pad_rank_by_offset'],
+        'mean_content_commit_rank_by_field_offset': scan['content_rank_by_offset'],
         'generated_name_lengths': gen_lengths,
     }
 
@@ -443,8 +511,10 @@ def evaluate_epoch_legality(
     keep_samples: int = 0,
 ) -> dict[str, Any]:
     """Run per-epoch unconstrained legality check in a forked RNG state (`AGENTS.md`)."""
-    if n_teams <= 0:
-        return {}
+    if n_teams < 1:
+        raise ValueError(f'n_teams must be >= 1 for per-epoch rule-breaking log, got {n_teams}')
+    if steps < 1:
+        raise ValueError(f'steps must be >= 1, got {steps}')
     t0 = time.perf_counter()
     was_training = model.training
     model.eval()
@@ -523,6 +593,7 @@ def evaluate_epoch_legality(
                 'reasons': v['reasons'],
                 'special_dropped': v.get('special_dropped', 0),
                 'emitted_special_tokens': inspect_sequence_special_tokens(filled_np[idx].tolist(), slot_pos, batcher.tokenizer),
+                'raw_text': batcher.tokenizer.decode(filled_np[idx].tolist(), skip_special_tokens=False),
                 'text': v['text'],
             }
             for idx, v in enumerate(verdicts[:keep_samples])
@@ -584,6 +655,7 @@ def decode_eye_read_previews(
                 'reasons': verdict['reasons'],
                 'special_dropped': verdict.get('special_dropped', 0),
                 'emitted_special_tokens': inspect_sequence_special_tokens(row_ids, slot_pos, batcher.tokenizer),
+                'raw_text': batcher.tokenizer.decode(row_ids, skip_special_tokens=False),
                 'text': verdict['text'],
             })
     if was_training:

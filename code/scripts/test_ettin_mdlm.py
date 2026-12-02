@@ -441,8 +441,35 @@ class TrainerAndResumeTest(unittest.TestCase):
             # One W&B log call per epoch (never a duplicate second log call at the same epoch)
             self.assertEqual(len(logged_steps), 2)
 
-            # Resume to epoch 2
+            # Simulate an interrupted 2-epoch run that finished epoch 1, then resume cleanly to epoch 2
             cfg2 = etrain.TrainConfig(**{**cfg.__dict__, 'epochs': 2, 'resume': True})
+            resume_ckpt = etrain.ckpt_io.load_checkpoint(
+                Path(tmp) / 'unit_ettin_resume.pt', trusted_objects=True, map_location='cpu'
+            )
+            resume_ckpt['provenance'] = etrain._resume_provenance(cfg2, edata.ETTIN_SCALES['17m'], dataset['sha256'])
+            etrain._atomic_save_torch(Path(tmp) / 'unit_ettin_resume.pt', resume_ckpt)
+
+            # Resuming with changed init_mode or epochs must be refused (no silent splicing)
+            other_init = 'pretrained' if cfg2.init_mode == 'random' else 'random'
+            bad_cfg_init = etrain.TrainConfig(**{**cfg2.__dict__, 'init_mode': other_init})
+            with self.assertRaises(ValueError):
+                etrain.train_ettin_mdlm(
+                    bad_cfg_init,
+                    model=TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id),
+                    tokenizer=tok,
+                    dataset=dataset,
+                    validate_fn=lambda _p: None,
+                )
+            bad_cfg_ep = etrain.TrainConfig(**{**cfg2.__dict__, 'epochs': 3})
+            with self.assertRaises(ValueError):
+                etrain.train_ettin_mdlm(
+                    bad_cfg_ep,
+                    model=TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id),
+                    tokenizer=tok,
+                    dataset=dataset,
+                    validate_fn=lambda _p: None,
+                )
+
             model2 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
             rec2 = etrain.train_ettin_mdlm(
                 cfg2, model=model2, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None
@@ -722,6 +749,8 @@ class MatchupCacheMetricsTest(unittest.TestCase):
         self.assertAlmostEqual(stats['db_cache_hit_rate'], 0.5)
 
         # Canonical slot hash neutralizes neutral natures (Quirky -> Serious) identically to matchup_db
+        import matchup_db as mdb
+
         slot_q = {'species': 'Tyranitar', 'item': 'Tyranitarite', 'ability': 'Sand Stream', 'nature': 'Quirky',
                   'moves': ['Rock Slide', 'Protect'], 'evs': {'HP': 27, 'Atk': 26, 'Def': 1, 'SpA': 0, 'SpD': 0, 'Spe': 12}}
         slot_s = dict(slot_q, nature='Serious', moves=['Protect', 'Rock Slide'])
@@ -729,6 +758,107 @@ class MatchupCacheMetricsTest(unittest.TestCase):
             cache_metrics.canonical_hash_from_slots([slot_q]),
             cache_metrics.canonical_hash_from_slots([slot_s]),
         )
+        paste_q = (
+            "Tyranitar @ Tyranitarite\nAbility: Sand Stream\nLevel: 50\n"
+            "EVs: 27 HP / 26 Atk / 1 Def / 12 Spe\nQuirky Nature\n- Rock Slide\n- Protect\n"
+        )
+        self.assertEqual(
+            cache_metrics.canonical_hash_from_slots([slot_q]),
+            mdb.canon_hash(mdb.canonical_paste(paste_q)),
+        )
+
+    def test_nested_arm_prefix_isolation_corpus_split_and_pre_battle_snapshot(self):
+        con = sqlite3.connect(':memory:')
+        con.executescript(
+            """
+            CREATE TABLE team (team_id INTEGER PRIMARY KEY, format_id TEXT, canon_hash TEXT, origin TEXT);
+            CREATE TABLE cell (policy_id INTEGER, lo INTEGER, hi INTEGER, battles INTEGER);
+            INSERT INTO team VALUES (1, 'regmb', 'opp1', 'top50');
+            INSERT INTO team VALUES (2, 'regmb', 'opp2', 'top50');
+            INSERT INTO team VALUES (10, 'regmb', 'h_nested_other', 'statpoints84:my_arm_no_table_loss_ask12_s1');
+            INSERT INTO team VALUES (11, 'regmb', 'h_corpus', 'vgcpastes');
+            INSERT INTO team VALUES (12, 'regmb', 'h_same_arm', 'statpoints84:my_arm_ask10_s1');
+            INSERT INTO cell VALUES (1, 1, 10, 1);
+            INSERT INTO cell VALUES (1, 2, 10, 1);
+            INSERT INTO cell VALUES (1, 1, 11, 1);
+            """
+        )
+        stats = cache_metrics.sqlite_cache_plan_stats(
+            con, 1, ['h_nested_other', 'h_corpus', 'h_same_arm'], [1, 2],
+            per_cell=1, format_id='regmb',
+            arm_origin_prefix=('statpoints84:my_arm_', 'fp_ridge_eval:my_arm_'),
+            cell_origin='statpoints84:my_arm_ask12_s1',
+        )
+        # Nested sibling `my_arm_no_table_loss_ask12_s1` must be cross-model, NOT same-arm!
+        self.assertEqual(stats['same_arm_prior_teams'], 1)
+        self.assertEqual(stats['cross_model_preexisting_teams'], 1)
+        # Corpus team `vgcpastes` must be corpus_preexisting_teams, NOT cross-model!
+        self.assertEqual(stats['corpus_preexisting_teams'], 1)
+
+    def test_legacy_foul_play_cells_without_battle_db_stay_scored(self):
+        try:
+            import foul_play_ridge_eval as fpre
+        except ModuleNotFoundError as exc:
+            self.skipTest(f'foul_play_ridge_eval dependency missing in this venv: {exc}')
+
+        legacy_cell = {'pastes': ['p1', 'p2'], 'y': [0.5, 0.6]}
+        self.assertTrue(fpre._cell_scored_for_db(legacy_cell, '/shared.sqlite', True))
+        self.assertFalse(fpre._cell_scored_for_db(legacy_cell, '/shared.sqlite', True, force_rebattle=True))
+        unscored_cell = {'pastes': ['p1', 'p2']}
+        self.assertFalse(fpre._cell_scored_for_db(unscored_cell, '/shared.sqlite', True))
+
+
+class RegressionSafetyTest(unittest.TestCase):
+    def test_sampler_never_overwrites_visible_tokens_in_slot_indices(self):
+        tok = FakeEttinTokenizer()
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id).eval()
+        # Canvas of length 8: position 2 is visible (token 77), position 5 is [MASK]
+        canvas = torch.tensor([[10, 11, 77, 13, 14, tok.mask_token_id, 16, 17]], dtype=torch.long)
+        res = esample.sample_ettin_mdlm(
+            model,
+            canvas,
+            slot_indices=[2, 5],
+            mask_id=tok.mask_token_id,
+            guidance=1.0,
+            temperature=0.0,
+            steps=4,
+        )
+        self.assertEqual(int(res.ids[0, 2].item()), 77)
+        self.assertNotEqual(int(res.ids[0, 5].item()), tok.mask_token_id)
+        self.assertEqual(int(res.commit_rank[0, 0].item()), -1)
+        self.assertEqual(int(res.commit_rank[0, 1].item()), 0)
+
+    def test_fast_vs_slow_ask_tie_rounding_parity(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        row = _synthetic_row(vocab, offset=0)
+        team = edata.decode_team_84(row, vocab)
+        task = edata.make_blank_all6_task(team)
+        for tie_ask in (0.155, 0.255, 0.355, 0.505, 0.745):
+            batch, _, _ = batcher.assemble(np.array([row]), np.array([tie_ask], dtype=np.float64))
+            slow = diffusion_text.training_target(task, tie_ask, tok, edata.TEXT_LIMIT, batcher.pad_token, null_ask='n/a')
+            slow_ids = tok(slow, add_special_tokens=False)['input_ids']
+            self.assertEqual(batch.input_ids[0].tolist(), slow_ids, f'tie mismatch at {tie_ask}')
+
+    def test_train_config_rejects_invalid_batch_patience_and_legality_steps(self):
+        for bad_kw in (
+            {'val_batch': -1},
+            {'val_batch': 0},
+            {'global_batch': 0},
+            {'micro_batch': 0},
+            {'patience': 0},
+            {'legality_steps': 0},
+            {'legality_batch': 0},
+            {'val_strata_t': ()},
+        ):
+            with self.assertRaises(ValueError):
+                etrain.TrainConfig(**bad_kw)
+
+    def test_nats_check_1024_pinned_file_exists_and_matches_sha(self):
+        rows, sha = edata.load_nats_check_1024()
+        self.assertEqual(rows.shape, (1024, 84))
+        self.assertEqual(sha, edata.NATS_CHECK_1024_SHA256)
 
 
 class ColabBundleBuilderTest(unittest.TestCase):
@@ -820,16 +950,18 @@ class ColabBundleBuilderTest(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 exec(compile(patched_src, '<cell6>', 'exec'), {})
             out = buf.getvalue()
-            self.assertIn('Rule-breaking curve over training:', out)
+            self.assertIn('Rule-breaking curve over training (all active rules each epoch):', out)
             self.assertIn('ep 00 | train   n/a  | val 4.5000 | illegal 100.0%', out)
             self.assertIn('ep 01 | train 2.5000 | val 2.0000 | illegal 50.0%', out)
             self.assertIn('ep 02 | train 1.4000 | val 1.2345 | illegal 25.0%', out)
-            self.assertIn('Rule-by-rule violation shares (ep 00 -> best ep 02 -> last ep 02):', out)
+            self.assertIn('Rule-by-rule violation shares across all 3 rules (ep 00 -> best ep 02 -> last ep 02):', out)
             self.assertIn('does not parse as a team', out)
             self.assertIn('item used more than once', out)
             self.assertIn('n/a', out)
 
-    def test_bundle_packages_expected_files(self):
+    def test_bundle_packages_expected_files_and_scale_paths(self):
+        self.assertEqual(colab_bundle.default_bundle_out('68m').name, 'ettin_68m_colab_bundle.tar.gz')
+        self.assertEqual(colab_bundle.default_notebook_out('68m').name, 'train_ettin_68m_mdlm_colab.ipynb')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             val_dir = root / 'val'
@@ -849,14 +981,27 @@ class ColabBundleBuilderTest(unittest.TestCase):
                 table_path=table_path,
                 verify_table_sha=False,
             )
+            extract_dir = root / 'extracted'
             with tarfile.open(out_tar, 'r:gz') as tf:
                 names = set(tf.getnames())
+                tf.extractall(extract_dir, filter='data')
             self.assertIn('repo/code/scripts/ettin_mdlm_train.py', names)
             self.assertIn('repo/code/scripts/ettin_mdlm_sample.py', names)
             self.assertIn('repo/code/scripts/ettin_mdlm_preflight.py', names)
+            self.assertIn('repo/code/data/nats_check_1024.npz', names)
             self.assertIn('repo/code/src/wandb_tracking.py', names)
             self.assertIn('runtime/validator-913da36/validate-teams-batch.js', names)
             self.assertIn('results/lossdata84_foul_play_ridge_214k.npz', names)
+            # Round-trip import check from extracted bundle alone
+            import subprocess
+
+            proc = subprocess.run(
+                [sys.executable, '-c', 'import sys; sys.path.insert(0, "scripts"); import ettin_mdlm_train, ettin_mdlm_preflight'],
+                cwd=str(extract_dir / 'repo/code'),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f'Bundle import failed: {proc.stderr}')
 
 
 if __name__ == '__main__':
