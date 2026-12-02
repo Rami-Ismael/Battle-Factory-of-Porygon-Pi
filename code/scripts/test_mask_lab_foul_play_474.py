@@ -1,15 +1,50 @@
 """Unit tests for code/src/mask_lab_foul_play_474.py (issue #474)."""
 import json
+import re
 import sqlite3
 import sys
 import tempfile
+import types
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 CODE = HERE.parent
 sys.path.insert(0, str(CODE / "src"))
 
 import mask_lab_foul_play_474 as M
+
+
+def _ci_parse_slot_block(block):
+    lines = [ln.rstrip() for ln in block.splitlines() if ln.strip()]
+    if not lines:
+        return []
+    spec, _, item = lines[0].partition(" @ ")
+    evs = {s: 0 for s in M.STATS}
+    ability, nature, moves = "", "", []
+    for ln in lines[1:]:
+        if ln.startswith("Ability:"):
+            ability = ln.split(":", 1)[1].strip()
+        elif ln.startswith("EVs:"):
+            evs.update({st: int(val) for val, st in re.findall(r"(\d+)\s+(HP|Atk|Def|SpA|SpD|Spe)", ln)})
+        elif ln.endswith("Nature"):
+            nature = ln.removesuffix("Nature").strip()
+        elif ln.startswith("- "):
+            moves.append(ln[2:].strip())
+    return [{"species": spec.strip(), "item": item.strip(), "ability": ability, "nature": nature, "evs": evs, "moves": moves}]
+
+
+@contextmanager
+def _corpus_fallback_if_ci():
+    """CI has no /tmp/vgc-pilot/data/pokedex.json; stub only corpus.parse_team_text so matchup_db's
+    neutral-nature normalization, 0-EV omission, move/slot sorting, and SHA-256 still execute."""
+    if Path("/tmp/vgc-pilot/data/pokedex.json").exists():
+        yield
+        return
+    fake_corpus = types.SimpleNamespace(parse_team_text=_ci_parse_slot_block)
+    with mock.patch.object(M.MDB, "_corpus", return_value=fake_corpus):
+        yield
 
 
 def _sample_team(base_species="Garchomp"):
@@ -378,13 +413,14 @@ def test_noop_fill_and_zero_sp_hardy_canonicalization():
     team[0]["statPoints"] = {k: 0 for k in M.STATS}
     raw_paste = M.team_to_paste(team)
     assert "Hardy Nature" in raw_paste
-    canon = M.MDB.canonical_paste(raw_paste)
+    with _corpus_fallback_if_ci():
+        canon = M.MDB.canonical_paste(raw_paste)
     assert "Hardy Nature" not in canon and "Serious Nature" in canon
 
 
 def test_load_mask_lab_dataset_fail_closed_panels_and_duplicates():
     base = _sample_team()
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory() as td, _corpus_fallback_if_ci():
         td_p = Path(td)
         starts = [{"id": f"S{i}", "team": base} for i in range(M.EXPECTED_STARTS)]
         tasks = [{"id": f"t{i:03d}", "s": i % M.EXPECTED_STARTS, "f": "items", "k": 1, "sl": [0]} for i in range(M.EXPECTED_TASKS)]
