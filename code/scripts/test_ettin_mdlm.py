@@ -568,9 +568,54 @@ class TrainerAndResumeTest(unittest.TestCase):
             self.assertEqual(json.loads((out_dir / 'crash_recover.json').read_text())['stop_reason'], 'epoch_cap')
 
 
+class _FakeModel84:
+    tables = object()
+
+    def __init__(self) -> None:
+        self.logprobs_tables_flags: list[bool] = []
+        self.unmasked_calls = 0
+
+    def _logprobs(self, x, t, cond, tables=True):
+        del t, cond
+        self.logprobs_tables_flags.append(bool(tables))
+        b = len(x)
+
+        def _g(n_cols: int) -> torch.Tensor:
+            logits = torch.zeros((b, n_cols, 5))
+            if n_cols > 0:
+                logits[:, :, 3] = 5.0
+            return logits
+
+        return {
+            'species': _g(1),
+            'ability': _g(1),
+            'item': _g(0),
+            'move': _g(0),
+            'nature': _g(0),
+            'stat': _g(2),
+        }
+
+    def _column(self, lp, c):
+        if c == 0:
+            return lp['species'][:, 0]
+        if c == 1:
+            return lp['ability'][:, 0]
+        return lp['stat'][:, c - 2]
+
+    def _unmasked_parts(self, x, c):
+        self.unmasked_calls += 1
+        o = torch.ones((len(x), 5), dtype=torch.bool)
+        if c < 2:
+            o[:, 0] = False
+        return o, o, o, torch.zeros(len(x), dtype=torch.bool)
+
+    def _legal_parts(self, *_a, **_k):
+        raise AssertionError('_legal_parts must not be called when tables=False')
+
+
 class Net84TableFreeConfidenceTest(unittest.TestCase):
     def test_sample_confidence_tables_false_uses_unmasked_parts_and_rejects_lookahead(self):
-        # Load sampler84 with a tiny fake diffusion84/stat_points/encode stub if /tmp/vgc-pilot is absent
+        # Load sampler84 with a tiny fake diffusion84/lossdown/stat_points/encode stub if /tmp/vgc-pilot is absent
         import importlib
 
         fake_m = types.SimpleNamespace(
@@ -583,43 +628,19 @@ class Net84TableFreeConfidenceTest(unittest.TestCase):
         )
         fake_sp = types.SimpleNamespace(NSTAT=2)
         fake_enc = types.SimpleNamespace(NF=2, NSLOT=1)
-        saved = {k: sys.modules.get(k) for k in ('diffusion84', 'stat_points', 'encode', 'sampler84')}
+        fake_lossdown = types.SimpleNamespace(
+            COLS_BY_KEY={'species': [0], 'ability': [1], 'item': [], 'move': [], 'nature': []},
+            KEY_OF_COL={0: 'species', 1: 'ability'},
+        )
+        saved = {k: sys.modules.get(k) for k in ('diffusion84', 'lossdown', 'stat_points', 'encode', 'sampler84')}
         sys.modules['diffusion84'] = fake_m
+        sys.modules['lossdown'] = fake_lossdown
         sys.modules['stat_points'] = fake_sp
         sys.modules['encode'] = fake_enc
         sys.modules.pop('sampler84', None)
         try:
             sampler84 = importlib.import_module('sampler84')
-
-            class FakeModel84:
-                tables = object()
-
-                def __init__(self) -> None:
-                    self.logprobs_tables_flags: list[bool] = []
-                    self.unmasked_calls = 0
-
-                def _logprobs(self, x, t, cond, tables=True):
-                    del t, cond
-                    self.logprobs_tables_flags.append(bool(tables))
-                    b = len(x)
-                    logits = torch.zeros((b, 4, 5))
-                    logits[:, :, 3] = 5.0
-                    return logits
-
-                def _column(self, lp, c):
-                    return lp[:, c]
-
-                def _unmasked_parts(self, x, c):
-                    self.unmasked_calls += 1
-                    o = torch.ones((len(x), 5), dtype=torch.bool)
-                    if c < 2:
-                        o[:, 0] = False
-                    return o, o, o, torch.zeros(len(x), dtype=torch.bool)
-
-                def _legal_parts(self, *_a, **_k):
-                    raise AssertionError('_legal_parts must not be called when tables=False')
-
-            fake_w = FakeModel84()
+            fake_w = _FakeModel84()
             with self.assertRaises(ValueError):
                 sampler84.sample_confidence(fake_w, 2, ask=0.5, guidance=2.0, lookahead=True, tables=False)
 

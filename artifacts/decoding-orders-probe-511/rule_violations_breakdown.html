@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rule-by-rule violation breakdown across decoding orders (filter off, 576 first-try draws)</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:520px}
+</style>
+</head>
+<body>
+<main>
+<h1>Rule-by-rule violation breakdown across decoding orders (filter off, 576 first-try draws)</h1>
+<p class="sub">Teams can break multiple rules at once; each segment is the share of 576 draws breaking that rule. Ordered by first-try legality (highest at top).</p>
+<div id="chart"></div>
+<p class="note">Measured directly on raw 84-field tokens via per-rule token compatibility checks on the Full-corpus 450k ridge Foul Play labels, table-free 5e-4 model (epoch 80).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"grid": {"left": 285, "right": 28, "top": 84, "bottom": 48}, "legend": {"top": 0}, "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "valueFormatter": "js:v => v.toFixed(1) + '%'"}, "xAxis": {"type": "value", "name": "Sum of rule violation shares across 576 first-try draws (%)", "nameLocation": "middle", "nameGap": 30}, "yAxis": {"type": "category", "data": ["Reverse, species last", "Binomial random, independent unmasking", "Random permutation", "Position-tempered confidence (position temperature 1)", "Pokémon-by-Pokémon", "Vocabulary-normalized entropy", "Entropy-first confidence (temperature 1)", "Lowest entropy", "Top-probability confidence", "Species-first", "Random set after species", "Top-2 probability margin", "Confidence set after species", "Surest-draw"], "axisLabel": {"fontSize": 11}}, "series": [{"type": "bar", "name": "Stat Points > 66", "stack": "rules", "color": "#dc2626", "emphasis": {"focus": "series"}, "data": [27.78, 27.43, 20.14, 17.88, 17.71, 16.15, 18.92, 18.4, 16.67, 17.01, 18.92, 17.01, 16.15, 0.0]}, {"type": "bar", "name": "Move can't learn", "stack": "rules", "color": "#ea580c", "emphasis": {"focus": "series"}, "data": [34.9, 23.61, 18.4, 16.84, 9.72, 15.8, 12.5, 13.37, 14.93, 9.9, 9.55, 13.02, 8.68, 1.56]}, {"type": "bar", "name": "Same move twice", "stack": "rules", "color": "#f59e0b", "emphasis": {"focus": "series"}, "data": [5.03, 5.38, 4.51, 3.65, 3.47, 3.99, 3.82, 4.69, 3.65, 3.3, 3.82, 3.82, 3.82, 1.56]}, {"type": "bar", "name": "Species > 1", "stack": "rules", "color": "#7c3aed", "emphasis": {"focus": "series"}, "data": [10.07, 5.21, 4.17, 6.08, 5.38, 3.47, 3.82, 3.65, 2.43, 2.78, 3.3, 3.82, 5.03, 1.91]}, {"type": "bar", "name": "Item > 1", "stack": "rules", "color": "#2563eb", "emphasis": {"focus": "series"}, "data": [2.26, 4.86, 2.43, 3.12, 3.47, 1.39, 1.39, 2.08, 1.74, 2.95, 2.08, 1.04, 2.26, 1.56]}, {"type": "bar", "name": "Wrong Mega Stone", "stack": "rules", "color": "#0891b2", "emphasis": {"focus": "series"}, "data": [0.17, 2.26, 0.87, 0.69, 1.39, 0.52, 0.69, 1.22, 0.87, 1.91, 1.04, 1.04, 1.04, 0.35]}, {"type": "bar", "name": "Ability can't have", "stack": "rules", "color": "#059669", "emphasis": {"focus": "series"}, "data": [2.6, 3.3, 1.56, 1.39, 0.87, 0.87, 1.04, 0.35, 0.52, 0.52, 1.04, 1.74, 0.35, 0.0]}, {"type": "bar", "name": "Other illegal item", "stack": "rules", "color": "#64748b", "emphasis": {"focus": "series"}, "data": [0.35, 0.35, 0.17, 0.0, 0.17, 0.17, 0.17, 0.35, 0.87, 0.0, 0.0, 0.17, 0.17, 0.0]}], "animation": false}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
