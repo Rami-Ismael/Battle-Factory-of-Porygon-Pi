@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>On high asks (18/24–23/24), shared-recipe Uniform and Masked both extrapolate via 81–86% exact training line-ups</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:470px}
+</style>
+</head>
+<body>
+<main>
+<h1>On high asks (18/24–23/24), shared-recipe Uniform and Masked both extrapolate via 81–86% exact training line-ups</h1>
+<p class="sub">Measured against the 214,055 labelled training line-ups of lossdata84_shuffled_only.npz (highest available guidance per family).</p>
+<div id="chart"></div>
+<p class="note">Behaviour-cloning shuffled-slot win rates (192 teams per ask × 49 opponents = 9,408 battles per ask).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"animation": false, "legend": {"top": 4, "type": "plain", "itemGap": 12, "textStyle": {"fontSize": 11}}, "tooltip": {"trigger": "axis", "valueFormatter": "js:v => v == null ? '' : (Number(v) * 100).toFixed(1) + '%'"}, "title": [{"text": "Measured win rate on high asks (18/24–23/24)", "left": "25%", "top": 62, "textAlign": "center", "textStyle": {"fontSize": 13}}, {"text": "Nearest training line-up distance (asks 18/24–23/24)", "left": "75%", "top": 62, "textAlign": "center", "textStyle": {"fontSize": 13}}], "grid": [{"left": 64, "width": "39%", "top": 98, "bottom": 48}, {"left": "56%", "width": "39%", "top": 98, "bottom": 48}], "xAxis": [{"type": "category", "gridIndex": 0, "data": ["18/24", "19/24", "20/24", "21/24", "22/24", "23/24"]}, {"type": "category", "gridIndex": 1, "data": ["0 (exact copy)", "1 swap", "2 swaps", "3+ swaps"], "axisLabel": {"interval": 0, "fontSize": 11}}], "yAxis": [{"type": "value", "gridIndex": 0, "min": 0.25, "max": 0.7, "axisLabel": {"formatter": "js:v => Math.round(v * 100) + '%'"}}, {"type": "value", "gridIndex": 1, "min": 0, "max": 1.0, "axisLabel": {"formatter": "js:v => Math.round(v * 100) + '%'"}}], "series": [{"name": "Uniform, shared recipe (g=8)", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#0f766e", "symbolSize": 7, "lineStyle": {"width": 2.4}, "emphasis": {"focus": "series"}, "data": [0.6155, 0.6093, 0.6164, 0.5992, 0.5779, 0.5074]}, {"name": "Uniform, shared recipe (g=8)", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#0f766e", "barMaxWidth": 20, "emphasis": {"focus": "series"}, "data": [0.8637, 0.1345, 0.0017, 0.0]}, {"name": "Masked, full filter, shared recipe (g=8)", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#2563eb", "symbolSize": 7, "lineStyle": {"width": 2.4}, "emphasis": {"focus": "series"}, "data": [0.6357, 0.6203, 0.6095, 0.6085, 0.581, 0.5293]}, {"name": "Masked, full filter, shared recipe (g=8)", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#2563eb", "barMaxWidth": 20, "emphasis": {"focus": "series"}, "data": [0.8116, 0.1814, 0.0026, 0.0043]}, {"name": "Masked, full filter, 4e-4 recipe (g=8)", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#6f6e69", "symbolSize": 7, "lineStyle": {"width": 2.4}, "emphasis": {"focus": "series"}, "data": [0.5852, 0.5956, 0.5848, 0.5811, 0.5391, 0.3059]}, {"name": "Masked, full filter, 4e-4 recipe (g=8)", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#6f6e69", "barMaxWidth": 20, "emphasis": {"focus": "series"}, "data": [0.645, 0.349, 0.0061, 0.0]}, {"name": "Masked, no tables in the loss, shared recipe (g=2)", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#db2777", "symbolSize": 7, "lineStyle": {"width": 2.4}, "emphasis": {"focus": "series"}, "data": [0.5811, 0.5794, 0.5759, 0.5695, 0.5439, 0.4647]}, {"name": "Masked, no tables in the loss, shared recipe (g=2)", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#db2777", "barMaxWidth": 20, "emphasis": {"focus": "series"}, "data": [0.7465, 0.2448, 0.0078, 0.0009]}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#c3c2b7", "#fff": "#161615", "#ffffff": "#161615", "#c2410c": "#fdba74", "#0f766e": "#5eead4", "#2563eb": "#93c5fd", "#9333ea": "#d8b4fe", "#db2777": "#f9a8d4"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Uniform reaches 54.8% ability / 90.4% first-move binding at high t (vs 99.8% / 97.1% for table-free Masked)</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:470px}
+</style>
+</head>
+<body>
+<main>
+<h1>Uniform reaches 54.8% ability / 90.4% first-move binding at high t (vs 99.8% / 97.1% for table-free Masked)</h1>
+<p class="sub">Pokémon-to-field matching on 256 validation teams across epochs 45–80 (solid = shared recipe, dashed = 4e-4 recipe).</p>
+<div id="chart"></div>
+<p class="note">Species-first prefix (t = 1 − step/84). Uniform has no [MASK] token so it Bayes-optimally hedges ~36% of ability mass at high t ≈ 0.90; at low noise t = 0.05 its top-1 ability legality reaches 99.5% (98.7% own mass). Masked models evaluated with tables off.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"animation": false, "legend": {"top": 4, "type": "plain", "itemGap": 12, "textStyle": {"fontSize": 11}, "data": ["Uniform, 4e-4 recipe", "Uniform, shared recipe", "Masked, full filter, 4e-4 recipe", "Masked, full filter, shared recipe", "Masked, no tables in the loss, 4e-4 recipe", "Masked, no tables in the loss, shared recipe"]}, "tooltip": {"trigger": "axis", "valueFormatter": "js:v => (Number(v) * 100).toFixed(1) + '%'"}, "title": [{"text": "Ability probability on own species", "left": "26%", "top": 62, "textAlign": "center", "textStyle": {"fontSize": 13}}, {"text": "First-move probability on own species", "left": "76%", "top": 62, "textAlign": "center", "textStyle": {"fontSize": 13}}], "grid": [{"left": 64, "width": "39%", "top": 98, "bottom": 48}, {"left": "56%", "width": "39%", "top": 98, "bottom": 48}], "xAxis": [{"type": "category", "gridIndex": 0, "data": ["ep 45", "ep 49", "ep 55", "ep 61", "ep 80"], "name": "Training epoch", "nameLocation": "middle", "nameGap": 28}, {"type": "category", "gridIndex": 1, "data": ["ep 45", "ep 49", "ep 55", "ep 61", "ep 80"], "name": "Training epoch", "nameLocation": "middle", "nameGap": 28}], "yAxis": [{"type": "value", "gridIndex": 0, "min": 0, "max": 1.0, "axisLabel": {"formatter": "js:v => Math.round(v * 100) + '%'"}, "name": "Own-species probability", "nameLocation": "middle", "nameGap": 44}, {"type": "value", "gridIndex": 1, "min": 0, "max": 1.0, "axisLabel": {"formatter": "js:v => Math.round(v * 100) + '%'"}}], "series": [{"name": "Uniform, 4e-4 recipe", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#c2410c", "symbolSize": 7, "lineStyle": {"width": 2.0, "type": "dashed"}, "emphasis": {"focus": "series"}, "data": [0.1384, 0.1405, 0.1451, 0.5079, 0.5515]}, {"name": "Uniform, shared recipe", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#0f766e", "symbolSize": 7, "lineStyle": {"width": 2.6, "type": "solid"}, "emphasis": {"focus": "series"}, "data": [0.1349, 0.3386, 0.5341, 0.5342, 0.5482]}, {"name": "Masked, full filter, 4e-4 recipe", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#6f6e69", "symbolSize": 7, "lineStyle": {"width": 2.0, "type": "dashed"}, "emphasis": {"focus": "series"}, "data": [0.0362, 0.0354, 0.0372, 0.0379, 0.084]}, {"name": "Masked, full filter, shared recipe", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#2563eb", "symbolSize": 7, "lineStyle": {"width": 2.6, "type": "solid"}, "emphasis": {"focus": "series"}, "data": [0.0375, 0.0365, 0.0352, 0.1016, 0.186]}, {"name": "Masked, no tables in the loss, 4e-4 recipe", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#9333ea", "symbolSize": 7, "lineStyle": {"width": 2.0, "type": "dashed"}, "emphasis": {"focus": "series"}, "data": [0.5193, 0.996, 0.9975, 0.9978, 0.9981]}, {"name": "Masked, no tables in the loss, shared recipe", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#db2777", "symbolSize": 7, "lineStyle": {"width": 2.6, "type": "solid"}, "emphasis": {"focus": "series"}, "data": [0.4655, 0.9968, 0.9979, 0.9981, 0.9984]}, {"name": "Uniform, 4e-4 recipe", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#c2410c", "symbolSize": 7, "lineStyle": {"width": 2.0, "type": "dashed"}, "emphasis": {"focus": "series"}, "data": [0.4263, 0.4241, 0.4282, 0.7497, 0.8423]}, {"name": "Uniform, shared recipe", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#0f766e", "symbolSize": 7, "lineStyle": {"width": 2.6, "type": "solid"}, "emphasis": {"focus": "series"}, "data": [0.4158, 0.6174, 0.8629, 0.8855, 0.9045]}, {"name": "Masked, full filter, 4e-4 recipe", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#6f6e69", "symbolSize": 7, "lineStyle": {"width": 2.0, "type": "dashed"}, "emphasis": {"focus": "series"}, "data": [0.2892, 0.2923, 0.2913, 0.294, 0.4027]}, {"name": "Masked, full filter, shared recipe", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#2563eb", "symbolSize": 7, "lineStyle": {"width": 2.6, "type": "solid"}, "emphasis": {"focus": "series"}, "data": [0.2966, 0.3016, 0.3454, 0.4765, 0.524]}, {"name": "Masked, no tables in the loss, 4e-4 recipe", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#9333ea", "symbolSize": 7, "lineStyle": {"width": 2.0, "type": "dashed"}, "emphasis": {"focus": "series"}, "data": [0.5128, 0.9328, 0.9603, 0.967, 0.9707]}, {"name": "Masked, no tables in the loss, shared recipe", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#db2777", "symbolSize": 7, "lineStyle": {"width": 2.6, "type": "solid"}, "emphasis": {"focus": "series"}, "data": [0.5099, 0.9415, 0.9656, 0.9713, 0.9779]}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#c3c2b7", "#fff": "#161615", "#ffffff": "#161615", "#c2410c": "#fdba74", "#0f766e": "#5eead4", "#2563eb": "#93c5fd", "#9333ea": "#d8b4fe", "#db2777": "#f9a8d4"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Every 84-field model stays under 1.15 GiB peak MPS memory (ceiling 17.76 GiB); legality sets wall-clock cost</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:624px}
+</style>
+</head>
+<body>
+<main>
+<h1>Every 84-field model stays under 1.15 GiB peak MPS memory (ceiling 17.76 GiB); legality sets wall-clock cost</h1>
+<p class="sub">Batch size 96, ask 12/24, measured on laptop MPS in one isolated process per setting (Showdown validator redraws included).</p>
+<div id="chart"></div>
+<p class="note">Masked, no tables in the loss sampled with tables off so both table-free families pay Showdown redraw overhead.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"animation": false, "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "valueFormatter": "js:v => Number(v).toFixed(3) + ' s'"}, "grid": {"left": 350, "right": 76, "top": 24, "bottom": 48}, "xAxis": {"type": "value", "name": "Seconds per Showdown-valid team (incl. redraws)", "nameLocation": "middle", "nameGap": 30}, "yAxis": {"type": "category", "data": ["Uniform, 4e-4 recipe (K=84, g=1, 16% legal)", "Uniform, 4e-4 recipe (K=128, g=1, 16% legal)", "Uniform, 4e-4 recipe (K=256, g=1, 17% legal)", "Uniform, 4e-4 recipe (K=84, g=2, 15% legal)", "Uniform, shared recipe (K=84, g=1, 39% legal)", "Uniform, shared recipe (K=128, g=1, 48% legal)", "Uniform, shared recipe (K=256, g=1, 44% legal)", "Uniform, shared recipe (K=84, g=2, 42% legal)", "Uniform, shared recipe (K=128, g=2, 51% legal)", "Masked, full filter, 4e-4 recipe (K=84, g=1, 100% legal)", "Masked, full filter, 4e-4 recipe (K=84, g=2, 100% legal)", "Masked, full filter, shared recipe (K=84, g=2, 100% legal)", "Masked, no tables in the loss, 4e-4 recipe (K=84, g=2, 65% legal)", "Masked, no tables in the loss, shared recipe (K=84, g=2, 64% legal)"], "inverse": true, "axisLabel": {"fontSize": 11}}, "series": [{"name": "Seconds per valid team", "type": "bar", "barWidth": 18, "emphasis": {"focus": "series"}, "data": [{"value": 0.347, "itemStyle": {"color": "#c2410c"}}, {"value": 0.515, "itemStyle": {"color": "#c2410c"}}, {"value": 0.968, "itemStyle": {"color": "#c2410c"}}, {"value": 0.61, "itemStyle": {"color": "#c2410c"}}, {"value": 0.144, "itemStyle": {"color": "#0f766e"}}, {"value": 0.179, "itemStyle": {"color": "#0f766e"}}, {"value": 0.384, "itemStyle": {"color": "#0f766e"}}, {"value": 0.226, "itemStyle": {"color": "#0f766e"}}, {"value": 0.284, "itemStyle": {"color": "#0f766e"}}, {"value": 0.043, "itemStyle": {"color": "#6f6e69"}}, {"value": 0.083, "itemStyle": {"color": "#6f6e69"}}, {"value": 0.082, "itemStyle": {"color": "#2563eb"}}, {"value": 0.107, "itemStyle": {"color": "#9333ea"}}, {"value": 0.111, "itemStyle": {"color": "#db2777"}}], "label": {"show": true, "position": "right", "formatter": "js:p => Number(p.value).toFixed(3) + ' s'"}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#c3c2b7", "#fff": "#161615", "#ffffff": "#161615", "#c2410c": "#fdba74", "#0f766e": "#5eead4", "#2563eb": "#93c5fd", "#9333ea": "#d8b4fe", "#db2777": "#f9a8d4"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

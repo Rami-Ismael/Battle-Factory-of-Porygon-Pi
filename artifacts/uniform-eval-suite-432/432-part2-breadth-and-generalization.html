@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Uniform (shared recipe) leads Pass@1 at guidance 8 and matches Masked on held-out ranks 51–100 (0.629 vs 0.627)</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:490px}
+</style>
+</head>
+<body>
+<main>
+<h1>Uniform (shared recipe) leads Pass@1 at guidance 8 and matches Masked on held-out ranks 51–100 (0.629 vs 0.627)</h1>
+<p class="sub">Left: unbiased Pass@k (k=1..64) across 192 teams/ask (scroll/pinch to zoom k=1..16). Right: single-shot held-out evaluation (3,200 BC battles/arm).</p>
+<div id="chart"></div>
+<p class="note">Uniform 4e-4 Part 2 grids are blocked by #279; shared-recipe Uniform and both Masked full-filter controls are shown.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"animation": false, "legend": {"top": 4, "type": "plain", "itemGap": 10, "textStyle": {"fontSize": 11}}, "tooltip": {"trigger": "axis"}, "dataZoom": [{"type": "inside", "xAxisIndex": 0}], "title": [{"text": "Pass@k on asks 13/24–17/24 (held elite line-ups)", "left": "25%", "top": 66, "textAlign": "center", "textStyle": {"fontSize": 13}}, {"text": "Top-50 re-battle vs held-out ranks 51–100 (16 finalists)", "left": "76%", "top": 66, "textAlign": "center", "textStyle": {"fontSize": 13}}], "grid": [{"left": 60, "width": "39%", "top": 102, "bottom": 68}, {"left": "55%", "width": "41%", "top": 102, "bottom": 68}], "xAxis": [{"type": "category", "gridIndex": 0, "data": ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64"], "axisLabel": {"interval": 7}, "name": "Sample budget k (Fang bound k=48)", "nameLocation": "middle", "nameGap": 30}, {"type": "category", "gridIndex": 1, "data": ["Uniform (g=1)", "Uniform (g=1.4)", "Uniform (g=2)", "Uniform (g=4)", "Uniform (g=8)", "Masked, full filter (g=8)"], "axisLabel": {"interval": 0, "rotate": 18, "fontSize": 10}}], "yAxis": [{"type": "value", "gridIndex": 0, "min": 0, "max": 1.05, "axisLabel": {"formatter": "js:v => Math.round(v * 100) + '%'"}}, {"type": "value", "gridIndex": 1, "min": 0.55, "max": 0.74, "axisLabel": {"formatter": "js:v => Number(v).toFixed(2)"}}], "series": [{"name": "Uniform, shared (g=2)", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#0f766e", "symbol": "none", "lineStyle": {"width": 2.0, "type": "solid"}, "emphasis": {"focus": "series"}, "data": [0.5469, 0.7877, 0.8968, 0.948, 0.9729, 0.9855, 0.992, 0.9955, 0.9975, 0.9985, 0.9992, 0.9995, 0.9997, 0.9998, 0.9999, 0.9999, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}, {"name": "Uniform, shared (g=8)", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#0f766e", "symbol": "none", "lineStyle": {"width": 2.8, "type": "solid"}, "emphasis": {"focus": "series"}, "data": [0.7948, 0.9563, 0.9904, 0.9978, 0.9995, 0.9999, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}, {"name": "Masked, full filter, shared (g=2)", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#2563eb", "symbol": "none", "lineStyle": {"width": 2.0, "type": "dashed"}, "emphasis": {"focus": "series"}, "data": [0.5177, 0.7657, 0.8854, 0.9435, 0.9719, 0.986, 0.9929, 0.9964, 0.9982, 0.9991, 0.9995, 0.9998, 0.9999, 0.9999, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}, {"name": "Masked, full filter, shared (g=8)", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#2563eb", "symbol": "none", "lineStyle": {"width": 2.8, "type": "dashed"}, "emphasis": {"focus": "series"}, "data": [0.7167, 0.9093, 0.9682, 0.9881, 0.9954, 0.9982, 0.9993, 0.9997, 0.9999, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}, {"name": "Masked, full filter, 4e-4 (g=2)", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#6f6e69", "symbol": "none", "lineStyle": {"width": 2.0, "type": "dotted"}, "emphasis": {"focus": "series"}, "data": [0.3771, 0.6057, 0.746, 0.8333, 0.8885, 0.9241, 0.9474, 0.963, 0.9736, 0.981, 0.9862, 0.9899, 0.9925, 0.9945, 0.9959, 0.9969, 0.9977, 0.9983, 0.9987, 0.9991, 0.9993, 0.9995, 0.9996, 0.9997, 0.9998, 0.9998, 0.9999, 0.9999, 0.9999, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}, {"name": "Masked, full filter, 4e-4 (g=8)", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#6f6e69", "symbol": "none", "lineStyle": {"width": 2.8, "type": "dotted"}, "emphasis": {"focus": "series"}, "data": [0.5948, 0.83, 0.9263, 0.9671, 0.9849, 0.993, 0.9967, 0.9984, 0.9993, 0.9996, 0.9998, 0.9999, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]}, {"name": "Top-50 re-battle win rate", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#6f6e69", "barMaxWidth": 16, "emphasis": {"focus": "series"}, "data": [0.6539, 0.6526, 0.6686, 0.6677, 0.6815, 0.7019]}, {"name": "Held-out 51–100 win rate", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#0f766e", "barMaxWidth": 16, "emphasis": {"focus": "series"}, "data": [0.6241, 0.6275, 0.6328, 0.6256, 0.6291, 0.6269], "label": {"show": true, "position": "top", "formatter": "js:p => Number(p.value).toFixed(3)", "fontSize": 10}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#c3c2b7", "#fff": "#161615", "#ffffff": "#161615", "#c2410c": "#fdba74", "#0f766e": "#5eead4", "#2563eb": "#93c5fd", "#9333ea": "#d8b4fe", "#db2777": "#f9a8d4"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

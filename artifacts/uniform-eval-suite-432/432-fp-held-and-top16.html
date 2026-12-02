@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Foul Play 4-battle held elite yield and top-16 finalist transfer (Uniform vs Masked, shared recipe)</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:460px}
+</style>
+</head>
+<body>
+<main>
+<h1>Foul Play 4-battle held elite yield and top-16 finalist transfer (Uniform vs Masked, shared recipe)</h1>
+<p class="sub">Novelty checked against the 214,055 labelled training line-ups of lossdata84_shuffled_only.npz.</p>
+<div id="chart"></div>
+<p class="note">Foul Play deterministic argmax, 4 battles per meta team (196 battles/line-up), slots shuffled.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"animation": false, "legend": {"top": 4, "type": "plain"}, "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "title": [{"text": "Foul Play held elite line-ups (cut 0.500)", "left": "25%", "top": 42, "textAlign": "center", "textStyle": {"fontSize": 13}}, {"text": "Mean Foul Play win rate: top-16 BC vs top-16 Foul Play finalists", "left": "75%", "top": 42, "textAlign": "center", "textStyle": {"fontSize": 13}}], "grid": [{"left": 60, "width": "39%", "top": 80, "bottom": 60}, {"left": "56%", "width": "39%", "top": 80, "bottom": 60}], "xAxis": [{"type": "category", "gridIndex": 0, "data": ["Uniform (g=2)", "Masked, full filter (g=2)"], "axisLabel": {"interval": 0, "rotate": 12, "fontSize": 11}}, {"type": "category", "gridIndex": 1, "data": ["Uniform (g=2)", "Masked, full filter (g=2)"], "axisLabel": {"interval": 0, "rotate": 12, "fontSize": 11}}], "yAxis": [{"type": "value", "gridIndex": 0, "name": "Line-ups held", "nameLocation": "middle", "nameGap": 40}, {"type": "value", "gridIndex": 1, "min": 0.3, "max": 0.65, "axisLabel": {"formatter": "js:v => v.toFixed(2)"}}], "series": [{"name": "Held at 0.500 (total)", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#0f766e", "barMaxWidth": 26, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top"}, "data": [117, 47]}, {"name": "Novel held at 0.500", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#c2410c", "barMaxWidth": 26, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top"}, "data": [19, 2]}, {"name": "Top-16 BC finalists (Foul Play score)", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#9ca3af", "barMaxWidth": 26, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "js:p => Number(p.value).toFixed(3)", "fontSize": 10}, "data": [0.4437, 0.4631]}, {"name": "Top-16 Foul Play finalists (Foul Play score)", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#2563eb", "barMaxWidth": 26, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "js:p => Number(p.value).toFixed(3)", "fontSize": 10}, "data": [0.5903, 0.5531]}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#0f766e": "#5eead4", "#2563eb": "#93c5fd", "#0d9488": "#2dd4bf", "#1d4ed8": "#60a5fa", "#1baf7a": "#199e70", "#9ca3af": "#6f6e69", "#c2410c": "#fdba74"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
