@@ -1,4 +1,6 @@
+import importlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,6 +68,58 @@ class UniformFoulPlayDeep432Test(unittest.TestCase):
             self.assertIn("0.500", comment)
             self.assertNotIn("weakness pressure", comment.lower())
             self.assertNotIn("Uniform, no filter", comment)
+
+
+class TableFreeControlTest(unittest.TestCase):
+    """FP432_CONTROL=tablefree: the Masked model the owner chose, and the rules in docs/uniform-vs-masked-foulplay.md."""
+
+    def setUp(self):
+        os.environ["FP432_CONTROL"] = "tablefree"
+        self.FP = importlib.reload(FP)
+        self.addCleanup(importlib.reload, FP)
+        self.addCleanup(os.environ.pop, "FP432_CONTROL", None)
+
+    def grids(self, res_dir, uniform_held, masked_held, uniform_level=0.56, masked_level=0.50):
+        pastes = [_paste([f"Mon{i}_{k}" for k in range(6)]) for i in range(120)]
+        for name, held, level in ((self.FP.PAIRS[0][1], uniform_held, uniform_level), (self.FP.PAIRS[0][2], masked_held, masked_level)):
+            rows = [{"paste": p, "fresh": level if i < held else 0.40, "battles": 196} for i, p in enumerate(pastes)]
+            (res_dir / f"line_up_yield_{name}_fp_d4.json").write_text(json.dumps({"fresh": rows}))
+            cells = {f"s{s}": dict(seed=s, numerator=12, pastes=pastes, y=[0.6] * len(pastes)) for s in (1, 2, 3)}
+            (res_dir / f"stat_points_84_{name}.json").write_text(json.dumps({"cells": cells}))
+
+    def test_the_control_is_masked_without_tables(self):
+        self.assertEqual([p[2] for p in self.FP.PAIRS], ["masked_tablefree_gidd_lr_tables_off", "masked_tablefree_gidd_lr_tables_off_g8"])
+        self.assertNotIn("full filter", " ".join(g["reader"] for g in self.FP.GRIDS))
+        self.assertEqual(self.FP.OUT_JSON.name, "uniform_vs_tablefree_masked_foulplay_d4.json")
+
+    def test_more_and_stronger_follow_the_written_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res_dir = Path(tmp)
+            self.grids(res_dir, uniform_held=90, masked_held=30)
+            got = self.FP.summarize_grids(results_dir=res_dir, train_lineups=set())["comparisons"]["g2"]
+            self.assertTrue(got["more"])
+            self.assertEqual(got["stronger"], "yes")
+            self.assertAlmostEqual(got["held_count_ratio"]["ratio"], 3.0)
+            self.assertEqual(got["shared_held_line_ups"], 30)
+            self.assertEqual(got["teams"], dict(uniform=360, masked=360))
+
+    def test_a_close_count_is_not_more(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res_dir = Path(tmp)
+            self.grids(res_dir, uniform_held=33, masked_held=30, uniform_level=0.50)
+            got = self.FP.summarize_grids(results_dir=res_dir, train_lineups=set())["comparisons"]["g2"]
+            self.assertFalse(got["more"])
+            self.assertEqual(got["stronger"], "not shown")
+
+    def test_figures_and_comment_name_the_rules_and_the_replaced_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res_dir = Path(tmp)
+            self.grids(res_dir, uniform_held=90, masked_held=30)
+            summary = self.FP.summarize_grids(results_dir=res_dir, train_lineups=set())
+            self.assertEqual([p.name for p in self.FP.build_figures(summary, res_dir / "figs")], ["432-fair-held-count.html", "432-fair-strength.html"])
+            comment = self.FP.format_comment(summary, "https://example.test/raw")
+            for words in ("432-fair-held-count-light.png", "guidance 2 only", "More line-ups that hold: yes", "whose Masked model used the tables"):
+                self.assertIn(words, comment)
 
 
 if __name__ == "__main__":

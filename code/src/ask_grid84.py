@@ -420,7 +420,7 @@ def battle():
     for t, c in out["cells"].items():
         if "y" in c: continue
         if not c["pastes"]:
-            if MODEL.startswith("udlm_loglinear_gidd_lr") or MODEL == "net84_foul_play_ridge_214k_conf_notables":
+            if MODEL.startswith("udlm_loglinear_gidd_lr") or MODEL in ("net84_foul_play_ridge_214k_conf_notables", "masked_tablefree_gidd_lr_tables_off"):
                 record_scores(c, []); save(out)
             continue
         if "cache_plan" not in c:
