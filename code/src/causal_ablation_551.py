@@ -349,20 +349,45 @@ def _eval_draft_row(model, val, row):
     return paste, slots, is_legal, is_ho, status, reason, n_err, sp_list, sp_ids
 
 
+def _consume_batch_rows(model, val, rows, batch_idx, ask_spec, seed, keep, max_tries, drafts_fp, st):
+    for row in rows:
+        paste, slots, is_legal, is_ho, status, reason, n_err, sp_list, sp_ids = _eval_draft_row(model, val, row)
+        if batch_idx == 0:
+            st["first_legal_count"] += int(is_legal)
+            st["first_err_sum"] += n_err
+            st["first_batch_drafts"].append(dict(status=status, reason=reason, sp=sp_list, sp_ids=sp_ids))
+
+        in_budget = len(st["kept_pastes"]) < keep and st["tried"] < max_tries
+        if batch_idx == 0 or in_budget:
+            if drafts_fp is not None:
+                drafts_fp.write(json.dumps(dict(ask=ask_spec["ask"], ask_key=ask_spec["key"], seed=seed, batch=batch_idx, status=status, reason=reason, paste=paste)) + "\n")
+            st["all_checked_drafts"].append(dict(status=status, reason=reason, sp=sp_list, sp_ids=sp_ids))
+
+        if in_budget:
+            st["tried"] += 1
+            st["rejected"] += int(not is_legal)
+            st["heldout"] += int(is_ho)
+            if status == "kept":
+                st["kept_pastes"].append(paste)
+                st["kept_rows"].append(row.tolist())
+                st["kept_sp"].append([sum(s["evs"].values()) for s in slots])
+        elif batch_idx > 0:
+            break
+
+
 def _run_cell(model, sampler, val, ask_spec, seed, keep, batch, max_tries, drafts_fp):
     """Run one (ask, seed) cell with tables=False, repair=False, logging every draft in AG84_DRAFTS_LOG format."""
     c_seed = _cell_seed(ask_spec, seed)
     ask = ask_spec["ask"]
-
-    kept_pastes, kept_rows, kept_sp = [], [], []
-    all_checked_drafts, first_batch_drafts = [], []
-    first_legal_count, first_err_sum = 0, 0
+    st = dict(
+        kept_pastes=[], kept_rows=[], kept_sp=[], all_checked_drafts=[], first_batch_drafts=[],
+        first_legal_count=0, first_err_sum=0, tried=0, rejected=0, heldout=0,
+    )
     first_rule_counts, first_sp_pass, sixth_sp_pass = None, None, None
-    tried, rejected, heldout, batch_idx = 0, 0, 0, 0
-    total_sample_sec, total_sampled = 0.0, 0
+    batch_idx, total_sample_sec, total_sampled = 0, 0.0, 0
 
-    while batch_idx == 0 or (len(kept_pastes) < keep and tried < max_tries):
-        next_n = _next_batch_size(batch_idx, batch, max_tries, tried, keep, len(kept_pastes))
+    while batch_idx == 0 or (len(st["kept_pastes"]) < keep and st["tried"] < max_tries):
+        next_n = _next_batch_size(batch_idx, batch, max_tries, st["tried"], keep, len(st["kept_pastes"]))
         if next_n <= 0:
             break
         _sync_device()
@@ -377,68 +402,40 @@ def _run_cell(model, sampler, val, ask_spec, seed, keep, batch, max_tries, draft
             first_rule_counts = {r: int(breaks0[r].sum()) for r in RULE_ORDER}
             first_sp_pass, sixth_sp_pass = _species_pass_stats(sampler.last_refusals)
 
-        for row in rows:
-            paste, slots, is_legal, is_ho, status, reason, n_err, sp_list, sp_ids = _eval_draft_row(model, val, row)
-            if batch_idx == 0:
-                first_legal_count += int(is_legal)
-                first_err_sum += n_err
-                first_batch_drafts.append(dict(status=status, reason=reason, sp=sp_list, sp_ids=sp_ids))
-
-            in_redraw_budget = len(kept_pastes) < keep and tried < max_tries
-            if batch_idx == 0 or in_redraw_budget:
-                if drafts_fp is not None:
-                    drafts_fp.write(json.dumps(dict(ask=ask, ask_key=ask_spec["key"], seed=seed, batch=batch_idx, status=status, reason=reason, paste=paste)) + "\n")
-                all_checked_drafts.append(dict(status=status, reason=reason, sp=sp_list, sp_ids=sp_ids))
-
-            if in_redraw_budget:
-                tried += 1
-                rejected += int(not is_legal)
-                heldout += int(is_ho)
-                if status == "kept":
-                    kept_pastes.append(paste)
-                    kept_rows.append(row.tolist())
-                    kept_sp.append([sum(s["evs"].values()) for s in slots])
-            elif batch_idx > 0:
-                break
-
+        _consume_batch_rows(model, val, rows, batch_idx, ask_spec, seed, keep, max_tries, drafts_fp, st)
         batch_idx += 1
-        if len(kept_pastes) >= keep or tried >= max_tries:
-            break
 
-    kept_sp_lists = _species_lists_from_pastes(kept_pastes)
+    kept_sp_lists = _species_lists_from_pastes(st["kept_pastes"])
     kept_div = species_diversity_metrics(kept_sp_lists, c_seed)
-
-    # Pre-validator diversity on all 6-distinct-species drafts from the unbiased first batch
-    fb_six = [d["sp"] for d in first_batch_drafts if len(set(d["sp"])) == 6]
+    fb_six = [d["sp"] for d in st["first_batch_drafts"] if len(set(d["sp"])) == 6]
     fb_six_div = species_diversity_metrics(fb_six, c_seed + 1)
-    # Also on all checked drafts (AG84_DRAFTS_LOG) for direct comparison with #550
-    all_six = [d["sp"] for d in all_checked_drafts if len(set(d["sp"])) == 6]
+    all_six = [d["sp"] for d in st["all_checked_drafts"] if len(set(d["sp"])) == 6]
     all_six_div = species_diversity_metrics(all_six, c_seed + 2)
 
     return dict(
         ask_key=ask_spec["key"],
         ask=ask,
         seed=seed,
-        first_batch_n=len(first_batch_drafts),
-        first_legal_count=first_legal_count,
-        first_try_legal=first_legal_count / max(len(first_batch_drafts), 1),
-        first_errors_per_team=first_err_sum / max(len(first_batch_drafts), 1),
+        first_batch_n=len(st["first_batch_drafts"]),
+        first_legal_count=st["first_legal_count"],
+        first_try_legal=st["first_legal_count"] / max(len(st["first_batch_drafts"]), 1),
+        first_errors_per_team=st["first_err_sum"] / max(len(st["first_batch_drafts"]), 1),
         first_rule_counts=first_rule_counts or {r: 0 for r in RULE_ORDER},
         first_species_pass=first_sp_pass,
         sixth_species_pass=sixth_sp_pass,
-        redraw_tries=tried,
-        redraw_rejected=rejected,
-        heldout_dropped=heldout,
-        cap_hit=len(kept_pastes) < keep,
-        kept_n=len(kept_pastes),
+        redraw_tries=st["tried"],
+        redraw_rejected=st["rejected"],
+        heldout_dropped=st["heldout"],
+        cap_hit=len(st["kept_pastes"]) < keep,
+        kept_n=len(st["kept_pastes"]),
         kept_div=kept_div,
         pre_val_first_batch_six_div=fb_six_div,
         pre_val_checked_six_div=all_six_div,
-        first_batch_drafts=first_batch_drafts,
+        first_batch_drafts=st["first_batch_drafts"],
         kept_sp_lists=kept_sp_lists,
-        kept_rows=kept_rows,
-        kept_sp_totals=kept_sp,
-        sample_pastes=kept_pastes[:2],
+        kept_rows=st["kept_rows"],
+        kept_sp_totals=st["kept_sp"],
+        sample_pastes=st["kept_pastes"][:2],
         sample_seconds=round(total_sample_sec, 3),
         sampled_teams=total_sampled,
     )
