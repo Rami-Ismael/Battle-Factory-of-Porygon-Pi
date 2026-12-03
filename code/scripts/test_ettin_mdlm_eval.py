@@ -127,7 +127,37 @@ class EttinEvalHarnessTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'too few draws'):
                 eeval.check_gate_a(tiny, expected_checkpoint_sha256='sha_b')
 
+    def test_heldout_48_keys_format_and_repo_example_match(self) -> None:
+        heldout = eeval.load_heldout_48_keys()
+        self.assertEqual(len(heldout), 50)
+        self.assertTrue(all(isinstance(k, str) and len(k) == 40 for k in heldout))
+
+        groups = eeval.lora_t.load_excluded_groups(eeval.edata.EXCLUDED_TEAMS_FILE)
+        self.assertEqual(heldout, groups['ranks51_100'])
+        self.assertTrue(groups['heldout_grid'].issubset(heldout))
+
+        example_path = Path(__file__).resolve().parents[1] / 'data/inplace-example-team.json'
+        example_team = json.loads(example_path.read_text())['team']
+        example_key = eeval.lora_t.team_48_key(example_team)
+        self.assertIn(example_key, groups['top50'])
+        self.assertNotIn(example_key, heldout)
+
+        t1 = _fake_team(0)
+        t2 = [dict(m) for m in reversed(_fake_team(0))]
+        for i, mon in enumerate(t2):
+            mon['slot'] = i + 1
+            mon['moves'] = list(reversed(mon['moves']))
+            mon['statPoints'] = dict.fromkeys(mon['statPoints'], 0)
+            if mon['nature'] == 'Serious':
+                mon['nature'] = 'Hardy'
+        self.assertEqual(eeval.lora_t.team_48_key(t1), eeval.lora_t.team_48_key(t2))
+
     def test_heldout_48_keys_match_mask_lab_teams(self) -> None:
+        import jev_fill
+
+        tasks_path = jev_fill.GRIDS[eeval.ipg.GRID] / 'eval2.tasks.json'
+        if not tasks_path.exists():
+            self.skipTest(f'needs local vault Mask Lab grid ({tasks_path})')
         heldout = eeval.load_heldout_48_keys()
         self.assertGreater(len(heldout), 0)
         base_teams = eeval._default_heldout_base_teams()
