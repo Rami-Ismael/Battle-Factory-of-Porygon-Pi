@@ -372,13 +372,20 @@ class EttinFastBatcher:
         return asks
 
     def _shuffle_rows_84(self, rows_x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        """Permute the 6 Pokémon slots independently for each row in `rows_x [B, 84]`."""
+        """Permute the 6 Pokémon slots and each Pokémon's 4 non-empty move slots independently."""
         b = len(rows_x)
         perms = np.argsort(rng.random((b, 6)), axis=1)
         row_idx = np.arange(b)[:, None]
-        fields = rows_x[:, :48].reshape(b, 6, 8)[row_idx, perms].reshape(b, 48)
+        fields = rows_x[:, :48].reshape(b, 6, 8)[row_idx, perms]
+        moves = fields[:, :, 3:7]
+        # Keep any empty (0) move slots at the tail while uniformly permuting all populated move slots.
+        move_keys = rng.random((b, 6, 4)) + (moves == 0).astype(np.float64) * 2.0
+        move_perms = np.argsort(move_keys, axis=2)
+        b_idx = np.arange(b)[:, None, None]
+        s_idx = np.arange(6)[None, :, None]
+        fields[:, :, 3:7] = moves[b_idx, s_idx, move_perms]
         stats = rows_x[:, 48:].reshape(b, 6, 6)[row_idx, perms].reshape(b, 36)
-        return np.concatenate([fields, stats], axis=1)
+        return np.concatenate([fields.reshape(b, 48), stats], axis=1)
 
     def _fill_team_slots(self, out: np.ndarray, rows_x: np.ndarray) -> None:
         """Fill all 84 fields (324 slot tokens) for a batch of `[B, 84]` rows."""
@@ -600,6 +607,67 @@ def length_summary(values: Sequence[int] | np.ndarray) -> dict[str, float]:
         'min': float(arr.min()),
         'max': float(arr.max()),
     }
+
+
+def audit_ordering_bias(rows_x: np.ndarray, vocab: RegMBVocab) -> dict[str, float]:
+    """Measure alphabetical and token-ID ordering bias across 6 Pokémon slots and 4 move slots per Pokémon."""
+    rows_np = np.asarray(rows_x, dtype=np.int64)
+    fields = rows_np[:, :48].reshape(-1, 6, 8)
+    sp_ids = fields[:, :, 0]
+    mv_ids = fields[:, :, 3:7]
+
+    sp_names = np.array([[display_name(vocab, 'species', int(i)).lower() for i in row] for row in sp_ids])
+    mv_names = np.array(
+        [[[display_name(vocab, 'move', int(i)).lower() for i in mon] for mon in team] for team in mv_ids]
+    )
+    sp_sorted = float(np.all(sp_names[:, :-1] <= sp_names[:, 1:], axis=1).mean())
+    sp_pair_asc = float((sp_names[:, :-1] < sp_names[:, 1:]).mean())
+    sp_id_asc = float((sp_ids[:, :-1] < sp_ids[:, 1:]).mean())
+
+    # Ignore empty (0) trailing move slots if a dataset ever contains Pokémon with <4 moves.
+    non_empty_pair = (mv_ids[:, :, :-1] > 0) & (mv_ids[:, :, 1:] > 0)
+    mv_non_empty_sorted = np.where(non_empty_pair, mv_names[:, :, :-1] <= mv_names[:, :, 1:], True)
+    mv_sorted = float(np.all(mv_non_empty_sorted, axis=2).mean())
+    if bool(non_empty_pair.any()):
+        mv_pair_asc = float((mv_names[:, :, :-1] < mv_names[:, :, 1:])[non_empty_pair].mean())
+        mv_id_asc = float((mv_ids[:, :, :-1] < mv_ids[:, :, 1:])[non_empty_pair].mean())
+    else:
+        mv_pair_asc = 0.5
+        mv_id_asc = 0.5
+    return {
+        'n_teams': float(len(rows_np)),
+        'species_all_sorted_share': sp_sorted,
+        'species_pair_asc_share': sp_pair_asc,
+        'species_id_asc_share': sp_id_asc,
+        'moves_all_sorted_share': mv_sorted,
+        'moves_pair_asc_share': mv_pair_asc,
+        'moves_id_asc_share': mv_id_asc,
+    }
+
+
+def assert_no_ordering_bias(
+    rows_x: np.ndarray,
+    vocab: RegMBVocab,
+    *,
+    max_species_sorted: float = 0.03,
+    max_moves_sorted: float = 0.12,
+    pair_band: tuple[float, float] = (0.40, 0.60),
+) -> dict[str, float]:
+    """Fail if training batches exhibit clear alphabetical or token-ID ordering across species or moves."""
+    stats = audit_ordering_bias(rows_x, vocab)
+    lo, hi = pair_band
+    failures: list[str] = []
+    if stats['species_all_sorted_share'] > max_species_sorted:
+        failures.append(f"species_all_sorted_share={stats['species_all_sorted_share']:.3f} > {max_species_sorted}")
+    if stats['moves_all_sorted_share'] > max_moves_sorted:
+        failures.append(f"moves_all_sorted_share={stats['moves_all_sorted_share']:.3f} > {max_moves_sorted}")
+    for key in ('species_pair_asc_share', 'species_id_asc_share', 'moves_pair_asc_share', 'moves_id_asc_share'):
+        val = stats[key]
+        if not (lo <= val <= hi):
+            failures.append(f'{key}={val:.3f} outside [{lo}, {hi}]')
+    if failures:
+        raise AssertionError('Dataset batch shows ordering bias: ' + '; '.join(failures))
+    return stats
 
 
 def ask_rounding_audit() -> dict[str, Any]:

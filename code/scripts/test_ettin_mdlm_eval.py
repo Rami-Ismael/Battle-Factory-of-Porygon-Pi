@@ -98,33 +98,73 @@ class EttinEvalHarnessTests(unittest.TestCase):
             tmp = Path(td)
             low = tmp / 'stage2_low.json'
             low.write_text(json.dumps({
-                'unconstrained_256': {'first_try_legal': {'rate': 0.42}, 'gate_a_passed': False}
+                'checkpoint': {'checkpoint_sha256': 'sha_a'},
+                'unconstrained_256': {'first_try_legal': {'k': 108, 'n': 256, 'rate': 108 / 256}, 'gate_a_passed': False},
             }))
             with self.assertRaisesRegex(RuntimeError, 'Gate A FAILED'):
-                eeval.check_gate_a(low)
+                eeval.check_gate_a(low, expected_checkpoint_sha256='sha_a')
 
-            over = eeval.check_gate_a(low, ignore_gate=True)
+            over = eeval.check_gate_a(low, expected_checkpoint_sha256='sha_a', ignore_gate=True)
             self.assertTrue(over['override'])
             self.assertFalse(over['gate_a_passed'])
 
             high = tmp / 'stage2_high.json'
             high.write_text(json.dumps({
-                'unconstrained_256': {'first_try_legal': {'rate': 0.55}, 'gate_a_passed': True}
+                'checkpoint': {'checkpoint_sha256': 'sha_b'},
+                'unconstrained_256': {'first_try_legal': {'k': 141, 'n': 256, 'rate': 141 / 256}, 'gate_a_passed': True},
             }))
-            ok = eeval.check_gate_a(high)
+            ok = eeval.check_gate_a(high, expected_checkpoint_sha256='sha_b')
             self.assertTrue(ok['gate_a_passed'])
             self.assertFalse(ok['override'])
+            with self.assertRaisesRegex(ValueError, 'SHA mismatch'):
+                eeval.check_gate_a(high, expected_checkpoint_sha256='sha_wrong')
 
-    def test_team_48_key_invariance(self) -> None:
+            tiny = tmp / 'stage2_tiny.json'
+            tiny.write_text(json.dumps({
+                'checkpoint': {'checkpoint_sha256': 'sha_b'},
+                'unconstrained_256': {'first_try_legal': {'k': 4, 'n': 4, 'rate': 1.0}, 'gate_a_passed': True},
+            }))
+            with self.assertRaisesRegex(RuntimeError, 'too few draws'):
+                eeval.check_gate_a(tiny, expected_checkpoint_sha256='sha_b')
+
+    def test_heldout_48_keys_format_and_repo_example_match(self) -> None:
+        heldout = eeval.load_heldout_48_keys()
+        self.assertEqual(len(heldout), 50)
+        self.assertTrue(all(isinstance(k, str) and len(k) == 40 for k in heldout))
+
+        groups = eeval.lora_t.load_excluded_groups(eeval.edata.EXCLUDED_TEAMS_FILE)
+        self.assertEqual(heldout, groups['ranks51_100'])
+        self.assertTrue(groups['heldout_grid'].issubset(heldout))
+
+        example_path = Path(__file__).resolve().parents[1] / 'data/inplace-example-team.json'
+        example_team = json.loads(example_path.read_text())['team']
+        example_key = eeval.lora_t.team_48_key(example_team)
+        self.assertIn(example_key, groups['top50'])
+        self.assertNotIn(example_key, heldout)
+
         t1 = _fake_team(0)
-        t2 = list(reversed(_fake_team(0)))
+        t2 = [dict(m) for m in reversed(_fake_team(0))]
         for i, mon in enumerate(t2):
             mon['slot'] = i + 1
             mon['moves'] = list(reversed(mon['moves']))
-            mon['statPoints'] = {'HP': 0, 'Atk': 0, 'Def': 0, 'SpA': 0, 'SpD': 0, 'Spe': 0}
+            mon['statPoints'] = dict.fromkeys(mon['statPoints'], 0)
             if mon['nature'] == 'Serious':
                 mon['nature'] = 'Hardy'
-        self.assertEqual(eeval._team_48_key(t1), eeval._team_48_key(t2))
+        self.assertEqual(eeval.lora_t.team_48_key(t1), eeval.lora_t.team_48_key(t2))
+
+    def test_heldout_48_keys_match_mask_lab_teams(self) -> None:
+        import jev_fill
+
+        tasks_path = jev_fill.GRIDS[eeval.ipg.GRID] / 'eval2.tasks.json'
+        if not tasks_path.exists():
+            self.skipTest(f'needs local vault Mask Lab grid ({tasks_path})')
+        heldout = eeval.load_heldout_48_keys()
+        self.assertGreater(len(heldout), 0)
+        base_teams = eeval._default_heldout_base_teams()
+        self.assertGreaterEqual(len(base_teams), 5)
+        for src, team in base_teams.items():
+            key = eeval.lora_t.team_48_key(team)
+            self.assertIn(key, heldout, f'Held-out Mask Lab team {src} did not match load_heldout_48_keys()')
 
     def test_duplicate_probe_task_builder_and_summary(self) -> None:
         base = {'MB198': _fake_team(0)}
@@ -225,7 +265,7 @@ class EttinEvalHarnessTests(unittest.TestCase):
                 'pastes': ['p1', 'p2'],
                 'y': [0.48, 0.52],
                 'battles': 98,
-                'cache_metrics': {'recalled_battles': 49, 'new_battles': 49, 'db_cache_hit_rate': 0.5,
+                'cache_metrics': {'recalled_unique_battles': 49, 'new_battles_simulated': 49, 'db_cache_hit_rate': 0.5,
                                   'duplicate_teams': 0, 'total_teams': 2, 'exact_training_copies': 0},
             }
         ]
@@ -239,10 +279,46 @@ class EttinEvalHarnessTests(unittest.TestCase):
                 out_dir=Path(td),
             )
             self.assertEqual(len(out['figures']), 5)
+            yc = out['stage4']['arms']['net84_foul_play_ridge_214k_conf_notables']['yield_and_cache']
+            self.assertAlmostEqual(yc['db_cache_hit_rate'], 0.5, places=6)
+            self.assertEqual(yc['new_battles'], 49)
+            self.assertTrue((Path(td) / 'ettin_eval_report.md').exists())
             for fig_path in out['figures']:
                 html = Path(fig_path).read_text()
                 self.assertIn('echarts@6.1.0', html)
                 self.assertIn('focus', html)
+
+    def test_sort_task_moves_meta_and_eval_origins(self) -> None:
+        import matchup_cache_metrics as mcm
+
+        self.assertTrue(mcm._is_eval_origin('ettin_fp:enc_mdlm_full_17m_a12of24_s1'))
+        self.assertTrue(mcm._is_eval_origin('ettin_bc:enc_mdlm_rand_17m_a12of24_s1'))
+
+        team = _fake_team(0)
+        team[0]['moves'] = ['Protect', 'Fake Out', 'Wave Crash', 'Aqua Jet']
+        masked = [dict(m) for m in team]
+        masked[0] = {**team[0], 'moves': ['Protect', None, 'Wave Crash', 'Aqua Jet']}
+        task = {'id': 'm1', 'masked_paths': ['team[0].moves[1]'], 'masked_team': masked, 'original': team}
+        sorted_t = eeval.sort_task_moves_alphabetically(task)
+        self.assertEqual(sorted_t['original'][0]['moves'], ['Aqua Jet', 'Fake Out', 'Protect', 'Wave Crash'])
+        self.assertEqual(sorted_t['masked_team'][0]['moves'], ['Aqua Jet', None, 'Protect', 'Wave Crash'])
+        self.assertEqual(sorted_t['masked_paths'], ['team[0].moves[1]'])
+
+        with tempfile.TemporaryDirectory() as td:
+            mp = Path(td) / 'meta.json'
+            eeval._check_or_write_stage3_meta(mp, {'checkpoint_sha256': 'aaa', 'sort_moves': True})
+            eeval._check_or_write_stage3_meta(mp, {'checkpoint_sha256': 'aaa', 'sort_moves': True})
+            with self.assertRaisesRegex(ValueError, 'mismatch'):
+                eeval._check_or_write_stage3_meta(mp, {'checkpoint_sha256': 'bbb', 'sort_moves': True})
+
+    def test_stage2_contamination_keys_match_same_representation(self) -> None:
+        import ettin_mdlm_data as edata
+
+        nats_rows, _ = edata.load_nats_check_1024()
+        vocab = edata.load_regmb_vocab()
+        k_sub = edata.canonical_team_keys_from_npz(nats_rows[:3], vocab)
+        k_all = edata.canonical_team_keys_from_npz(nats_rows, vocab)
+        self.assertEqual(len(k_sub & k_all), len(k_sub))
 
     def test_fixed_infill_canvas_matches_training_layout(self) -> None:
         import ettin_mdlm_data as edata

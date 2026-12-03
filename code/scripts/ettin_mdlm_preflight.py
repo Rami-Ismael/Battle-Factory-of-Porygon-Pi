@@ -186,6 +186,9 @@ def check_fast_vs_slow_equivalence(
             mismatches += 1
     slow_ms = (time.perf_counter() - t1) * 1000.0
 
+    raw_order_audit = edata.audit_ordering_bias(sample_x, batcher.vocab)
+    shuffled_order_audit = edata.assert_no_ordering_bias(shuffled_x, batcher.vocab)
+
     return {
         'passed': mismatches == 0 and dropped_count > 0,
         'rows_checked': len(sample_x),
@@ -196,6 +199,8 @@ def check_fast_vs_slow_equivalence(
         'slow_ms': round(slow_ms, 2),
         'speedup_x': round(slow_ms / max(fast_ms, 1e-6), 1),
         'all_101_asks_and_na_verified_644': batcher.seq_len == 644,
+        'raw_ordering_bias': raw_order_audit,
+        'shuffled_ordering_bias': shuffled_order_audit,
     }
 
 
