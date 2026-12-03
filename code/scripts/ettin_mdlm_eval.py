@@ -535,9 +535,45 @@ def summarize_mask_lab_rows(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def build_fixed_infill_canvas(
+    batcher: edata.EttinFastBatcher,
+    task: dict[str, Any],
+) -> tuple[list[int], list[list[int]], list[Any]]:
+    """Build Ettin's exact training-layout 644-token `[PAD]`-padded infill canvas for a Mask Lab task.
+
+    Every visible field is right-padded with `[PAD]` to its exact fixed slot width (matching
+    `EttinFastBatcher.assemble`), while every slot under `task['masked_paths']` stays `[MASK]`.
+    Returns `(input_ids, masked_spans, masked_slot_objs)`.
+    """
+    ids = list(batcher.blank_ids)
+    masked_paths = set(task['masked_paths'])
+    masked_slots: list[Any] = []
+    tok = batcher.tokenizer
+    pad_id = int(batcher.pad_id)
+    for slot in batcher.slots:
+        if any(slot.path == p or slot.path.startswith(p + '.') for p in masked_paths):
+            masked_slots.append(slot)
+            continue
+        p_idx = int(slot.path.split('[')[1].split(']')[0])
+        mon = task['original'][p_idx]
+        rest = slot.path.split('.', 1)[1]
+        if rest.startswith('moves['):
+            j = int(rest.split('[')[1].split(']')[0])
+            toks = edata._tokenize_value_in_context(tok, 'moves', mon['moves'][j], j, slot.length, pad_id)
+        elif rest.startswith('statPoints.'):
+            st = rest.split('.')[1]
+            toks = edata._tokenize_value_in_context(tok, 'statPoints', int(mon['statPoints'][st]), st, slot.length, pad_id)
+        else:
+            toks = edata._tokenize_value_in_context(tok, rest, mon[rest], None, slot.length, pad_id)
+        ids[slot.first_token:slot.first_token + slot.length] = toks
+    spans = [list(range(s.first_token, s.first_token + s.length)) for s in masked_slots]
+    return ids, spans, masked_slots
+
+
 def _fill_one_mask_lab_task(
     model: torch.nn.Module,
     tokenizer: Any,
+    batcher: edata.EttinFastBatcher,
     mask_id: int,
     task: dict[str, Any],
     validate: Callable[[str], str | None],
@@ -552,8 +588,9 @@ def _fill_one_mask_lab_task(
     built = diffusion_text.in_place_text(
         task, None, tokenizer, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK
     )
-    ids = list(tokenizer(built.text, add_special_tokens=False)['input_ids'])
-    spans = [list(range(s.first_token, s.first_token + s.length)) for s in built.slots]
+    ids, spans, mslots = build_fixed_infill_canvas(batcher, task)
+    if [s.path for s in mslots] != [s.path for s in built.slots]:
+        raise ValueError(f"{task['id']}: fixed-slot paths do not match in_place_text slots")
     flat_slots = [p for sp in spans for p in sp]
     if not all(ids[p] == mask_id for p in flat_slots) or ids.count(mask_id) != len(flat_slots):
         raise ValueError(f"{task['id']}: mask token positions do not match built slots")
@@ -627,6 +664,7 @@ def run_stage3_mask_lab(
                 done[str(rec['id'])] = rec
 
     names = ipg.vocabulary()
+    batcher = edata.EttinFastBatcher(tokenizer)
     mask_id = int(tokenizer.mask_token_id)
     owned_val = None
     if validate_fn is None:
@@ -643,7 +681,7 @@ def run_stage3_mask_lab(
                 if tid in done:
                     continue
                 row = _fill_one_mask_lab_task(
-                    model, tokenizer, mask_id, task, validate_fn, names,
+                    model, tokenizer, batcher, mask_id, task, validate_fn, names,
                     device=device, use_amp_bf16=use_amp_bf16, steps=steps, temperature=temperature, seed=seed,
                 )
                 done[tid] = row
@@ -776,24 +814,24 @@ def build_duplicate_probe_tasks(
     return tasks
 
 
-def _token_distance_anchor_to_target(
-    built: diffusion_text.InPlaceText,
-    tokenizer: Any,
+def _token_distance_fixed_canvas(
+    batcher: edata.EttinFastBatcher,
+    masked_slots: Sequence[Any],
     anchor_slot: int,
     target_slot: int,
 ) -> int:
-    """Approximate token offset between anchor Pokémon start and target first masked slot."""
-    anchor_marker = f'"slot":{anchor_slot + 1},'
-    pos = built.text.find(anchor_marker)
-    if pos < 0 or not built.slots:
+    """Exact token offset on the 644-token fixed-slot canvas from anchor species start to first masked token."""
+    anchor_path = f'team[{anchor_slot}].species'
+    anchor_tok = next((s.first_token for s in batcher.slots if s.path == anchor_path), None)
+    if anchor_tok is None or not masked_slots:
         return abs(target_slot - anchor_slot) * 105
-    prefix_tokens = len(tokenizer(built.text[:pos], add_special_tokens=False)['input_ids'])
-    return abs(int(built.slots[0].first_token) - prefix_tokens)
+    return abs(int(masked_slots[0].first_token) - int(anchor_tok))
 
 
 def _eval_duplicate_probe_task_batch(
     model: torch.nn.Module,
     tokenizer: Any,
+    batcher: edata.EttinFastBatcher,
     mask_id: int,
     task: dict[str, Any],
     draw_seeds: Sequence[int],
@@ -809,10 +847,11 @@ def _eval_duplicate_probe_task_batch(
     built = diffusion_text.in_place_text(
         task, None, tokenizer, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK
     )
-    ids = list(tokenizer(built.text, add_special_tokens=False)['input_ids'])
-    spans = [list(range(s.first_token, s.first_token + s.length)) for s in built.slots]
+    ids, spans, mslots = build_fixed_infill_canvas(batcher, task)
+    if [s.path for s in mslots] != [s.path for s in built.slots]:
+        raise ValueError(f"{task['id']}: fixed-slot paths do not match in_place_text slots")
     flat_slots = [p for sp in spans for p in sp]
-    tok_dist = _token_distance_anchor_to_target(built, tokenizer, task['anchor_slot'], task['target_slot'])
+    tok_dist = _token_distance_fixed_canvas(batcher, mslots, task['anchor_slot'], task['target_slot'])
 
     bsz = len(draw_seeds)
     canvas = torch.tensor([ids], dtype=torch.long, device=device).expand(bsz, -1).contiguous()
@@ -933,6 +972,7 @@ def run_stage3_duplicate_probe(
 
     names = ipg.vocabulary()
     _, base_species_map = ipg.dex()
+    batcher = edata.EttinFastBatcher(tokenizer)
     mask_id = int(tokenizer.mask_token_id)
     owned_val = None
     if validate_fn is None:
@@ -950,7 +990,7 @@ def run_stage3_duplicate_probe(
                 if all(r in done for r in rids):
                     continue
                 batch_rows = _eval_duplicate_probe_task_batch(
-                    model, tokenizer, mask_id, task, draw_seeds, validate_fn, names, base_species_map,
+                    model, tokenizer, batcher, mask_id, task, draw_seeds, validate_fn, names, base_species_map,
                     device=device, use_amp_bf16=use_amp_bf16, steps=steps, temperature=temperature,
                 )
                 for row in batch_rows:

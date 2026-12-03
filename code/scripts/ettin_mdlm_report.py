@@ -40,6 +40,10 @@ ARM_STYLES: dict[str, dict[str, str]] = {
     'enc_mdlm_rand_17m': {'reader': 'Random-init Ettin 17M', 'color': '#7c3aed'},
     'enc_mdlm_full_68m': {'reader': 'Pretrained Ettin 68M', 'color': '#dc2626'},
     'enc_mdlm_full_150m': {'reader': 'Pretrained Ettin 150M', 'color': '#be123c'},
+    'net84_foul_play_ridge_214k': {
+        'reader': '84-field discrete diffusion (matched 214k)',
+        'color': '#0ea5e9',
+    },
     'net84_foul_play_ridge_214k_conf_notables': {
         'reader': 'Confidence-order, sampling tables off, no repair (matched 214k)',
         'color': '#0ea5e9',
@@ -263,19 +267,19 @@ def write_stage1_charts(
 
     opt_1 = {
         'tooltip': {'trigger': 'axis'},
-        'legend': {'top': 4, 'type': 'scroll'},
+        'legend': {'top': 2, 'itemGap': 12, 'textStyle': {'fontSize': 11}},
         'dataZoom': [{'type': 'inside', 'xAxisIndex': [0, 1]}, {'type': 'slider', 'xAxisIndex': [0, 1], 'height': 18, 'bottom': 6}],
         'grid': [
-            {'left': 58, 'right': 24, 'top': 48, 'height': '36%'},
-            {'left': 58, 'right': 24, 'top': '54%', 'height': '32%'},
+            {'left': 58, 'right': 24, 'top': 118, 'height': '28%'},
+            {'left': 58, 'right': 24, 'top': '60%', 'height': '26%'},
         ],
         'xAxis': [
             {'type': 'category', 'data': epochs, 'gridIndex': 0, 'axisLabel': {'show': False}},
             {'type': 'category', 'data': epochs, 'gridIndex': 1, 'name': 'Epoch', 'nameLocation': 'middle', 'nameGap': 26},
         ],
         'yAxis': [
-            {'type': 'value', 'name': 'Unconstrained illegal share', 'gridIndex': 0, 'min': 0, 'max': 1},
-            {'type': 'value', 'name': 'Ettin validation CE (nats/token)', 'gridIndex': 1, 'scale': True},
+            {'type': 'value', 'name': 'Unconstrained illegal share', 'nameGap': 12, 'gridIndex': 0, 'min': 0, 'max': 1},
+            {'type': 'value', 'name': 'Ettin validation CE (nats/token)', 'nameGap': 12, 'gridIndex': 1, 'scale': True},
         ],
         'series': series_1,
     }
@@ -286,7 +290,7 @@ def write_stage1_charts(
             title='Stage 1: Unconstrained rule-breaking share and Ettin value-vs-[PAD] validation CE',
             subtitle='Per-epoch fixed-seed 64-team unconstrained draws (ask 0.53, guidance 2.0, tables off) and 8-stratum fixed-t validation CE',
             note='Ettin validation CE is within-model over 50,368 padded BPE tokens (no cross-model nats comparison against Net84).',
-            height=540,
+            height=620,
         )
     )
 
@@ -356,14 +360,15 @@ def write_stage3_chart(stage3_by_arm: dict[str, dict[str, Any]], fig_dir: Path) 
             'type': 'bar',
             'data': vals,
             'itemStyle': {'color': arm_color(arm_key)},
+            'label': {'show': True, 'position': 'top', 'formatter': '{c}%', 'fontSize': 11},
             'emphasis': {'focus': 'series'},
         })
     opt = {
         'tooltip': {'trigger': 'axis', 'axisPointer': {'type': 'shadow'}},
         'legend': {'top': 4},
-        'grid': {'left': 56, 'right': 24, 'top': 48, 'bottom': 44},
-        'xAxis': {'type': 'category', 'data': fam_labels},
-        'yAxis': {'type': 'value', 'name': 'First-try legal (%)', 'min': 0, 'max': 100},
+        'grid': {'left': 56, 'right': 24, 'top': 54, 'bottom': 44},
+        'xAxis': {'type': 'category', 'data': fam_labels, 'axisLabel': {'interval': 0}},
+        'yAxis': {'type': 'value', 'name': 'First-try legal (%)', 'min': 0, 'max': 112},
         'series': series,
     }
     return ec.write_chart(

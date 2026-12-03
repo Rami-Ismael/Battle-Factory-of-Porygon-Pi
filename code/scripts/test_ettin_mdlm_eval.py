@@ -244,6 +244,37 @@ class EttinEvalHarnessTests(unittest.TestCase):
                 self.assertIn('echarts@6.1.0', html)
                 self.assertIn('focus', html)
 
+    def test_fixed_infill_canvas_matches_training_layout(self) -> None:
+        import ettin_mdlm_data as edata
+        import masked_diffusion_text as dt
+        from test_ettin_mdlm import FakeEttinTokenizer
+
+        tok = FakeEttinTokenizer()
+        batcher = edata.EttinFastBatcher(tok)
+        team = _fake_team(0)
+        for masked_paths, expected_n_slots in (
+            (['team[3].statPoints'], 6),
+            (['team[4].item'], 1),
+            (['team[0]'], 14),
+        ):
+            masked_team = [dict(m) for m in team]
+            if masked_paths == ['team[0]']:
+                masked_team[0] = None
+            elif masked_paths == ['team[4].item']:
+                masked_team[4]['item'] = None
+            else:
+                masked_team[3]['statPoints'] = None
+            task = {'id': 'test', 'masked_paths': masked_paths, 'masked_team': masked_team, 'original': team}
+            ids, spans, mslots = eeval.build_fixed_infill_canvas(batcher, task)
+            self.assertEqual(len(ids), batcher.seq_len)
+            self.assertEqual(len(mslots), expected_n_slots)
+            self.assertGreater(ids.count(batcher.pad_id), 0)
+            flat = [p for sp in spans for p in sp]
+            self.assertEqual(ids.count(batcher.mask_id), len(flat))
+            self.assertTrue(all(ids[p] == batcher.mask_id for p in flat))
+            built = dt.in_place_text(task, None, tok, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK)
+            self.assertEqual([s.path for s in mslots], [s.path for s in built.slots])
+
 
 if __name__ == '__main__':
     unittest.main()
