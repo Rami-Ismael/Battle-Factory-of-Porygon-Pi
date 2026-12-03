@@ -182,12 +182,33 @@ print('UPLOAD_OK', total, flush=True)
         raise RuntimeError(f"Chunked upload failed: {res.stdout}\n{res.stderr}")
 
 
-def provision_session(session: str, gpu: str) -> str:
+CHARTS_OUT = HOME / "vgc-data/results/net84_edm2_diag_charts"
+DONE_SENTINEL = HOME / "vgc-data/net84_edm2_diag_colab_done.json"
+
+
+def parse_active_sessions(stdout: str) -> list[str]:
+    """Extract active Colab session names from `colab sessions` output."""
+    names = []
+    for line in stdout.splitlines():
+        s = line.strip()
+        if s.startswith("[") and "]" in s:
+            names.append(s[1:s.index("]")])
+    return names
+
+
+def active_sessions() -> list[str]:
+    res = run_colab(["sessions"], timeout=45, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(f"colab sessions failed: {(res.stderr or res.stdout)[-300:]}")
+    return parse_active_sessions(res.stdout)
+
+
+def _try_provision_once(session: str, gpu: str) -> str | None:
     status = run_colab(["status", "-s", session], timeout=45, check=False)
     if status.returncode == 0 and "not found" not in (status.stdout + status.stderr).lower():
         log(f"Reusing existing Colab session {session!r}.")
         return gpu
-    order = [gpu] + ([g for g in ("L4", "A100") if g != gpu])
+    order = [gpu] + [g for g in ("L4", "A100") if g != gpu]
     for cand in order:
         log(f"Provisioning Colab {cand} session {session!r}...")
         res = run_colab(["new", "-s", session, "--gpu", cand], timeout=180, check=False)
@@ -195,7 +216,30 @@ def provision_session(session: str, gpu: str) -> str:
             log(f"Session {session!r} provisioned on {cand}.")
             return cand
         log(f"GPU {cand} unavailable: {(res.stderr or res.stdout)[-240:]}")
-    raise RuntimeError(f"Could not provision Colab GPU session {session!r} on {order}")
+    return None
+
+
+def provision_session(session: str, gpu: str, *, wait_for_slot: bool = False, wait_poll_sec: int = 300, max_active_sessions: int = 2) -> str:
+    """Provision a Colab GPU session, optionally waiting until an active slot frees up."""
+    while True:
+        if wait_for_slot:
+            try:
+                active = active_sessions()
+            except Exception as exc:
+                log(f"Transient error listing Colab sessions: {exc}; retrying in {wait_poll_sec}s...")
+                time.sleep(wait_poll_sec)
+                continue
+            if session not in active and len(active) >= max_active_sessions:
+                log(f"Waiting for a Colab GPU slot ({len(active)}/{max_active_sessions} active: {active}); re-checking in {wait_poll_sec}s...")
+                time.sleep(wait_poll_sec)
+                continue
+        chosen = _try_provision_once(session, gpu)
+        if chosen is not None:
+            return chosen
+        if not wait_for_slot:
+            raise RuntimeError(f"Could not provision Colab GPU session {session!r}")
+        log(f"Provisioning refused/unavailable; retrying in {wait_poll_sec}s...")
+        time.sleep(wait_poll_sec)
 
 
 def setup_remote(session: str, bundle_path: Path) -> None:
@@ -353,7 +397,11 @@ def download_outputs(session: str) -> None:
 def parse_args(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--session", default="net84-edm2-diag", help="Colab session name")
-    p.add_argument("--gpu", default="A100", choices=("A100", "L4"), help="Preferred Colab GPU (default A100, fallback L4)")
+    p.add_argument("--gpu", default="L4", choices=("L4", "A100"), help="Preferred Colab GPU (default L4)")
+    p.add_argument("--wait-for-slot", action="store_true",
+                   help="wait until fewer than --max-active-sessions Colab sessions are running before provisioning")
+    p.add_argument("--wait-poll-sec", type=int, default=300, help="seconds between slot-availability polls (default 300)")
+    p.add_argument("--max-active-sessions", type=int, default=2, help="Colab concurrent GPU session limit (default 2)")
     p.add_argument("--heartbeat-sec", type=int, default=120, help="Keepalive & progress poll interval in seconds")
     p.add_argument("--keep-vm", action="store_true", help="Do not stop Colab VM after downloading outputs")
     return p.parse_args(argv)
@@ -368,10 +416,34 @@ def _print_remote_tail(session: str, log_remote: str, n_lines: int = 40) -> None
     log(f"--- remote tail ({log_remote}) ---\n{res.stdout}")
 
 
+def render_charts() -> list[str]:
+    run_json = RESULTS / f"{CKPT_NAME}.json"
+    sweep_json = RESULTS / f"{CKPT_NAME}_phema_sweep.json"
+    cmd = [
+        sys.executable, str(CODE_DIR / "scripts/plot_net84_edm2_diagnostics.py"),
+        "--run-json", str(run_json), "--sweep-json", str(sweep_json), "--out-dir", str(CHARTS_OUT),
+    ]
+    res = subprocess.run(cmd, text=True, capture_output=True, check=True)
+    log(res.stdout.strip())
+    return [str(p) for p in sorted(CHARTS_OUT.glob("*.html"))]
+
+
+def _write_sentinel(status: str, **extra) -> None:
+    import json
+    payload = dict(status=status, timestamp=time.strftime("%Y-%m-%d %H:%M:%S"), **extra)
+    DONE_SENTINEL.parent.mkdir(parents=True, exist_ok=True)
+    DONE_SENTINEL.write_text(json.dumps(payload, indent=1))
+
+
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     bundle = build_bundle()
-    provision_session(args.session, args.gpu)
+    gpu = provision_session(
+        args.session, args.gpu,
+        wait_for_slot=args.wait_for_slot,
+        wait_poll_sec=args.wait_poll_sec,
+        max_active_sessions=args.max_active_sessions,
+    )
     try:
         setup_remote(args.session, bundle)
         train_log = f"/content/vgc_outputs/logs/{CKPT_NAME}.log"
@@ -405,6 +477,13 @@ def main(argv=None):
             raise RuntimeError(f"Remote post-hoc EMA sweep failed with exit code {rc}")
 
         download_outputs(args.session)
+        charts = render_charts()
+        _write_sentinel("ok", gpu=gpu, run_json=str(RESULTS / f"{CKPT_NAME}.json"),
+                        sweep_json=str(RESULTS / f"{CKPT_NAME}_phema_sweep.json"), charts=charts)
+        log(f"Pipeline complete! Sentinel written to {DONE_SENTINEL}")
+    except Exception as exc:
+        _write_sentinel("error", gpu=gpu, error=str(exc))
+        raise
     finally:
         if not args.keep_vm:
             log(f"Stopping Colab session {args.session!r}...")
