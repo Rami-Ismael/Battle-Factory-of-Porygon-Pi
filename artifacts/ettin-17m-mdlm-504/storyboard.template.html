@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ettin 17M Storyboard</title>
+<style>
+/* Type sizes: 12 14 16 20 24 32. Spacing: multiples of 4. Model colors keep the hues of the figures already on #504. */
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--mute:#6a6964;--line:#e0dfd9;--card:#f3f2ee;--chip:#ffffff;--track:#e4e3dd;--pre:#c96a00;--rand:#6d28d9;--field:#1495d4;--bad:#b3261e;--bad-soft:#fbe4e1;--hatch:#a3a29b;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161615;--ink:#f2f1ee;--ink2:#c3c2b7;--mute:#a9a8a0;--line:#363632;--card:#222220;--chip:#2b2b28;--track:#3a3a36;--pre:#d97706;--rand:#8b5cf6;--field:#22a7e0;--bad:#f2958c;--bad-soft:#4a2320;--hatch:#77766f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#161615;--ink:#f2f1ee;--ink2:#c3c2b7;--mute:#a9a8a0;--line:#363632;--card:#222220;--chip:#2b2b28;--track:#3a3a36;--pre:#d97706;--rand:#8b5cf6;--field:#22a7e0;--bad:#f2958c;--bad-soft:#4a2320;--hatch:#77766f;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/20px -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
+#board{max-width:760px;margin:0 auto;padding:24px;background:var(--bg)}
+h1,h2,h3,p{margin:0}
+h1{font-size:32px;line-height:36px;letter-spacing:-0.02em;text-wrap:balance}
+h2{font-size:20px;line-height:24px;letter-spacing:-0.01em;text-wrap:balance}
+h3{font-size:14px;line-height:20px;font-weight:600;text-wrap:balance}
+.lead{font-size:16px;line-height:24px;color:var(--ink2);margin-top:12px;max-width:39rem}
+.note{font-size:14px;line-height:20px;color:var(--ink2);max-width:34rem}
+.small{font-size:12px;line-height:16px;color:var(--ink2)}
+.num{font-variant-numeric:tabular-nums}
+img{display:block}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
+.pre{background:var(--pre)}.rand{background:var(--rand)}.field{background:var(--field)}
+
+.who{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:20px 0 16px}
+.who>div{display:grid;grid-template-columns:10px 1fr;column-gap:8px;align-items:baseline;align-content:start}
+.who b{font-size:14px}
+.who .small{grid-column:2}
+
+.panel{background:var(--card);border-radius:12px;padding:16px;min-width:0}
+.hero{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.hero .panel{display:flex;flex-direction:column}
+.hero h3{font-size:16px}
+.slots{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:12px 0}
+.slot{height:52px;border-radius:8px;background:var(--chip);border:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center}
+.slot img{width:44px;height:44px;object-fit:contain}
+.slot.part img{width:30px;height:30px}
+.slot .bits{display:flex;gap:3px;margin-top:2px}
+.slot .bits i{width:8px;height:8px;border-radius:2px;background:var(--hatch)}
+.hid{border:1.5px dashed var(--hatch);background:transparent;color:var(--mute);font-size:20px;font-weight:600}
+.slot .bits i.q{background:transparent;border:1.5px dashed var(--hatch)}
+.hero .small{min-height:48px;margin-bottom:12px}
+.m{display:grid;grid-template-columns:76px 1fr;column-gap:8px;row-gap:2px;align-items:center;margin-top:8px}
+.m .lab{display:flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--ink2);white-space:nowrap}
+.m .val{text-align:right;font-size:20px;line-height:24px;font-weight:700;letter-spacing:-0.01em}
+.m .val.none{font-size:12px;font-weight:400;color:var(--mute);letter-spacing:0}
+.t{position:relative;height:8px;border-radius:0 4px 4px 0;background:var(--track);grid-column:1/3}
+.t i{position:absolute;left:0;top:0;bottom:0;border-radius:0 4px 4px 0;min-width:2px}
+.t.off{background:transparent;border-top:1px dashed var(--line);height:1px;margin:4px 0 3px}
+.t u{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink)}
+
+.frame{border-top:1px solid var(--line);margin-top:32px;padding-top:24px}
+.head{display:grid;grid-template-columns:28px 1fr;column-gap:12px;row-gap:8px;margin-bottom:16px}
+.k{width:28px;height:28px;border-radius:50%;background:var(--ink);color:var(--bg);font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:-2px}
+.head .note{grid-column:2}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.wide{margin-top:12px}
+.panel>h3+.small{margin-top:4px}
+.frame .panel>.small,.frame>.small,footer .small{font-size:14px;line-height:20px;max-width:33rem;text-wrap:pretty}
+.chart{width:100%;margin-top:8px}
+#curve{height:280px}#families{height:224px}#wins{height:264px}
+.foot2{margin-top:12px}
+
+table{border-collapse:collapse;width:100%;margin-top:8px;font-size:14px;line-height:20px}
+th,td{padding:6px 0 6px 8px;text-align:right;font-weight:400;border-top:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left;padding-left:0;white-space:normal}
+thead th{border-top:0;font-size:12px;line-height:16px;color:var(--ink2)}
+thead th .dot{width:8px;height:8px;margin-right:4px}
+td b{font-weight:700}
+tr.same td{border-top:0;padding-top:0}
+tr.same td:first-child{padding-left:8px}
+td[rowspan]{vertical-align:top}
+td.arm{text-align:left}
+td .lab{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:12px;line-height:20px;color:var(--ink2)}
+
+.err{display:grid;grid-template-columns:248px 1fr;gap:20px;padding:16px 0;border-top:1px solid var(--line);align-items:center}
+.err:first-child{border-top:0;padding-top:0}.err:last-child{padding-bottom:0}
+.case{display:flex;gap:10px;align-items:center;margin-top:8px}
+.case .pic{flex:none;width:48px;height:48px;background:var(--chip);border:1px solid var(--line);border-radius:8px;display:flex;align-items:center;justify-content:center}
+.case .pic img{width:44px;height:44px;object-fit:contain}
+.case .pics{display:flex;gap:4px}
+.tag{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;font-weight:600;color:var(--bad);background:var(--bad-soft);border-radius:4px;padding:2px 6px}
+.tag img{width:16px;height:16px;object-fit:contain}
+.case .small{margin-top:4px}
+.b{display:grid;grid-template-columns:88px 1fr 52px;gap:8px;align-items:center;font-size:12px;line-height:16px;color:var(--ink2);margin:4px 0}
+.b .t{grid-column:auto;background:transparent;height:12px}
+.b .v{font-size:14px;font-weight:600;color:var(--ink);text-align:right}
+.b .lab{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.b .never{grid-column:2/4}
+.okrow{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+.okrow .panel{padding:12px 16px}
+.panel>h3+.b{margin-top:12px}
+.big{font-size:24px;line-height:28px;font-weight:700;letter-spacing:-0.01em}
+.whisk{position:absolute;top:5px;height:2px;background:var(--ink);opacity:.55}
+
+.grid6{display:grid;grid-template-columns:88px repeat(6,1fr);gap:8px 8px;align-items:center;margin-top:12px}
+.grid6 .h{font-size:12px;line-height:16px;color:var(--ink2);text-align:center}
+.grid6 .lab{display:flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--ink2)}
+.five{display:flex;gap:3px;justify-content:center}
+.five i{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--hatch)}
+.five i.on{border-color:transparent}
+.five i.on.pre{background:var(--pre)}.five i.on.rand{background:var(--rand)}
+
+.ruler{position:relative;height:92px;margin:12px 0 4px}
+.ruler .axis{position:absolute;left:0;right:0;top:44px;height:12px;background:var(--track);border-radius:4px}
+.ruler .zone{position:absolute;top:44px;height:12px;background:var(--hatch)}
+.ruler .zone.one{background:var(--ink2);border-radius:4px 0 0 4px}
+.ruler span{position:absolute;font-size:12px;line-height:16px;color:var(--ink2)}
+.ruler .pin{position:absolute;top:38px;width:2px;height:24px;background:var(--ink)}
+.ruler b{color:var(--ink)}
+
+.climb{position:relative;height:120px;margin:8px 8px 0}
+.climb .axis{position:absolute;left:0;right:0;top:60px;height:2px;background:var(--hatch)}
+.climb .p{position:absolute;top:53px;width:16px;height:16px;margin-left:-8px;border-radius:50%;box-shadow:0 0 0 2px var(--card)}
+.climb .g{position:absolute;top:44px;width:2px;height:34px;margin-left:-1px;background:var(--ink)}
+.climb .w{position:absolute;font-size:12px;line-height:16px;color:var(--ink2);white-space:nowrap;transform:translateX(-50%);text-align:center}
+.climb .w b{display:block;font-size:20px;line-height:24px;color:var(--ink);letter-spacing:-0.01em}
+.climb .w.l{transform:translateX(-100%);text-align:right}.climb .w.r{transform:none;text-align:left}
+.climb .next{position:absolute;top:53px;height:16px;border-radius:8px;border:1.5px dashed var(--hatch);background:var(--card)}
+.win{display:grid;grid-template-columns:minmax(0,1fr) 224px;gap:12px;margin-top:12px}
+.win .side{display:grid;gap:12px}
+.win .side .panel{display:flex;flex-direction:column;justify-content:center}
+
+footer{border-top:1px solid var(--line);margin-top:32px;padding-top:16px;display:grid;gap:8px}
+code{font:12px/16px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+
+@media (max-width:640px){
+  #board{padding:20px 16px}
+  h1{font-size:24px;line-height:28px}
+  .who,.hero,.two,.okrow,.win{grid-template-columns:minmax(0,1fr)}
+  .who{gap:8px}
+  .hero .small{min-height:0}
+  .slots{grid-template-columns:repeat(6,1fr);gap:4px}
+  .slot img{width:100%;max-width:40px;height:40px}
+  .head .note{grid-column:1/3}
+  .err{grid-template-columns:minmax(0,1fr);gap:12px}
+  .grid6{grid-template-columns:repeat(6,1fr);gap:6px 4px}
+  .grid6 .lab{grid-column:1/7;margin-top:4px}
+  .grid6 .corner{display:none}
+  .five{flex-wrap:wrap;gap:2px;max-width:40px;margin:0 auto}
+  .panel{padding:12px}
+  #families{height:324px}
+  .climb .g{height:30px}
+  .climb .w{margin-top:2px}
+  .climb .w b{font-size:16px;line-height:20px}
+}
+</style>
+</head>
+<body>
+<main id="board"></main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const D = /*DATA*/null;
+const Q = new URLSearchParams(location.search);
+if (Q.get('theme')) document.documentElement.dataset.theme = Q.get('theme');
+// Exact ties round to the even digit, as in the Python tables on #504: 231 of 240 is 96.2%, not 96.3%.
+const pc = (v, d = 1) => { const x = v * 100 * 10 ** d, f = Math.floor(x), tie = Math.abs(x - f - 0.5) < 1e-9; return ((tie ? f + f % 2 : Math.round(x)) / 10 ** d).toFixed(d) + '%'; };
+const int = v => v.toLocaleString('en-US');
+const spr = m => `<img src="${D.sprites[m.sprite]}" alt="${m.species}">`;
+const ARM = {pre: 'Pretrained', rand: 'Random-init', field: '84-field'};
+const FULL = {pre: 'Pretrained Ettin 17M', rand: 'Random-init Ettin 17M', field: '84-field model'};
+const dot = a => `<i class="dot ${a}"></i>`;
+const lab = a => `<span class="lab">${dot(a)}${ARM[a]}</span>`;
+const {pre, rand, field} = D, two = ['pre', 'rand'];
+const frame = (k, h, note, body) => `<section class="frame"><div class="head"><span class="k">${k}</span><h2>${h}</h2><p class="note">${note}</p></div>${body}</section>`;
+
+/* teaser: the same team with more and more of it hidden */
+const meter = (a, v, gate) => v === null
+  ? `<div class="m">${lab(a)}<span class="val none">not tested here</span><span class="t off"></span></div>`
+  : `<div class="m">${lab(a)}<span class="val num">${pc(v)}</span><span class="t"><i class="${a}" style="width:${v * 100}%"></i>${gate ? `<u style="left:${D.gate * 100}%"></u>` : ''}</span></div>`;
+const shown = m => `<span class="slot">${spr(m)}</span>`, gone = '<span class="slot hid">?</span>';
+const bits = [[1, 0, 1, 1], [0, 1, 1, 1], [1, 1, 0, 1], [1, 0, 1, 0], [1, 1, 1, 0], [0, 1, 1, 0]];
+const part = (m, i) => `<span class="slot part">${spr(m)}<span class="bits">${bits[i].map(b => `<i class="${b ? '' : 'q'}"></i>`).join('')}</span></span>`;
+const far = a => D[a].probe.whole_pokemon.distant;
+const hero = `<div class="hero">
+  <div class="panel"><h3>One Pokémon hidden</h3><div class="slots">${D.team.map((m, i) => i === 5 ? gone : shown(m)).join('')}</div>
+    <p class="small">${far('pre').legal.n} fills each. The teammate it must not copy sits ${far('pre').tokens} tokens away.</p>${two.map(a => meter(a, far(a).legal.rate)).join('')}${meter('field', null)}</div>
+  <div class="panel"><h3>Some parts hidden</h3><div class="slots">${D.team.map(part).join('')}</div>
+    <p class="small">${pre.lab.n} tasks each, training move order (${pc(pre.lab_unsorted.rate)} / ${pc(rand.lab_unsorted.rate)} unsorted).</p>${two.map(a => meter(a, D[a].lab.rate)).join('')}${meter('field', null)}</div>
+  <div class="panel"><h3>Whole team hidden</h3><div class="slots">${gone.repeat(6)}</div>
+    <p class="small">${pre.blank.n} teams each. The upright line marks the ${pc(D.gate, 0)} a model needs before we battle its teams.</p>${['pre', 'rand', 'field'].map(a => meter(a, D[a].blank.rate, 1)).join('')}</div></div>`;
+
+/* 1: training */
+const f1 = `<div class="panel"><h3>Legal teams written from blank, after each training epoch</h3><p class="small">Each epoch draws ${D.per_epoch} teams. The thick Ettin lines average five epochs, and the thin ones show each epoch. The 84-field curve uses species-first order with repair; Stage 2 below uses the same sampler for all three.</p><div class="chart" id="curve" role="img" aria-label="Line chart of legal share by epoch for the three models"></div></div>
+<div class="two">
+  <div class="panel"><h3>Pretraining's lead is largest at the start</h3><table><thead><tr><th>Legal teams</th>${two.map(a => `<th>${dot(a)}${ARM[a]}</th>`).join('')}</tr></thead><tbody>
+    ${D.spans.map(s => `<tr><td>${s.label}</td>${two.map(a => `<td class="num">${s.pre - s.rand > 0.05 && a === 'pre' ? `<b>${pc(s[a])}</b>` : pc(s[a])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+  <div class="panel"><h3>The two losses end level</h3><table><thead><tr><th>Cross-entropy, epoch ${D.epochs}</th>${two.map(a => `<th>${dot(a)}${ARM[a]}</th>`).join('')}</tr></thead><tbody>
+    <tr><td>Value tokens</td>${two.map(a => `<td class="num">${D[a].value_ce.toFixed(3)}</td>`).join('')}</tr>
+    <tr><td>Padding tokens</td>${two.map(a => `<td class="num">${D[a].pad_ce.toFixed(3)}</td>`).join('')}</tr></tbody></table>
+    <p class="small foot2">Compare these between the two Ettin models only. The 84-field model's loss measures something else.</p></div></div>`;
+
+/* 2: what breaks from blank */
+const X = D.examples, OVER = 'Stat Points over 66', TWICE = 'item used more than once', NAME = 'a name Showdown does not know';
+const top2 = 0.5;                                       // the bars run from 0 to 50% of teams
+const bar = (a, v) => `<div class="b">${lab(a)}${v === null ? '<span class="never">cannot happen: it picks from a list of real names</span>' : `<span class="t"><i class="${a}" style="width:${v / top2 * 100}%"></i></span><span class="v num">${pc(v)}</span>`}</div>`;
+const err = (h, pics, tag, say, rule) => `<div class="err"><div><h3>${h}</h3><div class="case"><span class="pics">${pics.map(m => `<span class="pic">${spr(m)}</span>`).join('')}</span><div><span class="tag">${tag}</span><p class="small">${say}</p></div></div></div>
+  <div>${['pre', 'rand', 'field'].map(a => bar(a, D[a].rules[rule])).join('')}</div></div>`;
+const ci = (a, v) => `<div class="b">${lab(a)}<span class="t"><i class="${a}" style="width:${v.rate / top2 * 100}%"></i><em class="whisk" style="left:${v.lo / top2 * 100}%;width:${(v.hi - v.lo) / top2 * 100}%"></em></span><span class="v num">${pc(v.rate)}</span></div>`;
+const f2 = `<div class="panel">
+  ${err('Too many Stat Points', [X.over], Object.entries(X.over.points).map(([k, v]) => `${k} ${v}`).join(' + ') + ` = ${X.over.total}`, `One ${X.over.species}. The limit is 66.`, OVER)}
+  ${err('The same item twice', X.twice.mons, `<img src="${D.items[X.twice.item_sprite]}" alt="">${X.twice.item}`, 'Both hold it. Each item may appear once.', TWICE)}
+  ${err('A name that does not exist', [X.spliced], `"${X.spliced.item}"`, 'Word pieces of different items, joined.', NAME)}</div>
+<p class="small foot2">Share of ${pre.blank.n} teams that break each rule. A team can break several. The pictures are teams the Ettin models wrote.</p>
+<div class="okrow">
+  <div class="panel"><div class="big num">${pre.fine.unreadable.broken + rand.fine.unreadable.broken} of ${pre.fine.unreadable.of + rand.fine.unreadable.of}</div><p class="small">teams came out as broken JSON</p></div>
+  <div class="panel"><div class="big num">${pre.fine.ability.broken + rand.fine.ability.broken} of ${pre.fine.ability.of + rand.fine.ability.of}</div><p class="small">teams gave a Pokémon an ability it can't have</p></div>
+  <div class="panel"><div class="big num">${pre.fine.mid_pad + rand.fine.mid_pad} of ${int(pre.fine.slots + rand.fine.slots)}</div><p class="small">fields had padding in the middle of a value</p></div></div>
+<div class="two">
+  <div class="panel"><h3>The loss on held-out teams ties</h3>${two.map(a => `<div class="b">${lab(a)}<span class="t"><i class="${a}" style="width:${D[a].loss / 0.35 * 100}%"></i></span><span class="v num">${D[a].loss.toFixed(4)}</span></div>`).join('')}<p class="small foot2">Diffusion loss on 1,024 teams, lower is better. The model with the lower loss wrote fewer legal teams.</p></div>
+  <div class="panel"><h3>Pretrained still leads by ${((pre.blank.rate - rand.blank.rate) * 100).toFixed(1)} points from blank</h3>${two.map(a => ci(a, D[a].blank)).join('')}<p class="small foot2">${pre.blank.k} and ${rand.blank.k} of ${pre.blank.n}. The 95% intervals overlap, and each model was trained once.</p></div></div>`;
+
+/* 3: part of the team given */
+const cells = a => `<span class="lab">${dot(a)}${ARM[a]}</span>${D[a].hidden.map(h => `<span class="five" role="img" aria-label="${h.k} of ${h.n} legal">${[...Array(h.n)].map((_, i) => `<i class="${i < h.k ? 'on ' + a : ''}"></i>`).join('')}</span>`).join('')}`;
+const A = D.attention, P = k => pre.probe[k], span = 440, at = t => `${t / span * 100}%`;
+const nearLo = Math.min(P('whole_pokemon').adjacent.tokens, P('single_item').adjacent.tokens);
+const nearHi = Math.max(P('whole_pokemon').adjacent.tokens, P('single_item').adjacent.tokens);
+const nearTxt = nearLo === nearHi ? `${nearLo} tokens` : `${nearLo} to ${nearHi} tokens`;
+const distant = P('single_item').distant.tokens;
+const row = (label, kind) => two.map((a, i) => `<tr class="${i ? 'same' : ''}">${i ? '' : `<td rowspan="2">${label}</td>`}<td class="arm"><span class="lab">${dot(a)}${ARM[a]}</span></td>${['adjacent', 'distant'].map(s => `<td class="num">${pc(D[a].probe[kind][s].legal.rate)}</td>`).join('')}</tr>`).join('');
+const worst = Math.max(...two.flatMap(a => ['single_item', 'whole_pokemon'].flatMap(k => ['adjacent', 'distant'].map(s => D[a].probe[k][s].copied))));
+const f3 = `<div class="panel"><h3>Legal fills, by what we hid (training-matched move order)</h3><p class="small">30 tasks per group and model, 120 for moves. Lines show 95% intervals. Training listed 98.4% of Pokémon with alphabetical moves; on unsorted paste moves, move legality drops to ${pc(pre.moves_unsorted.rate)} and ${pc(rand.moves_unsorted.rate)} (${pc(pre.same_move_twice_unsorted)} and ${pc(rand.same_move_twice_unsorted)} repeat a move) — a bias we now shuffle out for 68M and 150M.</p><div class="chart" id="families" role="img" aria-label="Bar chart of legal fills by hidden part for the two Ettin models"></div></div>
+<div class="panel wide"><h3>Hide more whole Pokémon and the legal fills run out</h3><p class="small">Each circle is one team. Filled circles are legal.</p>
+  <div class="grid6"><span class="corner"></span>${[1, 2, 3, 4, 5, 6].map(k => `<span class="h">${k} hidden</span>`).join('')}${two.map(cells).join('')}</div></div>
+<div class="panel wide"><h3>Distance is not what breaks it</h3><p class="small">We gave the model a teammate, hid another slot, and checked whether it copied that teammate's species or item.</p>
+  <div class="ruler"><span class="axis"></span><span class="zone" style="left:0;width:${at(A.local_reach)}"></span><span class="zone one" style="left:0;width:${at(A.window)}"></span>
+    <span style="left:0;top:64px;width:${at(A.local_reach)}"><b>${A.window}</b> in one local layer, <b>${A.local_reach}</b> through all four</span>
+    <i class="pin" style="left:${at(nearLo)}"></i>${nearHi !== nearLo ? `<i class="pin" style="left:${at(nearHi)}"></i>` : ''}<span style="left:${at(nearLo)};top:4px"><b>Near teammate</b><br>${nearTxt}</span>
+    <i class="pin" style="left:${at(distant)}"></i><span style="right:${100 - distant / span * 100}%;top:4px;text-align:right;margin-right:-2px"><b>Far teammate</b><br>${distant} tokens</span>
+    <span style="right:0;top:64px;text-align:right">global layers only</span></div>
+  <table><thead><tr><th colspan="2">Legal fills</th><th>Near</th><th>Far</th></tr></thead><tbody>${row('One item hidden', 'single_item')}${row('One Pokémon hidden', 'whole_pokemon')}</tbody></table>
+  <p class="small foot2">It copied the teammate in at most ${Math.round(worst * P('single_item').distant.legal.n)} of ${P('single_item').distant.legal.n} fills (${pc(worst)}), and 0 of ${P('whole_pokemon').distant.legal.n} for anchor items on whole Pokémon. Because both distances exceed ±${A.window} tokens and no layer was switched off, this does not isolate which layers carry the rule, though it makes distance an unlikely cause of the blank-team failures.</p></div>`;
+
+/* 4: the target */
+const fp = field.foul_play, bc = field.cloning, L = v => `left:${v * 100}%`;
+const f4 = `<div class="panel"><h3>Legal teams from blank</h3><div class="climb"><span class="axis"></span>
+    <span class="next" style="left:calc(${pre.blank.rate * 100}% + 12px);width:calc(${(field.blank.rate - pre.blank.rate) * 100}% - 24px)"></span>
+    <i class="g" style="${L(D.gate)}"></i><span class="w" style="${L(D.gate)};top:4px"><b class="num">${pc(D.gate, 0)}</b>gate to battles</span>
+    <i class="p rand" style="${L(rand.blank.rate)}"></i><span class="w l" style="left:calc(${rand.blank.rate * 100}% + 8px);top:76px"><b class="num">${pc(rand.blank.rate)}</b>Random-init</span>
+    <i class="p pre" style="${L(pre.blank.rate)}"></i><span class="w r" style="left:calc(${pre.blank.rate * 100}% - 8px);top:76px"><b class="num">${pc(pre.blank.rate)}</b>Pretrained</span>
+    <span class="w" style="left:${(D.gate + field.blank.rate) * 50}%;top:76px">the gap for 68M and<br>150M to close</span>
+    <i class="p field" style="${L(field.blank.rate)}"></i><span class="w" style="${L(field.blank.rate)};top:4px"><b class="num">${pc(field.blank.rate)}</b>84-field</span></div></div>
+<div class="win"><div class="panel"><h3>Its teams win about as often as asked, up to ${pc(fp.peak.win, 0)}</h3><p class="small">Share of battles won with the Foul Play battle policy on both sides. Shading is the 95% interval.</p><div class="chart" id="wins" role="img" aria-label="Line chart of win rate against the win rate asked for"></div></div>
+  <div class="side">
+    <div class="panel"><div class="big num">${pc(fp.peak.win)}</div><p class="small">best win rate with Foul Play, at an ask of ${pc(fp.peak.ask)}</p></div>
+    <div class="panel"><div class="big num">r = ${fp.r.toFixed(3)}</div><p class="small">between the win rate asked for and won, over ${int(fp.battles)} battles</p></div>
+    <div class="panel"><div class="big num">${pc(bc.peak.win)}</div><p class="small">best win rate with the behaviour-cloning policy, at an ask of ${pc(bc.peak.ask, 0)}</p></div></div></div>`;
+
+document.getElementById('board').innerHTML = `
+  <header><h1>Ettin 17M can finish a team but can't start one</h1>
+  <p class="lead">Ettin 17M is a small text encoder. We trained it to fill in the hidden parts of a Pokémon team. The more of the team we hide, the fewer of its fills are legal, meaning Pokémon Showdown accepts the team on the first try.</p></header>
+  <div class="who"><div>${dot('pre')}<b>Pretrained Ettin 17M</b><span class="small">starts from Ettin's published weights</span></div><div>${dot('rand')}<b>Random-init Ettin 17M</b><span class="small">same network, random start</span></div><div>${dot('field')}<b>84-field model</b><span class="small">our baseline, not a text model</span></div></div>
+  ${hero}
+  ${frame(1, 'The 84-field model learns to write legal teams around epoch 33. Ettin levels off near 20%.', `All three trained for ${D.epochs} epochs on the same 214,055 teams. We expected Ettin to make the same late jump, and it never came.`, f1)}
+  ${frame(2, 'From blank, three mistakes spoil most of Ettin\'s teams', 'Each one needs several values to agree: six numbers under a limit, six different items, the word pieces of one name.', f2)}
+  ${frame(3, 'Given part of the team, Ettin is 97.5%–100% legal on five of six task types', 'When move order matches training, only hiding whole Pokémon fails. It even fills all six items at once with zero repeats.', f3)}
+  ${frame(4, 'The 84-field model sets the target for Ettin 68M and 150M', 'Those two sizes are next in the Ettin 68M and 150M scaling study. Neither 17M model reached the gate, so neither has a win rate.', f4)}
+  <footer>
+    <p class="small">Blank teams and fill-in tasks used different settings. Blank teams were asked for a win rate of ${D.ask} at guidance 2. Fill-in tasks had no ask and used guidance 1. So the drop in the first picture is not due to the hidden amount alone, and the cause of the blank-team failures is still open.</p>
+    <p class="small">The 84-field model fills 84 fixed fields, 14 for each of six Pokémon. Here it fills its most confident field first, with the sampling tables off and no repair, so no model gets help with the rules. An ask is the win rate written into the prompt. Win rates are against 49 meta teams, over ${int(fp.teams)} legal teams for Foul Play and ${int(bc.teams)} for behaviour cloning.</p>
+    <p class="small">Ettin 17M paired training and five-stage evaluation. Code names: <code>enc_mdlm_full_17m</code>, <code>enc_mdlm_rand_17m</code>, <code>net84_foul_play_ridge_214k_conf_notables</code>. Numbers: <code>storyboard_data.json</code>, built from the evaluation files by <code>build.py</code>.</p>
+  </footer>`;
+
+/* charts */
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const FONT = getComputedStyle(document.body).fontFamily;
+let charts = [];
+function draw() {
+  charts.forEach(c => c.dispose());
+  const c = Object.fromEntries(['ink', 'ink2', 'line', 'card', 'chip', 'pre', 'rand', 'field', 'hatch'].map(k => [k, css('--' + k)]));
+  const phone = innerWidth <= 640;
+  const text = {color: c.ink2, fontSize: 12, fontFamily: FONT};
+  const tip = {backgroundColor: c.chip, borderColor: c.line, textStyle: {color: c.ink, fontSize: 12, fontFamily: FONT}, confine: true};
+  const pct = v => v + '%';
+  const yAxis = {type: 'value', min: 0, max: 100, interval: 25, axisLabel: {...text, formatter: pct}, axisLine: {show: false}, axisTick: {show: false}, splitLine: {lineStyle: {color: c.line}}};
+  const base = {animation: false, backgroundColor: 'transparent', textStyle: {fontFamily: FONT}};
+  const make = (id, option) => { const ch = echarts.init(document.getElementById(id), null, {renderer: 'svg'}); ch.setOption({...base, ...option}); charts.push(ch); };
+
+  const epochs = [...Array(D.epochs)].map((_, i) => i + 1), raw = a => epochs.map(e => D[a].curve[e] / D.per_epoch * 100);
+  const smooth = y => y.map((_, i) => { const s = y.slice(Math.max(0, i - 2), i + 3); return s.reduce((p, q) => p + q, 0) / s.length; });
+  const arms = ['field', 'pre', 'rand'];
+  make('curve', {
+    grid: {left: 40, right: phone ? 12 : 92, top: phone ? 32 : 12, bottom: 40},
+    legend: phone ? {top: 0, left: 0, padding: 0, data: arms.map(a => ({name: ARM[a], icon: 'circle'})), selectedMode: false, itemWidth: 10, itemHeight: 10, textStyle: text} : {show: false},
+    tooltip: {...tip, trigger: 'axis', axisPointer: {lineStyle: {color: c.hatch}}, formatter: ps => `Epoch ${ps[0].value[0]}<br>` + arms.map(a => `${FULL[a]}: ${D[a].curve[ps[0].value[0]]} of ${D.per_epoch} legal`).join('<br>')},
+    xAxis: {type: 'value', min: 0, max: D.epochs, interval: phone ? 20 : 10, name: 'Epoch', nameLocation: 'middle', nameGap: 24, nameTextStyle: text, axisLabel: text, axisLine: {lineStyle: {color: c.hatch}}, axisTick: {show: false}, splitLine: {show: false}},
+    yAxis,
+    series: [
+      ...two.map(a => ({type: 'line', name: ARM[a] + ' single epochs', data: raw(a).map((v, i) => [i + 1, v]), symbol: 'none', silent: true, lineStyle: {width: 1, color: c[a], opacity: 0.35}, itemStyle: {color: c[a]}, z: 1})),
+      ...arms.map(a => ({type: 'line', name: ARM[a], data: (a === 'field' ? raw(a) : smooth(raw(a))).map((v, i) => [i + 1, v]), symbol: 'none', lineStyle: {width: 2.5, color: c[a], cap: 'round', join: 'round'}, itemStyle: {color: c[a]}, emphasis: {focus: 'series'}, z: 3,
+        endLabel: {show: !phone, formatter: ARM[a], color: c.ink, fontSize: 12, fontFamily: FONT, distance: 8, offset: [0, {field: 0, pre: -5, rand: 5}[a]]},
+        ...(a === 'pre' ? {markPoint: {symbol: 'circle', symbolSize: 10, silent: true, itemStyle: {color: c.pre, borderColor: c.card, borderWidth: 2}, label: {show: true, position: 'top', distance: 14, align: 'left', offset: [-6, 0], color: c.ink, fontSize: 12, fontFamily: FONT, formatter: `Epoch 5: ${pc(D.spans[0].pre)}\nagainst ${pc(D.spans[0].rand)}`, lineHeight: 16}, data: [{coord: [5, D.spans[0].pre * 100]}]}} : {}),
+        ...(a === 'field' ? {markLine: {symbol: 'none', silent: true, lineStyle: {color: c.ink, type: 'dashed', width: 1}, label: {position: 'insideStartTop', color: c.ink, fontSize: 12, fontFamily: FONT, formatter: `${pc(D.gate, 0)} gate`}, data: [{yAxis: D.gate * 100}]}} : {})})),
+    ]});
+
+  // Upright bars on a wide page, lying bars on a phone, where six pairs of labels would collide.
+  const W = phone ? 16 : 24, flip = p => phone ? [p[1], p[0]] : p;
+  const whisker = a => ({type: 'custom', name: ARM[a] + ' interval', silent: true, z: 5, tooltip: {show: false}, encode: phone ? {x: 1, y: 0} : {x: 0, y: 1}, data: D.families.map((f, i) => { const r = D[a].family[f.key]; return [i, r.lo * 100, r.hi * 100, r.rate * 100]; }),
+    renderItem: (_, api) => {
+      const off = api.barLayout({barWidth: W, barGap: '25%', count: 2})[two.indexOf(a)].offsetCenter;
+      const [x1, y1] = api.coord(flip([api.value(0), api.value(1)])), [x2, y2] = api.coord(flip([api.value(0), api.value(2)])), dx = phone ? 0 : off, dy = phone ? off : 0;
+      return {type: 'group', children: [
+        {type: 'line', shape: {x1: x1 + dx, y1: y1 + dy, x2: x2 + dx, y2: y2 + dy}, style: {stroke: c.ink, lineWidth: 1.5, opacity: 0.6}},
+        {type: 'text', style: {text: api.value(3).toFixed(api.value(3) === 100 ? 0 : 1), x: x2 + dx + (phone ? 6 : 0), y: y2 + dy - (phone ? 0 : 4), textAlign: phone ? 'left' : 'center', textVerticalAlign: phone ? 'middle' : 'bottom', fill: c.ink, font: `600 12px ${FONT}`}}]};
+    }});
+  const kinds = {type: 'category', inverse: phone, data: D.families.map(f => f.label), axisLabel: {...text, interval: 0}, axisLine: {lineStyle: {color: c.hatch}}, axisTick: {show: false}}, share = {...yAxis, interval: 50};
+  make('families', {
+    grid: {left: phone ? 100 : 40, right: phone ? 32 : 8, top: phone ? 28 : 44, bottom: 24},
+    legend: {top: 0, left: 0, padding: 0, data: two.map(a => ({name: ARM[a], icon: 'circle'})), selectedMode: false, itemWidth: 10, itemHeight: 10, textStyle: text},
+    tooltip: {...tip, trigger: 'axis', axisPointer: {type: 'none'}, formatter: ps => { const f = D.families[ps[0].dataIndex]; return f.label + '<br>' + two.map(a => `${FULL[a]}: ${D[a].family[f.key].k} of ${D[a].family[f.key].n} legal`).join('<br>'); }},
+    xAxis: phone ? share : kinds, yAxis: phone ? kinds : share,
+    series: [...two.map(a => ({type: 'bar', name: ARM[a], barWidth: W, barGap: '25%', itemStyle: {color: c[a], borderRadius: phone ? [0, 4, 4, 0] : [4, 4, 0, 0]}, emphasis: {focus: 'series'}, data: D.families.map(f => D[a].family[f.key].rate * 100)})), ...two.map(whisker)]});
+
+  const pts = fp.per_ask.map(p => ({x: p.ask * 100, y: p.win * 100, lo: p.lo * 100, hi: p.hi * 100})), peak = pts.reduce((p, q) => q.y > p.y ? q : p);
+  make('wins', {
+    grid: {left: 40, right: 16, top: 16, bottom: 40},
+    tooltip: {...tip, trigger: 'axis', axisPointer: {lineStyle: {color: c.hatch}}, formatter: ps => { const p = pts.find(q => Math.abs(q.x - ps[0].value[0]) < 1e-6); return p ? `Asked ${p.x.toFixed(1)}%<br>Won ${p.y.toFixed(1)}%<br>95% interval ${p.lo.toFixed(1)}% to ${p.hi.toFixed(1)}%` : ''; }},
+    xAxis: {type: 'value', min: 0, max: 75, interval: 25, name: 'Win rate asked for', nameLocation: 'middle', nameGap: 24, nameTextStyle: text, axisLabel: {...text, formatter: pct}, axisLine: {lineStyle: {color: c.hatch}}, axisTick: {show: false}, splitLine: {show: false}},
+    yAxis: {...yAxis, max: 75},
+    series: [
+      {type: 'line', data: pts.map(p => [p.x, p.lo]), stack: 'ci', symbol: 'none', silent: true, lineStyle: {width: 0}, itemStyle: {color: c.field}},
+      {type: 'line', data: pts.map(p => [p.x, p.hi - p.lo]), stack: 'ci', stackStrategy: 'all', symbol: 'none', silent: true, lineStyle: {width: 0}, areaStyle: {color: c.field, opacity: 0.2}, itemStyle: {color: c.field}},
+      {type: 'line', name: 'Won = asked', data: [[0, 0], [75, 75]], symbol: 'none', silent: true, lineStyle: {color: c.hatch, width: 1, type: 'dashed'}, markPoint: {symbol: 'circle', symbolSize: 0.1, data: [{coord: [64, 68]}], label: {show: true, position: 'left', distance: 4, color: c.ink2, fontSize: 12, fontFamily: FONT, formatter: 'won = asked'}}},
+      {type: 'line', name: '84-field model', data: pts.map(p => [p.x, p.y]), symbol: 'circle', symbolSize: 8, itemStyle: {color: c.field, borderColor: c.card, borderWidth: 1}, lineStyle: {width: 2.5, color: c.field}, emphasis: {focus: 'series'}, z: 3,
+        markPoint: {symbol: 'circle', symbolSize: 12, silent: true, itemStyle: {color: c.field, borderColor: c.card, borderWidth: 2}, label: {show: true, position: 'bottom', distance: 10, color: c.ink, fontSize: 14, fontWeight: 600, fontFamily: FONT, formatter: pct(peak.y.toFixed(1))}, data: [{coord: [peak.x, peak.y]}]}},
+    ]});
+}
+draw();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+let width = innerWidth;
+addEventListener('resize', () => { if (innerWidth !== width) { width = innerWidth; draw(); } });
+</script>
+</body>
+</html>

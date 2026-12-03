@@ -22,6 +22,7 @@ Implements all five pre-registered evaluation measurements from `code/docs/ettin
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import hashlib
 import json
@@ -169,28 +170,10 @@ def load_ettin_ema_checkpoint(
     return model, meta
 
 
-def _team_48_key(team: mask_paste.Team) -> tuple[tuple[Any, ...], ...]:
-    """48-field canonical team identity matching `heldout.py` and `masked_lora_trainer.row_48_key`."""
-    neutral = {'bashful', 'docile', 'hardy', 'quirky', 'serious'}
-    slots = []
-    for mon in team:
-        nat = ipg.to_id(mon.get('nature') or '')
-        nat = '' if nat in neutral else nat
-        moves = tuple(sorted(ipg.to_id(m) for m in (mon.get('moves') or ())))
-        slots.append((
-            ipg.to_id(mon.get('species') or ''),
-            ipg.to_id(mon.get('ability') or ''),
-            ipg.to_id(mon.get('item') or ''),
-            moves,
-            nat,
-        ))
-    return tuple(sorted(slots))
-
-
-def load_heldout_48_keys(path: Path = edata.EXCLUDED_TEAMS_FILE) -> set[tuple[tuple[Any, ...], ...]]:
-    """Load ranks 51-100 (`ranks51_100`) 48-field keys so held-out exclusion works on Colab & laptop."""
+def load_heldout_48_keys(path: Path = edata.EXCLUDED_TEAMS_FILE) -> frozenset[str]:
+    """Load ranks 51-100 (`ranks51_100`) 48-field SHA-1 keys matching `masked_lora_trainer.team_48_key`."""
     groups = lora_t.load_excluded_groups(path)
-    return set(groups.get('ranks51_100', ()))
+    return frozenset(groups.get('ranks51_100', ()))
 
 
 # ---------------------------------------------------------------------------
@@ -321,12 +304,14 @@ def run_stage2_ettin(
         raise ValueError(f'nats_check_1024 SHA mismatch: {nats_sha} != {edata.NATS_CHECK_1024_SHA256}')
 
     data = edata.load_214k_npz(table_path)
+    if data['sha256'] != edata.EXPECTED_TABLE_SHA256:
+        raise ValueError(f'Training table SHA mismatch: {data["sha256"]} != {edata.EXPECTED_TABLE_SHA256}')
     known_train_keys = edata.canonical_team_keys_from_npz(data['train_x'], batcher.vocab)
     train_name_lengths = edata.training_name_length_reference(batcher, data['train_x'])
     val_keys = edata.canonical_team_keys_from_npz(data['val_x'], batcher.vocab)
-    nats_keys = [edata.canonical_team_key_84(r) for r in nats_rows]
-    train_overlap = sum(1 for k in nats_keys if k in known_train_keys)
-    val_overlap = sum(1 for k in nats_keys if k in val_keys)
+    nats_keys = edata.canonical_team_keys_from_npz(nats_rows, batcher.vocab)
+    train_overlap = len(nats_keys & known_train_keys)
+    val_overlap = len(nats_keys & val_keys)
     if train_overlap != 0 or val_overlap != 0:
         raise ValueError(
             f'Held-out contamination detected: nats_check overlap train={train_overlap}, val={val_overlap}'
@@ -420,6 +405,7 @@ def run_stage2_net84(
 ) -> dict[str, Any]:
     """Matched 256-candidate unconstrained first-try legality for `net84_foul_play_ridge_214k_conf_notables`."""
     sys.path.insert(0, '/tmp/vgc-pilot/src')
+    sys.path.insert(0, _SRC_DIR)
     import diffusion84 as M
     import epoch_legality as EL
     import foul_play_ridge_eval as fpe
@@ -570,6 +556,45 @@ def build_fixed_infill_canvas(
     return ids, spans, masked_slots
 
 
+def sort_task_moves_alphabetically(task: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a Mask Lab task with each Pokémon's 4 moves sorted alphabetically (matching training)."""
+    out = copy.deepcopy(task)
+    masked_set = set(out.get('masked_paths') or ())
+    new_masked: list[str] = [p for p in (out.get('masked_paths') or ()) if '.moves[' not in p]
+    for p_idx, mon in enumerate(out['original']):
+        orig_moves = list(mon['moves'])
+        order = sorted(range(len(orig_moves)), key=lambda j: orig_moves[j].lower())
+        mon['moves'] = [orig_moves[j] for j in order]
+        inv = {old_j: new_j for new_j, old_j in enumerate(order)}
+        if out['masked_team'][p_idx] is not None:
+            orig_m = list(out['masked_team'][p_idx]['moves'])
+            new_m = [None] * len(orig_m)
+            for old_j, new_j in inv.items():
+                new_m[new_j] = orig_m[old_j]
+            out['masked_team'][p_idx]['moves'] = new_m
+        for old_j, new_j in inv.items():
+            if f'team[{p_idx}].moves[{old_j}]' in masked_set:
+                new_masked.append(f'team[{p_idx}].moves[{new_j}]')
+    if any('.moves[' in p for p in masked_set):
+        out['masked_paths'] = sorted(new_masked)
+    return out
+
+
+def _check_or_write_stage3_meta(meta_path: Path, expected: dict[str, Any]) -> None:
+    """Prevent resuming a Stage 3 JSONL directory from a different checkpoint or sampling config."""
+    if meta_path.exists():
+        prev = json.loads(meta_path.read_text())
+        mismatches = {
+            k: (prev.get(k), v)
+            for k, v in expected.items()
+            if prev.get(k) != v
+        }
+        if mismatches:
+            raise ValueError(f'Stage 3 resume metadata mismatch at {meta_path}: {mismatches}')
+    else:
+        atomic_write_json(meta_path, expected)
+
+
 def _fill_one_mask_lab_task(
     model: torch.nn.Module,
     tokenizer: Any,
@@ -631,6 +656,7 @@ def _fill_one_mask_lab_task(
         'recovered': bool(copy_info['recovered']),
         'copied_visible': int(copy_info['copied_visible']),
         'special_dropped': int(dropped),
+        'values': list(values),
     }
 
 
@@ -645,23 +671,32 @@ def run_stage3_mask_lab(
     temperature: float = esample.DEFAULT_TEMPERATURE,
     seed: int = STAGE3_SEED,
     limit: int | None = None,
+    sort_moves: bool = False,
+    checkpoint_sha256: str | None = None,
     showdown_dir: str | None = None,
     validate_fn: Callable[[str], str | None] | None = None,
     tasks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run the 270-mask Mask Lab held-out infill grid (`ask = n/a`, `guidance = 1.0`, resumable JSONL)."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    _check_or_write_stage3_meta(
+        out_dir / 'mask_lab_meta.json',
+        {
+            'checkpoint_sha256': checkpoint_sha256,
+            'steps': int(steps),
+            'temperature': float(temperature),
+            'seed': int(seed),
+            'canvas_layout': 'fixed_644_pad',
+            'sort_moves': bool(sort_moves),
+        },
+    )
     fills_path = out_dir / 'mask_lab_270_fills.jsonl'
-    all_tasks = ipg.grid_tasks() if tasks is None else list(tasks)
+    raw_tasks = ipg.grid_tasks() if tasks is None else list(tasks)
+    all_tasks = [sort_task_moves_alphabetically(t) for t in raw_tasks] if sort_moves else raw_tasks
     if limit is not None:
         all_tasks = all_tasks[: int(limit)]
 
-    done: dict[str, dict[str, Any]] = {}
-    if fills_path.exists():
-        for line in fills_path.read_text().splitlines():
-            if line.strip():
-                rec = json.loads(line)
-                done[str(rec['id'])] = rec
+    done = _load_jsonl_by_id(fills_path)
 
     names = ipg.vocabulary()
     batcher = edata.EttinFastBatcher(tokenizer)
@@ -706,6 +741,8 @@ def run_stage3_mask_lab(
         'temperature': float(temperature),
         'steps': int(steps),
         'seed': int(seed),
+        'sort_moves': bool(sort_moves),
+        'canvas_layout': 'fixed_644_pad',
         'seconds': round(time.perf_counter() - t0, 3),
         'fills_jsonl': str(fills_path),
         'summary': summarize_mask_lab_rows(ordered_rows),
@@ -819,12 +856,15 @@ def _token_distance_fixed_canvas(
     masked_slots: Sequence[Any],
     anchor_slot: int,
     target_slot: int,
+    *,
+    probe_mode: str = 'whole_pokemon',
 ) -> int:
-    """Exact token offset on the 644-token fixed-slot canvas from anchor species start to first masked token."""
-    anchor_path = f'team[{anchor_slot}].species'
+    """Exact token offset on the 644-token fixed-slot canvas from anchor field start to first masked token."""
+    anchor_field = 'item' if probe_mode == 'single_item' else 'species'
+    anchor_path = f'team[{anchor_slot}].{anchor_field}'
     anchor_tok = next((s.first_token for s in batcher.slots if s.path == anchor_path), None)
     if anchor_tok is None or not masked_slots:
-        return abs(target_slot - anchor_slot) * 105
+        return abs(target_slot - anchor_slot) * 99
     return abs(int(masked_slots[0].first_token) - int(anchor_tok))
 
 
@@ -851,7 +891,9 @@ def _eval_duplicate_probe_task_batch(
     if [s.path for s in mslots] != [s.path for s in built.slots]:
         raise ValueError(f"{task['id']}: fixed-slot paths do not match in_place_text slots")
     flat_slots = [p for sp in spans for p in sp]
-    tok_dist = _token_distance_fixed_canvas(batcher, mslots, task['anchor_slot'], task['target_slot'])
+    tok_dist = _token_distance_fixed_canvas(
+        batcher, mslots, task['anchor_slot'], task['target_slot'], probe_mode=str(task['probe_mode'])
+    )
 
     bsz = len(draw_seeds)
     canvas = torch.tensor([ids], dtype=torch.long, device=device).expand(bsz, -1).contiguous()
@@ -935,8 +977,11 @@ def _load_jsonl_by_id(path: Path) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for line in path.read_text().splitlines():
         if line.strip():
-            rec = json.loads(line)
-            out[str(rec['id'])] = rec
+            try:
+                rec = json.loads(line)
+                out[str(rec['id'])] = rec
+            except json.JSONDecodeError:
+                continue
     return out
 
 
@@ -958,14 +1003,28 @@ def run_stage3_duplicate_probe(
     temperature: float = esample.DEFAULT_TEMPERATURE,
     draw_seeds: Sequence[int] = STAGE3_PROBE_SEEDS,
     probe_limit: int | None = None,
+    sort_moves: bool = False,
+    checkpoint_sha256: str | None = None,
     showdown_dir: str | None = None,
     validate_fn: Callable[[str], str | None] | None = None,
     base_teams: dict[str, mask_paste.Team] | None = None,
 ) -> dict[str, Any]:
     """Run the adjacent-vs-distant duplicate species/item infill probe across held-out teams."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    _check_or_write_stage3_meta(
+        out_dir / 'duplicate_probe_meta.json',
+        {
+            'checkpoint_sha256': checkpoint_sha256,
+            'steps': int(steps),
+            'temperature': float(temperature),
+            'n_draw_seeds': len(draw_seeds),
+            'canvas_layout': 'fixed_644_pad',
+            'sort_moves': bool(sort_moves),
+        },
+    )
     probe_path = out_dir / 'duplicate_probe_fills.jsonl'
-    probe_tasks = build_duplicate_probe_tasks(_default_heldout_base_teams() if base_teams is None else base_teams)
+    raw_probe = build_duplicate_probe_tasks(_default_heldout_base_teams() if base_teams is None else base_teams)
+    probe_tasks = [sort_task_moves_alphabetically(t) for t in raw_probe] if sort_moves else raw_probe
     if probe_limit is not None:
         probe_tasks = probe_tasks[: int(probe_limit)]
     done = _load_jsonl_by_id(probe_path)
@@ -1017,29 +1076,56 @@ def run_stage3_duplicate_probe(
 # Stage 4 & Stage 5: Sampling (Gate A enforced, 8x redraw cap, held-out filtered)
 # ---------------------------------------------------------------------------
 
-def check_gate_a(stage2_json_path: Path | None, *, ignore_gate: bool = False) -> dict[str, Any]:
+def check_gate_a(
+    stage2_json_path: Path | None,
+    *,
+    expected_checkpoint_sha256: str | None = None,
+    min_teams: int = STAGE2_LEGALITY_TEAMS,
+    ignore_gate: bool = False,
+) -> dict[str, Any]:
     """Verify Gate A (`>= 50.0%` unconstrained first-try legality on Stage 2) before battle stages."""
     if stage2_json_path is None:
         if ignore_gate:
             return {'checked': False, 'gate_a_passed': False, 'override': True}
         raise ValueError('Stage 4/5 requires --stage2-json to enforce Gate A (>= 50% first-try legality)')
     receipt = json.loads(stage2_json_path.read_text())
+    receipt_sha = (receipt.get('checkpoint') or {}).get('checkpoint_sha256')
+    if expected_checkpoint_sha256 and receipt_sha != expected_checkpoint_sha256 and not ignore_gate:
+        raise ValueError(
+            f'Gate A receipt checkpoint SHA mismatch on {stage2_json_path}: '
+            f'{receipt_sha!r} != {expected_checkpoint_sha256!r}'
+        )
     u256 = receipt.get('unconstrained_256') or {}
-    rate = (u256.get('first_try_legal') or {}).get('rate')
-    passed = bool(u256.get('gate_a_passed'))
+    ftl = u256.get('first_try_legal') or {}
+    n_draws = int(ftl.get('n') or 0)
+    k_legal = int(ftl.get('k') or 0)
+    rate = (k_legal / n_draws) if n_draws > 0 else ftl.get('rate')
+    rate_str = f'{float(rate):.1%}' if rate is not None else 'n/a'
+    if n_draws < int(min_teams) and not ignore_gate:
+        raise RuntimeError(
+            f'Gate A receipt has too few draws ({n_draws} < {min_teams}) on {stage2_json_path}'
+        )
+    passed = bool(rate is not None and float(rate) >= GATE_A_LEGAL_THRESHOLD)
     if not passed and not ignore_gate:
         raise RuntimeError(
-            f'Gate A FAILED ({rate:.1%} < {GATE_A_LEGAL_THRESHOLD:.0%}) on {stage2_json_path}; '
+            f'Gate A FAILED ({rate_str} < {GATE_A_LEGAL_THRESHOLD:.0%}) on {stage2_json_path}; '
             'contract stops this checkpoint after Stage 3.'
         )
-    return {'checked': True, 'first_try_legal_rate': rate, 'gate_a_passed': passed, 'override': bool(ignore_gate and not passed)}
+    return {
+        'checked': True,
+        'first_try_legal_rate': rate,
+        'n_draws': n_draws,
+        'checkpoint_sha256': receipt_sha,
+        'gate_a_passed': passed,
+        'override': bool(ignore_gate and not passed),
+    }
 
 
 def draw_ettin_cell(
     model: torch.nn.Module,
     batcher: edata.EttinFastBatcher,
     validate: Callable[[str], str | None],
-    heldout_keys: set[tuple[tuple[Any, ...], ...]],
+    heldout_keys: frozenset[str],
     *,
     ask: float,
     seed: int,
@@ -1096,7 +1182,7 @@ def draw_ettin_cell(
                 rejected += 1
                 for r in v.get('reasons') or ['rejected']:
                     reasons[str(r)] += 1
-            elif _team_48_key(v['team']) in heldout_keys:
+            elif lora_t.team_48_key(v['team']) in heldout_keys:
                 heldout_dropped += 1
             else:
                 team = v['team']
@@ -1139,8 +1225,12 @@ def run_ettin_grid_sample(
     showdown_dir: str | None = None,
 ) -> dict[str, Any]:
     """Resumably sample Stage 4 (8-ask) or Stage 5 (23-ask) legal candidates for one Ettin checkpoint."""
-    gate_info = check_gate_a(stage2_json, ignore_gate=ignore_gate)
     model, ckpt_meta = load_ettin_ema_checkpoint(ckpt_path, device=device)
+    gate_info = check_gate_a(
+        stage2_json,
+        expected_checkpoint_sha256=ckpt_meta['checkpoint_sha256'],
+        ignore_gate=ignore_gate,
+    )
     tok = etrain.load_ettin_tokenizer(ckpt_meta['scale'])
     batcher = edata.EttinFastBatcher(tok)
     use_amp = etrain.resolve_amp_bf16(use_amp_bf16, device)
@@ -1148,8 +1238,19 @@ def run_ettin_grid_sample(
 
     state = json.loads(state_path.read_text()) if state_path.exists() else {'arms': {}, 'cells': {}}
     prev = state['arms'].get(arm_key)
-    if prev and prev.get('checkpoint_sha256') not in (None, ckpt_meta['checkpoint_sha256']):
-        raise SystemExit(f'{arm_key}: {state_path} already holds teams from a different checkpoint SHA')
+    if prev:
+        if prev.get('checkpoint_sha256') not in (None, ckpt_meta['checkpoint_sha256']):
+            raise SystemExit(f'{arm_key}: {state_path} already holds teams from a different checkpoint SHA')
+        expected_cfg = {
+            'keep': int(keep),
+            'max_tries': int(max_tries),
+            'guidance': float(guidance),
+            'temperature': float(temperature),
+            'steps': int(steps),
+        }
+        cfg_mismatch = {k: (prev.get(k), v) for k, v in expected_cfg.items() if prev.get(k) not in (None, v)}
+        if cfg_mismatch:
+            raise SystemExit(f'{arm_key}: {state_path} sampling config mismatch on resume: {cfg_mismatch}')
     seed0 = int(prev['seed0']) if prev and prev.get('seed0') else int(
         hashlib.sha256(f'{stage_name}:{arm_key}'.encode()).hexdigest()[:8], 16
     ) % 100_000
@@ -1221,6 +1322,7 @@ def run_ettin_grid_battle(
 ) -> dict[str, Any]:
     """Battle sampled Ettin candidates in shared `matchup_regmb.sqlite` with full cache/copy instrumentation."""
     sys.path.insert(0, '/tmp/vgc-pilot/src')
+    sys.path.insert(0, _SRC_DIR)
     import matchup_db as MDB
 
     if MDB.SLOT_ORDER != 'shuffled':
@@ -1228,65 +1330,69 @@ def run_ettin_grid_battle(
 
     state = json.loads(state_path.read_text())
     target_db = MDB.DEFAULT_DB if shared_db else Path(private_db_path or state_path.with_suffix('.sqlite'))
-    con = MDB.connect(target_db)
     training_hashes = mcm.load_training_team_hashes(table_path)
     origin_ns = 'ettin_fp' if policy == 'foulplay' else 'ettin_bc'
     arm_prefixes = (f'ettin_fp:{arm_key}_', f'ettin_bc:{arm_key}_')
 
-    runner = None
-    policy_id: int | None = None
-    if policy == 'foulplay':
-        import rust_matchup_runner as RMR
+    incomplete_tags: list[str] = []
+    with contextlib.closing(MDB.connect(target_db)) as con:
+        runner = None
+        policy_id: int | None = None
+        if policy == 'foulplay':
+            import rust_matchup_runner as RMR
 
-        runner = RMR.RustMatchupRunner(
-            policy='rust_foulplay_det', samples=1, iterations=30_000, workers=workers, flush_every=100, evidence=None,
-        )
-        RMR.EVIDENCE = state_path.parent / f'evidence_{stage_name}'
-        policy_id = int(runner.register(con))
+            runner = RMR.RustMatchupRunner(
+                policy='rust_foulplay_det', samples=1, iterations=30_000, workers=workers, flush_every=100, evidence=None,
+            )
+            RMR.EVIDENCE = state_path.parent / f'evidence_{stage_name}'
+            policy_id = int(runner.register(con))
 
-    ordered_tags = sorted(t for t, c in state['cells'].items() if c['arm'] == arm_key)
-    for tag in ordered_tags:
-        cell = state['cells'][tag]
-        if mcm.cell_scored_for_db(cell, target_db, shared_db):
-            continue
-        pastes = list(cell.get('pastes') or ())
-        if not pastes:
-            cell['y'] = []
-            cell['battles'] = 0
-            cell['team_ids'] = []
+        ordered_tags = sorted(t for t, c in state['cells'].items() if c['arm'] == arm_key)
+        for tag in ordered_tags:
+            cell = state['cells'][tag]
+            if mcm.cell_scored_for_db(cell, target_db, shared_db):
+                continue
+            pastes = list(cell.get('pastes') or ())
+            if not pastes:
+                cell['y'] = []
+                cell['battles'] = 0
+                cell['team_ids'] = []
+                cell['battle_db'] = str(target_db)
+                atomic_write_json(state_path, state)
+                continue
+
+            t0 = time.perf_counter()
+            if 'cache_plan' not in cell:
+                cell['cache_plan'] = mcm.plan_pastes_cache_metrics(
+                    con, pastes, per_cell=1, origin=f'{origin_ns}:{tag}',
+                    arm_origin_prefix=arm_prefixes, policy_id=policy_id, training_hashes=training_hashes,
+                )
+                atomic_write_json(state_path, state)
+            scores, cmetrics = mcm.score_pastes_instrumented(
+                con, pastes, per_cell=1, seed=int(cell.get('cell_seed', cell['seed'])),
+                origin=f'{origin_ns}:{tag}', arm_origin_prefix=arm_prefixes,
+                policy_id=policy_id, runner=runner, training_hashes=training_hashes,
+                pre_battle_plan=cell['cache_plan'],
+            )
+            ok = all(s['score'] is not None and s['coverage'] == s['columns'] and s['battles'] >= s['columns'] for s in scores)
+            if not ok:
+                incomplete_tags.append(tag)
+                print(f'  [{stage_name}] {tag} INCOMPLETE; left for resume', flush=True)
+                continue
+            cell['y'] = [float(s['score']) for s in scores]
+            cell['battles'] = int(sum(s['battles'] for s in scores))
+            cell['team_ids'] = [int(s['team_id']) for s in scores]
+            cell['cache_metrics'] = cmetrics
+            cell.pop('cache_plan', None)
             cell['battle_db'] = str(target_db)
             atomic_write_json(state_path, state)
-            continue
-
-        t0 = time.perf_counter()
-        if 'cache_plan' not in cell:
-            cell['cache_plan'] = mcm.plan_pastes_cache_metrics(
-                con, pastes, per_cell=1, origin=f'{origin_ns}:{tag}',
-                arm_origin_prefix=arm_prefixes, policy_id=policy_id, training_hashes=training_hashes,
+            print(
+                f'  [{stage_name}] {tag:34s} win {np.mean(cell["y"]):.3f} ({cell["battles"]} battles, '
+                f'cache {cmetrics["db_cache_hit_rate"]:.1%}, {(time.perf_counter() - t0) / 60:.1f} min)',
+                flush=True,
             )
-            atomic_write_json(state_path, state)
-        scores, cmetrics = mcm.score_pastes_instrumented(
-            con, pastes, per_cell=1, seed=int(cell.get('cell_seed', cell['seed'])),
-            origin=f'{origin_ns}:{tag}', arm_origin_prefix=arm_prefixes,
-            policy_id=policy_id, runner=runner, training_hashes=training_hashes,
-            pre_battle_plan=cell['cache_plan'],
-        )
-        ok = all(s['score'] is not None and s['coverage'] == s['columns'] and s['battles'] >= s['columns'] for s in scores)
-        if not ok:
-            print(f'  [{stage_name}] {tag} INCOMPLETE; left for resume', flush=True)
-            continue
-        cell['y'] = [float(s['score']) for s in scores]
-        cell['battles'] = int(sum(s['battles'] for s in scores))
-        cell['team_ids'] = [int(s['team_id']) for s in scores]
-        cell['cache_metrics'] = cmetrics
-        cell.pop('cache_plan', None)
-        cell['battle_db'] = str(target_db)
-        atomic_write_json(state_path, state)
-        print(
-            f'  [{stage_name}] {tag:34s} win {np.mean(cell["y"]):.3f} ({cell["battles"]} battles, '
-            f'cache {cmetrics["db_cache_hit_rate"]:.1%}, {(time.perf_counter() - t0) / 60:.1f} min)',
-            flush=True,
-        )
+    if incomplete_tags:
+        raise SystemExit(f'[{stage_name}] {len(incomplete_tags)} cell(s) incomplete: {incomplete_tags}')
     return state
 
 
@@ -1344,11 +1450,13 @@ def _cmd_stage3(args: argparse.Namespace) -> None:
     out_dir = Path(args.out_dir)
     ml = run_stage3_mask_lab(
         model, tok, out_dir=out_dir, device=device, use_amp_bf16=use_amp,
-        limit=args.limit, showdown_dir=args.showdown_dir,
+        limit=args.limit, sort_moves=bool(args.sort_moves),
+        checkpoint_sha256=ckpt_meta['checkpoint_sha256'], showdown_dir=args.showdown_dir,
     )
     probe = run_stage3_duplicate_probe(
         model, tok, out_dir=out_dir, device=device, use_amp_bf16=use_amp,
         draw_seeds=tuple(range(int(args.probe_draws))), probe_limit=args.probe_limit,
+        sort_moves=bool(args.sort_moves), checkpoint_sha256=ckpt_meta['checkpoint_sha256'],
         showdown_dir=args.showdown_dir,
     )
     payload = {
@@ -1454,6 +1562,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     s3.add_argument('--limit', type=int, default=None)
     s3.add_argument('--probe-draws', type=int, default=len(STAGE3_PROBE_SEEDS))
     s3.add_argument('--probe-limit', type=int, default=None)
+    s3.add_argument('--sort-moves', action='store_true', help='Sort each Pokémon moves alphabetically to match training.')
     s3.add_argument('--showdown-dir', default=None)
     s3.set_defaults(func=_cmd_stage3)
 

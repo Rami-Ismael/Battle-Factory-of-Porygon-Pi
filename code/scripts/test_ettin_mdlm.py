@@ -183,6 +183,93 @@ class FastBatcherAndHeaderTest(unittest.TestCase):
         self.assertEqual(audit['bc_23_asks']['count'], 23)
         self.assertLess(audit['foul_play_8_asks']['mse_floor'], 1e-4)
 
+    def test_training_batches_have_no_alphabetical_or_id_order_bias(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+
+        # Build 256 canonically sorted teams (species and moves in alphabetical order, matching raw `.npz` rows).
+        sp_sorted_ids = sorted(
+            range(1, len(vocab.itos['species'])),
+            key=lambda idx: edata.display_name(vocab, 'species', idx).lower(),
+        )
+        mv_sorted_ids = sorted(
+            range(1, len(vocab.itos['move'])),
+            key=lambda idx: edata.display_name(vocab, 'move', idx).lower(),
+        )
+        rows = []
+        for i in range(256):
+            row = _synthetic_row(vocab, offset=i)
+            sp_pick = sorted(
+                [sp_sorted_ids[(i + s * 7) % len(sp_sorted_ids)] for s in range(6)],
+                key=lambda idx: edata.display_name(vocab, 'species', idx).lower(),
+            )
+            for s in range(6):
+                row[s * 8 + 0] = sp_pick[s]
+                mv_pick = sorted(
+                    [mv_sorted_ids[(i * 3 + s * 5 + m * 11) % len(mv_sorted_ids)] for m in range(4)],
+                    key=lambda idx: edata.display_name(vocab, 'move', idx).lower(),
+                )
+                for m in range(4):
+                    row[s * 8 + 3 + m] = mv_pick[m]
+            rows.append(row)
+        sorted_x = np.stack(rows, axis=0)
+        win_rates = np.linspace(0.1, 0.9, len(sorted_x), dtype=np.float32)
+
+        # Unshuffled alphabetical rows must fail the ordering-bias guard.
+        with self.assertRaises(AssertionError):
+            edata.assert_no_ordering_bias(sorted_x, vocab)
+
+        # Reverse-alphabetical rows must also fail (no monotonic order of either direction).
+        rev_x = sorted_x.copy()
+        rev_fields = rev_x[:, :48].reshape(-1, 6, 8)[:, ::-1, :].copy()
+        rev_fields[:, :, 3:7] = rev_fields[:, :, 3:7][:, :, ::-1]
+        rev_x[:, :48] = rev_fields.reshape(-1, 48)
+        rev_x[:, 48:] = rev_x[:, 48:].reshape(-1, 6, 6)[:, ::-1, :].reshape(-1, 36)
+        with self.assertRaises(AssertionError):
+            edata.assert_no_ordering_bias(rev_x, vocab)
+
+        # Training batches with shuffle_slots=True must remove alphabetical and ID order bias in both species and moves.
+        batch, shuffled_x, _ = batcher.assemble(
+            sorted_x, win_rates, shuffle_slots=True, rng=np.random.default_rng(20261203)
+        )
+        stats = edata.assert_no_ordering_bias(shuffled_x, vocab)
+        self.assertLess(stats['species_all_sorted_share'], 0.03)
+        self.assertLess(stats['moves_all_sorted_share'], 0.12)
+
+        # Verify the rendered JSON text itself preserves each team/move multiset without alphabetical bias.
+        self.assertEqual(
+            edata.canonical_team_keys_from_npz(sorted_x, vocab),
+            edata.canonical_team_keys_from_npz(shuffled_x, vocab),
+        )
+        decoded_moves_sorted = []
+        for i in range(64):
+            text = tok.decode(batch.input_ids[i].tolist(), skip_special_tokens=True)
+            team = json.loads(text[text.index('['):])
+            for mon in team:
+                names = [m.lower() for m in mon['moves']]
+                decoded_moves_sorted.append(all(names[j] <= names[j + 1] for j in range(3)))
+        self.assertLess(sum(decoded_moves_sorted) / len(decoded_moves_sorted), 0.12)
+
+    def test_shuffle_keeps_empty_move_slots_at_tail(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        row = _synthetic_row(vocab, offset=0)
+        row[3 + 2] = 0
+        row[3 + 3] = 0
+        rows_x = np.repeat(row[None, :], 32, axis=0)
+        rng = np.random.default_rng(7)
+        shuffled = batcher._shuffle_rows_84(rows_x, rng)
+        fields = shuffled[:, :48].reshape(32, 6, 8)
+        for team_idx in range(32):
+            for s in range(6):
+                mv = fields[team_idx, s, 3:7].tolist()
+                if 0 in mv:
+                    first_zero = mv.index(0)
+                    self.assertTrue(all(x == 0 for x in mv[first_zero:]), f'empty move not at tail: {mv}')
+                    self.assertEqual(sorted(mv[:first_zero]), sorted(row[3:5].tolist()))
+
 
 class PlantedBugAndLossParityTest(unittest.TestCase):
     def test_planted_bug_right_shift_breaks_zero_shift_parity(self):

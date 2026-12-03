@@ -34,6 +34,7 @@ BOOTSTRAP_N = 10_000
 BOOTSTRAP_SEED = 20261202
 RIDGE_SUPPORT_ASKS = (2, 4, 6, 8, 10, 12, 14)
 HIGH_ASKS = (12, 14, 16)
+TOP_ASKS_BC = (15, 16, 17)
 
 ARM_STYLES: dict[str, dict[str, str]] = {
     'enc_mdlm_full_17m': {'reader': 'Pretrained Ettin 17M', 'color': '#d97706'},
@@ -41,20 +42,20 @@ ARM_STYLES: dict[str, dict[str, str]] = {
     'enc_mdlm_full_68m': {'reader': 'Pretrained Ettin 68M', 'color': '#dc2626'},
     'enc_mdlm_full_150m': {'reader': 'Pretrained Ettin 150M', 'color': '#be123c'},
     'net84_foul_play_ridge_214k': {
-        'reader': '84-field discrete diffusion (matched 214k)',
+        'reader': '84-field from-scratch model',
         'color': '#0ea5e9',
     },
     'net84_foul_play_ridge_214k_conf_notables': {
-        'reader': 'Confidence-order, sampling tables off, no repair (matched 214k)',
+        'reader': '84-field from-scratch model',
         'color': '#0ea5e9',
     },
     'fp_ridge_214k_table_free': {
-        'reader': 'Species-first, sampling tables on, repair on (matched 214k reference)',
+        'reader': '84-field from-scratch model (species-first, tables on)',
         'color': '#10b981',
     },
     'foul_play_ridge_214k_gidd_lr_no_table_loss': {
-        'reader': 'Species-first, sampling tables on, repair on (matched 214k reference)',
-        'color': '#10b981',
+        'reader': '84-field from-scratch model (species-first reference)',
+        'color': '#059669',
     },
 }
 
@@ -103,22 +104,46 @@ def diff_ci_bootstrap(
     return {'diff': float(a.mean() - b.mean()), 'lo': float(lo), 'hi': float(hi)}
 
 
-def _rollup_cache_and_yield(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def _rollup_cache_and_yield(
+    cells: Sequence[dict[str, Any]],
+    *,
+    keep_target: int | None = None,
+    max_tries: int | None = None,
+) -> dict[str, Any]:
     tried = sum(int(c.get('tried', 0)) for c in cells)
     kept = sum(len(c.get('pastes') or ()) for c in cells)
-    cap_hits = sum(1 for c in cells if c.get('cap_hit'))
-    recalled = sum(int((c.get('cache_metrics') or {}).get('recalled_battles', 0)) for c in cells)
-    new_b = sum(int((c.get('cache_metrics') or {}).get('new_battles', 0)) for c in cells)
+    cap_hits = 0
+    recalled = 0
+    new_b = 0
+    dup_teams_cell = 0
+    tot_teams_cm = 0
+    copies = 0
+    all_pastes: list[str] = []
+    for c in cells:
+        pastes = list(c.get('pastes') or ())
+        all_pastes.extend(pastes)
+        c_tried = int(c.get('tried', 0))
+        if c.get('cap_hit') is True:
+            cap_hits += 1
+        elif keep_target is not None and max_tries is not None and len(pastes) < keep_target and c_tried >= max_tries:
+            cap_hits += 1
+        cm = c.get('cache_metrics') or {}
+        recalled += int(cm.get('recalled_unique_battles', cm.get('recalled_battles', 0)) or 0)
+        new_b += int(cm.get('new_battles_simulated', cm.get('new_battles', 0)) or 0)
+        dup_teams_cell += int(cm.get('duplicate_teams', 0) or 0)
+        tot_teams_cm += int(cm.get('total_teams', 0) or 0)
+        copies += int(cm.get('exact_training_copies', 0) or 0)
     tot_b = recalled + new_b
-    dup_teams = sum(int((c.get('cache_metrics') or {}).get('duplicate_teams', 0)) for c in cells)
-    tot_teams = sum(int((c.get('cache_metrics') or {}).get('total_teams', 0)) for c in cells)
-    copies = sum(int((c.get('cache_metrics') or {}).get('exact_training_copies', 0)) for c in cells)
+    unique_pastes = len(set(all_pastes))
+    cross_cell_dups = max(0, len(all_pastes) - unique_pastes)
+    tot_teams = tot_teams_cm or len(all_pastes)
     return {
         'tried': tried,
         'kept': kept,
         'cap_hits': cap_hits,
         'drafts_per_legal_team': (tried / kept) if kept else None,
-        'within_cell_duplicate_rate': (dup_teams / tot_teams) if tot_teams else None,
+        'within_cell_duplicate_rate': (dup_teams_cell / tot_teams) if tot_teams else None,
+        'within_model_duplicate_rate': (cross_cell_dups / len(all_pastes)) if all_pastes else None,
         'db_cache_hit_rate': (recalled / tot_b) if tot_b else None,
         'recalled_battles': recalled,
         'new_battles': new_b,
@@ -126,22 +151,52 @@ def _rollup_cache_and_yield(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def summarize_grid_arm(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Summarize Stage 4 (8-ask Foul Play) or Stage 5 (23-ask BC) cells for one arm."""
+def _diversity_from_stat_points(cells: Sequence[dict[str, Any]]) -> tuple[int | None, float | None]:
+    """Compute distinct 6-species line-ups and effective species count (`exp(H)`) from `stat_points`."""
+    lineups: set[tuple[str, ...]] = set()
+    sp_counts: dict[str, int] = {}
+    total_slots = 0
+    for c in cells:
+        for team in c.get('stat_points') or ():
+            species = tuple(sorted(str(sp) for sp, _ in team))
+            if not species:
+                continue
+            lineups.add(species)
+            for sp in species:
+                sp_counts[sp] = sp_counts.get(sp, 0) + 1
+                total_slots += 1
+    if total_slots == 0:
+        return None, None
+    probs = np.array([cnt / total_slots for cnt in sp_counts.values()], dtype=np.float64)
+    eff_species = float(np.exp(-(probs * np.log(probs)).sum()))
+    return len(lineups), eff_species
+
+
+def summarize_grid_arm(
+    cells: Sequence[dict[str, Any]],
+    *,
+    high_asks: Sequence[int] = HIGH_ASKS,
+    keep_target: int | None = None,
+    max_tries: int | None = None,
+) -> dict[str, Any]:
+    """Summarize Stage 4 (8-ask Foul Play) or Stage 5 (23-ask behaviour-cloning) cells for one arm."""
     by_ask: dict[int, list[dict[str, Any]]] = {}
     for c in cells:
         by_ask.setdefault(int(c['numerator']), []).append(c)
 
+    high_set = set(high_asks)
     per_ask = []
     all_y: list[float] = []
     high_y: list[float] = []
+    scored_cells = 0
     for k in sorted(by_ask):
         group = by_ask[k]
+        scored_cells += sum(1 for c in group if c.get('y') is not None)
         y = [float(v) for c in group for v in (c.get('y') or ()) if v is not None]
         if not y:
             continue
         all_y.extend(y)
-        if k in HIGH_ASKS:
+        if k in high_set:
             high_y.extend(y)
         ci = mean_ci_bootstrap(y, seed=BOOTSTRAP_SEED + k)
         tried = sum(int(c.get('tried', 0)) for c in group)
@@ -154,7 +209,7 @@ def summarize_grid_arm(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
             'hi': ci['hi'],
             'n': ci['n'],
             'legal': (tried - rejected) / max(tried, 1),
-            **_rollup_cache_and_yield(group),
+            **_rollup_cache_and_yield(group, keep_target=keep_target, max_tries=max_tries),
         })
 
     peak = max(per_ask, key=lambda r: float(r['win'])) if per_ask else None
@@ -166,9 +221,12 @@ def summarize_grid_arm(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
     slope = float(np.polyfit(ask_vec, got_vec, 1)[0]) if len(per_ask) > 1 else None
     pearson_r = float(np.corrcoef(ask_vec, got_vec)[0, 1]) if len(per_ask) > 1 and got_vec.std() > 0 else None
     sp_totals = [sum(ev.values()) for c in cells for team in (c.get('stat_points') or ()) for _, ev in team]
+    distinct_lineups, eff_species = _diversity_from_stat_points(cells)
 
     return {
         'teams': len(all_y),
+        'scored_cells': scored_cells,
+        'total_cells': len(cells),
         'battles': sum(int(c.get('battles', 0)) for c in cells),
         'pooled': mean_ci_bootstrap(all_y, seed=BOOTSTRAP_SEED + 300),
         'high_asks': mean_ci_bootstrap(high_y, seed=BOOTSTRAP_SEED + 400) if high_y else None,
@@ -177,9 +235,11 @@ def summarize_grid_arm(cells: Sequence[dict[str, Any]]) -> dict[str, Any]:
         'mse_all_asks': mse_all,
         'slope': slope,
         'pearson_r': pearson_r,
+        'distinct_lineups': distinct_lineups,
+        'effective_species': eff_species,
         'mean_stat_points_spent': float(np.mean(sp_totals)) if sp_totals else None,
         'share_spending_66': float(np.mean([t == 66 for t in sp_totals])) if sp_totals else None,
-        'yield_and_cache': _rollup_cache_and_yield(cells),
+        'yield_and_cache': _rollup_cache_and_yield(cells, keep_target=keep_target, max_tries=max_tries),
         'per_ask': per_ask,
         '_all_y': all_y,
         '_high_y': high_y,
@@ -287,18 +347,19 @@ def write_stage1_charts(
         ec.write_chart(
             opt_1,
             fig_dir / 'stage1_training_and_rules.html',
-            title='Stage 1: Unconstrained rule-breaking share and Ettin value-vs-[PAD] validation CE',
-            subtitle='Per-epoch fixed-seed 64-team unconstrained draws (ask 0.53, guidance 2.0, tables off) and 8-stratum fixed-t validation CE',
-            note='Ettin validation CE is within-model over 50,368 padded BPE tokens (no cross-model nats comparison against Net84).',
+            title='Stage 1: Unconstrained rule-breaking share and Ettin value-vs-[PAD] validation cross-entropy',
+            subtitle='Per-epoch fixed-seed 64-team draws (ask 0.53, guidance 2.0, sampling tables off) and 8-stratum fixed-t validation cross-entropy',
+            note='The 84-field curve uses species-first order with Stat Alignment repair, sampling tables off; Ettin curves use confidence order without repair. Compare when each curve shifts, not exact levels. Ettin cross-entropy is within-model over 50,368 padded BPE tokens (no cross-model nats comparison).',
             height=620,
         )
     )
 
-    # Chart 2: Key rule-by-rule curves (Gen 3-9 learnset/ability vs Champions Stat Points over 66)
+    # Chart 2: Key rule-by-rule curves (Gen 3-9 learnset/ability vs Champions Stat Points & duplicate items)
     focus_rules = (
         ("move the species can't learn", 'solid'),
         ("ability the species can't have", 'dashed'),
         ('Stat Points over 66', 'dotted'),
+        ('item used more than once', 'dashDot'),
     )
     series_2: list[dict[str, Any]] = []
     for arm_key, run in raw_runs.items():
@@ -424,12 +485,17 @@ def write_stage4_chart(stage4_arms: dict[str, dict[str, Any]], fig_dir: Path) ->
         'yAxis': {'type': 'value', 'name': 'Measured Foul Play win rate', 'min': 0.0, 'max': 0.65},
         'series': series,
     }
+    stage4_title = (
+        'Stage 4 (Primary endpoint): 8-ask Foul Play deterministic argmax head-to-head'
+        if len(stage4_arms) > 1
+        else 'Stage 4 (Primary endpoint): 84-field from-scratch model Foul Play win rate at 8 asks'
+    )
     return ec.write_chart(
         opt,
         fig_dir / 'stage4_foul_play_head_to_head.html',
-        title='Stage 4 (Primary endpoint): 8-ask Foul Play deterministic argmax head-to-head',
+        title=stage4_title,
         subtitle='8 asks (2/24 to 16/24) × 3 seeds × 32 legal teams; 37,632 shuffled-slot battles per arm in shared matchup_regmb.sqlite',
-        note='Shaded bands show 10,000-resample bootstrap 95% CIs over candidate teams.',
+        note='Shaded bands show 10,000-resample bootstrap 95% confidence intervals over candidate teams.',
         height=440,
     )
 
@@ -497,14 +563,56 @@ def write_stage5_chart(stage5_arms: dict[str, dict[str, Any]], fig_dir: Path) ->
         ],
         'series': series,
     }
+    tot_teams_s5 = sum(int(a.get('teams', 0)) for a in stage5_arms.values())
+    tot_battles_s5 = sum(int(a.get('battles', 0)) for a in stage5_arms.values())
     return ec.write_chart(
         opt,
         fig_dir / 'stage5_bc_and_cache.html',
         title='Stage 5: 23-ask behaviour-cloning cross-judge grid and SQLite cache-hit rate',
-        subtitle='23 asks (1/24 to 23/24) × 3 seeds × 64 legal teams (216,384 battles per arm) in shared matchup_regmb.sqlite',
+        subtitle=f'23 asks (1/24 to 23/24) × 3 seeds × up to 64 legal teams ({tot_teams_s5:,} teams, {tot_battles_s5:,} battles) in shared matchup_regmb.sqlite',
         note='Cache-hit rate measures battles recalled from shared SQLite with zero new simulations.',
         height=540,
     )
+
+
+def _write_markdown_report(summary: dict[str, Any], out_path: Path) -> None:
+    lines = ['# Ettin MDLM Five-Stage Evaluation Report', '']
+    s2 = summary.get('stage2') or {}
+    if s2:
+        lines.extend(['## Stage 2: Unconstrained first-try legality (n = 256) & Gate A', ''])
+        for arm_key, payload in s2.items():
+            u = payload.get('unconstrained_256', payload)
+            ftl = u.get('first_try_legal') or {}
+            rate = ftl.get('rate')
+            r_str = f'{float(rate):.1%}' if rate is not None else 'n/a'
+            lines.append(f'- **{arm_reader(arm_key)}** (`{arm_key}`): {r_str} ({ftl.get("k")}/{ftl.get("n")}), Gate A passed: `{u.get("gate_a_passed")}`')
+        lines.append('')
+    s3 = summary.get('stage3') or {}
+    if s3:
+        lines.extend(['## Stage 3: 270-mask Mask Lab held-out infill', ''])
+        for arm_key, payload in s3.items():
+            ov = ((payload.get('mask_lab_270') or {}).get('summary') or {}).get('overall') or {}
+            leg = ov.get('legal') or {}
+            rate = leg.get('rate')
+            r_str = f'{float(rate):.1%}' if rate is not None else 'n/a'
+            lines.append(f'- **{arm_reader(arm_key)}** (`{arm_key}`): {r_str} ({leg.get("k")}/{leg.get("n")})')
+        lines.append('')
+    for title, key in (('## Stage 4: 8-ask Foul Play deterministic argmax', 'stage4'), ('## Stage 5: 23-ask behaviour-cloning cross-judge grid', 'stage5')):
+        arms = (summary.get(key) or {}).get('arms') or {}
+        if not arms:
+            continue
+        lines.extend([title, ''])
+        for arm_key, a in arms.items():
+            pk = a.get('peak_ask') or {}
+            yc = a.get('yield_and_cache') or {}
+            lines.append(
+                f'- **{arm_reader(arm_key)}** (`{arm_key}`): {a.get("teams")} teams, {a.get("battles")} battles, '
+                f'peak {pk.get("win", 0):.3f} at {pk.get("numerator")}/24, '
+                f'pooled {(a.get("pooled") or {}).get("mean", 0):.3f}, '
+                f'cap_hits={yc.get("cap_hits")}, cache_hit={yc.get("db_cache_hit_rate")}'
+            )
+        lines.append('')
+    out_path.write_text('\n'.join(lines))
 
 
 def build_report(
@@ -520,8 +628,14 @@ def build_report(
     fig_dir = out_dir / 'figures'
 
     stage1 = eeval.summarize_stage1(raw_runs) if raw_runs else {}
-    stage4_arms = {k: summarize_grid_arm(v) for k, v in stage4_cells_by_arm.items() if v}
-    stage5_arms = {k: summarize_grid_arm(v) for k, v in stage5_cells_by_arm.items() if v}
+    stage4_arms = {
+        k: summarize_grid_arm(v, high_asks=HIGH_ASKS, keep_target=eeval.STAGE4_KEEP, max_tries=eeval.STAGE4_MAX_TRIES)
+        for k, v in stage4_cells_by_arm.items() if v
+    }
+    stage5_arms = {
+        k: summarize_grid_arm(v, high_asks=TOP_ASKS_BC, keep_target=eeval.STAGE5_KEEP, max_tries=eeval.STAGE5_MAX_TRIES)
+        for k, v in stage5_cells_by_arm.items() if v
+    }
 
     stage4_diffs: dict[str, Any] = {}
     base_key = 'net84_foul_play_ridge_214k_conf_notables'
@@ -553,6 +667,7 @@ def build_report(
         'figures': [str(p) for p in written_figs],
     })
     eeval.atomic_write_json(out_dir / 'ettin_eval_summary.json', summary)
+    _write_markdown_report(summary, out_dir / 'ettin_eval_report.md')
     return summary
 
 
@@ -560,7 +675,7 @@ def _parse_kv_list(items: Sequence[str] | None) -> dict[str, Path]:
     out: dict[str, Path] = {}
     for item in items or ():
         key, path_s = item.split('=', 1)
-        out[key] = Path(path_s)
+        out[key] = Path(path_s).expanduser()
     return out
 
 
@@ -582,15 +697,25 @@ def main(argv: Sequence[str] | None = None) -> None:
     for arm_key, path in _parse_kv_list(args.stage4_state).items():
         st = _load_optional(path)
         if st:
-            stage4_cells[arm_key] = [c for c in (st.get('cells') or {}).values() if c.get('arm') == arm_key]
+            cells = list((st.get('cells') or {}).values())
+            matched = [c for c in cells if c.get('arm') == arm_key]
+            if not matched:
+                raise ValueError(f'Stage 4 state {path} contains no cells for arm {arm_key!r}')
+            stage4_cells[arm_key] = matched
 
     stage5_cells: dict[str, list[dict[str, Any]]] = {}
     for arm_key, path in _parse_kv_list(args.stage5_state).items():
         st = _load_optional(path)
         if st:
             cells = list((st.get('cells') or {}).values())
-            matched = [c for c in cells if c.get('arm') == arm_key]
-            stage5_cells[arm_key] = matched if matched else cells
+            has_arm_field = any('arm' in c for c in cells)
+            if has_arm_field:
+                matched = [c for c in cells if c.get('arm') == arm_key]
+                if not matched:
+                    raise ValueError(f'Stage 5 state {path} contains no cells for arm {arm_key!r}')
+                stage5_cells[arm_key] = matched
+            else:
+                stage5_cells[arm_key] = cells
 
     summary = build_report(
         raw_runs=raw_runs,

@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ettin 17M Storyboard</title>
+<style>
+/* Type sizes: 12 14 16 20 24 32. Spacing: multiples of 4. Model colors keep the hues of the figures already on #504. */
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--mute:#6a6964;--line:#e0dfd9;--card:#f3f2ee;--chip:#ffffff;--track:#e4e3dd;--pre:#c96a00;--rand:#6d28d9;--field:#1495d4;--bad:#b3261e;--bad-soft:#fbe4e1;--hatch:#a3a29b;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161615;--ink:#f2f1ee;--ink2:#c3c2b7;--mute:#a9a8a0;--line:#363632;--card:#222220;--chip:#2b2b28;--track:#3a3a36;--pre:#d97706;--rand:#8b5cf6;--field:#22a7e0;--bad:#f2958c;--bad-soft:#4a2320;--hatch:#77766f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#161615;--ink:#f2f1ee;--ink2:#c3c2b7;--mute:#a9a8a0;--line:#363632;--card:#222220;--chip:#2b2b28;--track:#3a3a36;--pre:#d97706;--rand:#8b5cf6;--field:#22a7e0;--bad:#f2958c;--bad-soft:#4a2320;--hatch:#77766f;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/20px -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
+#board{max-width:760px;margin:0 auto;padding:24px;background:var(--bg)}
+h1,h2,h3,p{margin:0}
+h1{font-size:32px;line-height:36px;letter-spacing:-0.02em;text-wrap:balance}
+h2{font-size:20px;line-height:24px;letter-spacing:-0.01em;text-wrap:balance}
+h3{font-size:14px;line-height:20px;font-weight:600;text-wrap:balance}
+.lead{font-size:16px;line-height:24px;color:var(--ink2);margin-top:12px;max-width:39rem}
+.note{font-size:14px;line-height:20px;color:var(--ink2);max-width:34rem}
+.small{font-size:12px;line-height:16px;color:var(--ink2)}
+.num{font-variant-numeric:tabular-nums}
+img{display:block}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;flex:none}
+.pre{background:var(--pre)}.rand{background:var(--rand)}.field{background:var(--field)}
+
+.who{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:20px 0 16px}
+.who>div{display:grid;grid-template-columns:10px 1fr;column-gap:8px;align-items:baseline;align-content:start}
+.who b{font-size:14px}
+.who .small{grid-column:2}
+
+.panel{background:var(--card);border-radius:12px;padding:16px;min-width:0}
+.hero{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.hero .panel{display:flex;flex-direction:column}
+.hero h3{font-size:16px}
+.slots{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:12px 0}
+.slot{height:52px;border-radius:8px;background:var(--chip);border:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center}
+.slot img{width:44px;height:44px;object-fit:contain}
+.slot.part img{width:30px;height:30px}
+.slot .bits{display:flex;gap:3px;margin-top:2px}
+.slot .bits i{width:8px;height:8px;border-radius:2px;background:var(--hatch)}
+.hid{border:1.5px dashed var(--hatch);background:transparent;color:var(--mute);font-size:20px;font-weight:600}
+.slot .bits i.q{background:transparent;border:1.5px dashed var(--hatch)}
+.hero .small{min-height:48px;margin-bottom:12px}
+.m{display:grid;grid-template-columns:76px 1fr;column-gap:8px;row-gap:2px;align-items:center;margin-top:8px}
+.m .lab{display:flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--ink2);white-space:nowrap}
+.m .val{text-align:right;font-size:20px;line-height:24px;font-weight:700;letter-spacing:-0.01em}
+.m .val.none{font-size:12px;font-weight:400;color:var(--mute);letter-spacing:0}
+.t{position:relative;height:8px;border-radius:0 4px 4px 0;background:var(--track);grid-column:1/3}
+.t i{position:absolute;left:0;top:0;bottom:0;border-radius:0 4px 4px 0;min-width:2px}
+.t.off{background:transparent;border-top:1px dashed var(--line);height:1px;margin:4px 0 3px}
+.t u{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--ink)}
+
+.frame{border-top:1px solid var(--line);margin-top:32px;padding-top:24px}
+.head{display:grid;grid-template-columns:28px 1fr;column-gap:12px;row-gap:8px;margin-bottom:16px}
+.k{width:28px;height:28px;border-radius:50%;background:var(--ink);color:var(--bg);font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-top:-2px}
+.head .note{grid-column:2}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.wide{margin-top:12px}
+.panel>h3+.small{margin-top:4px}
+.frame .panel>.small,.frame>.small,footer .small{font-size:14px;line-height:20px;max-width:33rem;text-wrap:pretty}
+.chart{width:100%;margin-top:8px}
+#curve{height:280px}#families{height:224px}#wins{height:264px}
+.foot2{margin-top:12px}
+
+table{border-collapse:collapse;width:100%;margin-top:8px;font-size:14px;line-height:20px}
+th,td{padding:6px 0 6px 8px;text-align:right;font-weight:400;border-top:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left;padding-left:0;white-space:normal}
+thead th{border-top:0;font-size:12px;line-height:16px;color:var(--ink2)}
+thead th .dot{width:8px;height:8px;margin-right:4px}
+td b{font-weight:700}
+tr.same td{border-top:0;padding-top:0}
+tr.same td:first-child{padding-left:8px}
+td[rowspan]{vertical-align:top}
+td.arm{text-align:left}
+td .lab{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:12px;line-height:20px;color:var(--ink2)}
+
+.err{display:grid;grid-template-columns:248px 1fr;gap:20px;padding:16px 0;border-top:1px solid var(--line);align-items:center}
+.err:first-child{border-top:0;padding-top:0}.err:last-child{padding-bottom:0}
+.case{display:flex;gap:10px;align-items:center;margin-top:8px}
+.case .pic{flex:none;width:48px;height:48px;background:var(--chip);border:1px solid var(--line);border-radius:8px;display:flex;align-items:center;justify-content:center}
+.case .pic img{width:44px;height:44px;object-fit:contain}
+.case .pics{display:flex;gap:4px}
+.tag{display:inline-flex;align-items:center;gap:4px;font-size:12px;line-height:16px;font-weight:600;color:var(--bad);background:var(--bad-soft);border-radius:4px;padding:2px 6px}
+.tag img{width:16px;height:16px;object-fit:contain}
+.case .small{margin-top:4px}
+.b{display:grid;grid-template-columns:88px 1fr 52px;gap:8px;align-items:center;font-size:12px;line-height:16px;color:var(--ink2);margin:4px 0}
+.b .t{grid-column:auto;background:transparent;height:12px}
+.b .v{font-size:14px;font-weight:600;color:var(--ink);text-align:right}
+.b .lab{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.b .never{grid-column:2/4}
+.okrow{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+.okrow .panel{padding:12px 16px}
+.panel>h3+.b{margin-top:12px}
+.big{font-size:24px;line-height:28px;font-weight:700;letter-spacing:-0.01em}
+.whisk{position:absolute;top:5px;height:2px;background:var(--ink);opacity:.55}
+
+.grid6{display:grid;grid-template-columns:88px repeat(6,1fr);gap:8px 8px;align-items:center;margin-top:12px}
+.grid6 .h{font-size:12px;line-height:16px;color:var(--ink2);text-align:center}
+.grid6 .lab{display:flex;align-items:center;gap:6px;font-size:12px;line-height:16px;color:var(--ink2)}
+.five{display:flex;gap:3px;justify-content:center}
+.five i{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--hatch)}
+.five i.on{border-color:transparent}
+.five i.on.pre{background:var(--pre)}.five i.on.rand{background:var(--rand)}
+
+.ruler{position:relative;height:92px;margin:12px 0 4px}
+.ruler .axis{position:absolute;left:0;right:0;top:44px;height:12px;background:var(--track);border-radius:4px}
+.ruler .zone{position:absolute;top:44px;height:12px;background:var(--hatch)}
+.ruler .zone.one{background:var(--ink2);border-radius:4px 0 0 4px}
+.ruler span{position:absolute;font-size:12px;line-height:16px;color:var(--ink2)}
+.ruler .pin{position:absolute;top:38px;width:2px;height:24px;background:var(--ink)}
+.ruler b{color:var(--ink)}
+
+.climb{position:relative;height:120px;margin:8px 8px 0}
+.climb .axis{position:absolute;left:0;right:0;top:60px;height:2px;background:var(--hatch)}
+.climb .p{position:absolute;top:53px;width:16px;height:16px;margin-left:-8px;border-radius:50%;box-shadow:0 0 0 2px var(--card)}
+.climb .g{position:absolute;top:44px;width:2px;height:34px;margin-left:-1px;background:var(--ink)}
+.climb .w{position:absolute;font-size:12px;line-height:16px;color:var(--ink2);white-space:nowrap;transform:translateX(-50%);text-align:center}
+.climb .w b{display:block;font-size:20px;line-height:24px;color:var(--ink);letter-spacing:-0.01em}
+.climb .w.l{transform:translateX(-100%);text-align:right}.climb .w.r{transform:none;text-align:left}
+.climb .next{position:absolute;top:53px;height:16px;border-radius:8px;border:1.5px dashed var(--hatch);background:var(--card)}
+.win{display:grid;grid-template-columns:minmax(0,1fr) 224px;gap:12px;margin-top:12px}
+.win .side{display:grid;gap:12px}
+.win .side .panel{display:flex;flex-direction:column;justify-content:center}
+
+footer{border-top:1px solid var(--line);margin-top:32px;padding-top:16px;display:grid;gap:8px}
+code{font:12px/16px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+
+@media (max-width:640px){
+  #board{padding:20px 16px}
+  h1{font-size:24px;line-height:28px}
+  .who,.hero,.two,.okrow,.win{grid-template-columns:minmax(0,1fr)}
+  .who{gap:8px}
+  .hero .small{min-height:0}
+  .slots{grid-template-columns:repeat(6,1fr);gap:4px}
+  .slot img{width:100%;max-width:40px;height:40px}
+  .head .note{grid-column:1/3}
+  .err{grid-template-columns:minmax(0,1fr);gap:12px}
+  .grid6{grid-template-columns:repeat(6,1fr);gap:6px 4px}
+  .grid6 .lab{grid-column:1/7;margin-top:4px}
+  .grid6 .corner{display:none}
+  .five{flex-wrap:wrap;gap:2px;max-width:40px;margin:0 auto}
+  .panel{padding:12px}
+  #families{height:324px}
+  .climb .g{height:30px}
+  .climb .w{margin-top:2px}
+  .climb .w b{font-size:16px;line-height:20px}
+}
+</style>
+</head>
+<body>
+<main id="board"></main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const D = {"epochs":80,"per_epoch":64,"gate":0.5,"ask":0.53,"pre":{"blank":{"rate":0.26171875,"lo":0.21167863808724405,"hi":0.31880429349071027,"k":67,"n":256},"loss":0.2924933912531461,"curve":{"0":0,"1":0,"2":0,"3":2,"4":7,"5":14,"6":7,"7":13,"8":11,"9":9,"10":8,"11":10,"12":9,"13":9,"14":8,"15":11,"16":17,"17":17,"18":16,"19":14,"20":17,"21":10,"22":12,"23":13,"24":14,"25":9,"26":15,"27":10,"28":11,"29":11,"30":15,"31":15,"32":13,"33":14,"34":10,"35":16,"36":14,"37":8,"38":15,"39":14,"40":16,"41":18,"42":18,"43":14,"44":14,"45":13,"46":8,"47":10,"48":10,"49":18,"50":14,"51":13,"52":19,"53":17,"54":12,"55":16,"56":9,"57":17,"58":14,"59":12,"60":13,"61":17,"62":14,"63":13,"64":19,"65":12,"66":14,"67":13,"68":16,"69":18,"70":9,"71":7,"72":14,"73":15,"74":20,"75":10,"76":15,"77":24,"78":11,"79":15,"80":14},"value_ce":0.7626110378746128,"pad_ce":0.046461793279827066,"rules":{"Stat Points over 66":0.41015625,"item used more than once":0.33203125,"a name Showdown does not know":0.3046875},"illegal":189,"other_reasons":26,"fine":{"unreadable":{"broken":0,"of":256},"ability":{"broken":0,"of":256},"mid_pad":0,"slots":21504},"lab":{"rate":0.9259259259259259,"lo":0.8883623809201481,"hi":0.9515396594447455,"k":250,"n":270},"family":{"items":{"rate":1.0,"lo":0.8864866068260312,"hi":0.9999999999999999,"k":30,"n":30},"abilities":{"rate":1.0,"lo":0.8864866068260312,"hi":0.9999999999999999,"k":30,"n":30},"natures":{"rate":1.0,"lo":0.8864866068260312,"hi":0.9999999999999999,"k":30,"n":30},"stats":{"rate":1.0,"lo":0.8864866068260312,"hi":0.9999999999999999,"k":30,"n":30},"moves":{"rate":0.975,"lo":0.9290699666721339,"hi":0.9914618252300978,"k":117,"n":120},"pokemon":{"rate":0.43333333333333335,"lo":0.2737748557646652,"hi":0.6080269299918639,"k":13,"n":30}},"lab_unsorted":{"rate":0.7148148148148148,"lo":0.6582405673043911,"hi":0.7653622008796422,"k":193,"n":270},"moves_unsorted":{"rate":0.475,"lo":0.3878209113791835,"hi":0.5637300469417518,"k":57,"n":120},"same_move_twice_unsorted":0.5,"same_move_twice_sorted":0.008333333333333333,"hidden":[{"rate":1.0,"lo":0.5655175352168251,"hi":1.0,"k":5,"n":5},{"rate":0.6,"lo":0.2307242812760128,"hi":0.882379225767352,"k":3,"n":5},{"rate":0.2,"lo":0.03622410863243014,"hi":0.6244653702374747,"k":1,"n":5},{"rate":0.4,"lo":0.11762077423264783,"hi":0.769275718723987,"k":2,"n":5},{"rate":0.4,"lo":0.11762077423264783,"hi":0.769275718723987,"k":2,"n":5},{"rate":0.0,"lo":0.0,"hi":0.43448246478317476,"k":0,"n":5}],"all_six_items":{"rate":1.0,"lo":0.5655175352168251,"hi":1.0,"k":5,"n":5},"probe":{"single_item":{"adjacent":{"legal":{"rate":1.0,"lo":0.9842460800584412,"hi":1.0,"k":240,"n":240},"tokens":99.0,"copied":0.0},"distant":{"legal":{"rate":0.9916666666666667,"lo":0.9701302620111081,"hi":0.9977117167130258,"k":238,"n":240},"tokens":396.0,"copied":0.008333333333333333}},"whole_pokemon":{"adjacent":{"legal":{"rate":0.9541666666666667,"lo":0.9198060053174897,"hi":0.9742175174022611,"k":229,"n":240},"tokens":99.0,"copied":0.016666666666666666},"distant":{"legal":{"rate":0.9416666666666667,"lo":0.9044798071390819,"hi":0.9649375635792078,"k":226,"n":240},"tokens":396.0,"copied":0.0125}}}},"rand":{"blank":{"rate":0.1796875,"lo":0.13750213221413665,"hi":0.23134377580868726,"k":46,"n":256},"loss":0.29205499420425407,"curve":{"0":0,"1":0,"2":0,"3":0,"4":0,"5":1,"6":1,"7":2,"8":8,"9":9,"10":8,"11":17,"12":8,"13":8,"14":13,"15":19,"16":12,"17":10,"18":13,"19":13,"20":11,"21":7,"22":10,"23":6,"24":16,"25":9,"26":12,"27":14,"28":9,"29":11,"30":12,"31":14,"32":13,"33":7,"34":13,"35":10,"36":7,"37":12,"38":8,"39":6,"40":15,"41":16,"42":10,"43":11,"44":12,"45":15,"46":11,"47":8,"48":17,"49":8,"50":11,"51":4,"52":14,"53":9,"54":11,"55":15,"56":13,"57":17,"58":8,"59":13,"60":10,"61":11,"62":11,"63":15,"64":5,"65":7,"66":13,"67":13,"68":10,"69":14,"70":14,"71":15,"72":11,"73":7,"74":15,"75":14,"76":15,"77":9,"78":11,"79":12,"80":8},"value_ce":0.7611393396782967,"pad_ce":0.046103045117567805,"rules":{"Stat Points over 66":0.43359375,"item used more than once":0.3515625,"a name Showdown does not know":0.30859375},"illegal":210,"other_reasons":23,"fine":{"unreadable":{"broken":0,"of":256},"ability":{"broken":0,"of":256},"mid_pad":0,"slots":21504},"lab":{"rate":0.9259259259259259,"lo":0.8883623809201481,"hi":0.9515396594447455,"k":250,"n":270},"family":{"items":{"rate":1.0,"lo":0.8864866068260312,"hi":0.9999999999999999,"k":30,"n":30},"abilities":{"rate":1.0,"lo":0.8864866068260312,"hi":0.9999999999999999,"k":30,"n":30},"natures":{"rate":1.0,"lo":0.8864866068260312,"hi":0.9999999999999999,"k":30,"n":30},"stats":{"rate":1.0,"lo":0.8864866068260312,"hi":0.9999999999999999,"k":30,"n":30},"moves":{"rate":0.9916666666666667,"lo":0.9543037087549505,"hi":0.998527444266658,"k":119,"n":120},"pokemon":{"rate":0.36666666666666664,"lo":0.21873920806100708,"hi":0.5448643634520511,"k":11,"n":30}},"lab_unsorted":{"rate":0.6962962962962963,"lo":0.6390076941632111,"hi":0.7480775940049572,"k":188,"n":270},"moves_unsorted":{"rate":0.44166666666666665,"lo":0.3559974669953786,"hi":0.5309547690868035,"k":53,"n":120},"same_move_twice_unsorted":0.5166666666666667,"same_move_twice_sorted":0.0,"hidden":[{"rate":1.0,"lo":0.5655175352168251,"hi":1.0,"k":5,"n":5},{"rate":1.0,"lo":0.5655175352168251,"hi":1.0,"k":5,"n":5},{"rate":0.2,"lo":0.03622410863243014,"hi":0.6244653702374747,"k":1,"n":5},{"rate":0.0,"lo":0.0,"hi":0.43448246478317476,"k":0,"n":5},{"rate":0.0,"lo":0.0,"hi":0.43448246478317476,"k":0,"n":5},{"rate":0.0,"lo":0.0,"hi":0.43448246478317476,"k":0,"n":5}],"all_six_items":{"rate":1.0,"lo":0.5655175352168251,"hi":1.0,"k":5,"n":5},"probe":{"single_item":{"adjacent":{"legal":{"rate":1.0,"lo":0.9842460800584412,"hi":1.0,"k":240,"n":240},"tokens":99.0,"copied":0.0},"distant":{"legal":{"rate":0.9958333333333333,"lo":0.9767799274163702,"hi":0.9992641019749173,"k":239,"n":240},"tokens":396.0,"copied":0.004166666666666667}},"whole_pokemon":{"adjacent":{"legal":{"rate":1.0,"lo":0.9842460800584412,"hi":1.0,"k":240,"n":240},"tokens":99.0,"copied":0.0},"distant":{"legal":{"rate":1.0,"lo":0.9842460800584412,"hi":1.0,"k":240,"n":240},"tokens":396.0,"copied":0.0}}}},"field":{"blank":{"rate":0.8203125,"lo":0.7686562241913127,"hi":0.8624978677858633,"k":210,"n":256},"curve":{"1":0,"2":0,"3":0,"4":0,"5":0,"6":0,"7":0,"8":0,"9":0,"10":0,"11":0,"12":0,"13":0,"14":0,"15":0,"16":0,"17":0,"18":0,"19":0,"20":0,"21":0,"22":0,"23":0,"24":0,"25":0,"26":0,"27":0,"28":0,"29":0,"30":0,"31":0,"32":3,"33":19,"34":35,"35":37,"36":40,"37":43,"38":41,"39":46,"40":46,"41":46,"42":49,"43":49,"44":51,"45":50,"46":50,"47":49,"48":53,"49":51,"50":51,"51":51,"52":51,"53":54,"54":52,"55":51,"56":52,"57":55,"58":53,"59":52,"60":49,"61":50,"62":51,"63":51,"64":52,"65":51,"66":51,"67":52,"68":53,"69":53,"70":51,"71":51,"72":51,"73":52,"74":51,"75":52,"76":52,"77":51,"78":51,"79":50,"80":52},"rules":{"Stat Points over 66":0.125,"item used more than once":0.00390625,"a name Showdown does not know":null},"foul_play":{"battles":37632,"teams":768,"peak":{"numerator":16,"ask":0.6666666666666666,"win":0.543125,"lo":0.5281250000000001,"hi":0.5579166666666667,"n":96,"share_ge_050":0.8020833333333334,"share_ge_045":0.9375,"legal":0.8495575221238938,"effective_species":7.142801958203651,"distinct_lineups":17,"novel_share_shared":0.0,"novel_share_own":0.0},"r":0.9672623918241539,"per_ask":[{"numerator":2,"ask":0.08333333333333333,"win":0.056666666666666664,"lo":0.047291666666666676,"hi":0.06666666666666667,"n":96},{"numerator":4,"ask":0.16666666666666666,"win":0.14166666666666666,"lo":0.12437500000000001,"hi":0.15895833333333334,"n":96},{"numerator":6,"ask":0.25,"win":0.2575,"lo":0.23729166666666668,"hi":0.27791666666666665,"n":96},{"numerator":8,"ask":0.3333333333333333,"win":0.3539583333333334,"lo":0.3335416666666666,"hi":0.37375520833333326,"n":96},{"numerator":10,"ask":0.4166666666666667,"win":0.46125,"lo":0.44333333333333336,"hi":0.47979166666666667,"n":96},{"numerator":12,"ask":0.5,"win":0.5114583333333333,"lo":0.49416666666666664,"hi":0.5285416666666667,"n":96},{"numerator":14,"ask":0.5833333333333334,"win":0.5289583333333333,"lo":0.5129166666666667,"hi":0.5447916666666667,"n":96},{"numerator":16,"ask":0.6666666666666666,"win":0.543125,"lo":0.5281250000000001,"hi":0.5579166666666667,"n":96}]},"cloning":{"battles":212709,"teams":4341,"peak":{"numerator":12,"ask":0.5,"win":0.549375,"lo":0.5366666666666666,"hi":0.5620833333333334,"n":192,"legal":0.8170212765957446,"tried":235,"kept":192,"cap_hits":0,"drafts_per_legal_team":1.2239583333333333,"within_cell_duplicate_rate":0.0,"within_model_duplicate_rate":0.0,"db_cache_hit_rate":0.0,"recalled_battles":0,"new_battles":9408,"exact_training_copy_rate":0.0}}},"spans":[{"label":"Epoch 5","n":64,"pre":0.21875,"rand":0.015625},{"label":"Epochs 1 to 10","n":640,"pre":0.1109375,"rand":0.0453125},{"label":"Epochs 11 to 20","n":640,"pre":0.2,"rand":0.19375},{"label":"Epochs 21 to 80","n":3840,"pre":0.21458333333333332,"rand":0.17552083333333332}],"families":[{"key":"items","label":"Items"},{"key":"abilities","label":"Abilities"},{"key":"natures","label":"Stat Alignments"},{"key":"stats","label":"Stat Points"},{"key":"moves","label":"Moves"},{"key":"pokemon","label":"Whole Pokémon"}],"attention":{"window":64,"local_reach":256,"global_layers":[0,3,6]},"examples":{"over":{"species":"Kingambit","sprite":"kingambit","item":"Life Orb","item_sprite":"lifeorb","points":{"HP":32,"Atk":32,"Spe":32},"total":96},"twice":{"item":"Focus Sash","item_sprite":"focussash","mons":[{"species":"Whimsicott","sprite":"whimsicott","item":"Focus Sash","item_sprite":"focussash"},{"species":"Kingambit","sprite":"kingambit","item":"Focus Sash","item_sprite":"focussash"}]},"spliced":{"species":"Kingambit","sprite":"kingambit","item":"O Glass Berry","item_sprite":"oglassberry"}},"team":[{"species":"Whimsicott","sprite":"whimsicott","item":"Life Orb","item_sprite":"lifeorb"},{"species":"Kingambit","sprite":"kingambit","item":"Charcoal","item_sprite":"charcoal"},{"species":"Basculegion","sprite":"basculegion","item":"Focus Sash","item_sprite":"focussash"},{"species":"Charizard","sprite":"charizard","item":"Charizardite Y","item_sprite":"charizarditey"},{"species":"Garchomp","sprite":"garchomp","item":"Sitrus Berry","item_sprite":"sitrusberry"},{"species":"Eternal Floette","sprite":"floetteeternal","item":"Floettite","item_sprite":"floettite"}],"sources":["stage1_summary.json","stage2_enc_mdlm_full_17m.json","stage2_enc_mdlm_rand_17m.json","stage2_net84_conf_notables.json","stage3_summary.json","stage3_summary.json","stage3_summary.json","stage3_summary.json","summary.json","ettin_eval_summary.json","enc_mdlm_full_17m.json","enc_mdlm_rand_17m.json","stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80.json"],"sprites":{"whimsicott":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgBAMAAAAQtmoLAAAAMFBMVEUAAAAQEBAYShhBe0FSOSlSpEpqWkFzUkGUakGsSmKsahCslFrFtIvmgwDm3s3///9X2vkHAAAAAXRSTlMAQObYZgAAAoBJREFUWMPtlr9q20Acx5VFSxdfktouFQbbNXQK2Fc/QIpoVehSm9sVCFpqDIaASza1gt4r+AmytksWF4OLcZdDb5BBHm6RuDcI9Hx3jlyDTzd10neQNXw//v09SZZVqlSpUoe69y1rPp8b+5+xtTVnjBkTC0a3fnOCA7EA2A8DdxD4C5ZJP0sN/IzRz0wFMAhxz/5VavsF/TkExrSg3ANRRo0DiM5mLNEB9n4yTIYLdEWM87/mdpUf9QsA9ddxCnZ1FAKpcgbq19cDdJH3tCiEMIzzwhsmAH2yL3bA8ZxsAaRi9zJGaasQiLeAauiYncFWQU4jYVQA5QC80AJy0M2xLIMmEKKBuE10q7eBLyWQ1GFfD8jVa8OuHHEdf2t10IUGsBXwBm/bmWDcRgMtIDPqDz0cNnhC7tc+Qu2uBhAj3iDkYTcE9ejuLTIDWq3ozsM4eswBX1NCZ9AZvnrkQPhwilBPDqKiAZ5/Qqj5UOfALQeGsGEC9G45gAHuINgt7KoAAMY3rodPYVcEWOqAs2Fn2MOu+2FWxw5wCGGMVHTHZwMhfI1fzGYzLyRSa18H8I2DTXz9jlz/WrkfFaFbbr7TPVLlh2HNmBepGEdC2DzfjPwGzh91rL2JsI+OFWETEsfcsPoiYqVJ5AhgCY4eOJJlGTfg0OGPgOS8oATLOpERCMBhTPn6CXusASygigQe4LOTbc2ypeZpXFUEXz4JxDymDhjtA5EMcHTQsk9CKyykitYCP/cB1VXdK+iqugd8NwBUUu+n3D+dOkUZPZVdmwpdbu+vCt7s9h4wCYr9/NuBkGAHWAAYfZ1YtZtLAM45YKraJL8a6aSSX0uVKlXqP+svJN3wiHUS9vQAAAAASUVORK5CYII=","kingambit":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgBAMAAAAQtmoLAAAAMFBMVEUAAAAQEBApKSlqGBhBQVKUMUHFMTH/LihiYnPMTU2EayK1lRWspLTmvUHe3t7l5eV6WxX9AAAAAXRSTlMAQObYZgAAAAFiS0dEAIgFHUgAAAAJcEhZcwAACxMAAAsTAQCanBgAAAAHdElNRQfkCgUKIBMgwvsNAAAE2UlEQVRYw+WXQUgcVxjHZ9YcpKd909Fs3DU6r0uztJDU6EpCKTjbVzpIqCwy0quxDl7jZXLs2ok+eoiIp8FLDFKC2zksnjLDHpSeksUiOWWWOehZBhoKFUS235totLAzwyv01AeLy/r95v/9v/d97+0KwpXVK3Cu1R//c8Dli+/tcAPeMz7gjB/gy6n3lB/gy+lfAS4f4HIDba6ces+4Ac/hyglagw8QVj3OnPiBNmdOq6e8rk85c7p2xgt0PF4T4LrJA0yBCZ/ThF/nNFHnMzHV9lzPecZlwnMD/58f4mQTALRHslc+yyym7USwY8xdIW7FAO+F78BOtMcNo3opsBID3BqOAOi/N4Zh/PBBohQLLEXPgzHdYUDtQoCuDMcAj9k/MjCmvwDwPUXnAtSMBZbe5+SAhXlKLXQuEAuYNJI4bQKgUVhgI1NaMeOqmjEjCfF3d9wgLJ7WIJ6aCYBJWWmH3DFCrRIjpJKl0QSAWkBk1NNNSh8wALP4WAvMNSUUY/X1JiVDi/COQjykFA+YFIgKLrjyr39hrFEC+Zgmiu0j8boJGoSor+vuc/hLVkzzEUIkG0+g66b5mJCCu03It1F0ny4TNaFZRcSYxVdmFJ3fsctVXKxkE0coYhBCsvS5d39dv4txUUkbu02JKBWiOm/sMgNwioSw7XlIIkWNAdMqADhZYnT9y6ZPipWfA8homkhpwKhtrwfBVtGKgBESSSTk1KMD8VXwQqOTbeZZ1qRkQNT1+yDhM8Bem8aKVkvJCenTIOFbdPKtuTaCsUylFBMIJDaCrQgAAwp0F0ZJhc0gkGi+0Cbf2gBIn+VqYRgeJZx+GQvZ5oavTb601ypKw8nVYN8LIYm55SgtWdIN03Yt+hLaY9cNGghMIHm/61jQp2FYUvcU296QKYK+zbtB3TkA6/tHXePD3xDKTbZ2b9hrOThoSCvv+G4gKfvhUTeB3lDNCh9tORJWkAwzTVp7eafuNDAuHHYt03eHbOd8R9rEhRZMXGtX2q67PtuHw65HfSsEgc3AGWi0lNtQS0UeaPpu/Sa8lR903TJZoLVG4OQbClpCSKJkOwjqjaiqMWWl4aE72AQgZGcleRU4bRT1NyocT3SLP1aRN+Dln39y+5h5cIIDNMfaGxfCve5VEoS8E9Q/Hn/IPBwOBv2GMQrx++Fet7I+hVr0jATbPoQ9hLBP8wdwUxh3C+ExGo6r0visHzgNuIHAw8xsPwNmlf2Y0w+q1GMYTuAeRDfKT8b5km7GdzcAg0GjYegGIV9/ABJGFC6ffNAPmehjAMwtsPjl2YSBGzfma+0o82lSnplbWI6AhHm7t0B1pIOAro+V9fI8XTboTDVhPu9R/WIhpJeZ9yfGFwlAzxMIHYXXCIIx65sBYmY+6QQQzx+OooZQdOammniy9jEgm6lEQLGP2amKKEmirOtV+L7ACLi9Ij2ZJJ1LQDAABpotEKxiUkk8+kRdZQC9AKJ5kJKMy2qGXgCqXq1gaA0xsVJEugS+kYsYoeQrS9TeXQJEqqTeibnOO6qB6WIEqCjlShTIamdJY0AJgByppT2fnHQ62ZJFrQpLauikk0379j3VUYWiRQkD1KHO6p8pjmWIF0SqkZIFGyx2TjoTKURUQyRKYlRN+Y+hCa4f5deQmBX+9+tv0bpQlZJpX+0AAAAASUVORK5CYII=","basculegion":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgBAMAAAAQtmoLAAAALVBMVEUAIj4QEBAgMTl5GjIVQCJjPilBUlIiYD3GNVJiYmI3jFn6UH6kpKT+p8jm5ubl6VjXAAAAAXRSTlMAQObYZgAAAAFiS0dEAIgFHUgAAAAJcEhZcwAACxMAAAsTAQCanBgAAAAHdElNRQfkCgULADlvP3xOAAADz0lEQVRYw+2WsWsbSRTGZ6MEYgJhh8PYXikuVDitfFvccpNG1YGqE0RtGoNIK3KwRm68bOFB2zhFioAJCAlkxs2JLW7IQ4XOVWAJhDQGoyIkjcDs33Dv7a5jOK3WTnVX6CGJFXy/ee9783Z3GFvFKlaxiv8gjB8F3pk316Xa3YDj62sR1m5l1uIva1++AxCKNOGftwBZjjIAJMCji6XMSRy/m69NMw8QjFkGEJNrIY4/Xp1MU78GjLMWHCafJUBsP5uiX2LKYNpIyiLPcfwVwmcmmhXaLIMPYe3h7BCKAAEQJsCYGZr+IDA5fFQESLBhzEoISGHDxJldzsxJvoftOL4SGnBdBIA7UghxefH58oIVAOdAgG07oAMpwJlMPs0+sYdsGRBFmAJrotDa187lrPbEXJTa+L1Xrb5F4BxHAtKQ0pbBzMwBSj7Kd9oYknR+qtcSY5fnzbxTS+UvA5T3FHUqSYD63Nptv9rOltc9pVRZQ5ACfq6+JKvfl1fqLAFCqsiXfu4dUapmy0sbl4f3MIAgpASelI6XAyR6XN4ejBVlgD5OBBWEgOSLBn7O9A4IS6VRBocc44+XYyDTh8DhGuj/RHrJcwC7tJPodRCGiieWldot05ahmC8ApfBeu72Hc9PbD8e9bP0BQOBjPbjBm4vATntPiPBX1SUAEkDQFKX9Mf49FaKK+hCQGImxToAzJUJHOr408/YMOyRA4J0V/iKEpl2girAgLvk0H9iD8LRLt6IoQ0+dwXuy4Hkuj6LXOQA6AGs4AG8TYPMaCLS30YkwFouiFo3VtwFYfa43QSclvcKGuhXUczMnQduzDr7ZtGNcEaCU6zoySZBf0Ut9UD4PdVepbgKMXNftcEqQp0cg6I600DR0DYUeUL5/5Lr1KMrtEfuNFq7rFDgFlCZAPddwBuCkgfyroUbqtFp96hKDHV2SgN3HommYrYYaqoNK9PdT1/2DR0sTsPtd1bcwhTVUDTfwIiTq1NDow5Kn72Orvz1tYEeHw5ErjyrRxzlbO1leETOM9RfrzUYdLbv78qgTxfHbhDCXvhIeNFut53XqvzxyeSVOiCKA/d5qtZq4v9hNTg/XOD5mJ9OiV23zDQIj6g6WSADaKAC2HjTnrecIdCofMgBTvF4ObL9pXnFLoT46Th/4lKIgNtabG7jbna3oBoiPi44vHQsndWQaNwDnBT1iu12FD+AOHgKSzTXiOS88jZSkpQLZxyUrKTA3i48veHPh7NELy0iBW/SM+wbnAPQS2LrbEcyjQwg32Z2DLJZ/QM/uVPgqVrGK/3/8A1EeWKnAqZNLAAAAAElFTkSuQmCC","charizard":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgBAMAAAAQtmoLAAAALVBMVEUAAAAAAAAIQVIgc5RiYmKDMRjNUkHNzc3mQRDugynutFru3nv2pBD/1RD////8tlCXAAAAAXRSTlMAQObYZgAABLNJREFUWMPtmD1r5EYYx2eOyGypWfAkcsDYc9hwZdYfIl3QBiROgYBl0ARdwGCISRd8nQq72IAG5q5y4SJKHwj7Ba7Z3oVVGPLS+TPkeWak3dXbxttdcVN4kff56fk/r6tdQj6dj/NcbWk/uhpth4yyLNvOxdbA6EO2ZRg32XbE6Pp+cYWqgmeZBxB1WX4AwCn8Z9ij1WhR3htAPgMIAchuSoybpvkpcYJgs58oJ6ObmzLDuD2tgkjrfJgIfEcDsFg8ZNcAcG2POh3Sr/NIJ2RUQggL1ITGQRBq1R+ME+HtTMwPWQlRA8DGQohQ617C2ANAbhZliQCJZmB+cjI5flec9gmaMW4AcAE+EBijPRLFXY+DX+F2HAFI68P9lQVenhgiVd0MabAXhxA0ya7LB9NMS+DkWHUFoQMhvBwnorxvA7pdDCcVS4CMvn9NyFoMqKkdtXNmgcO8qvezAePbsQrWgFd5u+kqQLyyQGJkAlClqRN1KNYBEkofsWHAkUIcfWuA3AKJTxwlloBopQmBMDZQbq+B4EamAYRoRY0hIADdI13rQibhMEBRkYzFkY6Bq1zEUqwBzTTRMwRcEUGYR5KZVomtIhuEEM2oKwAa9gW8hRki1LMOaqAZNQJc7kbwT3hLYhE8UDepNJlXG9taDDxQWrvkhThku1hlBZ1XAQcUXo7dZt0OUxi3GSEvmAeTBEFDzibm1icTQsY9AM7nzKXM7AlmgJfgDf4egIQ24Jx5ZqKnLLWbhWHIk8mxZGMEwEULiO0KyqWsdhHHBB1gOYTfAxCvWlpSWhcaF4YghEs5TvqBN7/l6RqAnYriJRwfg2gCVKtCXaIUOeWWmbExvgMusC4dIJQ6fjKrkdBdQ0R6ZipeuRi3JPFEf/UPRg0LPgFaK3Nh+1ZCP45b25KGSZCqKUx/mMg6VRo/GxzU5JNx3J7RFGXLJEAJNaDzqQGgj/hpe5HBid+a268yBcrcShN3u6tbfZFxAMKlfeDVQEJ2enY9yzIey2QpSCVOCGKsJtpVNCPgIQZRlT0ky6c14HccROAcAHcnTOfzP60HmVBQb4B2jjylzwF4G7rEm89XBK+BpAVQLZlLX+/nPv1xviQsAEGrDkAoI0HydzAj9L0B5sbFboSATlMp3e5nnIxxprm1Ny6mWBvIh1J9QBhKxnwbQuUCP9klTkqvB2Zb4Mv5ygVPPC2ndq66AGQwgPq8XwNmF6lCobpXErQpYWQFoKZE5zw29m96gOk+lDNqADpMphdo3ymcJaAN9AowebrMGdrL26HHJa1WADYtk9isvYrMSXX+ewPQEreALAaAHZixogb+qHocHQwpAkB/V7u4s0AMAzjkwAKF8VEUS+BdcTv4iIhzX1TnLrUdu1cMOrCTvVcBt0uAkU2AjGtAVgDb8JiLbSb3aiA1bcc2PRebrRTvVQAQsrft1obIzO/UEIEp2UAbNQAfBra4C4pnANWWwwcBKMct/3+Aylo0PNYH5krONj7d80aUeJWmm6L+7OIyXNOALpTaBHzz9U8/NwHYSZsA9u/+BXObIZ1vAiij64Wl/Ifwl/PHLb6isafHp78utvlSt+9+/si2AahL3U+/GHyM5z/tOd8zbwTGEwAAAABJRU5ErkJggg==","garchomp":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgBAMAAAAQtmoLAAAAMFBMVEUAAAAQEBApKVJBQYtaEABaYqxqOVpze4N7e829OUG9c3vFlBDFzdXmSjH/1Rj///9+tnY+AAAAAXRSTlMAQObYZgAABGtJREFUWMPtl71r5EYUwLWjhC3SSDGXKpfIMwzXGBzPZCAQOKcwARcurMmrzh9NuCKVOQLXBLYIB+7jFFvkH3ATSHBlCMRhUzmYfLgwYcurDgS243MjUN6b0fq8u/pYt8nNgmBX76f3rfc2CF6f//UJ9R2Bj3ZnJQ5/4IkDnn0wk/xbWXZgETGwm84EPMwOAMByjpdkFl+3shdARwGY9TZprQKxlTkVAFxDGxDufs3lowxujolaAPTTQAYGrNZLMXBoAZhGWflTapfeizUPYt2mIRAcUvZI6/jFnNYREm0A01okKOsOCsetQRVKJx0dxxcIzJKEgAmUizuOuBVTUlhHcLq+8/ixfpW10GCEG8uk++v+939AGdNQu5Q0Ar0v9v8ZlgCXPoeNHn25//K3s2/UPMmj9e0WvdzPh3vfYiUxXoa4OWTdTz8fnu31NedCzwQEayi/2gdYH4lz3pyNN1ZWVvv9PxX3SVe8PYEo3z8Fq5xNKmAPdtqB7zCwsB4TIXhx3Uzozwg4pfiTVQqK4rpRHhDoD0kFkAqJQLHT1KmwudrfGzoVi6hCptvNwDMY/tVfGzoVxVysIOUn9TZ1dxjA0B9UcRKfKxB6oQG4lrBZAqjiePFcpuj3cT5l09MnHsjlSMEKhXbDAXrheBLoFVeU0afdYrA5XHNAf2XtFDaOAOUhnQS6RQG7SPQe5LB5tueAM/3hClY2Anhd2JlUcDwgoneBLu/F9z2gE+wfSx2RskmL8iNqLr6YA/weBZ0RwAio6KBukSdC4ZMWBwCf4A/3SyCQGNRK4CgQvht9+66NAFYD5Il7+5jRLUs2UWkHnFU29RG9Jx0RvQIsAUE1sEMA3rEeYPbvw8Mh+kv2yerXBvMe+BdwaLMMZ5dRqgFw8uuu/gLzMQEWQCQ0aCpfZAxugPMQHiKQ/bht0jYgwud3i3tAGrKD7Uvg7cA51h8YlH8ut3NDxpt6YJ1yeC/HYOH4Bbl9aUjUA1MjwoyAAUUXsucgN5YNxcddwrQGYDk4YAtA2uXLG8DUAW4gWPpiJSznZBNDIIRKICp9t5YWAQR+MRgnAgyo6UXgFkDrAEinKcWmoL5IqoFyRBlChB9vuAolYRsgQTvXCcAFAVvVTmfCeMA9N3UXV14gFGD7pjUA09Rh8dulHg+kKdrFK9Yfagbs1HmscdJjlSSzUpViwCrWLQ8wPwKZ25qUtCa1XAihVVRlE/0o9JJbVPyAM6l2gBvbdYDbkzp+gip6OE4tsVQBvOmAsNQelzMXIaVKtVMVHrmNRnhzPaFoTnO/cU0dGfm9rLQ3nvNjHatI2kqg4zXwkXpcteIYfUgwgjZq2vxu38SdIxkFpPKQxbdvCpeYsHZPZmLCQe5NrNvEGVbDeAixxNz3+Ur5r66ohsbMBWjY2rtFb2Avx/wLG4EgLvJePmZR92oDTup36t7x0/znaHzW9AZFPdCJOvHkuOxdFG1b+xhwhJ87AUkvevcuwJPg/aRztz+NdxR/ff4r51+UwwMFoEzlqwAAAABJRU5ErkJggg==","floetteeternal":"data:image/png;base64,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"},"items":{"focussash":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAWCAMAAAD3n0w0AAAAG1BMVEX///8xMTFaWlrec0r/hIT/pVK9MTHvUlL/5lIjIEyuAAAAAXRSTlMAQObYZgAAAHhJREFUeNpdzkESAyAIQ1E+inj/EzftkEX9yzejJAIy3liLcJnwIGzFD2uQcxjMqsqxA909ii2M1L05Nqi49yL62ulOD0H5X+KvfC2Btpn2boVNsRWQoXyoW+RHhZGw3Ss12tSsM9qU5yVVtlEoBeFAvNYymdVDTx/VvAMNiA4zDwAAAABJRU5ErkJggg=="}};
+const Q = new URLSearchParams(location.search);
+if (Q.get('theme')) document.documentElement.dataset.theme = Q.get('theme');
+// Exact ties round to the even digit, as in the Python tables on #504: 231 of 240 is 96.2%, not 96.3%.
+const pc = (v, d = 1) => { const x = v * 100 * 10 ** d, f = Math.floor(x), tie = Math.abs(x - f - 0.5) < 1e-9; return ((tie ? f + f % 2 : Math.round(x)) / 10 ** d).toFixed(d) + '%'; };
+const int = v => v.toLocaleString('en-US');
+const spr = m => `<img src="${D.sprites[m.sprite]}" alt="${m.species}">`;
+const ARM = {pre: 'Pretrained', rand: 'Random-init', field: '84-field'};
+const FULL = {pre: 'Pretrained Ettin 17M', rand: 'Random-init Ettin 17M', field: '84-field model'};
+const dot = a => `<i class="dot ${a}"></i>`;
+const lab = a => `<span class="lab">${dot(a)}${ARM[a]}</span>`;
+const {pre, rand, field} = D, two = ['pre', 'rand'];
+const frame = (k, h, note, body) => `<section class="frame"><div class="head"><span class="k">${k}</span><h2>${h}</h2><p class="note">${note}</p></div>${body}</section>`;
+
+/* teaser: the same team with more and more of it hidden */
+const meter = (a, v, gate) => v === null
+  ? `<div class="m">${lab(a)}<span class="val none">not tested here</span><span class="t off"></span></div>`
+  : `<div class="m">${lab(a)}<span class="val num">${pc(v)}</span><span class="t"><i class="${a}" style="width:${v * 100}%"></i>${gate ? `<u style="left:${D.gate * 100}%"></u>` : ''}</span></div>`;
+const shown = m => `<span class="slot">${spr(m)}</span>`, gone = '<span class="slot hid">?</span>';
+const bits = [[1, 0, 1, 1], [0, 1, 1, 1], [1, 1, 0, 1], [1, 0, 1, 0], [1, 1, 1, 0], [0, 1, 1, 0]];
+const part = (m, i) => `<span class="slot part">${spr(m)}<span class="bits">${bits[i].map(b => `<i class="${b ? '' : 'q'}"></i>`).join('')}</span></span>`;
+const far = a => D[a].probe.whole_pokemon.distant;
+const hero = `<div class="hero">
+  <div class="panel"><h3>One Pokémon hidden</h3><div class="slots">${D.team.map((m, i) => i === 5 ? gone : shown(m)).join('')}</div>
+    <p class="small">${far('pre').legal.n} fills each. The teammate it must not copy sits ${far('pre').tokens} tokens away.</p>${two.map(a => meter(a, far(a).legal.rate)).join('')}${meter('field', null)}</div>
+  <div class="panel"><h3>Some parts hidden</h3><div class="slots">${D.team.map(part).join('')}</div>
+    <p class="small">${pre.lab.n} tasks each, training move order (${pc(pre.lab_unsorted.rate)} / ${pc(rand.lab_unsorted.rate)} unsorted).</p>${two.map(a => meter(a, D[a].lab.rate)).join('')}${meter('field', null)}</div>
+  <div class="panel"><h3>Whole team hidden</h3><div class="slots">${gone.repeat(6)}</div>
+    <p class="small">${pre.blank.n} teams each. The upright line marks the ${pc(D.gate, 0)} a model needs before we battle its teams.</p>${['pre', 'rand', 'field'].map(a => meter(a, D[a].blank.rate, 1)).join('')}</div></div>`;
+
+/* 1: training */
+const f1 = `<div class="panel"><h3>Legal teams written from blank, after each training epoch</h3><p class="small">Each epoch draws ${D.per_epoch} teams. The thick Ettin lines average five epochs, and the thin ones show each epoch. The 84-field curve uses species-first order with repair; Stage 2 below uses the same sampler for all three.</p><div class="chart" id="curve" role="img" aria-label="Line chart of legal share by epoch for the three models"></div></div>
+<div class="two">
+  <div class="panel"><h3>Pretraining's lead is largest at the start</h3><table><thead><tr><th>Legal teams</th>${two.map(a => `<th>${dot(a)}${ARM[a]}</th>`).join('')}</tr></thead><tbody>
+    ${D.spans.map(s => `<tr><td>${s.label}</td>${two.map(a => `<td class="num">${s.pre - s.rand > 0.05 && a === 'pre' ? `<b>${pc(s[a])}</b>` : pc(s[a])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+  <div class="panel"><h3>The two losses end level</h3><table><thead><tr><th>Cross-entropy, epoch ${D.epochs}</th>${two.map(a => `<th>${dot(a)}${ARM[a]}</th>`).join('')}</tr></thead><tbody>
+    <tr><td>Value tokens</td>${two.map(a => `<td class="num">${D[a].value_ce.toFixed(3)}</td>`).join('')}</tr>
+    <tr><td>Padding tokens</td>${two.map(a => `<td class="num">${D[a].pad_ce.toFixed(3)}</td>`).join('')}</tr></tbody></table>
+    <p class="small foot2">Compare these between the two Ettin models only. The 84-field model's loss measures something else.</p></div></div>`;
+
+/* 2: what breaks from blank */
+const X = D.examples, OVER = 'Stat Points over 66', TWICE = 'item used more than once', NAME = 'a name Showdown does not know';
+const top2 = 0.5;                                       // the bars run from 0 to 50% of teams
+const bar = (a, v) => `<div class="b">${lab(a)}${v === null ? '<span class="never">cannot happen: it picks from a list of real names</span>' : `<span class="t"><i class="${a}" style="width:${v / top2 * 100}%"></i></span><span class="v num">${pc(v)}</span>`}</div>`;
+const err = (h, pics, tag, say, rule) => `<div class="err"><div><h3>${h}</h3><div class="case"><span class="pics">${pics.map(m => `<span class="pic">${spr(m)}</span>`).join('')}</span><div><span class="tag">${tag}</span><p class="small">${say}</p></div></div></div>
+  <div>${['pre', 'rand', 'field'].map(a => bar(a, D[a].rules[rule])).join('')}</div></div>`;
+const ci = (a, v) => `<div class="b">${lab(a)}<span class="t"><i class="${a}" style="width:${v.rate / top2 * 100}%"></i><em class="whisk" style="left:${v.lo / top2 * 100}%;width:${(v.hi - v.lo) / top2 * 100}%"></em></span><span class="v num">${pc(v.rate)}</span></div>`;
+const f2 = `<div class="panel">
+  ${err('Too many Stat Points', [X.over], Object.entries(X.over.points).map(([k, v]) => `${k} ${v}`).join(' + ') + ` = ${X.over.total}`, `One ${X.over.species}. The limit is 66.`, OVER)}
+  ${err('The same item twice', X.twice.mons, `<img src="${D.items[X.twice.item_sprite]}" alt="">${X.twice.item}`, 'Both hold it. Each item may appear once.', TWICE)}
+  ${err('A name that does not exist', [X.spliced], `"${X.spliced.item}"`, 'Word pieces of different items, joined.', NAME)}</div>
+<p class="small foot2">Share of ${pre.blank.n} teams that break each rule. A team can break several. The pictures are teams the Ettin models wrote.</p>
+<div class="okrow">
+  <div class="panel"><div class="big num">${pre.fine.unreadable.broken + rand.fine.unreadable.broken} of ${pre.fine.unreadable.of + rand.fine.unreadable.of}</div><p class="small">teams came out as broken JSON</p></div>
+  <div class="panel"><div class="big num">${pre.fine.ability.broken + rand.fine.ability.broken} of ${pre.fine.ability.of + rand.fine.ability.of}</div><p class="small">teams gave a Pokémon an ability it can't have</p></div>
+  <div class="panel"><div class="big num">${pre.fine.mid_pad + rand.fine.mid_pad} of ${int(pre.fine.slots + rand.fine.slots)}</div><p class="small">fields had padding in the middle of a value</p></div></div>
+<div class="two">
+  <div class="panel"><h3>The loss on held-out teams ties</h3>${two.map(a => `<div class="b">${lab(a)}<span class="t"><i class="${a}" style="width:${D[a].loss / 0.35 * 100}%"></i></span><span class="v num">${D[a].loss.toFixed(4)}</span></div>`).join('')}<p class="small foot2">Diffusion loss on 1,024 teams, lower is better. The model with the lower loss wrote fewer legal teams.</p></div>
+  <div class="panel"><h3>Pretrained still leads by ${((pre.blank.rate - rand.blank.rate) * 100).toFixed(1)} points from blank</h3>${two.map(a => ci(a, D[a].blank)).join('')}<p class="small foot2">${pre.blank.k} and ${rand.blank.k} of ${pre.blank.n}. The 95% intervals overlap, and each model was trained once.</p></div></div>`;
+
+/* 3: part of the team given */
+const cells = a => `<span class="lab">${dot(a)}${ARM[a]}</span>${D[a].hidden.map(h => `<span class="five" role="img" aria-label="${h.k} of ${h.n} legal">${[...Array(h.n)].map((_, i) => `<i class="${i < h.k ? 'on ' + a : ''}"></i>`).join('')}</span>`).join('')}`;
+const A = D.attention, P = k => pre.probe[k], span = 440, at = t => `${t / span * 100}%`;
+const nearLo = Math.min(P('whole_pokemon').adjacent.tokens, P('single_item').adjacent.tokens);
+const nearHi = Math.max(P('whole_pokemon').adjacent.tokens, P('single_item').adjacent.tokens);
+const nearTxt = nearLo === nearHi ? `${nearLo} tokens` : `${nearLo} to ${nearHi} tokens`;
+const distant = P('single_item').distant.tokens;
+const row = (label, kind) => two.map((a, i) => `<tr class="${i ? 'same' : ''}">${i ? '' : `<td rowspan="2">${label}</td>`}<td class="arm"><span class="lab">${dot(a)}${ARM[a]}</span></td>${['adjacent', 'distant'].map(s => `<td class="num">${pc(D[a].probe[kind][s].legal.rate)}</td>`).join('')}</tr>`).join('');
+const worst = Math.max(...two.flatMap(a => ['single_item', 'whole_pokemon'].flatMap(k => ['adjacent', 'distant'].map(s => D[a].probe[k][s].copied))));
+const f3 = `<div class="panel"><h3>Legal fills, by what we hid (training-matched move order)</h3><p class="small">30 tasks per group and model, 120 for moves. Lines show 95% intervals. Training listed 98.4% of Pokémon with alphabetical moves; on unsorted paste moves, move legality drops to ${pc(pre.moves_unsorted.rate)} and ${pc(rand.moves_unsorted.rate)} (${pc(pre.same_move_twice_unsorted)} and ${pc(rand.same_move_twice_unsorted)} repeat a move) — a bias we now shuffle out for 68M and 150M.</p><div class="chart" id="families" role="img" aria-label="Bar chart of legal fills by hidden part for the two Ettin models"></div></div>
+<div class="panel wide"><h3>Hide more whole Pokémon and the legal fills run out</h3><p class="small">Each circle is one team. Filled circles are legal.</p>
+  <div class="grid6"><span class="corner"></span>${[1, 2, 3, 4, 5, 6].map(k => `<span class="h">${k} hidden</span>`).join('')}${two.map(cells).join('')}</div></div>
+<div class="panel wide"><h3>Distance is not what breaks it</h3><p class="small">We gave the model a teammate, hid another slot, and checked whether it copied that teammate's species or item.</p>
+  <div class="ruler"><span class="axis"></span><span class="zone" style="left:0;width:${at(A.local_reach)}"></span><span class="zone one" style="left:0;width:${at(A.window)}"></span>
+    <span style="left:0;top:64px;width:${at(A.local_reach)}"><b>${A.window}</b> in one local layer, <b>${A.local_reach}</b> through all four</span>
+    <i class="pin" style="left:${at(nearLo)}"></i>${nearHi !== nearLo ? `<i class="pin" style="left:${at(nearHi)}"></i>` : ''}<span style="left:${at(nearLo)};top:4px"><b>Near teammate</b><br>${nearTxt}</span>
+    <i class="pin" style="left:${at(distant)}"></i><span style="right:${100 - distant / span * 100}%;top:4px;text-align:right;margin-right:-2px"><b>Far teammate</b><br>${distant} tokens</span>
+    <span style="right:0;top:64px;text-align:right">global layers only</span></div>
+  <table><thead><tr><th colspan="2">Legal fills</th><th>Near</th><th>Far</th></tr></thead><tbody>${row('One item hidden', 'single_item')}${row('One Pokémon hidden', 'whole_pokemon')}</tbody></table>
+  <p class="small foot2">It copied the teammate in at most ${Math.round(worst * P('single_item').distant.legal.n)} of ${P('single_item').distant.legal.n} fills (${pc(worst)}), and 0 of ${P('whole_pokemon').distant.legal.n} for anchor items on whole Pokémon. Because both distances exceed ±${A.window} tokens and no layer was switched off, this does not isolate which layers carry the rule, though it makes distance an unlikely cause of the blank-team failures.</p></div>`;
+
+/* 4: the target */
+const fp = field.foul_play, bc = field.cloning, L = v => `left:${v * 100}%`;
+const f4 = `<div class="panel"><h3>Legal teams from blank</h3><div class="climb"><span class="axis"></span>
+    <span class="next" style="left:calc(${pre.blank.rate * 100}% + 12px);width:calc(${(field.blank.rate - pre.blank.rate) * 100}% - 24px)"></span>
+    <i class="g" style="${L(D.gate)}"></i><span class="w" style="${L(D.gate)};top:4px"><b class="num">${pc(D.gate, 0)}</b>gate to battles</span>
+    <i class="p rand" style="${L(rand.blank.rate)}"></i><span class="w l" style="left:calc(${rand.blank.rate * 100}% + 8px);top:76px"><b class="num">${pc(rand.blank.rate)}</b>Random-init</span>
+    <i class="p pre" style="${L(pre.blank.rate)}"></i><span class="w r" style="left:calc(${pre.blank.rate * 100}% - 8px);top:76px"><b class="num">${pc(pre.blank.rate)}</b>Pretrained</span>
+    <span class="w" style="left:${(D.gate + field.blank.rate) * 50}%;top:76px">the gap for 68M and<br>150M to close</span>
+    <i class="p field" style="${L(field.blank.rate)}"></i><span class="w" style="${L(field.blank.rate)};top:4px"><b class="num">${pc(field.blank.rate)}</b>84-field</span></div></div>
+<div class="win"><div class="panel"><h3>Its teams win about as often as asked, up to ${pc(fp.peak.win, 0)}</h3><p class="small">Share of battles won with the Foul Play battle policy on both sides. Shading is the 95% interval.</p><div class="chart" id="wins" role="img" aria-label="Line chart of win rate against the win rate asked for"></div></div>
+  <div class="side">
+    <div class="panel"><div class="big num">${pc(fp.peak.win)}</div><p class="small">best win rate with Foul Play, at an ask of ${pc(fp.peak.ask)}</p></div>
+    <div class="panel"><div class="big num">r = ${fp.r.toFixed(3)}</div><p class="small">between the win rate asked for and won, over ${int(fp.battles)} battles</p></div>
+    <div class="panel"><div class="big num">${pc(bc.peak.win)}</div><p class="small">best win rate with the behaviour-cloning policy, at an ask of ${pc(bc.peak.ask, 0)}</p></div></div></div>`;
+
+document.getElementById('board').innerHTML = `
+  <header><h1>Ettin 17M can finish a team but can't start one</h1>
+  <p class="lead">Ettin 17M is a small text encoder. We trained it to fill in the hidden parts of a Pokémon team. The more of the team we hide, the fewer of its fills are legal, meaning Pokémon Showdown accepts the team on the first try.</p></header>
+  <div class="who"><div>${dot('pre')}<b>Pretrained Ettin 17M</b><span class="small">starts from Ettin's published weights</span></div><div>${dot('rand')}<b>Random-init Ettin 17M</b><span class="small">same network, random start</span></div><div>${dot('field')}<b>84-field model</b><span class="small">our baseline, not a text model</span></div></div>
+  ${hero}
+  ${frame(1, 'The 84-field model learns to write legal teams around epoch 33. Ettin levels off near 20%.', `All three trained for ${D.epochs} epochs on the same 214,055 teams. We expected Ettin to make the same late jump, and it never came.`, f1)}
+  ${frame(2, 'From blank, three mistakes spoil most of Ettin\'s teams', 'Each one needs several values to agree: six numbers under a limit, six different items, the word pieces of one name.', f2)}
+  ${frame(3, 'Given part of the team, Ettin is 97.5%–100% legal on five of six task types', 'When move order matches training, only hiding whole Pokémon fails. It even fills all six items at once with zero repeats.', f3)}
+  ${frame(4, 'The 84-field model sets the target for Ettin 68M and 150M', 'Those two sizes are next in the Ettin 68M and 150M scaling study. Neither 17M model reached the gate, so neither has a win rate.', f4)}
+  <footer>
+    <p class="small">Blank teams and fill-in tasks used different settings. Blank teams were asked for a win rate of ${D.ask} at guidance 2. Fill-in tasks had no ask and used guidance 1. So the drop in the first picture is not due to the hidden amount alone, and the cause of the blank-team failures is still open.</p>
+    <p class="small">The 84-field model fills 84 fixed fields, 14 for each of six Pokémon. Here it fills its most confident field first, with the sampling tables off and no repair, so no model gets help with the rules. An ask is the win rate written into the prompt. Win rates are against 49 meta teams, over ${int(fp.teams)} legal teams for Foul Play and ${int(bc.teams)} for behaviour cloning.</p>
+    <p class="small">Ettin 17M paired training and five-stage evaluation. Code names: <code>enc_mdlm_full_17m</code>, <code>enc_mdlm_rand_17m</code>, <code>net84_foul_play_ridge_214k_conf_notables</code>. Numbers: <code>storyboard_data.json</code>, built from the evaluation files by <code>build.py</code>.</p>
+  </footer>`;
+
+/* charts */
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const FONT = getComputedStyle(document.body).fontFamily;
+let charts = [];
+function draw() {
+  charts.forEach(c => c.dispose());
+  const c = Object.fromEntries(['ink', 'ink2', 'line', 'card', 'chip', 'pre', 'rand', 'field', 'hatch'].map(k => [k, css('--' + k)]));
+  const phone = innerWidth <= 640;
+  const text = {color: c.ink2, fontSize: 12, fontFamily: FONT};
+  const tip = {backgroundColor: c.chip, borderColor: c.line, textStyle: {color: c.ink, fontSize: 12, fontFamily: FONT}, confine: true};
+  const pct = v => v + '%';
+  const yAxis = {type: 'value', min: 0, max: 100, interval: 25, axisLabel: {...text, formatter: pct}, axisLine: {show: false}, axisTick: {show: false}, splitLine: {lineStyle: {color: c.line}}};
+  const base = {animation: false, backgroundColor: 'transparent', textStyle: {fontFamily: FONT}};
+  const make = (id, option) => { const ch = echarts.init(document.getElementById(id), null, {renderer: 'svg'}); ch.setOption({...base, ...option}); charts.push(ch); };
+
+  const epochs = [...Array(D.epochs)].map((_, i) => i + 1), raw = a => epochs.map(e => D[a].curve[e] / D.per_epoch * 100);
+  const smooth = y => y.map((_, i) => { const s = y.slice(Math.max(0, i - 2), i + 3); return s.reduce((p, q) => p + q, 0) / s.length; });
+  const arms = ['field', 'pre', 'rand'];
+  make('curve', {
+    grid: {left: 40, right: phone ? 12 : 92, top: phone ? 32 : 12, bottom: 40},
+    legend: phone ? {top: 0, left: 0, padding: 0, data: arms.map(a => ({name: ARM[a], icon: 'circle'})), selectedMode: false, itemWidth: 10, itemHeight: 10, textStyle: text} : {show: false},
+    tooltip: {...tip, trigger: 'axis', axisPointer: {lineStyle: {color: c.hatch}}, formatter: ps => `Epoch ${ps[0].value[0]}<br>` + arms.map(a => `${FULL[a]}: ${D[a].curve[ps[0].value[0]]} of ${D.per_epoch} legal`).join('<br>')},
+    xAxis: {type: 'value', min: 0, max: D.epochs, interval: phone ? 20 : 10, name: 'Epoch', nameLocation: 'middle', nameGap: 24, nameTextStyle: text, axisLabel: text, axisLine: {lineStyle: {color: c.hatch}}, axisTick: {show: false}, splitLine: {show: false}},
+    yAxis,
+    series: [
+      ...two.map(a => ({type: 'line', name: ARM[a] + ' single epochs', data: raw(a).map((v, i) => [i + 1, v]), symbol: 'none', silent: true, lineStyle: {width: 1, color: c[a], opacity: 0.35}, itemStyle: {color: c[a]}, z: 1})),
+      ...arms.map(a => ({type: 'line', name: ARM[a], data: (a === 'field' ? raw(a) : smooth(raw(a))).map((v, i) => [i + 1, v]), symbol: 'none', lineStyle: {width: 2.5, color: c[a], cap: 'round', join: 'round'}, itemStyle: {color: c[a]}, emphasis: {focus: 'series'}, z: 3,
+        endLabel: {show: !phone, formatter: ARM[a], color: c.ink, fontSize: 12, fontFamily: FONT, distance: 8, offset: [0, {field: 0, pre: -5, rand: 5}[a]]},
+        ...(a === 'pre' ? {markPoint: {symbol: 'circle', symbolSize: 10, silent: true, itemStyle: {color: c.pre, borderColor: c.card, borderWidth: 2}, label: {show: true, position: 'top', distance: 14, align: 'left', offset: [-6, 0], color: c.ink, fontSize: 12, fontFamily: FONT, formatter: `Epoch 5: ${pc(D.spans[0].pre)}\nagainst ${pc(D.spans[0].rand)}`, lineHeight: 16}, data: [{coord: [5, D.spans[0].pre * 100]}]}} : {}),
+        ...(a === 'field' ? {markLine: {symbol: 'none', silent: true, lineStyle: {color: c.ink, type: 'dashed', width: 1}, label: {position: 'insideStartTop', color: c.ink, fontSize: 12, fontFamily: FONT, formatter: `${pc(D.gate, 0)} gate`}, data: [{yAxis: D.gate * 100}]}} : {})})),
+    ]});
+
+  // Upright bars on a wide page, lying bars on a phone, where six pairs of labels would collide.
+  const W = phone ? 16 : 24, flip = p => phone ? [p[1], p[0]] : p;
+  const whisker = a => ({type: 'custom', name: ARM[a] + ' interval', silent: true, z: 5, tooltip: {show: false}, encode: phone ? {x: 1, y: 0} : {x: 0, y: 1}, data: D.families.map((f, i) => { const r = D[a].family[f.key]; return [i, r.lo * 100, r.hi * 100, r.rate * 100]; }),
+    renderItem: (_, api) => {
+      const off = api.barLayout({barWidth: W, barGap: '25%', count: 2})[two.indexOf(a)].offsetCenter;
+      const [x1, y1] = api.coord(flip([api.value(0), api.value(1)])), [x2, y2] = api.coord(flip([api.value(0), api.value(2)])), dx = phone ? 0 : off, dy = phone ? off : 0;
+      return {type: 'group', children: [
+        {type: 'line', shape: {x1: x1 + dx, y1: y1 + dy, x2: x2 + dx, y2: y2 + dy}, style: {stroke: c.ink, lineWidth: 1.5, opacity: 0.6}},
+        {type: 'text', style: {text: api.value(3).toFixed(api.value(3) === 100 ? 0 : 1), x: x2 + dx + (phone ? 6 : 0), y: y2 + dy - (phone ? 0 : 4), textAlign: phone ? 'left' : 'center', textVerticalAlign: phone ? 'middle' : 'bottom', fill: c.ink, font: `600 12px ${FONT}`}}]};
+    }});
+  const kinds = {type: 'category', inverse: phone, data: D.families.map(f => f.label), axisLabel: {...text, interval: 0}, axisLine: {lineStyle: {color: c.hatch}}, axisTick: {show: false}}, share = {...yAxis, interval: 50};
+  make('families', {
+    grid: {left: phone ? 100 : 40, right: phone ? 32 : 8, top: phone ? 28 : 44, bottom: 24},
+    legend: {top: 0, left: 0, padding: 0, data: two.map(a => ({name: ARM[a], icon: 'circle'})), selectedMode: false, itemWidth: 10, itemHeight: 10, textStyle: text},
+    tooltip: {...tip, trigger: 'axis', axisPointer: {type: 'none'}, formatter: ps => { const f = D.families[ps[0].dataIndex]; return f.label + '<br>' + two.map(a => `${FULL[a]}: ${D[a].family[f.key].k} of ${D[a].family[f.key].n} legal`).join('<br>'); }},
+    xAxis: phone ? share : kinds, yAxis: phone ? kinds : share,
+    series: [...two.map(a => ({type: 'bar', name: ARM[a], barWidth: W, barGap: '25%', itemStyle: {color: c[a], borderRadius: phone ? [0, 4, 4, 0] : [4, 4, 0, 0]}, emphasis: {focus: 'series'}, data: D.families.map(f => D[a].family[f.key].rate * 100)})), ...two.map(whisker)]});
+
+  const pts = fp.per_ask.map(p => ({x: p.ask * 100, y: p.win * 100, lo: p.lo * 100, hi: p.hi * 100})), peak = pts.reduce((p, q) => q.y > p.y ? q : p);
+  make('wins', {
+    grid: {left: 40, right: 16, top: 16, bottom: 40},
+    tooltip: {...tip, trigger: 'axis', axisPointer: {lineStyle: {color: c.hatch}}, formatter: ps => { const p = pts.find(q => Math.abs(q.x - ps[0].value[0]) < 1e-6); return p ? `Asked ${p.x.toFixed(1)}%<br>Won ${p.y.toFixed(1)}%<br>95% interval ${p.lo.toFixed(1)}% to ${p.hi.toFixed(1)}%` : ''; }},
+    xAxis: {type: 'value', min: 0, max: 75, interval: 25, name: 'Win rate asked for', nameLocation: 'middle', nameGap: 24, nameTextStyle: text, axisLabel: {...text, formatter: pct}, axisLine: {lineStyle: {color: c.hatch}}, axisTick: {show: false}, splitLine: {show: false}},
+    yAxis: {...yAxis, max: 75},
+    series: [
+      {type: 'line', data: pts.map(p => [p.x, p.lo]), stack: 'ci', symbol: 'none', silent: true, lineStyle: {width: 0}, itemStyle: {color: c.field}},
+      {type: 'line', data: pts.map(p => [p.x, p.hi - p.lo]), stack: 'ci', stackStrategy: 'all', symbol: 'none', silent: true, lineStyle: {width: 0}, areaStyle: {color: c.field, opacity: 0.2}, itemStyle: {color: c.field}},
+      {type: 'line', name: 'Won = asked', data: [[0, 0], [75, 75]], symbol: 'none', silent: true, lineStyle: {color: c.hatch, width: 1, type: 'dashed'}, markPoint: {symbol: 'circle', symbolSize: 0.1, data: [{coord: [64, 68]}], label: {show: true, position: 'left', distance: 4, color: c.ink2, fontSize: 12, fontFamily: FONT, formatter: 'won = asked'}}},
+      {type: 'line', name: '84-field model', data: pts.map(p => [p.x, p.y]), symbol: 'circle', symbolSize: 8, itemStyle: {color: c.field, borderColor: c.card, borderWidth: 1}, lineStyle: {width: 2.5, color: c.field}, emphasis: {focus: 'series'}, z: 3,
+        markPoint: {symbol: 'circle', symbolSize: 12, silent: true, itemStyle: {color: c.field, borderColor: c.card, borderWidth: 2}, label: {show: true, position: 'bottom', distance: 10, color: c.ink, fontSize: 14, fontWeight: 600, fontFamily: FONT, formatter: pct(peak.y.toFixed(1))}, data: [{coord: [peak.x, peak.y]}]}},
+    ]});
+}
+draw();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+let width = innerWidth;
+addEventListener('resize', () => { if (innerWidth !== width) { width = innerWidth; draw(); } });
+</script>
+</body>
+</html>
