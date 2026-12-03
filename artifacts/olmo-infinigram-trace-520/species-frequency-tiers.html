@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generation 9 species sit 2 to 4 orders of magnitude below classics in OLMo 2 pretraining</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:430px}
+</style>
+</head>
+<body>
+<main>
+<h1>Generation 9 species sit 2 to 4 orders of magnitude below classics in OLMo 2 pretraining</h1>
+<p class="sub">Exact species occurrence distribution across 545 Pokémon species in OLMo 2 32B full corpus (olmo-2-0325-32b, 4.61T tokens, Dec 2023 cutoff).</p>
+<div id="chart"></div>
+<p class="note">Bars show median log10(count + 1) per generation; dashed/dotted lines mark the 75th and 25th percentiles. Orange markers highlight key Regulation F and classic anchor species.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "legend": {"top": 4, "data": ["Median log10(count + 1)", "75th percentile", "25th percentile", "Spotlight species"]}, "grid": {"left": 64, "right": 76, "top": 62, "bottom": 56}, "xAxis": {"type": "category", "data": ["Gen 1\n(n=66)", "Gen 2\n(n=46)", "Gen 3\n(n=54)", "Gen 4\n(n=56)", "Gen 5\n(n=74)", "Gen 6\n(n=59)", "Gen 7\n(n=49)", "Gen 8\n(n=58)", "Gen 9\n(n=83)"], "axisLabel": {"interval": 0}}, "yAxis": {"type": "value", "name": "log10(occurrences + 1)", "nameGap": 14, "min": 0, "max": 7}, "series": [{"name": "Median log10(count + 1)", "type": "bar", "barMaxWidth": 34, "itemStyle": {"color": "#1d4ed8", "borderRadius": [4, 4, 0, 0]}, "data": [5.186, 4.901, 4.785, 4.882, 4.608, 4.235, 4.031, 3.299, 1.58]}, {"name": "75th percentile", "type": "line", "emphasis": {"focus": "series"}, "symbol": "circle", "symbolSize": 6, "lineStyle": {"width": 1.8, "type": "dashed", "color": "#0f766e"}, "itemStyle": {"color": "#0f766e"}, "data": [5.367, 5.146, 5.132, 5.064, 4.884, 4.532, 4.266, 3.539, 2.045]}, {"name": "25th percentile", "type": "line", "emphasis": {"focus": "series"}, "symbol": "circle", "symbolSize": 6, "lineStyle": {"width": 1.8, "type": "dotted", "color": "#475569"}, "itemStyle": {"color": "#475569"}, "data": [4.945, 4.561, 4.605, 4.642, 4.427, 3.975, 3.799, 3.091, 1.079]}, {"name": "Spotlight species", "type": "scatter", "symbolSize": 9, "itemStyle": {"color": "#b45309"}, "data": [{"name": "Pikachu", "value": [0, 6.563, 3658934], "label": {"show": true, "position": "top", "formatter": "{b}", "fontSize": 11, "distance": 6}}, {"name": "Charizard", "value": [0, 5.924, 838844], "label": {"show": true, "position": "top", "formatter": "{b}", "fontSize": 11, "distance": 6}}, {"name": "Incineroar", "value": [6, 4.628, 42449], "label": {"show": true, "position": "top", "formatter": "{b}", "fontSize": 11, "distance": 6}}, {"name": "Urshifu", "value": [7, 3.748, 5602], "label": {"show": true, "position": "top", "formatter": "{b}", "fontSize": 11, "distance": 6}}, {"name": "Flutter Mane", "value": [8, 1.699, 49], "label": {"show": true, "position": "left", "formatter": "{b}", "fontSize": 11, "distance": 6}}, {"name": "Gholdengo", "value": [8, 1.663, 45], "label": {"show": true, "position": "right", "formatter": "{b}", "fontSize": 11, "distance": 6}}, {"name": "Ogerpon", "value": [8, 0.602, 3], "label": {"show": true, "position": "left", "formatter": "{b}", "fontSize": 11, "distance": 6}}, {"name": "Archaludon", "value": [8, 0.0, 0], "label": {"show": true, "position": "right", "formatter": "{b}", "fontSize": 11, "distance": 6}}]}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#1d4ed8": "#60a5fa", "#0f766e": "#2dd4bf", "#b45309": "#fbbf24", "#b91c1c": "#f87171", "#6d28d9": "#c084fc", "#475569": "#94a3b8", "#e2e8f0": "#334155"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
