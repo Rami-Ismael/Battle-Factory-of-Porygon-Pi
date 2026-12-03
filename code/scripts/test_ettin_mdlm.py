@@ -1024,6 +1024,7 @@ class ColabBundleBuilderTest(unittest.TestCase):
             self.assertIn('repo/code/scripts/ettin_mdlm_sample.py', names)
             self.assertIn('repo/code/scripts/ettin_mdlm_preflight.py', names)
             self.assertIn('repo/code/data/nats_check_1024.npz', names)
+            self.assertIn('repo/code/data/ettin_17m_control_curve.json', names)
             self.assertIn('repo/code/src/wandb_tracking.py', names)
             self.assertIn('runtime/validator-913da36/validate-teams-batch.js', names)
             self.assertIn('results/lossdata84_foul_play_ridge_214k.npz', names)
@@ -1037,6 +1038,155 @@ class ColabBundleBuilderTest(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(proc.returncode, 0, f'Bundle import failed: {proc.stderr}')
+
+
+class LrSweepControlsTest(unittest.TestCase):
+    """Tests for #547: scheduled stop on an 80-epoch cosine horizon, non-finite stop, and control-curve guard."""
+
+    def _tiny_dataset(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        train_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(4)], axis=0)
+        train_w = np.linspace(0.2, 0.7, 4, dtype=np.float32)
+        dataset = {
+            'sha256': 'test-sha',
+            'train_x': train_x,
+            'train_w': train_w,
+            'val_x': train_x[:2],
+            'val_w': train_w[:2],
+        }
+        return tok, dataset
+
+    def test_stop_after_epoch_preserves_full_cosine_schedule_and_resumes_cleanly(self):
+        import lr_schedule84 as lr_sched
+
+        with self.assertRaises(ValueError):
+            etrain.TrainConfig(epochs=10, stop_after_epoch=0)
+        with self.assertRaises(ValueError):
+            etrain.TrainConfig(epochs=10, stop_after_epoch=11)
+
+        tok, dataset = self._tiny_dataset()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_screen = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp,
+                run_name='lr5e4_screen', reader_name='Peak 5e-4, floor 5e-5 (lr5e4_screen)',
+                epochs=10, stop_after_epoch=2, global_batch=2, micro_batch=2, val_batch=2,
+                peak_lr=5e-4, min_lr=5e-5, warmup_steps=1, patience=10, seed=0, device='cpu',
+                legality_teams=2, legality_steps=4, legality_batch=2, val_strata_t=(0.5,),
+                matched_epochs=(1, 2, 4), resume=True,
+            )
+            m1 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            rec1 = etrain.train_ettin_mdlm(cfg_screen, model=m1, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            self.assertEqual(rec1['stop_reason'], 'scheduled_stop')
+            self.assertEqual(rec1['stopped_epoch'], 2)
+            self.assertEqual(rec1['reader_name'], 'Peak 5e-4, floor 5e-5 (lr5e4_screen)')
+            self.assertEqual(len(rec1['curves']), 3)  # epochs 0, 1, 2
+
+            # LR at step 3 (last step of epoch 2, 2 steps/epoch) must follow the 10-epoch (20-step) cosine schedule, NOT 2-epoch (4-step)
+            expected_10ep = lr_sched.make_lr_at('gidd_cosine', peak_lr=5e-4, total_steps=20, warmup_steps=1, min_lr=5e-5)(3)
+            wrong_2ep = lr_sched.make_lr_at('gidd_cosine', peak_lr=5e-4, total_steps=4, warmup_steps=1, min_lr=5e-5)(3)
+            self.assertAlmostEqual(rec1['curves'][-1]['learning_rate'], expected_10ep, places=9)
+            self.assertNotAlmostEqual(rec1['curves'][-1]['learning_rate'], wrong_2ep, places=6)
+
+            # Seamless continuation to epoch 4 with the same provenance (only stop_after_epoch changed)
+            cfg_cont = etrain.TrainConfig(**{**etrain.asdict(cfg_screen), 'stop_after_epoch': 4})
+            m2 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            rec2 = etrain.train_ettin_mdlm(cfg_cont, model=m2, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            self.assertEqual(rec2['stop_reason'], 'scheduled_stop')
+            self.assertEqual(rec2['stopped_epoch'], 4)
+            self.assertEqual(len(rec2['curves']), 5)  # epochs 0..4
+
+    def test_control_curve_guard_ignores_epochs_up_to_5_resets_and_stops_on_3_consecutive_worse(self):
+        ctrl = {e: 0.30 for e in range(1, 12)}
+        guard = etrain.ControlCurveGuard(ctrl, after_epoch=5, patience=3)
+        # Epochs 1..5 worse than control must NOT advance streak
+        for ep in range(1, 6):
+            _, should_stop = guard.observe(ep, 0.50)
+            self.assertFalse(should_stop)
+            self.assertEqual(guard.consecutive_worse, 0)
+        # Epochs 6, 7 worse, epoch 8 beats/matches -> resets streak
+        self.assertEqual(guard.observe(6, 0.31), (0.30, False))
+        self.assertEqual(guard.observe(7, 0.32), (0.30, False))
+        self.assertEqual(guard.consecutive_worse, 2)
+        self.assertEqual(guard.observe(8, 0.30), (0.30, False))
+        self.assertEqual(guard.consecutive_worse, 0)
+        # Epochs 9, 10, 11 strictly worse -> triggers on 11 (and survives state_dict round-trip)
+        self.assertEqual(guard.observe(9, 0.31), (0.30, False))
+        state = guard.state_dict()
+        guard2 = etrain.ControlCurveGuard(ctrl, after_epoch=5, patience=3)
+        guard2.load_state_dict(state)
+        self.assertEqual(guard2.observe(10, 0.32), (0.30, False))
+        self.assertEqual(guard2.observe(11, 0.33), (0.30, True))
+
+    def test_trainer_stops_early_on_worse_than_control_and_non_finite_loss(self):
+        tok, dataset = self._tiny_dataset()
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl_path = Path(tmp) / 'ctrl.json'
+            # Control val_loss = 0.01 everywhere -> tiny untrained model (~12.0) is worse every epoch
+            ctrl_path.write_text(json.dumps({'curves': [{'epoch': e, 'val_loss': 0.01} for e in range(1, 15)]}))
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=str(Path(tmp) / 'run_ctrl'),
+                run_name='worse_arm', epochs=12, stop_after_epoch=10, global_batch=4, micro_batch=4,
+                val_batch=2, peak_lr=5e-4, min_lr=5e-5, warmup_steps=1, patience=20, seed=0, device='cpu',
+                legality_teams=2, legality_steps=4, legality_batch=2, val_strata_t=(0.5,),
+                matched_epochs=(1,), control_curve_path=str(ctrl_path),
+                worse_than_control_after_epoch=2, worse_than_control_patience=3, resume=True,
+            )
+            m = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            rec = etrain.train_ettin_mdlm(cfg, model=m, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            # Epochs 1, 2 ignored (<= 2); epochs 3, 4, 5 worse -> stops at epoch 5
+            self.assertEqual(rec['stop_reason'], 'worse_than_control')
+            self.assertEqual(rec['stopped_epoch'], 5)
+            self.assertEqual(rec['curves'][-1]['worse_than_control_streak'], 3)
+            self.assertAlmostEqual(rec['curves'][-1]['control_val_loss'], 0.01)
+
+            # Re-running with resume=True must stay stopped (not advance to epoch 6)
+            m_again = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            rec_again = etrain.train_ettin_mdlm(cfg, model=m_again, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            self.assertEqual(rec_again['stop_reason'], 'worse_than_control')
+            self.assertEqual(rec_again['stopped_epoch'], 5)
+
+            # Non-finite training loss stops immediately without corrupting best checkpoint or JSON
+            cfg_nan = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=str(Path(tmp) / 'run_nan'),
+                run_name='nan_arm', epochs=5, stop_after_epoch=3, global_batch=4, micro_batch=4,
+                val_batch=2, peak_lr=1e-3, min_lr=1e-4, warmup_steps=1, patience=5, seed=0, device='cpu',
+                legality_teams=2, legality_steps=4, legality_batch=2, val_strata_t=(0.5,), matched_epochs=(1,),
+            )
+            m_nan = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            nan_out = etrain.EttinLossOutput(
+                loss=torch.tensor(float('nan'), requires_grad=True),
+                weighted_nll_sum=float('nan'), eligible_count=4, masked_count=2,
+                unweighted_ce_sum=float('nan'), value_ce_sum=float('nan'), value_masked_count=1,
+                value_weighted_nll_sum=float('nan'), pad_ce_sum=float('nan'), pad_masked_count=1,
+                pad_weighted_nll_sum=float('nan'),
+            )
+            real_loss = etrain.ettin_mdlm_loss
+            calls = {'n': 0}
+
+            def _flaky_loss(*args, **kwargs):
+                calls['n'] += 1
+                # Epoch 0 val uses 1 call; first training step is call 2 -> return NaN
+                if calls['n'] >= 2:
+                    return nan_out
+                return real_loss(*args, **kwargs)
+
+            with mock.patch.object(etrain, 'ettin_mdlm_loss', side_effect=_flaky_loss):
+                rec_nan = etrain.train_ettin_mdlm(cfg_nan, model=m_nan, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            self.assertEqual(rec_nan['stop_reason'], 'non_finite_loss')
+            self.assertEqual(rec_nan['stopped_epoch'], 1)
+            self.assertEqual(rec_nan['best_epoch'], 0)
+            # Authoritative JSON must contain valid strict JSON (no literal NaN)
+            raw_txt = (Path(tmp) / 'run_nan' / 'nan_arm.json').read_text()
+            self.assertNotIn('NaN', raw_txt)
+            json.loads(raw_txt)
+
+    def test_bundled_control_curve_matches_issue_547_thresholds(self):
+        ctrl_path = Path(__file__).resolve().parents[1] / 'data/ettin_17m_control_curve.json'
+        losses = etrain.load_control_val_losses(ctrl_path)
+        self.assertAlmostEqual(losses[20], 0.306925, places=5)
+        self.assertAlmostEqual(losses[30], 0.300631, places=5)
+        self.assertIn(80, losses)
 
 
 if __name__ == '__main__':
