@@ -149,14 +149,21 @@ NAMES.update(shuffled_linear_filtered_gidd_lr_no_table_loss="stat84_shuffled_noi
 FOUL_PLAY_RIDGE_ARMS = dict(
     foul_play_ridge_gidd_lr_no_table_loss=dict(NO_TABLE_LOSS, **LS.GIDD_LR_RECIPE),
     foul_play_ridge_214k_gidd_lr_no_table_loss=dict(NO_TABLE_LOSS, **LS.GIDD_LR_RECIPE),
+    # Issue #541: Matched-214k instrumented baseline saving raw + fixed-0.999 + power-function EMA snapshots and dynamics
+    foul_play_ridge_214k_edm2_diag=dict(
+        NO_TABLE_LOSS, **LS.GIDD_LR_RECIPE,
+        diagnostics=True, phema_stds=(0.005, 0.015, 0.050, 0.100), phema_every=4,
+    ),
 )
 FOUL_PLAY_RIDGE_TABLES = dict(
     foul_play_ridge_gidd_lr_no_table_loss=FOUL_PLAY_RIDGE,
     foul_play_ridge_214k_gidd_lr_no_table_loss=FOUL_PLAY_RIDGE_214K,
+    foul_play_ridge_214k_edm2_diag=FOUL_PLAY_RIDGE_214K,
 )
 NAMES.update(
     foul_play_ridge_gidd_lr_no_table_loss="stat84_foul_play_ridge_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
     foul_play_ridge_214k_gidd_lr_no_table_loss="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
+    foul_play_ridge_214k_edm2_diag="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_edm2_diag_cap80",
 )
 CONTROL_EPOCHS = 80                                       # the cap of the loop arms' control, shuffled_linear
 LOOP_BLOCK = dict(loop_start=1, loop_layers=2, loop_max=4)              # 6 needs 13 GB of GPU memory per step (docs/looped-84-fields.md)
@@ -251,9 +258,40 @@ def _resume_kwargs(arm, out, epochs):
     return dict(resume_from=RESUME_FROM, resume_epoch=RESUME_EPOCH, resume_warmup=RESUME_WARMUP, resume_log=prior_log)
 
 
+def _apply_edm2_options(arm, net_kw):
+    """Apply CLI overrides and default snapshot directory for EDM2 diagnostics and post-hoc EMA."""
+    if DIAGNOSTICS:
+        net_kw["diagnostics"] = True
+    if PHEMA_STDS is not None:
+        net_kw["phema_stds"] = PHEMA_STDS
+    if PHEMA_EVERY is not None:
+        net_kw["phema_every"] = PHEMA_EVERY
+    if net_kw.get("phema_stds") and not net_kw.get("phema_dir"):
+        net_kw["phema_dir"] = str(CK / f"{name(arm)}_phema")
+
+
+def _build_on_epoch(arm, net_kw):
+    every = net_kw.pop("every_epoch", False)
+    flush_only = net_kw.pop("flush_json", False)
+    if not (every or flush_only):
+        return
+    if every:
+        (CK / name(arm)).mkdir(exist_ok=True)
+
+    def _save_epoch(m, epoch):
+        if every:
+            stamped(m, arm).save(CK / name(arm) / f"{name(arm)}_ep{epoch:02d}.pt")
+        tmp = X.RES / f"{name(arm)}.json.tmp"
+        tmp.write_text(json.dumps(m.info, indent=1, default=float))
+        tmp.replace(X.RES / f"{name(arm)}.json")
+
+    net_kw["on_epoch"] = _save_epoch
+
+
 def train(arm, rows, labels, val, epochs, patience=None, **net_kw):
     corpus = X.setup()[0]; V = T.regulation_vocab()
     net_kw = with_table_loss_default(arm, net_kw)
+    _apply_edm2_options(arm, net_kw)
     if NOISE is not None: net_kw["label_noise"] = float(NOISE)
     if SMOKE: rows, labels = small(rows, labels); val = tuple(small(*val, n=256)); epochs = 1
     print(f"[{name(arm)}] {len(rows)} teams · {len(val[0])} validation teams · cap {epochs} epochs"
@@ -264,14 +302,7 @@ def train(arm, rows, labels, val, epochs, patience=None, **net_kw):
     on_best = (lambda m, _pass: stamped(m, arm).save(out)) if patience else None
     tau = net_kw.pop("ddom_tau", None)
     if tau: net_kw["row_weights"] = bin_weights(labels, tau)
-    if net_kw.pop("every_epoch", False):
-        (CK / name(arm)).mkdir(exist_ok=True)
-        def _save_epoch(m, epoch):
-            stamped(m, arm).save(CK / name(arm) / f"{name(arm)}_ep{epoch:02d}.pt")
-            tmp = X.RES / f"{name(arm)}.json.tmp"
-            tmp.write_text(json.dumps(m.info, indent=1, default=float))
-            tmp.replace(X.RES / f"{name(arm)}.json")
-        net_kw["on_epoch"] = _save_epoch
+    _build_on_epoch(arm, net_kw)
     tracker = net_kw.pop("tracker", None)
     recipe = recipe_for(arm, net_kw)
     labelled_only = not np.isnan(np.asarray(labels, float)).any()
@@ -361,12 +392,15 @@ def train_table_loss_arms(arm):
 
 
 def train_foul_play_ridge_arms(arm):
-    """Ridge-predicted Foul Play arms (full 450k corpus or matched 214k ablation): table-free 5e-4 cosine recipe with matched ±1/48 label noise."""
+    """Ridge-predicted Foul Play arms (full 450k corpus, matched 214k ablation, and EDM2 diagnostic sweep)."""
     if arm not in FOUL_PLAY_RIDGE_ARMS: return
     d = training_table(FOUL_PLAY_RIDGE_TABLES[arm])
     has = ~np.isnan(d["all_W"]); tr = ~d["all_val"] & has; va = d["all_val"] & has
-    train(arm, d["all_X"][tr], d["all_W"][tr], (d["all_X"][va], d["all_W"][va]), epochs=80, patience=3,
-          early_stopping_threshold=0.0, label_noise=1 / 48, every_epoch=True, **MASKING_RATE_ARMS["shuffled_linear"], **FOUL_PLAY_RIDGE_ARMS[arm])
+    is_edm2_diag = arm == "foul_play_ridge_214k_edm2_diag"
+    train(arm, d["all_X"][tr], d["all_W"][tr], (d["all_X"][va], d["all_W"][va]), epochs=80,
+          patience=None if is_edm2_diag else 3, early_stopping_threshold=0.0, label_noise=1 / 48,
+          every_epoch=not is_edm2_diag, flush_json=is_edm2_diag,
+          **MASKING_RATE_ARMS["shuffled_linear"], **FOUL_PLAY_RIDGE_ARMS[arm])
 
 
 def train_loop_arms(arm):
@@ -398,6 +432,12 @@ def parse_args(argv):
                    help="optional prior run JSON whose curves (<= resume-epoch) are preserved")
     p.add_argument("--stop-after", type=int, default=None, metavar="N",
                    help="stop cleanly after epoch N while keeping the LR schedule sized to the arm's full cap")
+    p.add_argument("--diagnostics", action="store_true",
+                   help="enable EDM2 training-dynamics diagnostics (activation/weight/update RMS and per-t gradient imbalance)")
+    p.add_argument("--phema-stds", type=str, default=None, metavar="CSV",
+                   help="comma-separated power-function EMA relative stds to track and snapshot (e.g. 0.005,0.015,0.050,0.100)")
+    p.add_argument("--phema-every", type=int, default=None, metavar="EPOCHS",
+                   help="epoch cadence for saving power-function EMA, raw, and fixed-EMA snapshots")
     WT.add_cli_args(p)
     return p.parse_args(argv)
 
@@ -412,15 +452,20 @@ def older_table(arm, allowed):
 
 def main(argv):
     global DATA_SHA, DATA_TABLE, NOISE, LEGALITY_TEAMS, WANDB_ARGS, RESUME_FROM, RESUME_EPOCH, RESUME_WARMUP, RESUME_JSON, STOP_AFTER
+    global DIAGNOSTICS, PHEMA_STDS, PHEMA_EVERY
     args = parse_args(argv); NOISE = args.label_noise; LEGALITY_TEAMS = args.legality_teams
     RESUME_FROM, RESUME_EPOCH, RESUME_WARMUP, RESUME_JSON = args.resume_from, args.resume_epoch, args.resume_warmup, args.resume_json
     STOP_AFTER = args.stop_after
+    DIAGNOSTICS = bool(args.diagnostics)
+    PHEMA_STDS = tuple(float(s) for s in args.phema_stds.split(",") if s.strip()) if args.phema_stds else None
+    PHEMA_EVERY = args.phema_every
     prev_wandb = WANDB_ARGS; WANDB_ARGS = args
     try:
         _run_main(args)
     finally:
         WANDB_ARGS = prev_wandb
         RESUME_FROM, RESUME_EPOCH, RESUME_WARMUP, RESUME_JSON, STOP_AFTER = None, 0, 200, None, None
+        DIAGNOSTICS, PHEMA_STDS, PHEMA_EVERY = False, None, None
 
 
 def _run_main(args):
@@ -474,6 +519,9 @@ RESUME_EPOCH = 0
 RESUME_WARMUP = 200
 RESUME_JSON = None
 STOP_AFTER = None
+DIAGNOSTICS = False
+PHEMA_STDS = None
+PHEMA_EVERY = None
 
 if __name__ == "__main__":
     main(sys.argv[1:])

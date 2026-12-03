@@ -74,3 +74,4 @@ test_udlm_unguided_compare84.py
 test_mask_lab_foul_play_474.py
 test_dspy_inkling_476_figures.py
 test_infinigram_trace_520.py
+test_phema.py

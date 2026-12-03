@@ -256,6 +256,51 @@ def _make_adamw(params, *, lr, wd, device):
     return torch.optim.AdamW(params, lr=lr, weight_decay=wd, betas=(0.9, 0.98)), False
 
 
+_FIELD_SLICES = (("species", slice(0, 1)), ("ability", slice(1, 2)), ("item", slice(2, 3)),
+                 ("move", slice(3, 7)), ("nature", slice(7, 8)))
+
+
+def _fast_mps_bf16_elbo(net, x, m, t, w, sched):
+    """MPS-optimized bfloat16 table-free ELBO for plain Net84: avoids PyTorch MPS's slow bf16 SDPA and
+    fancy-indexed scatter writes while keeping exact Net84 weights and float32 cross-entropy."""
+    B = x.shape[0]
+    xin = x.masked_fill(m, 0)
+    x48 = xin[:, :STAT0].view(B, NSLOT, NF)
+    h48 = torch.cat([net.emb[k](x48[:, :, sl]) for k, sl in _FIELD_SLICES], dim=2).reshape(B, STAT0, -1)
+    h = torch.cat([h48, net.stat_emb(xin[:, STAT0:])], dim=1)
+    h = (h + net.position_vectors().unsqueeze(0) + net.wvec(w).unsqueeze(1)
+         + net.tproj(t.view(-1, 1).float()).unsqueeze(1)).bfloat16()
+    D = h.shape[-1]
+    nhead = net.tr.layers[0].self_attn.num_heads
+    dh = D // nhead
+    scale = dh ** -0.5
+    p_drop = net.tr.layers[0].dropout.p if net.training else 0.0
+    for ly in net.tr.layers:
+        y = F.layer_norm(h, (D,), ly.norm1.weight.bfloat16(), ly.norm1.bias.bfloat16(), ly.norm1.eps)
+        qkv = F.linear(y, ly.self_attn.in_proj_weight.bfloat16(), ly.self_attn.in_proj_bias.bfloat16())
+        q, k, v = qkv.view(B, COLS, 3, nhead, dh).permute(2, 0, 3, 1, 4).unbind(0)
+        att = F.dropout(((q @ k.transpose(-2, -1)) * scale).softmax(-1), p=p_drop, training=net.training)
+        a = (att @ v).transpose(1, 2).reshape(B, COLS, D)
+        h = h + F.dropout(F.linear(a, ly.self_attn.out_proj.weight.bfloat16(), ly.self_attn.out_proj.bias.bfloat16()),
+                          p=p_drop, training=net.training)
+        y = F.layer_norm(h, (D,), ly.norm2.weight.bfloat16(), ly.norm2.bias.bfloat16(), ly.norm2.eps)
+        y = F.linear(F.dropout(F.gelu(F.linear(y, ly.linear1.weight.bfloat16(), ly.linear1.bias.bfloat16())),
+                               p=p_drop, training=net.training),
+                     ly.linear2.weight.bfloat16(), ly.linear2.bias.bfloat16())
+        h = h + F.dropout(y, p=p_drop, training=net.training)
+    h = F.layer_norm(h, (D,), net.ln.weight.bfloat16(), net.ln.bias.bfloat16(), net.ln.eps)
+    h48, xt48, m48, sc48 = h[:, :STAT0].view(B, NSLOT, NF, D), x[:, :STAT0].view(B, NSLOT, NF), m[:, :STAT0].view(B, NSLOT, NF), sched[:STAT0].view(1, NSLOT, NF)
+    tot = torch.zeros(B, device=x.device, dtype=torch.float32)
+    for k, sl in _FIELD_SLICES:
+        lg_k = F.linear(h48[:, :, sl], net.head[k].weight.bfloat16(), net.head[k].bias.bfloat16()).float()
+        ce_k = F.cross_entropy(lg_k.reshape(-1, lg_k.shape[-1]), xt48[:, :, sl].reshape(-1), reduction="none").view(B, NSLOT, -1)
+        tot = tot + (ce_k * m48[:, :, sl] * sc48[:, :, sl]).sum((1, 2))
+    lg_s = F.linear(h[:, STAT0:], net.stat_head.weight.bfloat16(), net.stat_head.bias.bfloat16()).float()
+    ce_s = F.cross_entropy(lg_s.reshape(-1, lg_s.shape[-1]), (x[:, STAT0:] - 1).reshape(-1), reduction="none").view(B, -1)
+    tot = tot + (ce_s * m[:, STAT0:] * sched[STAT0:].view(1, -1)).sum(1)
+    return (tot / t) / COLS
+
+
 def elbo_terms(net, tables, x, m, t, w, sched, loops=None, self_condition=None, table_loss=True, *, amp=False):
     """Per-team ELBO [B] of the true tokens x with the fields in m masked, legality-masked as in sampling.
     table_loss=False (issue #361): the logits go to the cross-entropy unmasked, so the network is taught to avoid the
@@ -264,6 +309,10 @@ def elbo_terms(net, tables, x, m, t, w, sched, loops=None, self_condition=None, 
     a first pass with a zero state, without gradient, hands its hidden state to the scored second pass (Loopholing §3.2,
     Algorithm 3); False scores one pass with a zero state.
     amp=True: runs the transformer forward pass in bfloat16 on MPS/CUDA while keeping the legality mask and cross-entropy in float32."""
+    if (amp and x.device.type == "mps" and not table_loss and loops is None and self_condition is None
+            and not getattr(net, "loop_layers", 0) and not getattr(net, "carry", False) and not getattr(net, "mrow", 0)
+            and w.dim() == 1):
+        return _fast_mps_bf16_elbo(net, x, m, t, w, sched)
     xin = x.masked_fill(m, 0)
     state = None
     with _amp_context(amp, x.device):
@@ -314,9 +363,47 @@ def val_loss(net, tables, x, w, sched, reps=4, seed=12345, batch=512, table_loss
 
 
 def _print_entry(entry):
-    """One epoch's numbers on one line; the rejection reasons stay in the log entry."""
-    print("  " + " · ".join(f"{k} {v:.4f}" if isinstance(v, float) else f"{k} {v}" for k, v in entry.items()
-                            if k != "rejection_reasons"), flush=True)
+    """One epoch's numbers on one line; the rejection reasons and full diagnostics stay in the log entry."""
+    parts = [f"{k} {v:.4f}" if isinstance(v, float) else f"{k} {v}"
+             for k, v in entry.items() if k not in ("rejection_reasons", "diagnostics")]
+    if isinstance(entry.get("diagnostics"), dict) and isinstance(entry["diagnostics"].get("summary"), dict):
+        s = entry["diagnostics"]["summary"]
+        parts.append(f"w_rms {s['global_weight_rms']:.4f}")
+        parts.append(f"act_rms {s['max_block_act_rms']:.3f}")
+        parts.append(f"grad_imb {s['grad_norm_ratio_max_min']:.2f}x")
+    print("  " + " · ".join(parts), flush=True)
+
+
+def _init_phema(net, phema_stds, phema_dir, phema_every):
+    if not phema_stds:
+        return None
+    from phema import PowerFunctionEMA
+    return PowerFunctionEMA(net, stds=tuple(phema_stds), snapshot_dir=phema_dir, snapshot_every_epochs=phema_every)
+
+
+def _init_diagnostics(diagnostics, net, tables, x, w, val, sw, table_loss):
+    if not diagnostics:
+        return None
+    from training_dynamics import Net84DynamicsLogger
+    if isinstance(diagnostics, Net84DynamicsLogger):
+        return diagnostics
+    diag_kw = dict(diagnostics) if isinstance(diagnostics, dict) else {}
+    probe_x, probe_w = (val[0], val[1]) if val is not None else (x.detach().cpu().numpy(), w.detach().cpu().numpy())
+    return Net84DynamicsLogger(net, tables, probe_x, probe_w, sw, table_loss=table_loss, **diag_kw)
+
+
+def _record_epoch_diagnostics(diag_logger, net, avg, tables, val, sw, table_loss, entry):
+    diag_out = diag_logger.end_epoch(net)
+    if avg is not None and val is not None:
+        was_training = net.training
+        try:
+            net.eval()
+            raw_v = val_loss(net, tables, val[0], val[1], sw, table_loss=table_loss)
+        finally:
+            net.train(was_training)
+        diag_out["summary"]["raw_val_loss"] = raw_v
+        entry["raw_val_loss"] = raw_v
+    entry["diagnostics"] = diag_out
 
 
 def _training_tensors(tables, rows, labels, row_weights=None):
@@ -354,7 +441,8 @@ class Model84:
     def train_new(cls, V, corpus, rows, labels=None, epochs=2, seed=0, batch=256, lr=4e-4, wd=0.01,
                   warmup=500, ema=0.999, sched=SCHED, log=None, val=None, patience=None, early_stopping_threshold=0.001, on_best=None, label_noise=0.0, stop_after=None, on_epoch=None, row_weights=None, labels_each_epoch=None, legality_teams=0,
                   table_loss=True, legality_tables=True, legality_copies=False, tracker=None, amp=None, lr_schedule="cosine", min_lr=0.0,
-                  resume_from=None, resume_epoch=0, resume_warmup=200, resume_log=None, **net_kw):
+                  resume_from=None, resume_epoch=0, resume_warmup=200, resume_log=None,
+                  phema_stds=None, phema_dir=None, phema_every=4, diagnostics=False, **net_kw):
         """Train from scratch on 84-field rows. labels: [N] win rates or [N, 1 + mrow] with matchup rows (NaN =
         unlabelled); pass mrow=<columns> in net_kw for the latter. lr 4e-4 is the deployed members' rate.
         val=(rows, labels): validation loss after every epoch (common random numbers). patience=P: stop after P
@@ -406,7 +494,8 @@ class Model84:
                         ema=ema, sched=sched, log=log, val=val, patience=patience, threshold=early_stopping_threshold, on_best=on_best,
                         label_noise=label_noise, stop_after=stop_after, on_epoch=on_epoch, net_kw=net_kw, relabel=relabel,
                         legality=EpochLegality(legality_teams, tables=legality_tables, known=known), table_loss=table_loss, tracker=tracker, use_amp=use_amp,
-                        lr_schedule=lr_schedule, min_lr=min_lr, resume_epoch=int(resume_epoch), resume_warmup=int(resume_warmup), resume_log=resume_log)
+                        lr_schedule=lr_schedule, min_lr=min_lr, resume_epoch=int(resume_epoch), resume_warmup=int(resume_warmup), resume_log=resume_log,
+                        phema_stds=phema_stds, phema_dir=phema_dir, phema_every=phema_every, diagnostics=diagnostics)
 
     def fine_tuned(self, rows, labels, epochs, val, patience=3, early_stopping_threshold=0.001, lr=1e-4, label_noise=0.0, seed=0, batch=256, wd=0.01,
                    warmup=500, ema=0.999, sched=SCHED, watch=None, log=None, legality_teams=0, tracker=None, amp=None):
@@ -435,19 +524,23 @@ class Model84:
     def _fit(cls, V, corpus, tables, net, x, w, rw, info, *, epochs, seed, batch, lr, wd, warmup, ema, sched, log, val,  # noqa: C901
              patience, threshold, on_best, label_noise, stop_after, on_epoch, net_kw, watch=None, epoch0=False, like=None, relabel=None,
              legality=None, table_loss=True, tracker=None, use_amp=False, lr_schedule="cosine", min_lr=0.0,
-             resume_epoch=0, resume_warmup=0, resume_log=None):
+             resume_epoch=0, resume_warmup=0, resume_log=None, phema_stds=None, phema_dir=None, phema_every=4, diagnostics=False):
         """The training loop train_new and fine_tuned share. epoch0=True logs validation loss before any step and
         lets those starting weights be the best epoch. threshold: the validation-loss gain that resets patience. like: a model whose tables and vocabulary the result reuses.
         relabel(e): the kept rows' labels for epoch e (0-based), replacing w before that epoch's steps.
         legality: an EpochLegality whose fields join every measured entry; its draw leaves training's random numbers untouched.
         table_loss: as in elbo_terms, for training and validation loss alike.
-        tracker: optional WandbTracker; started if not already active and finished only if _fit started it."""
+        tracker: optional WandbTracker; started if not already active and finished only if _fit started it.
+        phema_stds, phema_dir, phema_every: optional EDM2 power-function EMA tracker and snapshot writer (strictly non-invasive).
+        diagnostics: optional EDM2 training-dynamics observer (activation/weight/update RMS and per-t gradient imbalance)."""
         make = (lambda m, extra: like._with([(m, net_kw)], dict(info, **extra))) if like is not None else \
                (lambda m, extra: cls(V, corpus, [(m, net_kw)], dict(info, **extra)))
         avg = copy.deepcopy(net).eval() if ema else None
         net_params = list(net.parameters())
         avg_params = list(avg.parameters()) if avg is not None else None
         sw = sched84(sched).to(DEV)
+        phema_tracker = _init_phema(net, phema_stds, phema_dir, phema_every)
+        diag_logger = _init_diagnostics(diagnostics, net, tables, x, w, val, sw, table_loss)
         steps_per_epoch = math.ceil(len(x) / batch)
         steps = steps_per_epoch * epochs; warm = min(warmup, max(1, steps // 10))
         opt, fused_adamw = _make_adamw(net_params, lr=lr, wd=wd, device=x.device)
@@ -502,11 +595,15 @@ class Model84:
             for p in range(resume_epoch, epochs):
                 if relabel is not None:
                     w = relabel(p)
+                if diag_logger is not None:
+                    diag_logger.start_epoch(net)
                 net.train()
                 run_t = torch.zeros((), device=x.device, dtype=torch.float32)
                 gnorm_t = torch.zeros((), device=x.device, dtype=torch.float32)
                 nb = 0
-                for b in torch.randperm(len(x), device=x.device).split(batch):
+                batches = torch.randperm(len(x), device=x.device).split(batch)
+                n_batches = len(batches)
+                for bi, b in enumerate(batches):
                     loss = batch_loss(net, tables, x[b], noisy_labels(w[b], label_noise, noise_rng), sw, row_w=None if rw is None else rw[b],
                                       table_loss=table_loss, amp=use_amp)
                     ramp = min(1.0, (local_step + 1) / resume_warmup) if (resume_epoch > 0 and resume_warmup > 0) else 1.0
@@ -514,7 +611,12 @@ class Model84:
                     for g in opt.param_groups: g["lr"] = cur_lr
                     opt.zero_grad(set_to_none=True); loss.backward()
                     gnorm_t = gnorm_t + nn.utils.clip_grad_norm_(net_params, 1.0).detach().float()
+                    track_step = diag_logger is not None and bi >= n_batches - diag_logger.step_samples
+                    if track_step:
+                        diag_logger.before_step(net)
                     opt.step(); step += 1; local_step += 1
+                    if track_step:
+                        diag_logger.after_step(net)
                     if avg_params is not None:
                         # Exponential moving average of the weights. The warm-up min(decay, (1 + n) / (10 + n)) is the one in
                         # MDLM (Sahoo et al., NeurIPS 2024, arXiv:2406.07524; kuleshov-group/mdlm@22cd7e54 models/ema.py:43-44)
@@ -522,13 +624,19 @@ class Model84:
                         # Both use decay 0.9999 (configs/config.yaml). Our 0.999 is ours: no paper or test chose it, and #541 tests it.
                         with torch.no_grad():
                             alpha = 1 - min(ema, (1 + step) / (10 + step))
-                            for pe, pn in zip(avg_params, net_params): pe.lerp_(pn, alpha)
+                            torch._foreach_lerp_(avg_params, net_params, alpha)
+                    if phema_tracker is not None:
+                        phema_tracker.update(net, step, delta=1)
                     run_t = run_t + loss.detach().float(); nb += 1
                 run, gnorm = float(run_t), float(gnorm_t)
                 m = avg if avg is not None else net
                 m.eval()
                 entry = dict(epoch=p + 1, train_loss=run / nb)
                 measure(m, entry)
+                if diag_logger is not None:
+                    _record_epoch_diagnostics(diag_logger, net, avg, tables, val, sw, table_loss, entry)
+                if phema_tracker is not None and phema_tracker.should_save(p + 1, epochs):
+                    phema_tracker.save_epoch(epoch=p + 1, step=step, net=net, fixed_ema=avg)
                 stop_now = False
                 if val is not None:
                     is_best, stop_now = stopper.observe(p + 1, entry["val_loss"])
@@ -545,6 +653,8 @@ class Model84:
                 if tracker is not None:
                     tracker.log_epoch(entry, lr=opt.param_groups[0]["lr"], step=step, grad_norm=gnorm / nb, best_val_loss=stopper.best)
                 _print_entry(entry)
+                if x.device.type == "mps":
+                    torch.mps.empty_cache()
                 if stop_now: break
                 if stop_after and p + 1 >= stop_after: break
             m = avg if avg is not None else net
@@ -552,6 +662,10 @@ class Model84:
             trained = [e for e in log if e["epoch"] > 0]
             info.update(stopped_epoch=trained[-1]["epoch"] if trained else 0, best_epoch=stopper.best_index,
                         best_val_loss=None if stopper.best == math.inf else stopper.best, curves=log)
+            if phema_tracker is not None:
+                info["phema"] = phema_tracker.metadata()
+            if diag_logger is not None:
+                info["diagnostics_enabled"] = True
             if tracker is not None: tracker.log_summary(info)
             return make(m, {})
         finally:
