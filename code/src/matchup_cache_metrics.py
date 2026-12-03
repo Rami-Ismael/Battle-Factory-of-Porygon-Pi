@@ -166,7 +166,7 @@ def _origin_matches_prefixes(origin: str, arm_origin_prefix: str | Sequence[str]
     return any(_origin_matches_prefix(origin, p) for p in arm_origin_prefix)
 
 
-_EVAL_ORIGIN_PREFIXES = ("statpoints84:", "fp_ridge_eval:", "ettin:", "eval:", "eval")
+_EVAL_ORIGIN_PREFIXES = ("statpoints84:", "fp_ridge_eval:", "ettin:", "ettin_fp:", "ettin_bc:", "eval:", "eval")
 
 
 def _is_eval_origin(origin: str) -> bool:

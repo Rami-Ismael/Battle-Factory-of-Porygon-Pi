@@ -618,6 +618,10 @@ class Model84:
                     if track_step:
                         diag_logger.after_step(net)
                     if avg_params is not None:
+                        # Exponential moving average of the weights. The warm-up min(decay, (1 + n) / (10 + n)) is the one in
+                        # MDLM (Sahoo et al., NeurIPS 2024, arXiv:2406.07524; kuleshov-group/mdlm@22cd7e54 models/ema.py:43-44)
+                        # and UDLM (Schiff et al. 2024, arXiv:2412.10193; discrete-diffusion-guidance@edb0f8c2, same lines).
+                        # Both use decay 0.9999 (configs/config.yaml). Our 0.999 is ours: no paper or test chose it, and #541 tests it.
                         with torch.no_grad():
                             alpha = 1 - min(ema, (1 + step) / (10 + step))
                             torch._foreach_lerp_(avg_params, net_params, alpha)

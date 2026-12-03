@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expected cumulative exposure climbs uniformly across Stage 1, leaving Tera Type near zero</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:440px}
+</style>
+</head>
+<body>
+<main>
+<h1>Expected cumulative exposure climbs uniformly across Stage 1, leaving Tera Type near zero</h1>
+<p class="sub">Uniform Stage 1 expected cumulative exposure p * C(e) from 1B to 6,056B tokens across the pre-registered OLMo 2 1B, 7B, 13B, and 32B checkpoint ladder.</p>
+<div id="chart"></div>
+<p class="note">Token fraction p = Stage 1 tokens / 4.58T corpus size (13B reaches 1.09 epochs at 5T; 32B reaches 1.32 epochs at 6.06T). Even at 6T tokens, Tera Type: stays at ~1 expected hit.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis"}, "legend": {"top": 4, "type": "plain"}, "grid": {"left": 64, "right": 32, "top": 74, "bottom": 86}, "xAxis": {"type": "category", "name": "Stage 1 cumulative tokens", "nameLocation": "middle", "nameGap": 26, "data": ["1B", "5B", "21B", "26B", "49B", "51B", "101B", "105B", "500B", "504B", "999B", "1007B", "1997B", "3896B", "4001B", "5001B", "6056B"]}, "yAxis": {"type": "value", "name": "log10(expected count + 1)", "nameGap": 14, "min": 0, "max": 7}, "dataZoom": [{"type": "inside"}, {"type": "slider", "height": 20, "bottom": 10}], "series": [{"name": "Pikachu (Gen 1)", "type": "line", "emphasis": {"focus": "series"}, "symbol": "circle", "symbolSize": 6, "lineStyle": {"width": 2.3, "color": "#1d4ed8"}, "itemStyle": {"color": "#1d4ed8"}, "data": [2.9, 3.599, 4.222, 4.315, 4.59, 4.607, 4.904, 4.921, 5.599, 5.602, 5.899, 5.903, 6.2, 6.49, 6.502, 6.599, 6.682]}, {"name": "EVs: syntax", "type": "line", "emphasis": {"focus": "series"}, "symbol": "circle", "symbolSize": 6, "lineStyle": {"width": 2.3, "color": "#6d28d9"}, "itemStyle": {"color": "#6d28d9"}, "data": [1.556, 2.246, 2.867, 2.96, 3.235, 3.252, 3.549, 3.565, 4.243, 4.247, 4.544, 4.547, 4.845, 5.135, 5.146, 5.243, 5.326]}, {"name": "Incineroar (Gen 7)", "type": "line", "emphasis": {"focus": "series"}, "symbol": "circle", "symbolSize": 6, "lineStyle": {"width": 2.3, "color": "#0f766e"}, "itemStyle": {"color": "#0f766e"}, "data": [1.009, 1.672, 2.289, 2.381, 2.655, 2.673, 2.969, 2.986, 3.663, 3.667, 3.964, 3.967, 4.265, 4.555, 4.566, 4.663, 4.746]}, {"name": "Urshifu (Gen 8)", "type": "line", "emphasis": {"focus": "series"}, "symbol": "circle", "symbolSize": 6, "lineStyle": {"width": 2.3, "color": "#b45309"}, "itemStyle": {"color": "#b45309"}, "data": [0.345, 0.85, 1.423, 1.513, 1.782, 1.799, 2.092, 2.109, 2.784, 2.788, 3.085, 3.088, 3.385, 3.675, 3.687, 3.784, 3.867]}, {"name": "Flutter Mane (Gen 9)", "type": "line", "emphasis": {"focus": "series"}, "symbol": "circle", "symbolSize": 6, "lineStyle": {"width": 2.3, "color": "#b91c1c"}, "itemStyle": {"color": "#b91c1c"}, "data": [0.005, 0.022, 0.087, 0.106, 0.182, 0.188, 0.317, 0.325, 0.8, 0.803, 1.065, 1.068, 1.347, 1.627, 1.639, 1.734, 1.815]}, {"name": "Tera Type: syntax", "type": "line", "emphasis": {"focus": "series"}, "symbol": "circle", "symbolSize": 6, "lineStyle": {"width": 2.3, "color": "#475569"}, "itemStyle": {"color": "#475569"}, "data": [0.0, 0.0, 0.002, 0.002, 0.005, 0.005, 0.009, 0.01, 0.045, 0.045, 0.085, 0.086, 0.156, 0.266, 0.271, 0.319, 0.364]}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#1d4ed8": "#60a5fa", "#0f766e": "#2dd4bf", "#b45309": "#fbbf24", "#b91c1c": "#f87171", "#6d28d9": "#c084fc", "#475569": "#94a3b8", "#e2e8f0": "#334155"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
