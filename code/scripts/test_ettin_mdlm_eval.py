@@ -1,0 +1,280 @@
+"""CPU-only unit tests for the five-stage Ettin MDLM evaluation harness (`code/scripts/ettin_mdlm_eval.py`)."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+import ettin_mdlm_eval as eeval
+import ettin_mdlm_report as ereport
+
+
+def _fake_team(offset: int = 0) -> list[dict]:
+    species = ['Incineroar', 'Flutter Mane', 'Rillaboom', 'Urshifu', 'Amoonguss', 'Pelipper']
+    items = ['Sitrus Berry', 'Booster Energy', 'Assault Vest', 'Choice Scarf', 'Rocky Helmet', 'Focus Sash']
+    abilities = ['Intimidate', 'Protosynthesis', 'Grassy Surge', 'Unseen Fist', 'Regenerator', 'Drizzle']
+    team = []
+    for i in range(6):
+        idx = (i + offset) % 6
+        team.append({
+            'slot': i + 1,
+            'species': species[idx],
+            'item': items[idx],
+            'ability': abilities[idx],
+            'moves': ['Protect', 'Fake Out', 'Flare Blitz', 'Parting Shot'],
+            'nature': 'Careful' if i % 2 == 0 else 'Serious',
+            'statPoints': {'HP': 20, 'Atk': 10, 'Def': 10, 'SpA': 0, 'SpD': 16, 'Spe': 10},
+            'ivs': {'HP': 31, 'Atk': 31, 'Def': 31, 'SpA': 31, 'SpD': 31, 'Spe': 31},
+            'level': 50,
+        })
+    return team
+
+
+class EttinEvalHarnessTests(unittest.TestCase):
+    def test_wilson_ci_and_paired_diff_bootstrap(self) -> None:
+        ci = eeval.wilson_ci(128, 256)
+        self.assertAlmostEqual(ci['rate'], 0.5, places=6)
+        self.assertGreater(ci['lo'], 0.43)
+        self.assertLess(ci['lo'], 0.50)
+        self.assertGreater(ci['hi'], 0.50)
+        self.assertLess(ci['hi'], 0.57)
+        empty = eeval.wilson_ci(0, 0)
+        self.assertIsNone(empty['rate'])
+
+        boot = eeval.paired_diff_bootstrap([1.0, 1.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0], n_boot=500)
+        self.assertAlmostEqual(boot['diff'], 1.0, places=6)
+        self.assertAlmostEqual(boot['lo'], 1.0, places=6)
+        self.assertAlmostEqual(boot['hi'], 1.0, places=6)
+
+    def test_stage1_matched_epochs_and_early_deltas(self) -> None:
+        def _make_run(reader: str, move_err: float, sp_err: float) -> dict:
+            curves = []
+            for ep in range(1, 11):
+                curves.append({
+                    'epoch': ep,
+                    'step': ep * 1673,
+                    'val_loss': 5.0 - 0.1 * ep,
+                    'val_value_ce': 4.0 - 0.1 * ep,
+                    'val_pad_ce': 0.5,
+                    'train_loss': 5.2 - 0.1 * ep,
+                    'illegal_share': 0.8 - 0.02 * ep,
+                    'rule_shares': {
+                        "move the species can't learn": move_err,
+                        "ability the species can't have": move_err * 0.5,
+                        'wrong Mega Stone': 0.05,
+                        'Stat Points over 66': sp_err,
+                    },
+                })
+            return {
+                'reader_name': reader,
+                'best_epoch': 10,
+                'best_val_loss': 4.0,
+                'stopped_epoch': 10,
+                'stop_reason': 'early_stopping',
+                'curves': curves,
+            }
+
+        out = eeval.summarize_stage1({
+            'enc_mdlm_full_17m': _make_run('Pretrained Ettin 17M', 0.20, 0.40),
+            'enc_mdlm_rand_17m': _make_run('Random-init Ettin 17M', 0.55, 0.42),
+        })
+        self.assertIn('1', out['arms']['enc_mdlm_full_17m']['matched_epochs'])
+        self.assertIn('10', out['arms']['enc_mdlm_full_17m']['matched_epochs'])
+        deltas = out['pretrained_vs_random_early']['early_ep1_10_gen3_9_rules_delta_pre_minus_rand']
+        self.assertAlmostEqual(deltas["move the species can't learn"], -0.35, places=6)
+        sp_deltas = out['pretrained_vs_random_early']['early_ep1_10_champions_rules_delta_pre_minus_rand']
+        self.assertAlmostEqual(sp_deltas['Stat Points over 66'], -0.02, places=6)
+
+    def test_gate_a_enforced(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            low = tmp / 'stage2_low.json'
+            low.write_text(json.dumps({
+                'unconstrained_256': {'first_try_legal': {'rate': 0.42}, 'gate_a_passed': False}
+            }))
+            with self.assertRaisesRegex(RuntimeError, 'Gate A FAILED'):
+                eeval.check_gate_a(low)
+
+            over = eeval.check_gate_a(low, ignore_gate=True)
+            self.assertTrue(over['override'])
+            self.assertFalse(over['gate_a_passed'])
+
+            high = tmp / 'stage2_high.json'
+            high.write_text(json.dumps({
+                'unconstrained_256': {'first_try_legal': {'rate': 0.55}, 'gate_a_passed': True}
+            }))
+            ok = eeval.check_gate_a(high)
+            self.assertTrue(ok['gate_a_passed'])
+            self.assertFalse(ok['override'])
+
+    def test_team_48_key_invariance(self) -> None:
+        t1 = _fake_team(0)
+        t2 = list(reversed(_fake_team(0)))
+        for i, mon in enumerate(t2):
+            mon['slot'] = i + 1
+            mon['moves'] = list(reversed(mon['moves']))
+            mon['statPoints'] = {'HP': 0, 'Atk': 0, 'Def': 0, 'SpA': 0, 'SpD': 0, 'Spe': 0}
+            if mon['nature'] == 'Serious':
+                mon['nature'] = 'Hardy'
+        self.assertEqual(eeval._team_48_key(t1), eeval._team_48_key(t2))
+
+    def test_duplicate_probe_task_builder_and_summary(self) -> None:
+        base = {'MB198': _fake_team(0)}
+        tasks = eeval.build_duplicate_probe_tasks(base)
+        self.assertEqual(len(tasks), 48)
+        adj = [t for t in tasks if t['distance_group'] == 'adjacent']
+        dist = [t for t in tasks if t['distance_group'] == 'distant']
+        self.assertEqual(len(adj), 24)
+        self.assertEqual(len(dist), 24)
+        self.assertEqual({t['pair_key'] for t in adj}, {t['pair_key'] for t in dist})
+        for t in adj:
+            self.assertEqual(abs(t['target_slot'] - t['anchor_slot']), 1)
+        for t in dist:
+            self.assertGreaterEqual(abs(t['target_slot'] - t['anchor_slot']), 3)
+
+        fake_rows = []
+        for t in tasks:
+            is_dist = t['distance_group'] == 'distant'
+            fake_rows.append({
+                'id': f"{t['id']}_d0",
+                'pair_key': t['pair_key'],
+                'probe_mode': t['probe_mode'],
+                'distance_group': t['distance_group'],
+                'draw_seed': 0,
+                'token_distance': 420 if is_dist else 104,
+                'legal': not is_dist,
+                'dup_anchor_species': is_dist and t['probe_mode'] == 'whole_pokemon',
+                'dup_anchor_item': is_dist,
+                'any_species_clause_broken': is_dist and t['probe_mode'] == 'whole_pokemon',
+                'any_item_clause_broken': is_dist,
+            })
+        summary = eeval.summarize_duplicate_probe(fake_rows)
+        wp = summary['whole_pokemon']
+        self.assertAlmostEqual(wp['groups']['adjacent']['mean_token_distance'], 104.0, places=6)
+        self.assertAlmostEqual(wp['groups']['distant']['mean_token_distance'], 420.0, places=6)
+        self.assertAlmostEqual(
+            wp['paired_distant_minus_adjacent']['dup_anchor_species_distant_minus_adjacent']['diff'], 1.0, places=6
+        )
+        self.assertAlmostEqual(
+            wp['paired_distant_minus_adjacent']['legal_distant_minus_adjacent']['diff'], -1.0, places=6
+        )
+
+    def test_mask_lab_summary_by_family_and_size(self) -> None:
+        base_rules = dict.fromkeys(eeval.ipg.RULES, False)
+        rows = [
+            {'id': 'a', 'task': 'items', 'k': 1, 'legal': True, 'showdown_accepts': True, 'recovered': True,
+             'copied_visible': 0, 'rules': dict(base_rules)},
+            {'id': 'b', 'task': 'items', 'k': 2, 'legal': False, 'showdown_accepts': False, 'recovered': False,
+             'copied_visible': 1, 'rules': {**base_rules, 'item used more than once': True}},
+            {'id': 'c', 'task': 'pokemon', 'k': 1, 'legal': True, 'showdown_accepts': True, 'recovered': False,
+             'copied_visible': 0, 'rules': dict(base_rules)},
+        ]
+        s = eeval.summarize_mask_lab_rows(rows)
+        self.assertEqual(s['overall']['legal']['k'], 2)
+        self.assertEqual(s['overall']['legal']['n'], 3)
+        self.assertAlmostEqual(s['by_family']['items']['legal']['rate'], 0.5, places=6)
+        self.assertAlmostEqual(s['by_family']['pokemon']['legal']['rate'], 1.0, places=6)
+        self.assertAlmostEqual(s['by_size']['1']['legal']['rate'], 1.0, places=6)
+        self.assertAlmostEqual(s['by_family_and_size']['items:k=2']['legal']['rate'], 0.0, places=6)
+
+    def test_report_writes_all_echarts_pages(self) -> None:
+        base_rules = dict.fromkeys(eeval.ipg.RULES, 0.2)
+        raw_runs = {
+            'enc_mdlm_full_17m': {
+                'reader_name': 'Pretrained Ettin 17M',
+                'best_epoch': 2,
+                'best_val_loss': 3.5,
+                'stopped_epoch': 2,
+                'stop_reason': 'epoch_cap',
+                'curves': [
+                    {'epoch': 1, 'step': 1673, 'val_loss': 4.0, 'val_value_ce': 3.2, 'val_pad_ce': 0.4,
+                     'illegal_share': 0.7, 'rule_shares': base_rules},
+                    {'epoch': 2, 'step': 3346, 'val_loss': 3.5, 'val_value_ce': 2.8, 'val_pad_ce': 0.3,
+                     'illegal_share': 0.4, 'rule_shares': base_rules},
+                ],
+            },
+        }
+        stage3 = {
+            'enc_mdlm_full_17m': {
+                'mask_lab_270': {
+                    'summary': {
+                        'by_family': {
+                            f: {'legal': {'rate': 0.6}}
+                            for f in ('items', 'abilities', 'natures', 'stats', 'moves', 'pokemon')
+                        }
+                    }
+                }
+            }
+        }
+        fp_cells = [
+            {
+                'arm': 'net84_foul_play_ridge_214k_conf_notables',
+                'numerator': 12,
+                'ask': 0.5,
+                'seed': 1,
+                'tried': 40,
+                'rejected': 8,
+                'pastes': ['p1', 'p2'],
+                'y': [0.48, 0.52],
+                'battles': 98,
+                'cache_metrics': {'recalled_battles': 49, 'new_battles': 49, 'db_cache_hit_rate': 0.5,
+                                  'duplicate_teams': 0, 'total_teams': 2, 'exact_training_copies': 0},
+            }
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            out = ereport.build_report(
+                raw_runs=raw_runs,
+                stage2_by_arm={},
+                stage3_by_arm=stage3,
+                stage4_cells_by_arm={'net84_foul_play_ridge_214k_conf_notables': fp_cells},
+                stage5_cells_by_arm={'net84_foul_play_ridge_214k_conf_notables': fp_cells},
+                out_dir=Path(td),
+            )
+            self.assertEqual(len(out['figures']), 5)
+            for fig_path in out['figures']:
+                html = Path(fig_path).read_text()
+                self.assertIn('echarts@6.1.0', html)
+                self.assertIn('focus', html)
+
+    def test_fixed_infill_canvas_matches_training_layout(self) -> None:
+        import ettin_mdlm_data as edata
+        import masked_diffusion_text as dt
+        from test_ettin_mdlm import FakeEttinTokenizer
+
+        tok = FakeEttinTokenizer()
+        batcher = edata.EttinFastBatcher(tok)
+        team = _fake_team(0)
+        for masked_paths, expected_n_slots in (
+            (['team[3].statPoints'], 6),
+            (['team[4].item'], 1),
+            (['team[0]'], 14),
+        ):
+            masked_team = [dict(m) for m in team]
+            if masked_paths == ['team[0]']:
+                masked_team[0] = None
+            elif masked_paths == ['team[4].item']:
+                masked_team[4]['item'] = None
+            else:
+                masked_team[3]['statPoints'] = None
+            task = {'id': 'test', 'masked_paths': masked_paths, 'masked_team': masked_team, 'original': team}
+            ids, spans, mslots = eeval.build_fixed_infill_canvas(batcher, task)
+            self.assertEqual(len(ids), batcher.seq_len)
+            self.assertEqual(len(mslots), expected_n_slots)
+            self.assertGreater(ids.count(batcher.pad_id), 0)
+            flat = [p for sp in spans for p in sp]
+            self.assertEqual(ids.count(batcher.mask_id), len(flat))
+            self.assertTrue(all(ids[p] == batcher.mask_id for p in flat))
+            built = dt.in_place_text(task, None, tok, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK)
+            self.assertEqual([s.path for s in mslots], [s.path for s in built.slots])
+
+
+if __name__ == '__main__':
+    unittest.main()
