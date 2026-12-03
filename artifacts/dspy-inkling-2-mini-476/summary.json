@@ -1,0 +1,333 @@
+{
+  "issue": 476,
+  "darkbloom_rates": {
+    "uncached_input_per_m": 0.02625,
+    "cached_input_per_m": 0.013125,
+    "output_per_m": 0.105
+  },
+  "budget_cap_usd": 25.0,
+  "opponent_split": {
+    "n_distinct": 49,
+    "n_training": 39,
+    "n_validation": 10,
+    "n_overlap": 0,
+    "duplicates_dropped": {
+      "MB494": "MB493"
+    },
+    "n_species_families": 41,
+    "n_heldout_tournament": 50
+  },
+  "inkling_baseline": {
+    "tasks": 270,
+    "legal": 128,
+    "failed": 142,
+    "transport_retries": 18,
+    "cost_usd": 0.525107,
+    "mean_prompt_tokens": 51282.4,
+    "cache_hit_rate": 0.738367,
+    "mean_completion_tokens": 10499.1,
+    "mean_legal_completion_tokens": 8368.8,
+    "mean_reasoning_tokens": 9510.0,
+    "pricing_max_abs_err_usd": 0.0,
+    "by_family": {
+      "moves": {
+        "n": 120,
+        "legal": 22,
+        "closed_book_rule": 74,
+        "truncation": 24,
+        "unmasked_edit": 0,
+        "provider_empty": 0
+      },
+      "abilities": {
+        "n": 30,
+        "legal": 5,
+        "closed_book_rule": 20,
+        "truncation": 5,
+        "unmasked_edit": 0,
+        "provider_empty": 0
+      },
+      "pokemon": {
+        "n": 30,
+        "legal": 22,
+        "closed_book_rule": 0,
+        "truncation": 4,
+        "unmasked_edit": 3,
+        "provider_empty": 1
+      },
+      "natures": {
+        "n": 30,
+        "legal": 24,
+        "closed_book_rule": 0,
+        "truncation": 6,
+        "unmasked_edit": 0,
+        "provider_empty": 0
+      },
+      "items": {
+        "n": 30,
+        "legal": 27,
+        "closed_book_rule": 2,
+        "truncation": 0,
+        "unmasked_edit": 0,
+        "provider_empty": 1
+      },
+      "stats": {
+        "n": 30,
+        "legal": 28,
+        "closed_book_rule": 0,
+        "truncation": 1,
+        "unmasked_edit": 1,
+        "provider_empty": 0
+      }
+    },
+    "failure_totals": {
+      "illegal_move": 74,
+      "illegal_ability": 20,
+      "illegal_item": 2,
+      "truncation": 40,
+      "unmasked_edit": 4,
+      "provider_empty": 2
+    }
+  },
+  "mercury_plain_heldout": {
+    "off": {
+      "pokemon": 3,
+      "moves": 27,
+      "items": 9,
+      "abilities": 13,
+      "natures": 22,
+      "stats": 19
+    },
+    "low": {
+      "pokemon": 6,
+      "moves": 52,
+      "items": 11,
+      "abilities": 18,
+      "natures": 21,
+      "stats": 22
+    },
+    "medium": {
+      "pokemon": 8,
+      "moves": 77,
+      "items": 17,
+      "abilities": 13,
+      "natures": 18,
+      "stats": 16
+    },
+    "high": {
+      "pokemon": 11,
+      "moves": 91,
+      "items": 20,
+      "abilities": 19,
+      "natures": 21,
+      "stats": 21
+    }
+  },
+  "mercury_dspy_heldout": {
+    "reflection_cost_usd": 0.196426,
+    "task_compile_cost_usd": 0.706289,
+    "levels": {
+      "off": {
+        "legal": 180,
+        "mean_in": 21067,
+        "mean_out": 157,
+        "cost_usd": 0.2218,
+        "by_family": {
+          "moves": 75,
+          "abilities": 27,
+          "pokemon": 9,
+          "natures": 30,
+          "items": 19,
+          "stats": 20
+        }
+      },
+      "low": {
+        "legal": 183,
+        "mean_in": 21069,
+        "mean_out": 421,
+        "cost_usd": 0.0871,
+        "by_family": {
+          "moves": 82,
+          "abilities": 26,
+          "pokemon": 7,
+          "natures": 29,
+          "items": 17,
+          "stats": 22
+        }
+      },
+      "medium": {
+        "legal": 219,
+        "mean_in": 21089,
+        "mean_out": 2752,
+        "cost_usd": 0.1762,
+        "by_family": {
+          "moves": 86,
+          "abilities": 29,
+          "pokemon": 19,
+          "natures": 30,
+          "items": 25,
+          "stats": 30
+        }
+      },
+      "high": {
+        "legal": 252,
+        "mean_in": 21091,
+        "mean_out": 3273,
+        "cost_usd": 0.1952,
+        "by_family": {
+          "moves": 115,
+          "abilities": 30,
+          "pokemon": 23,
+          "natures": 30,
+          "items": 24,
+          "stats": 30
+        }
+      }
+    }
+  },
+  "gepa_ablation": {
+    "levels": [
+      "off",
+      "low",
+      "medium",
+      "high"
+    ],
+    "unoptimized_pooled_pct": 59.1,
+    "baseline_pooled_pct": 32.3,
+    "arms": [
+      {
+        "id": "self_mercury",
+        "label": "Self-reflected (Mercury 2.5)",
+        "pooled_pct": 60.1,
+        "color": "#64748b",
+        "deltas": [
+          3.3,
+          2.1,
+          1.2,
+          -2.6
+        ],
+        "ci_lo": [
+          -0.5,
+          -1.2,
+          -1.9,
+          -6.9
+        ],
+        "ci_hi": [
+          7.4,
+          5.7,
+          4.3,
+          1.9
+        ]
+      },
+      {
+        "id": "luna_unshaped",
+        "label": "External, unshaped (GPT-6 Luna)",
+        "pooled_pct": 56.5,
+        "color": "#dc2626",
+        "deltas": [
+          6.4,
+          5.0,
+          -7.4,
+          -14.5
+        ],
+        "ci_lo": [
+          1.9,
+          1.0,
+          -11.2,
+          -18.6
+        ],
+        "ci_hi": [
+          11.4,
+          9.3,
+          -3.6,
+          -10.2
+        ]
+      },
+      {
+        "id": "luna_shape_aware",
+        "label": "External, shape-aware (GPT-6 Luna)",
+        "pooled_pct": 64.6,
+        "color": "#0f766e",
+        "deltas": [
+          3.6,
+          6.0,
+          7.6,
+          4.8
+        ],
+        "ci_lo": [
+          -0.2,
+          2.6,
+          2.9,
+          0.2
+        ],
+        "ci_hi": [
+          6.9,
+          9.0,
+          12.4,
+          9.0
+        ]
+      }
+    ]
+  },
+  "cost_scenarios": [
+    {
+      "id": "baseline_spent",
+      "label": "Base Inkling\n(spent)",
+      "arm_2a_usd": 0.0,
+      "compile_task_usd": 0.0,
+      "compile_reflect_usd": 0.0,
+      "arm_2b_eval_usd": 0.0,
+      "baseline_usd": 0.5251,
+      "total_usd": 0.5251,
+      "pct_of_cap": 2.1,
+      "remaining_cap_usd": 24.47
+    },
+    {
+      "id": "target_compact",
+      "label": "DSPy target\n(4.5k out)",
+      "prompt_tokens": 22000,
+      "output_tokens_eval": 4500,
+      "eval_cache_hit": 0.7384,
+      "compile_cache_hit": 0.5,
+      "arm_2a_usd": 0.2259,
+      "compile_task_usd": 0.4709,
+      "compile_reflect_usd": 0.1964,
+      "arm_2b_eval_usd": 0.2118,
+      "baseline_usd": 0.0,
+      "total_usd": 1.105,
+      "pct_of_cap": 4.42,
+      "remaining_cap_usd": 23.89
+    },
+    {
+      "id": "base_legal_length",
+      "label": "DSPy base-len\n(8.4k out)",
+      "prompt_tokens": 22000,
+      "output_tokens_eval": 8369,
+      "eval_cache_hit": 0.7384,
+      "compile_cache_hit": 0.5,
+      "arm_2a_usd": 0.3356,
+      "compile_task_usd": 0.6822,
+      "compile_reflect_usd": 0.1964,
+      "arm_2b_eval_usd": 0.3356,
+      "baseline_usd": 0.0,
+      "total_usd": 1.5498,
+      "pct_of_cap": 6.2,
+      "remaining_cap_usd": 23.45
+    },
+    {
+      "id": "worst_zero_cache",
+      "label": "DSPy 0%-cache\n(10.5k out)",
+      "prompt_tokens": 22000,
+      "output_tokens_eval": 10499,
+      "eval_cache_hit": 0.0,
+      "compile_cache_hit": 0.0,
+      "arm_2a_usd": 0.4536,
+      "compile_task_usd": 0.8736,
+      "compile_reflect_usd": 0.1964,
+      "arm_2b_eval_usd": 0.4536,
+      "baseline_usd": 0.0,
+      "total_usd": 1.9771,
+      "pct_of_cap": 7.91,
+      "remaining_cap_usd": 23.02
+    }
+  ]
+}

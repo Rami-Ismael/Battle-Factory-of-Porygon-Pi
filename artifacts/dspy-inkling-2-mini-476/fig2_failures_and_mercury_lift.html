@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inkling 2 Mini failure anatomy vs. Mercury 2.5 DSPy lift across 270-task Mask Lab grids</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:690px}
+</style>
+</head>
+<body>
+<main>
+<h1>Inkling 2 Mini failure anatomy vs. Mercury 2.5 DSPy lift across 270-task Mask Lab grids</h1>
+<p class="sub">Top: 140 of 142 base Inkling 2 Mini failures on 5 random HPS starters (98.6% target; recipe not yet run on Inkling) are closed-book rule misses (96), reasoning-loop truncations (40), or unmasked-field edits (4). Bottom: on a parallel 270-mask tournament-starter grid of the same family mix, Mercury 2.5 shape-aware DSPy raised medium legality from 55.2% to 81.1% and high from 67.8% to 93.3%.</p>
+<div id="chart"></div>
+<p class="note">Base Inkling 2 Mini (regmb@16384, darkbloom/nvfp4, 5 random HPS starters): 128/270 legal (47.4%), 51,282 mean prompt tokens (73.8% cached), $0.5251 total; 18 retried transport errors excluded from per-task outcomes. Mercury 2.5 DSPy (dspy-optimize-luna4-20261016, 5 held-out tournament starters, 0/270 task-ID overlap): 21,089 mean prompt tokens, $0.680 total across all 4 reasoning settings.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "formatter": "js:ps => { const h = '<b>' + ps[0].axisValue.replace(/\\n/g, ' ') + '<\/b>'; return [h, ...ps.filter(p => p.data.value > 0).map(p => p.marker + ' ' + p.seriesName + ': <b>' + p.data.value.toFixed(1) + '%<\/b> (' + p.data.count + '/' + p.data.total + ')')].join('<br>'); }"}, "title": [{"text": "A. Base Inkling 2 Mini outcomes (270 tasks, 47.4% legal)", "left": 0, "top": 4, "textStyle": {"fontSize": 13, "fontWeight": 600, "color": "#0b0b0b"}}, {"text": "B. Mercury 2.5 plain vs. shape-aware DSPy (270 tasks)", "left": 0, "top": 360, "textStyle": {"fontSize": 13, "fontWeight": 600, "color": "#0b0b0b"}}], "legend": [{"top": 28, "left": 0, "itemWidth": 11, "itemHeight": 9, "itemGap": 9, "textStyle": {"fontSize": 11}, "data": ["Legal (128)", "Closed-book rule miss (96)", "Length truncation (40)", "Unmasked edit (4)", "Empty / error (2)"]}, {"top": 384, "left": 0, "itemWidth": 11, "itemHeight": 9, "itemGap": 9, "textStyle": {"fontSize": 11}, "data": ["Plain, medium (55.2%)", "DSPy, medium (81.1%)", "Plain, high (67.8%)", "DSPy, high (93.3%)"]}], "grid": [{"left": 54, "right": 14, "top": 106, "height": 196}, {"left": 54, "right": 14, "top": 448, "height": 196}], "xAxis": [{"type": "category", "gridIndex": 0, "data": ["Moves\n(120)", "Abilities\n(30)", "Whole\nPokémon (30)", "Natures\n(30)", "Items\n(30)", "Stat\nPoints (30)"], "axisLabel": {"fontSize": 10.5, "interval": 0, "lineHeight": 13}}, {"type": "category", "gridIndex": 1, "data": ["Moves\n(120)", "Abilities\n(30)", "Whole\nPokémon (30)", "Natures\n(30)", "Items\n(30)", "Stat\nPoints (30)"], "axisLabel": {"fontSize": 10.5, "interval": 0, "lineHeight": 13}}], "yAxis": [{"type": "value", "gridIndex": 0, "min": 0, "max": 100, "name": "Tasks (%)", "nameLocation": "middle", "nameGap": 38, "axisLabel": {"formatter": "{value}%"}}, {"type": "value", "gridIndex": 1, "min": 0, "max": 100, "name": "Legal (%)", "nameLocation": "middle", "nameGap": 38, "axisLabel": {"formatter": "{value}%"}}], "series": [{"name": "Legal (128)", "type": "bar", "stack": "inkling", "xAxisIndex": 0, "yAxisIndex": 0, "itemStyle": {"color": "#0f766e"}, "emphasis": {"focus": "series"}, "data": [{"value": 18.3, "count": 22, "total": 120}, {"value": 16.7, "count": 5, "total": 30}, {"value": 73.3, "count": 22, "total": 30}, {"value": 80.0, "count": 24, "total": 30}, {"value": 90.0, "count": 27, "total": 30}, {"value": 93.3, "count": 28, "total": 30}]}, {"name": "Closed-book rule miss (96)", "type": "bar", "stack": "inkling", "xAxisIndex": 0, "yAxisIndex": 0, "itemStyle": {"color": "#d97706"}, "emphasis": {"focus": "series"}, "data": [{"value": 61.7, "count": 74, "total": 120}, {"value": 66.7, "count": 20, "total": 30}, {"value": 0.0, "count": 0, "total": 30}, {"value": 0.0, "count": 0, "total": 30}, {"value": 6.7, "count": 2, "total": 30}, {"value": 0.0, "count": 0, "total": 30}]}, {"name": "Length truncation (40)", "type": "bar", "stack": "inkling", "xAxisIndex": 0, "yAxisIndex": 0, "itemStyle": {"color": "#dc2626"}, "emphasis": {"focus": "series"}, "data": [{"value": 20.0, "count": 24, "total": 120}, {"value": 16.7, "count": 5, "total": 30}, {"value": 13.3, "count": 4, "total": 30}, {"value": 20.0, "count": 6, "total": 30}, {"value": 0.0, "count": 0, "total": 30}, {"value": 3.3, "count": 1, "total": 30}]}, {"name": "Unmasked edit (4)", "type": "bar", "stack": "inkling", "xAxisIndex": 0, "yAxisIndex": 0, "itemStyle": {"color": "#7c3aed"}, "emphasis": {"focus": "series"}, "data": [{"value": 0.0, "count": 0, "total": 120}, {"value": 0.0, "count": 0, "total": 30}, {"value": 10.0, "count": 3, "total": 30}, {"value": 0.0, "count": 0, "total": 30}, {"value": 0.0, "count": 0, "total": 30}, {"value": 3.3, "count": 1, "total": 30}]}, {"name": "Empty / error (2)", "type": "bar", "stack": "inkling", "xAxisIndex": 0, "yAxisIndex": 0, "itemStyle": {"color": "#9ca3af"}, "emphasis": {"focus": "series"}, "data": [{"value": 0.0, "count": 0, "total": 120}, {"value": 0.0, "count": 0, "total": 30}, {"value": 3.3, "count": 1, "total": 30}, {"value": 0.0, "count": 0, "total": 30}, {"value": 3.3, "count": 1, "total": 30}, {"value": 0.0, "count": 0, "total": 30}]}, {"name": "Plain, medium (55.2%)", "type": "bar", "barGap": "10%", "xAxisIndex": 1, "yAxisIndex": 1, "itemStyle": {"color": "#94a3b8"}, "emphasis": {"focus": "series"}, "data": [{"value": 64.2, "count": 77, "total": 120}, {"value": 43.3, "count": 13, "total": 30}, {"value": 26.7, "count": 8, "total": 30}, {"value": 60.0, "count": 18, "total": 30}, {"value": 56.7, "count": 17, "total": 30}, {"value": 53.3, "count": 16, "total": 30}]}, {"name": "DSPy, medium (81.1%)", "type": "bar", "barGap": "10%", "xAxisIndex": 1, "yAxisIndex": 1, "itemStyle": {"color": "#2563eb"}, "emphasis": {"focus": "series"}, "data": [{"value": 71.7, "count": 86, "total": 120}, {"value": 96.7, "count": 29, "total": 30}, {"value": 63.3, "count": 19, "total": 30}, {"value": 100.0, "count": 30, "total": 30}, {"value": 83.3, "count": 25, "total": 30}, {"value": 100.0, "count": 30, "total": 30}]}, {"name": "Plain, high (67.8%)", "type": "bar", "barGap": "10%", "xAxisIndex": 1, "yAxisIndex": 1, "itemStyle": {"color": "#5eead4"}, "emphasis": {"focus": "series"}, "data": [{"value": 75.8, "count": 91, "total": 120}, {"value": 63.3, "count": 19, "total": 30}, {"value": 36.7, "count": 11, "total": 30}, {"value": 70.0, "count": 21, "total": 30}, {"value": 66.7, "count": 20, "total": 30}, {"value": 70.0, "count": 21, "total": 30}]}, {"name": "DSPy, high (93.3%)", "type": "bar", "barGap": "10%", "xAxisIndex": 1, "yAxisIndex": 1, "itemStyle": {"color": "#0f766e"}, "emphasis": {"focus": "series"}, "data": [{"value": 95.8, "count": 115, "total": 120}, {"value": 100.0, "count": 30, "total": 30}, {"value": 76.7, "count": 23, "total": 30}, {"value": 100.0, "count": 30, "total": 30}, {"value": 80.0, "count": 24, "total": 30}, {"value": 100.0, "count": 30, "total": 30}]}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#5eead4": "#14b8a6", "#94a3b8": "#64748b"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
