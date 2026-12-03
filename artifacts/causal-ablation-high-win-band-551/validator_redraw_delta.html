@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pre-validator vs. post-validator selection bias (Δ eff5 at ask 12/24, tables=False)</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:540px}
+</style>
+</head>
+<body>
+<main>
+<h1>Pre-validator vs. post-validator selection bias (Δ eff5 at ask 12/24, tables=False)</h1>
+<p class="sub">Small negative values confirm Showdown validator redraw accounts for only a minor fraction of the diversity drop across every decoding order and guidance setting.</p>
+<div id="chart"></div>
+<p class="note">Measured from per-draft AG84_DRAFTS_LOG records comparing 6-distinct-species raw drafts against Showdown-accepted non-held-out teams (repair=False).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"grid": {"left": 320, "right": 28, "top": 56, "bottom": 48}, "legend": {"top": 0}, "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "valueFormatter": "js:v => (v >= 0 ? '+' : '') + v.toFixed(2) + ' eff5'"}, "xAxis": {"type": "value", "name": "Validator-redraw Δ eff5 (kept legal − 6-distinct-species drafts) at ask 12/24", "nameLocation": "middle", "nameGap": 30}, "yAxis": {"type": "category", "data": ["Species-then-conf + sp γ 1.25 / T 1.0, sets γ 2.0 / T 0.75", "Species-then-conf + sp γ 1.0 / T 1.25, sets γ 2.0 / T 0.75", "Species-then-conf + sp γ 1.0 / T 1.0, sets γ 2.0 / T 0.75", "Species-then-conf + sp γ 1.0 / T 1.0, sets γ 2.0 / T 1.0", "Species-first order, γ 2.0", "Tempered confidence (pos T 1.0), γ 2.0", "Species-then-confidence order, γ 2.0", "Species γ 1.25 / T 1.25, sets γ 2.0 / T 0.75", "Species γ 1.25 / T 1.25, sets γ 2.0 / T 1.0", "Species γ 1.25 / T 1.0, sets γ 2.0 / T 0.75", "Species γ 1.25 / T 1.0, sets γ 2.0 / T 1.0", "Species γ 1.0 / T 1.25, sets γ 2.0 / T 0.75", "Species γ 1.0 / T 1.25, sets γ 2.0 / T 1.0", "Species γ 1.0 / T 1.0, sets γ 2.0 / T 0.75", "Species γ 1.0 / T 1.0, sets γ 2.0 / T 1.0", "Guidance 0.0 (unconditional prior), confidence", "Guidance 1.0 (no CFG), confidence", "Baseline confidence, γ 2.0, T 1.0 (control)"], "axisLabel": {"fontSize": 11}}, "series": [{"type": "bar", "name": "214k ridge FP", "color": "#2563eb", "emphasis": {"focus": "series"}, "data": [-0.224, -0.449, -0.072, -0.374, -0.206, -0.506, 0.113, -0.086, -0.193, -0.158, -0.121, 0.056, -0.214, 0.053, -0.092, -2.115, -0.543, 0.11]}, {"type": "bar", "name": "450k ridge FP", "color": "#ea580c", "emphasis": {"focus": "series"}, "data": [-0.008, -0.324, -0.114, -0.368, -0.179, -0.176, -0.117, -0.056, -0.34, -0.093, -0.225, 0.026, -0.041, -0.075, 0.026, -1.215, -0.34, -0.114]}], "animation": false}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

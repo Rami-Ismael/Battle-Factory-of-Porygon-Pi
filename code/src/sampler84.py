@@ -60,7 +60,23 @@ def _guard_lookahead(tables, lookahead):
 
 def _pair(value):
     """(species value, set-field value) from a scalar or a 2-tuple."""
-    return (float(value[0]), float(value[1])) if isinstance(value, (tuple, list)) else (float(value), float(value))
+    if isinstance(value, (tuple, list)):
+        if len(value) != 2:
+            raise ValueError(f"expected scalar or 2-tuple (species, sets), got length {len(value)}")
+        return (float(value[0]), float(value[1]))
+    return (float(value), float(value))
+
+
+def _normalize_guidance(value):
+    return _pair(value) if isinstance(value, (tuple, list)) else float(value)
+
+
+def _apply_guidance(lc, lpn, g):
+    if g == 1.0:
+        return lc
+    if g == 0.0:
+        return lpn
+    return g * lc + (1.0 - g) * lpn
 
 
 def top_p_keep(probs, p):
@@ -221,19 +237,24 @@ def sample_species_first(w, n, ask=None, guidance=1.0, temperature=1.0, top_p=1.
     (carry=True), corrected per-pass t (corrected_t=True), and per-pass t total-variation probes (t_of_pass, other_rules)."""
     _guard_lookahead(tables, lookahead)
     if seed is not None: torch.manual_seed(seed)
-    temps, top_ps = _pair(temperature), _pair(top_p)
+    temps, top_ps, gs = _pair(temperature), _pair(top_p), _pair(guidance)
     ask_w = torch.full((n,), M.NAN if ask is None else ask, device=M.DEV)
     null_w = torch.full((n,), M.NAN, device=M.DEV)
     x = torch.zeros(n, M.COLS, dtype=torch.long, device=M.DEV)
     logprobs = _logprob_runner(w, x, loops, tables)
-    guided = ask is not None and guidance != 1.0
+    guided = ask is not None and any(g != 1.0 for g in gs)
     t_schedule = _default_t_of_pass(w, corrected_t) if t_of_pass is None else t_of_pass
     total_variation = {name: [] for name in other_rules or {}}
 
     def column_logits(t_val, c):
         t = torch.full((n,), t_val, device=M.DEV)
+        g = _field_setting(c, gs)
+        if not guided or g == 1.0:
+            return w._column(logprobs(t, ask_w, "ask"), c)
+        if g == 0.0:
+            return w._column(logprobs(t, null_w, "none"), c)
         lc = w._column(logprobs(t, ask_w, "ask"), c)
-        return guidance * lc + (1 - guidance) * w._column(logprobs(t, null_w, "none"), c) if guided else lc
+        return _apply_guidance(lc, w._column(logprobs(t, null_w, "none"), c), g)
 
     for step, c in enumerate(M.ORDER if order is None else order):
         temp, p_keep = _field_setting(c, temps), _field_setting(c, top_ps)
@@ -263,18 +284,19 @@ def fill_pass(w, x, conf, targets, due, redo, ask_w, null_w, temperature=1.0, gu
     """One network pass: draws each target field in ORDER, using one set of logits, so legality, and the lookahead when
     it is on (lookahead.py), see each earlier draw. refusals: a Refusals, told what each draw refused."""
     _guard_lookahead(tables, lookahead)
-    temps, top_ps = _pair(temperature), _pair(top_p)
+    temps, top_ps, gs = _pair(temperature), _pair(top_p), _pair(guidance)
     t = (1.0 - (x != 0).sum(1).float() / M.COLS).to(x.device)
-    guided = bool(ask_w.isfinite().any()) and guidance != 1.0
-    lp = w._logprobs(x, t, ask_w, tables=tables)
+    guided = bool(ask_w.isfinite().any()) and any(g != 1.0 for g in gs)
+    need_cond = not guided or any(g != 0.0 for g in gs)
+    lp = w._logprobs(x, t, ask_w, tables=tables) if need_cond else None
     lpn = w._logprobs(x, t, null_w, tables=tables) if guided else None
     everyone = torch.ones(len(x), dtype=torch.bool, device=x.device)
     for c in targets:
         rows = everyone if c in due else redo[:, c]
         if not rows.any(): continue
-        temp, p_keep = _field_setting(c, temps), _field_setting(c, top_ps)
-        lc = w._column(lp, c)
-        if guided: lc = guidance * lc + (1 - guidance) * w._column(lpn, c)
+        temp, p_keep, g = _field_setting(c, temps), _field_setting(c, top_ps), _field_setting(c, gs)
+        lc = w._column(lp, c) if lp is not None else None
+        if guided: lc = _apply_guidance(lc, w._column(lpn, c), g)
         legal, plain, kept, fallback = _legal_parts_of(w, x, c, lookahead=lookahead, tables=tables)
         p = _reshape_column(lc, legal, temp, p_keep)
         v = torch.multinomial(p, 1).squeeze(1)
@@ -393,24 +415,25 @@ def sample_per_team_order(w, n, perm, ask=None, guidance=1.0, temperature=1.0, t
     """Exact 1-field-per-pass sampling where team i fills column perm[i, step] on pass step (84 passes)."""
     _guard_lookahead(tables, lookahead)
     if seed is not None: torch.manual_seed(seed)
-    temps, top_ps = _pair(temperature), _pair(top_p)
+    temps, top_ps, gs = _pair(temperature), _pair(top_p), _pair(guidance)
     ask_w = torch.full((n,), M.NAN if ask is None else ask, device=M.DEV)
     null_w = torch.full((n,), M.NAN, device=M.DEV)
     x = torch.zeros(n, M.COLS, dtype=torch.long, device=M.DEV)
     logprobs = _logprob_runner(w, x, loops, tables)
-    guided = ask is not None and guidance != 1.0
+    guided = ask is not None and any(g != 1.0 for g in gs)
+    need_cond = not guided or any(g != 0.0 for g in gs)
     perm = torch.as_tensor(perm, dtype=torch.long, device=M.DEV)
     for step in range(M.COLS):
         t = torch.full((n,), 1.0 - step / M.COLS, device=M.DEV)
-        lp = logprobs(t, ask_w, "ask")
+        lp = logprobs(t, ask_w, "ask") if need_cond else None
         lpn = logprobs(t, null_w, "none") if guided else None
         al = M.allowed(w.tables, x) if tables else None
         pick, before = perm[:, step], x.clone()
         for c in sorted(set(pick.tolist())):
             rows = pick == c
-            temp, p_keep = _field_setting(c, temps), _field_setting(c, top_ps)
-            lc = w._column(lp, c)
-            if guided: lc = guidance * lc + (1 - guidance) * w._column(lpn, c)
+            temp, p_keep, g = _field_setting(c, temps), _field_setting(c, top_ps), _field_setting(c, gs)
+            lc = w._column(lp, c) if lp is not None else None
+            if guided: lc = _apply_guidance(lc, w._column(lpn, c), g)
             legal, plain, kept, fallback = _legal_parts_of(w, before, c, lookahead=lookahead, tables=tables, al=al)
             p = _reshape_column(lc, legal, temp, p_keep)
             v = torch.multinomial(p if bool(rows.all()) else p[rows], 1).squeeze(1)
@@ -483,6 +506,7 @@ def _reshape_group(lc, is_stat, base_temp, draw_temp, p_keep):
 def _score_adaptive_tables_off(lp, lpn, candidate_mask, guidance, guided, temps, top_ps, rule, first_temperature):
     """Vectorized 6-group scoring for tables=False: avoids an 84-column Python loop while matching column math."""
     n, dev = candidate_mask.shape[0], candidate_mask.device
+    gs = _pair(guidance)
     score = torch.full((n, M.COLS), -float("inf"), device=dev)
     predrawn = torch.zeros(n, M.COLS, dtype=torch.long, device=dev) if rule == "surest_draw" else None
     group_parts = {}
@@ -490,7 +514,8 @@ def _score_adaptive_tables_off(lp, lpn, candidate_mask, guidance, guided, temps,
         base_temp = temps[0] if k == "species" else temps[1]
         draw_temp = first_temperature if rule == "max_entropy" and first_temperature is not None else base_temp
         p_keep = top_ps[0] if k == "species" else top_ps[1]
-        lc = guidance * lp[k] + (1 - guidance) * lpn[k] if guided else lp[k]
+        g = gs[0] if k == "species" else gs[1]
+        lc = _apply_guidance(lp[k] if lp is not None else None, lpn[k], g) if guided else lp[k]
         p_score, p_draw = _reshape_group(lc, k == "stat", base_temp, draw_temp, p_keep)
         vocab = p_score.shape[-1] if k == "stat" else p_score.shape[-1] - 1
         ranked, drawn = _score_probs(p_draw if rule == "surest_draw" else p_score, rule, vocab)
@@ -504,12 +529,15 @@ def _score_adaptive_tables_off(lp, lpn, candidate_mask, guidance, guided, temps,
 def _score_confidence_pass(w, x, lp, lpn, al, masked, columns, guidance, guided, temps, top_ps, lookahead,
                            by_entropy, first_temperature, tables=True, score_rule="confidence"):
     rule = "max_entropy" if by_entropy else score_rule
+    gs = _pair(guidance)
     score = torch.full((len(x), M.COLS), -float("inf"), device=M.DEV); parts = {}
     for c in columns:
         base_temp = _field_setting(c, temps)
         draw_temp = first_temperature if by_entropy and first_temperature is not None else base_temp
         p_keep = _field_setting(c, top_ps)
-        lc = guidance * w._column(lp, c) + (1 - guidance) * w._column(lpn, c) if guided else w._column(lp, c)
+        g = _field_setting(c, gs)
+        lc_c = w._column(lp, c) if lp is not None else None
+        lc = _apply_guidance(lc_c, w._column(lpn, c), g) if guided else lc_c
         legal, plain, kept, fallback = _legal_parts_of(w, x, c, lookahead=lookahead, tables=tables, al=al)
         logits = lc.masked_fill(~legal, -float("inf"))
         if p_keep < 1.0: logits = logits.masked_fill(~top_p_keep(torch.softmax(logits / base_temp, -1), p_keep), -float("inf"))
@@ -565,28 +593,29 @@ def sample_confidence(w, n, ask=None, guidance=1.0, temperature=1.0, lookahead=N
     if position_temperature < 0: raise ValueError("position_temperature must be >= 0")
     if position_temperature > 0 and score_rule in ("entropy", "norm_entropy"):
         raise ValueError("position_temperature > 0 requires a non-negative probability score_rule")
-    temps, top_ps = _pair(temperature), _pair(top_p)
+    temps, top_ps, gs = _pair(temperature), _pair(top_p), _pair(guidance)
     ask_w, null_w = torch.full((n,), M.NAN if ask is None else ask, device=M.DEV), torch.full((n,), M.NAN, device=M.DEV)
     x = torch.zeros(n, M.COLS, dtype=torch.long, device=M.DEV)
     fill_order, non_top = torch.zeros(n, M.COLS, dtype=torch.long), torch.zeros(n, M.COLS, dtype=torch.bool)
-    guided = ask is not None and guidance != 1.0
+    guided = ask is not None and any(g != 1.0 for g in gs)
+    need_cond = not guided or any(g != 0.0 for g in gs)
     species_mask = torch.zeros(1, M.COLS, dtype=torch.bool, device=M.DEV)
     species_mask[:, SPECIES] = True
     for step in range(M.COLS if passes is None else passes):
         by_entropy = step == 0 and first_pick == "entropy" and order is None
         rule = "max_entropy" if by_entropy else score_rule
         t = torch.full((n,), 1.0 - step / M.COLS, device=M.DEV)
-        lp = w._logprobs(x, t, ask_w, tables=tables)
+        lp = w._logprobs(x, t, ask_w, tables=tables) if need_cond else None
         lpn = w._logprobs(x, t, null_w, tables=tables) if guided else None
         cand = _candidate_mask(x == 0, species_first_stage, step, species_mask)
         if not tables and order is None:
             score, group_parts, predrawn = _score_adaptive_tables_off(
-                lp, lpn, cand, guidance, guided, temps, top_ps, rule, first_temperature)
+                lp, lpn, cand, gs, guided, temps, top_ps, rule, first_temperature)
             parts = None
         else:
             al = M.allowed(w.tables, x) if tables else None
             columns = [order[step]] if order is not None else cand.any(0).nonzero().flatten().tolist()
-            score, parts = _score_confidence_pass(w, x, lp, lpn, al, cand, columns, guidance, guided, temps, top_ps,
+            score, parts = _score_confidence_pass(w, x, lp, lpn, al, cand, columns, gs, guided, temps, top_ps,
                                                   lookahead, by_entropy, first_temperature, tables=tables, score_rule=score_rule)
             group_parts, predrawn = None, None
         if score_log is not None: score_log.append(score.cpu())
@@ -655,7 +684,7 @@ class Sampler84:
         if self.position_temperature < 0: raise ValueError("position_temperature must be >= 0")
         self.temperature = temperature
         self.top_p = top_p
-        self.guidance = float(guidance)
+        self.guidance = _normalize_guidance(guidance)
         self.remask_share = remask_share
         self.record_draws = bool(record_draws)
         self.loops = loops
@@ -664,7 +693,7 @@ class Sampler84:
 
     @torch.no_grad()
     def sample(self, n, ask=None, guidance=None, temperature=None, seed=None, refusals=None):
-        g = self.guidance if guidance is None else float(guidance)
+        g = self.guidance if guidance is None else _normalize_guidance(guidance)
         temp = self.temperature if temperature is None else temperature
         rec = Refusals(n, draws=self.record_draws) if refusals is None else refusals
         if self.decoder in ("random", "species_then_random"):

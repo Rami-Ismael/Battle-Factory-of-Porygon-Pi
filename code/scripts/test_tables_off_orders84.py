@@ -357,6 +357,82 @@ class SyntheticScoreRules(unittest.TestCase):
             self.assertTrue(bool(torch.isneginf(s_vec[~masked]).all()))
             self.assertTrue(bool(torch.isneginf(s_col[~masked]).all()))
 
+    def test_decoupled_guidance_matches_exact_per_group_math_and_scalar_parity(self):
+        def logits(x, t, w):
+            n, dev = len(x), x.device
+            lp = _uniform_group_logits(n, dev)
+            is_cond = w.isfinite().view(n, 1, 1)
+            # Species col 0: conditional favors tok 1, unconditional favors tok 2
+            p_sp_cond = torch.full((VOCAB_SIZES["species"] - 1,), 0.05 / (VOCAB_SIZES["species"] - 3))
+            p_sp_cond[0], p_sp_cond[1] = 0.70, 0.25
+            p_sp_null = torch.full((VOCAB_SIZES["species"] - 1,), 0.05 / (VOCAB_SIZES["species"] - 3))
+            p_sp_null[0], p_sp_null[1] = 0.25, 0.70
+            # Stat col 48: conditional favors val 0, unconditional favors val 1
+            p_st_cond = torch.full((SP.NVALUES,), 0.05 / (SP.NVALUES - 2))
+            p_st_cond[0], p_st_cond[1] = 0.70, 0.25
+            p_st_null = torch.full((SP.NVALUES,), 0.05 / (SP.NVALUES - 2))
+            p_st_null[0], p_st_null[1] = 0.25, 0.70
+            lp_c, lp_u = _uniform_group_logits(n, dev), _uniform_group_logits(n, dev)
+            _set_col_probs(lp_c, 0, p_sp_cond)
+            _set_col_probs(lp_u, 0, p_sp_null)
+            _set_col_probs(lp_c, M.STAT0, p_st_cond)
+            _set_col_probs(lp_u, M.STAT0, p_st_null)
+            for k in GROUP_COUNTS:
+                lp[k] = torch.where(is_cond, lp_c[k], lp_u[k])
+            return lp
+
+        model = FakeModel84(logits)
+        x = torch.zeros(4, M.COLS, dtype=torch.long, device=M.DEV)
+        t = torch.ones(4, device=M.DEV)
+        lp = model._logprobs(x, t, torch.full((4,), 0.5, device=M.DEV), tables=False)
+        lpn = model._logprobs(x, t, torch.full((4,), M.NAN, device=M.DEV), tables=False)
+        masked = x == 0
+        cols = list(range(M.COLS))
+
+        # Vectorized vs column-loop parity for decoupled guidance=(1.0, 2.0) and (0.0, 2.0)
+        for g_pair in ((1.0, 2.0), (1.25, 2.0), (0.0, 2.0), (0.0, 0.0)):
+            s_vec, g_parts, _ = S._score_adaptive_tables_off(
+                lp, lpn, masked, g_pair, True, (1.25, 0.75), (1.0, 1.0), "confidence", None
+            )
+            s_col, c_parts = S._score_confidence_pass(
+                model, x, lp, lpn, None, masked, cols, g_pair, True, (1.25, 0.75), (1.0, 1.0),
+                False, False, None, tables=False, score_rule="confidence"
+            )
+            self.assertTrue(torch.allclose(s_vec, s_col, atol=1e-5), f"vectorized/column mismatch for guidance={g_pair}")
+            # Check exact guided logits on species col 0 vs stat col 48
+            want_sp = g_pair[0] * lp["species"][:, 0] + (1.0 - g_pair[0]) * lpn["species"][:, 0]
+            want_st = g_pair[1] * lp["stat"][:, 0] + (1.0 - g_pair[1]) * lpn["stat"][:, 0]
+            self.assertTrue(torch.allclose(g_parts["species"][0][:, 0], want_sp, atol=1e-5))
+            self.assertTrue(torch.allclose(g_parts["stat"][0][:, 0], want_st, atol=1e-5))
+            self.assertTrue(torch.allclose(c_parts[0][0], want_sp, atol=1e-5))
+            self.assertTrue(torch.allclose(c_parts[M.STAT0][0], want_st, atol=1e-5))
+
+        # Tuple (g, g) gives bit-identical draws to scalar g across modes
+        for mode in ("confidence", "species_then_confidence", "species_first", "random_perm"):
+            a = S.Sampler84(model, mode, tables=False, guidance=2.0).sample(6, ask=0.5, seed=13)
+            b = S.Sampler84(model, mode, tables=False, guidance=(2.0, 2.0)).sample(6, ask=0.5, seed=13)
+            self.assertTrue(torch.equal(a, b), f"{mode} tuple (2.0, 2.0) differed from scalar 2.0")
+
+        # Sampler84.sample(..., guidance=(1.0, 2.0)) override works and rejects invalid tuple length
+        out = S.Sampler84(model, "confidence", tables=False).sample(4, ask=0.5, guidance=(1.0, 2.0), temperature=(1.25, 0.75), seed=5)
+        self.assertFalse(bool((out == 0).any()))
+        with self.assertRaises(ValueError):
+            S.Sampler84(model, "confidence", tables=False, guidance=(1.0, 2.0, 3.0))
+
+    def test_zero_guidance_matches_unconditional_prior_without_nan(self):
+        def logits_with_neginf(x, t, w):
+            lp = FakeModel84()._base_logits(x, t, w)
+            # Put -inf on an impossible token in conditional logits to verify 0 * (-inf) never produces NaN
+            if bool(w.isfinite().any()):
+                lp["species"][:, :, -1] = -float("inf")
+            return lp
+
+        model = FakeModel84(logits_with_neginf)
+        for mode in ("confidence", "species_then_confidence", "species_first"):
+            x_g0 = S.Sampler84(model, mode, tables=False, guidance=0.0).sample(6, ask=0.5, seed=21)
+            x_uncond = S.Sampler84(model, mode, tables=False, guidance=1.0).sample(6, ask=None, seed=21)
+            self.assertTrue(torch.equal(x_g0, x_uncond), f"{mode} guidance=0.0 did not match unconditional ask=None")
+
 
 class ProbeDiagnostics(unittest.TestCase):
     def test_species_pass_timing_and_cross_edit_distance(self):
