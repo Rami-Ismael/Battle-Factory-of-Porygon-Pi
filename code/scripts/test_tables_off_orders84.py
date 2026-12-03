@@ -433,6 +433,28 @@ class SyntheticScoreRules(unittest.TestCase):
             x_uncond = S.Sampler84(model, mode, tables=False, guidance=1.0).sample(6, ask=None, seed=21)
             self.assertTrue(torch.equal(x_g0, x_uncond), f"{mode} guidance=0.0 did not match unconditional ask=None")
 
+    def test_carried_state_advances_both_streams_under_decoupled_guidance(self):
+        class CarryFakeModel(FakeModel84):
+            def __init__(self):
+                super().__init__()
+                self.nets = [(SimpleNamespace(carry=True), 1.0)]
+                self.stream_calls = {"ask": 0, "none": 0}
+
+            def _logprobs(self, x, t, w, loops=None, state=None, keep=None, tables=True, al=None):
+                key = "ask" if bool(w.isfinite().any()) else "none"
+                self.stream_calls[key] += 1
+                if keep is not None:
+                    keep.append(self.stream_calls[key])
+                return self._base_logits(x, t, w)
+
+        model_sf = CarryFakeModel()
+        S.Sampler84(model_sf, "species_first", tables=False, guidance=(1.0, 2.0)).sample(4, ask=0.5, seed=3)
+        self.assertEqual(model_sf.stream_calls, {"ask": M.COLS, "none": M.COLS})
+
+        model_rp = CarryFakeModel()
+        S.Sampler84(model_rp, "random_perm", tables=False, guidance=(1.0, 2.0)).sample(4, ask=0.5, seed=3)
+        self.assertEqual(model_rp.stream_calls, {"ask": M.COLS, "none": M.COLS})
+
 
 class ProbeDiagnostics(unittest.TestCase):
     def test_species_pass_timing_and_cross_edit_distance(self):

@@ -90,42 +90,42 @@ RULE_ORDER = tuple(RULE_SHORT.keys())
 CONTROL_CODE = "conf_g2_t1"
 
 ARMS = (
-    dict(code="conf_g2_t1", reader="Baseline confidence, γ 2.0, T 1.0 (control)", group="Control",
+    dict(code="conf_g2_t1", reader="Confidence order, γ 2.0, T 1.0 (control)", group="Control", role="control",
          mode="confidence", guidance=(2.0, 2.0), temperature=(1.0, 1.0)),
-    dict(code="conf_g1_t1", reader="Guidance 1.0 (no CFG), confidence", group="Guidance sweep",
+    dict(code="conf_g1_t1", reader="γ 1.0 (no CFG), confidence", group="Guidance sweep", role="candidate",
          mode="confidence", guidance=(1.0, 1.0), temperature=(1.0, 1.0)),
-    dict(code="conf_g0_t1", reader="Guidance 0.0 (unconditional prior), confidence", group="Guidance sweep",
+    dict(code="conf_g0_t1", reader="γ 0.0 (unconditional reference), confidence", group="Guidance sweep", role="diagnostic",
          mode="confidence", guidance=(0.0, 0.0), temperature=(1.0, 1.0)),
-    dict(code="dec_gsp100_tsp100_tset100", reader="Species γ 1.0 / T 1.0, sets γ 2.0 / T 1.0", group="Decoupled (γ, T)",
+    dict(code="dec_gsp100_tsp100_tset100", reader="γ_sp 1.0, T_sp 1.0, sets T 1.0 (confidence)", group="Decoupled (γ, T)", role="candidate",
          mode="confidence", guidance=(1.0, 2.0), temperature=(1.0, 1.0)),
-    dict(code="dec_gsp100_tsp100_tset075", reader="Species γ 1.0 / T 1.0, sets γ 2.0 / T 0.75", group="Decoupled (γ, T)",
+    dict(code="dec_gsp100_tsp100_tset075", reader="γ_sp 1.0, T_sp 1.0, sets T 0.75 (confidence)", group="Decoupled (γ, T)", role="candidate",
          mode="confidence", guidance=(1.0, 2.0), temperature=(1.0, 0.75)),
-    dict(code="dec_gsp100_tsp125_tset100", reader="Species γ 1.0 / T 1.25, sets γ 2.0 / T 1.0", group="Decoupled (γ, T)",
+    dict(code="dec_gsp100_tsp125_tset100", reader="γ_sp 1.0, T_sp 1.25, sets T 1.0 (confidence)", group="Decoupled (γ, T)", role="candidate",
          mode="confidence", guidance=(1.0, 2.0), temperature=(1.25, 1.0)),
-    dict(code="dec_gsp100_tsp125_tset075", reader="Species γ 1.0 / T 1.25, sets γ 2.0 / T 0.75", group="Decoupled (γ, T)",
+    dict(code="dec_gsp100_tsp125_tset075", reader="γ_sp 1.0, T_sp 1.25, sets T 0.75 (confidence)", group="Decoupled (γ, T)", role="candidate",
          mode="confidence", guidance=(1.0, 2.0), temperature=(1.25, 0.75)),
-    dict(code="dec_gsp125_tsp100_tset100", reader="Species γ 1.25 / T 1.0, sets γ 2.0 / T 1.0", group="Decoupled (γ, T)",
+    dict(code="dec_gsp125_tsp100_tset100", reader="γ_sp 1.25, T_sp 1.0, sets T 1.0 (confidence)", group="Decoupled (γ, T)", role="candidate",
          mode="confidence", guidance=(1.25, 2.0), temperature=(1.0, 1.0)),
-    dict(code="dec_gsp125_tsp100_tset075", reader="Species γ 1.25 / T 1.0, sets γ 2.0 / T 0.75", group="Decoupled (γ, T)",
+    dict(code="dec_gsp125_tsp100_tset075", reader="γ_sp 1.25, T_sp 1.0, sets T 0.75 (confidence)", group="Decoupled (γ, T)", role="candidate",
          mode="confidence", guidance=(1.25, 2.0), temperature=(1.0, 0.75)),
-    dict(code="dec_gsp125_tsp125_tset100", reader="Species γ 1.25 / T 1.25, sets γ 2.0 / T 1.0", group="Decoupled (γ, T)",
+    dict(code="dec_gsp125_tsp125_tset100", reader="γ_sp 1.25, T_sp 1.25, sets T 1.0 (confidence)", group="Decoupled (γ, T)", role="candidate",
          mode="confidence", guidance=(1.25, 2.0), temperature=(1.25, 1.0)),
-    dict(code="dec_gsp125_tsp125_tset075", reader="Species γ 1.25 / T 1.25, sets γ 2.0 / T 0.75", group="Decoupled (γ, T)",
+    dict(code="dec_gsp125_tsp125_tset075", reader="γ_sp 1.25, T_sp 1.25, sets T 0.75 (confidence)", group="Decoupled (γ, T)", role="candidate",
          mode="confidence", guidance=(1.25, 2.0), temperature=(1.25, 0.75)),
-    dict(code="ord_species_then_conf", reader="Species-then-confidence order, γ 2.0", group="Decoding order",
+    dict(code="ord_species_then_conf", reader="Species-then-confidence order, γ 2.0", group="Decoding order", role="candidate",
          mode="species_then_confidence", guidance=(2.0, 2.0), temperature=(1.0, 1.0)),
-    dict(code="ord_tempered_conf_t1", reader="Tempered confidence (pos T 1.0), γ 2.0", group="Decoding order",
+    dict(code="ord_tempered_conf_t1", reader="Tempered confidence (position T 1.0), γ 2.0", group="Decoding order", role="candidate",
          mode="tempered_confidence_t1", guidance=(2.0, 2.0), temperature=(1.0, 1.0)),
-    dict(code="ord_species_first", reader="Species-first order, γ 2.0", group="Decoding order",
+    dict(code="ord_species_first", reader="Species-first order, γ 2.0", group="Decoding order", role="candidate",
          mode="species_first", guidance=(2.0, 2.0), temperature=(1.0, 1.0)),
-    dict(code="combo_stc_gsp100_tsp100_tset100", reader="Species-then-conf + sp γ 1.0 / T 1.0, sets γ 2.0 / T 1.0",
-         group="Order × decoupled", mode="species_then_confidence", guidance=(1.0, 2.0), temperature=(1.0, 1.0)),
-    dict(code="combo_stc_gsp100_tsp100_tset075", reader="Species-then-conf + sp γ 1.0 / T 1.0, sets γ 2.0 / T 0.75",
-         group="Order × decoupled", mode="species_then_confidence", guidance=(1.0, 2.0), temperature=(1.0, 0.75)),
-    dict(code="combo_stc_gsp100_tsp125_tset075", reader="Species-then-conf + sp γ 1.0 / T 1.25, sets γ 2.0 / T 0.75",
-         group="Order × decoupled", mode="species_then_confidence", guidance=(1.0, 2.0), temperature=(1.25, 0.75)),
-    dict(code="combo_stc_gsp125_tsp100_tset075", reader="Species-then-conf + sp γ 1.25 / T 1.0, sets γ 2.0 / T 0.75",
-         group="Order × decoupled", mode="species_then_confidence", guidance=(1.25, 2.0), temperature=(1.0, 0.75)),
+    dict(code="combo_stc_gsp100_tsp100_tset100", reader="γ_sp 1.0, T_sp 1.0, sets T 1.0 (species-then-conf)",
+         group="Order × decoupled", role="candidate", mode="species_then_confidence", guidance=(1.0, 2.0), temperature=(1.0, 1.0)),
+    dict(code="combo_stc_gsp100_tsp100_tset075", reader="γ_sp 1.0, T_sp 1.0, sets T 0.75 (species-then-conf)",
+         group="Order × decoupled", role="candidate", mode="species_then_confidence", guidance=(1.0, 2.0), temperature=(1.0, 0.75)),
+    dict(code="combo_stc_gsp100_tsp125_tset075", reader="γ_sp 1.0, T_sp 1.25, sets T 0.75 (species-then-conf)",
+         group="Order × decoupled", role="candidate", mode="species_then_confidence", guidance=(1.0, 2.0), temperature=(1.25, 0.75)),
+    dict(code="combo_stc_gsp125_tsp100_tset075", reader="γ_sp 1.25, T_sp 1.0, sets T 0.75 (species-then-conf)",
+         group="Order × decoupled", role="candidate", mode="species_then_confidence", guidance=(1.25, 2.0), temperature=(1.0, 0.75)),
 )
 ARM_BY_CODE = {a["code"]: a for a in ARMS}
 _MODEL_CACHE = {}
@@ -148,7 +148,12 @@ def _git_commit():
 
 
 def _species_lists_from_pastes(pastes):
-    return [sorted(s["species"] for s in slots_from_paste(p)) for p in pastes]
+    out = []
+    for p in pastes:
+        slots = slots_from_paste(p)
+        if slots is not None:
+            out.append(sorted(s["species"] for s in slots))
+    return out
 
 
 def species_diversity_metrics(species_lists, seed, subsets=200, size=5):
@@ -198,7 +203,8 @@ def compute_training_floors(table_name, asks=ASKS, slice_size=KEEP, n_slices=3):
         n_bin = int(len(rows))
         if n_bin == 0:
             out[ask_spec["key"]] = dict(
-                bin_count=0, eff5_mean=None, eff5_slices=[], pooled_eff=None, distinct_lineups=0, top6_share=None,
+                bin_count=0, eff5_mean=None, eff5_slices=[], pooled_eff=None,
+                distinct_lineups_3slices=0, distinct_lineups_full_bin=0, top6_share=None,
             )
             continue
         sp_all = [sorted(int(v) for v in row[::8][:6]) for row in rows]
@@ -229,7 +235,8 @@ def compute_training_floors(table_name, asks=ASKS, slice_size=KEEP, n_slices=3):
     return out
 
 
-def compute_gap_closure(arm_eff5_by_seed, ctrl_eff5_by_seed, floor_eff5, first_try_legal, threshold=0.50, legal_gate=0.50):
+def compute_gap_closure(arm_eff5_by_seed, ctrl_eff5_by_seed, floor_eff5, first_try_legal,
+                        threshold=0.50, legal_gate=0.50, diagnostic=False):
     """Paired per-seed gap-closure check against the #548/#551 confirmation bar."""
     if floor_eff5 is None or len(arm_eff5_by_seed) != len(ctrl_eff5_by_seed) or not arm_eff5_by_seed:
         return dict(
@@ -241,6 +248,7 @@ def compute_gap_closure(arm_eff5_by_seed, ctrl_eff5_by_seed, floor_eff5, first_t
             closure_mean=None,
             seeds_passing_50pct=0,
             closes_50pct_all_3_seeds=False,
+            is_diagnostic=bool(diagnostic),
             passes_full_bar=False,
         )
     deltas, closures = [], []
@@ -250,7 +258,7 @@ def compute_gap_closure(arm_eff5_by_seed, ctrl_eff5_by_seed, floor_eff5, first_t
         delta = a_e - c_e
         deltas.append(round(delta, 4))
         if excess <= 1e-9:
-            closure = 1.0 if a_e >= floor_eff5 - 1e-9 else 0.0
+            closure = 1.0 if (a_e >= c_e and a_e >= floor_eff5 - 1e-9) else 0.0
         else:
             closure = delta / excess
         closures.append(round(closure, 4))
@@ -260,7 +268,7 @@ def compute_gap_closure(arm_eff5_by_seed, ctrl_eff5_by_seed, floor_eff5, first_t
     arm_mean = float(np.mean(arm_eff5_by_seed))
     excess_mean = floor_eff5 - ctrl_mean
     bar_mean = ctrl_mean + threshold * excess_mean
-    closure_mean = (arm_mean - ctrl_mean) / excess_mean if excess_mean > 1e-9 else (1.0 if arm_mean >= floor_eff5 else 0.0)
+    closure_mean = (arm_mean - ctrl_mean) / excess_mean if excess_mean > 1e-9 else (1.0 if (arm_mean >= ctrl_mean and arm_mean >= floor_eff5 - 1e-9) else 0.0)
     all_pass = passing == len(arm_eff5_by_seed)
     return dict(
         floor_eff5=round(floor_eff5, 4),
@@ -271,7 +279,8 @@ def compute_gap_closure(arm_eff5_by_seed, ctrl_eff5_by_seed, floor_eff5, first_t
         closure_mean=round(closure_mean, 4),
         seeds_passing_50pct=passing,
         closes_50pct_all_3_seeds=all_pass,
-        passes_full_bar=bool(all_pass and first_try_legal > legal_gate),
+        is_diagnostic=bool(diagnostic),
+        passes_full_bar=bool((not diagnostic) and all_pass and first_try_legal > legal_gate),
     )
 
 
@@ -371,12 +380,15 @@ def _run_cell(model, sampler, val, ask_spec, seed, keep, batch, max_tries, draft
                 first_err_sum += 0 if is_legal else len(EL.errors(err))
                 first_batch_drafts.append(dict(status=status, reason=reason, sp=sp_list, sp_ids=sp_ids))
 
-            if len(kept_pastes) < keep and tried < max_tries:
-                tried += 1
-                rec = dict(ask=ask, ask_key=ask_spec["key"], seed=seed, status=status, reason=reason, paste=paste)
+            in_redraw_budget = len(kept_pastes) < keep and tried < max_tries
+            if batch_idx == 0 or in_redraw_budget:
+                rec = dict(ask=ask, ask_key=ask_spec["key"], seed=seed, batch=batch_idx, status=status, reason=reason, paste=paste)
                 if drafts_fp is not None:
                     drafts_fp.write(json.dumps(rec) + "\n")
                 all_checked_drafts.append(dict(status=status, reason=reason, sp=sp_list, sp_ids=sp_ids))
+
+            if in_redraw_budget:
+                tried += 1
                 if not is_legal:
                     rejected += 1
                 elif is_ho:
@@ -450,8 +462,8 @@ def _summarize_arm_for_ask(cells, train_lu_ids, train_keys, ask_seed):
     exact_copy = float(np.mean([EL.team_key(r) in train_keys for r in kept_rows_all])) if kept_rows_all else 0.0
     lineup_copy = float(np.mean([tuple(sorted(int(v) for v in r[::8][:6])) in train_lu_ids for r in kept_rows_all])) if kept_rows_all else 0.0
 
-    # Pre-validator vs post-validator diagnostics (matching #550)
-    pre_eff5_by_seed = [c["pre_val_checked_six_div"]["eff5"] for c in cells if c["pre_val_checked_six_div"]["eff5"] is not None]
+    # Pre-validator vs post-validator diagnostics from the same unbiased first_batch_drafts pool
+    pre_eff5_by_seed = [c["pre_val_first_batch_six_div"]["eff5"] for c in cells if c["pre_val_first_batch_six_div"]["eff5"] is not None]
     fb_drafts = [d for c in cells for d in c["first_batch_drafts"]]
     fb_six = [d for d in fb_drafts if len(set(d["sp_ids"])) == 6]
     fb_novel = [d for d in fb_six if d["sp_ids"] not in train_lu_ids]
@@ -511,6 +523,25 @@ def _round_trip_check(model, val, rows):
     return dict(teams_checked=checked, matched=matched, passed=checked > 0 and matched == checked)
 
 
+def _cfg_signature(cfg):
+    return dict(
+        asks=list(cfg["asks"]),
+        seeds=list(cfg["seeds"]),
+        keep=int(cfg["keep"]),
+        batch=int(cfg["batch"]),
+        max_tries=int(cfg["max_tries"]),
+    )
+
+
+def _cached_arm_matches(cached, cfg):
+    sig = _cfg_signature(cfg)
+    if "cfg_sig" in cached:
+        return cached["cfg_sig"] == sig
+    # Backwards compatibility for arms saved before cfg_sig existed (default full-run config)
+    default_sig = dict(asks=[a["key"] for a in ASKS], seeds=list(SEEDS), keep=KEEP, batch=BATCH, max_tries=MAX_TRIES)
+    return sig == default_sig and set(cached.get("by_ask", {}).keys()) == set(sig["asks"])
+
+
 def _worker_run_arm(job):
     """Run all (ask, seed) cells for one (ckpt_key, arm_code) in a worker process."""
     ckpt_key, arm_code, cfg = job
@@ -525,7 +556,9 @@ def _worker_run_arm(job):
     drafts_path = out_dir / "drafts" / f"{ckpt_key}__{arm_code}.jsonl"
 
     if arm_path.exists() and not cfg["fresh"] and not cfg["smoke"]:
-        return json.loads(arm_path.read_text())
+        cached = json.loads(arm_path.read_text())
+        if _cached_arm_matches(cached, cfg):
+            return cached
 
     drafts_path.parent.mkdir(parents=True, exist_ok=True)
     if drafts_path.exists():
@@ -568,9 +601,11 @@ def _worker_run_arm(job):
         arm_code=arm_code,
         reader=arm_spec["reader"],
         group=arm_spec["group"],
+        role=arm_spec["role"],
         mode=arm_spec["mode"],
         guidance=list(arm_spec["guidance"]),
         temperature=list(arm_spec["temperature"]),
+        cfg_sig=_cfg_signature(cfg),
         by_ask=by_ask,
         drafts_log=str(drafts_path),
         sample_pastes=sample_pastes,
@@ -601,6 +636,7 @@ def _attach_gap_closures(data):
         if ctrl is None:
             continue
         for arm_code, arm in arms.items():
+            is_diag = ARM_BY_CODE.get(arm_code, arm).get("role") == "diagnostic"
             for ask_key, m in arm["by_ask"].items():
                 floor_eff = floors.get(ask_key, {}).get("eff5_mean")
                 ctrl_m = ctrl["by_ask"].get(ask_key)
@@ -611,6 +647,7 @@ def _attach_gap_closures(data):
                     ctrl_m["eff5_by_seed"],
                     floor_eff,
                     m["first_try_legal"],
+                    diagnostic=is_diag,
                 )
 
 
@@ -697,7 +734,7 @@ def run_ablation(out_dir=OUT_DIR, smoke=False, device="cpu", workers=4, threads=
         spec = CHECKPOINTS[ck]
         ck_path = L.CK / f"{spec['checkpoint']}.pt"
         ck_arms = {r["arm_code"]: r for r in results if r["ckpt_key"] == ck}
-        floors = compute_training_floors(spec["table"], asks=[ASK_BY_KEY[k] for k in asks], slice_size=KEEP, n_slices=3)
+        floors = compute_training_floors(spec["table"], asks=[ASK_BY_KEY[k] for k in asks], slice_size=keep, n_slices=3)
         data["checkpoints"][ck] = dict(
             **spec,
             checkpoint_sha256=hashlib.sha256(ck_path.read_bytes()).hexdigest(),
@@ -749,6 +786,7 @@ def _sync_metadata(data):
             if code in ARM_BY_CODE:
                 arm["reader"] = ARM_BY_CODE[code]["reader"]
                 arm["group"] = ARM_BY_CODE[code]["group"]
+                arm["role"] = ARM_BY_CODE[code]["role"]
 
 
 def format_markdown_report(data):
@@ -796,7 +834,14 @@ def format_markdown_report(data):
                 m = arm["by_ask"][ak]
                 gc = m.get("gap_closure", {})
                 if gc.get("closure_mean") is not None:
-                    tag = "PASS" if gc["passes_full_bar"] else ("3/3<50%leg" if gc["closes_50pct_all_3_seeds"] else f"{gc['seeds_passing_50pct']}/3")
+                    if gc.get("is_diagnostic"):
+                        tag = "DIAG"
+                    elif gc["passes_full_bar"]:
+                        tag = "PASS"
+                    elif gc["closes_50pct_all_3_seeds"]:
+                        tag = "3/3<50%leg"
+                    else:
+                        tag = f"{gc['seeds_passing_50pct']}/3"
                     gc_s = f"{gc['closure_mean']*100:+.0f}% ({tag})"
                 else:
                     gc_s = "—"
@@ -824,6 +869,21 @@ def _group_color(group):
     }.get(group, "#64748b")
 
 
+def _format_floor_note(data):
+    asks = data["config"]["asks"]
+    parts = []
+    for ck_key in CHECKPOINT_ORDER:
+        if ck_key not in data["checkpoints"]:
+            continue
+        ck = data["checkpoints"][ck_key]
+        vals = [
+            f"{ck['training_floor'][ak]['eff5_mean']:.2f}" if ck["training_floor"].get(ak, {}).get("eff5_mean") is not None else "empty"
+            for ak in asks
+        ]
+        parts.append(f"{ck['short']} = {' / '.join(vals)}")
+    return "Ask-matched corpus floors (" + ", ".join(asks) + "): " + "; ".join(parts) + "."
+
+
 def _chart_supported_band_pareto(data, fig_dirs):
     """Frame 1: First-try legality vs. 5-team effective species on supported band (12/24 & 0.531) across both checkpoints."""
     panels = [(ck, ak) for ck in CHECKPOINT_ORDER if ck in data["checkpoints"] for ak in SUPPORTED_ASKS if ak in data["config"]["asks"]]
@@ -837,10 +897,26 @@ def _chart_supported_band_pareto(data, fig_dirs):
     labeled_codes = {
         "conf_g2_t1": ("Control", "bottom"),
         "conf_g1_t1": ("γ=1.0", "left"),
-        "conf_g0_t1": ("γ=0.0", "right"),
-        "combo_stc_gsp100_tsp100_tset075": ("STC+γ1/T.75", "top"),
-        "combo_stc_gsp100_tsp125_tset075": ("STC+Tsp1.25", "left"),
+        "conf_g0_t1": ("γ=0.0 (ref)", "right"),
+        "combo_stc_gsp100_tsp100_tset075": ("Sp-then-conf + T.75", "top"),
+        "combo_stc_gsp100_tsp125_tset075": ("Sp-then-conf + Tsp1.25", "left"),
     }
+
+    all_legs = [
+        arm["by_ask"][ak]["first_try_legal"] * 100
+        for ck_key, ak in panels
+        for arm in data["checkpoints"][ck_key]["arms"].values()
+        if ak in arm["by_ask"]
+    ]
+    all_effs = [
+        arm["by_ask"][ak]["eff5_mean"]
+        for ck_key, ak in panels
+        for arm in data["checkpoints"][ck_key]["arms"].values()
+        if ak in arm["by_ask"] and arm["by_ask"][ak]["eff5_mean"] is not None
+    ]
+    x_min = min(45, max(0, int(min(all_legs, default=45)) - 5))
+    y_min = min(6, max(0, math.floor(min(all_effs, default=6) - 0.5)))
+    y_max = max(16.5, math.ceil((max(all_effs, default=16) + 0.8) * 2) / 2)
 
     for idx, (ck_key, ak) in enumerate(panels):
         r, c = divmod(idx, cols)
@@ -849,15 +925,16 @@ def _chart_supported_band_pareto(data, fig_dirs):
         grids.append(dict(left=f"{left}%", top=f"{top}%", width="39%", height="33%"))
         ck = data["checkpoints"][ck_key]
         fl = ck["training_floor"][ak]["eff5_mean"]
-        ctrl_e = ck["arms"][CONTROL_CODE]["by_ask"][ak]["eff5_mean"]
-        bar_e = ctrl_e + 0.5 * (fl - ctrl_e) if fl is not None else None
+        ctrl_arm = ck["arms"].get(CONTROL_CODE)
+        ctrl_e = ctrl_arm["by_ask"][ak]["eff5_mean"] if (ctrl_arm and ak in ctrl_arm["by_ask"]) else None
+        bar_e = ctrl_e + 0.5 * (fl - ctrl_e) if (fl is not None and ctrl_e is not None) else None
         titles.append(dict(
-            text=f"{ck['short']} · ask {ak} (floor {fl:.2f}, bar ≥{bar_e:.2f})" if fl is not None else f"{ck['short']} · ask {ak}",
+            text=f"{ck['short']} · ask {ak} (floor {fl:.2f}, bar ≥{bar_e:.2f})" if bar_e is not None else f"{ck['short']} · ask {ak}",
             left=f"{left}%", top=f"{top - 5}%", textStyle=dict(fontSize=12, fontWeight="bold"),
         ))
-        xaxes.append(dict(gridIndex=idx, type="value", min=45, max=100, name="First-try legal (%)" if r == rows - 1 else "",
+        xaxes.append(dict(gridIndex=idx, type="value", min=x_min, max=100, name="First-try legal (%)" if r == rows - 1 else "",
                           nameLocation="middle", nameGap=24))
-        yaxes.append(dict(gridIndex=idx, type="value", min=6, max=16.5, name="eff5" if c == 0 else "",
+        yaxes.append(dict(gridIndex=idx, type="value", min=y_min, max=y_max, name="eff5" if c == 0 else "",
                           nameLocation="middle", nameGap=32))
         for g_idx, grp in enumerate(groups_in_legend):
             pts = []
@@ -868,6 +945,8 @@ def _chart_supported_band_pareto(data, fig_dirs):
                 m = arm["by_ask"][ak]
                 gc = m.get("gap_closure", {})
                 lbl_info = labeled_codes.get(spec["code"])
+                closure_val = round(gc["closure_mean"] * 100, 0) if gc.get("closure_mean") is not None else None
+                verdict = "DIAG (uncond.)" if gc.get("is_diagnostic") else ("PASS 3/3" if gc.get("passes_full_bar") else f"{gc.get('seeds_passing_50pct', 0)}/3")
                 pt = dict(
                     value=[round(m["first_try_legal"] * 100, 1), round(m["eff5_mean"], 2)],
                     name=arm["reader"],
@@ -876,8 +955,8 @@ def _chart_supported_band_pareto(data, fig_dirs):
                     lus=m["distinct_lineups"],
                     top6=round(m["top6_share"] * 100, 1),
                     lu_copy=round(m["lineup_copy_rate"] * 100, 1),
-                    closure=round((gc.get("closure_mean") or 0) * 100, 0),
-                    passes=bool(gc.get("passes_full_bar")),
+                    closure=closure_val,
+                    verdict=verdict,
                     seeds=m["eff5_by_seed"],
                 )
                 if lbl_info:
@@ -916,20 +995,21 @@ def _chart_supported_band_pareto(data, fig_dirs):
             formatter=(
                 "js:p => p.data.name + ' (' + p.data.code + ')<br>"
                 "First-try legal: ' + p.data.value[0] + '% · eff5: ' + p.data.value[1] + ' (seeds: ' + p.data.seeds.join(', ') + ')<br>"
-                "Gap closure: ' + p.data.closure + '% (' + (p.data.passes ? 'PASS 3/3' : 'no') + ')<br>"
+                "Gap closure: ' + (p.data.closure === null ? '—' : p.data.closure + '%') + ' (' + p.data.verdict + ')<br>"
                 "Pooled eff: ' + p.data.pooled + ' · Distinct LU: ' + p.data.lus + ' · Top-6: ' + p.data.top6 + '% · LU copy: ' + p.data.lu_copy + '%'"
             ),
         ),
         series=series,
         animation=False,
     )
+    cfg = data["config"]
     for d in fig_dirs:
         EC.write_chart(
             opt,
             Path(d) / "supported_band_pareto.html",
             title="Supported competitive high-win band (12/24 & 0.531): legality vs. 5-team effective species",
-            subtitle="Species-then-confidence + decoupled (γ_sp=1.0, sets γ=2.0/T=0.75) moves outside the frontier on both legality and eff5; unconstrained confidence + T_sets=0.75 backfires to eff5 ~7.0.",
-            note="Tables off (tables=False), lookahead off, Stat Alignment repair off, 3 seeds x 64 legal teams per cell (288 first-try draws per point). Hover any point for per-seed eff5, pooled effective species, distinct line-ups, and training line-up copy rate.",
+            subtitle="Upper-right is higher first-try legality and higher eff5; dashed blue line marks 50% gap closure toward the solid green ask-matched corpus floor (214k ⊂ 450k nested corpora; ~43% shared rows across 12/24 and 0.531 bins).",
+            note=f"Tables off (tables=False), lookahead off, Stat Alignment repair off, {len(cfg['seeds'])} seeds × {cfg['keep']} legal teams per cell ({len(cfg['seeds']) * cfg['batch']} first-try draws per point). γ=0.0 is an unconditional diagnostic reference. Hover any point for per-seed eff5, pooled effective species, distinct line-ups, and training line-up copy rate.",
             height=640,
         )
 
@@ -937,39 +1017,47 @@ def _chart_supported_band_pareto(data, fig_dirs):
 def _chart_supported_vs_tail_bars(data, fig_dirs):
     """Frame 2: Supported band vs. extrapolated ridge tail (12/24, 0.531, 14/24, 16/24) side-by-side on 214k & 450k."""
     asks = data["config"]["asks"]
-    focus_arms = [
-        ("conf_g2_t1", "Control (conf, γ 2.0)"),
-        ("conf_g1_t1", "No CFG (conf, γ 1.0)"),
-        ("conf_g0_t1", "Uncond prior (conf, γ 0.0)"),
-        ("dec_gsp100_tsp100_tset075", "Conf + sp γ1 / sets T.75"),
-        ("dec_gsp100_tsp125_tset075", "Conf + sp γ1 T1.25 / sets T.75"),
-        ("ord_species_then_conf", "Species-then-conf, γ 2.0"),
-        ("ord_tempered_conf_t1", "Tempered conf (pos T 1), γ 2.0"),
-        ("ord_species_first", "Species-first, γ 2.0"),
-        ("combo_stc_gsp100_tsp100_tset100", "STC + sp γ1 / sets γ2 T1"),
-        ("combo_stc_gsp100_tsp100_tset075", "STC + sp γ1 / sets γ2 T.75"),
-        ("combo_stc_gsp100_tsp125_tset075", "STC + sp γ1 T1.25 / sets T.75"),
-        ("combo_stc_gsp125_tsp100_tset075", "STC + sp γ1.25 / sets T.75"),
+    focus_codes = [
+        "conf_g2_t1",
+        "conf_g1_t1",
+        "conf_g0_t1",
+        "dec_gsp100_tsp100_tset075",
+        "dec_gsp100_tsp125_tset075",
+        "ord_species_then_conf",
+        "ord_tempered_conf_t1",
+        "ord_species_first",
+        "combo_stc_gsp100_tsp100_tset100",
+        "combo_stc_gsp100_tsp100_tset075",
+        "combo_stc_gsp100_tsp125_tset075",
+        "combo_stc_gsp125_tsp100_tset075",
     ]
     ck_keys = [k for k in CHECKPOINT_ORDER if k in data["checkpoints"]]
     if not ck_keys:
         return
-    present = [(c, lbl) for c, lbl in focus_arms if all(c in data["checkpoints"][ck]["arms"] for ck in ck_keys)]
-    names = [lbl for _, lbl in reversed(present)]
+    present = [c for c in focus_codes if all(c in data["checkpoints"][ck]["arms"] for ck in ck_keys)]
+    names = [ARM_BY_CODE[c]["reader"] for c in reversed(present)]
     ask_colors = {"12/24": "#2563eb", "0.531": "#0891b2", "14/24": "#d97706", "16/24": "#dc2626"}
+
+    all_vals = [
+        data["checkpoints"][ck]["arms"][c]["by_ask"][ak]["eff5_mean"]
+        for ck in ck_keys for c in present for ak in asks
+        if data["checkpoints"][ck]["arms"][c]["by_ask"][ak]["eff5_mean"] is not None
+    ]
+    x_min = min(6, max(0, math.floor(min(all_vals, default=6) - 0.5)))
+    x_max = max(16.5, math.ceil((max(all_vals, default=16) + 0.8) * 2) / 2)
 
     grids, xaxes, yaxes, series, titles = [], [], [], [], []
     for idx, ck_key in enumerate(ck_keys):
         ck = data["checkpoints"][ck_key]
         if len(ck_keys) == 1:
-            grids.append(dict(left="34%", right="4%", top="13%", bottom="10%"))
-            titles.append(dict(text=ck["reader"], left="34%", top="7%", textStyle=dict(fontSize=12, fontWeight="bold")))
+            grids.append(dict(left="42%", right="4%", top="13%", bottom="10%"))
+            titles.append(dict(text=ck["reader"], left="42%", top="7%", textStyle=dict(fontSize=12, fontWeight="bold")))
         else:
-            left = 29 if idx == 0 else 65
-            grids.append(dict(left=f"{left}%", width="31%", top="13%", bottom="11%"))
+            left = 40 if idx == 0 else 71
+            grids.append(dict(left=f"{left}%", width="26%", top="13%", bottom="11%"))
             titles.append(dict(text=ck["short"], left=f"{left}%", top="7%", textStyle=dict(fontSize=12, fontWeight="bold")))
-        xaxes.append(dict(gridIndex=idx, type="value", min=6, max=16.5, name="eff5 (3-seed mean)", nameLocation="middle", nameGap=26))
-        yaxes.append(dict(gridIndex=idx, type="category", data=names, axisLabel=dict(show=(idx == 0), fontSize=11)))
+        xaxes.append(dict(gridIndex=idx, type="value", min=x_min, max=x_max, name="eff5 (3-seed mean)", nameLocation="middle", nameGap=26))
+        yaxes.append(dict(gridIndex=idx, type="category", data=names, axisLabel=dict(show=(idx == 0), fontSize=10.5)))
         for ak in asks:
             series.append(dict(
                 type="bar",
@@ -978,7 +1066,11 @@ def _chart_supported_vs_tail_bars(data, fig_dirs):
                 yAxisIndex=idx,
                 color=ask_colors.get(ak, "#64748b"),
                 emphasis=dict(focus="series"),
-                data=[round(ck["arms"][c]["by_ask"][ak]["eff5_mean"], 2) for c, _ in reversed(present)],
+                data=[
+                    round(ck["arms"][c]["by_ask"][ak]["eff5_mean"], 2)
+                    if ck["arms"][c]["by_ask"][ak]["eff5_mean"] is not None else None
+                    for c in reversed(present)
+                ],
             ))
     opt = dict(
         title=titles,
@@ -990,14 +1082,15 @@ def _chart_supported_vs_tail_bars(data, fig_dirs):
         series=series,
         animation=False,
     )
+    cfg = data["config"]
     for d in fig_dirs:
         EC.write_chart(
             opt,
             Path(d) / "supported_vs_tail_eff5.html",
-            title="Supported high-win band vs. extrapolated ridge tail across both checkpoints (tables=False)",
-            subtitle="Identical pattern on 214k and 450k: STC + decoupled (γ_sp, T_sp) unlocks eff5 across every ask, while unconstrained confidence + T_sets=0.75 collapses to ~7.",
-            note="Tables off, repair off, 3 seeds x 64 legal teams per ask. Ridge training floors: 214k = 11.69 / 11.07 / 8.91 / empty; 450k = 11.47 / 11.21 / 10.26 / empty.",
-            height=560,
+            title="Supported high-win band vs. extrapolated ridge tail across nested checkpoints (tables=False)",
+            subtitle="Comparison of 5-team effective species (eff5) across supported asks (12/24, 0.531) and sparse/empty extrapolated asks (14/24, 16/24) on nested 214k ⊂ 450k ridge checkpoints.",
+            note=f"Tables off, repair off, {len(cfg['seeds'])} seeds × {cfg['keep']} legal teams per ask. {_format_floor_note(data)}",
+            height=580,
         )
 
 
@@ -1019,16 +1112,16 @@ def _chart_validator_delta_and_seeds(data, fig_dirs):
             emphasis=dict(focus="series"),
             data=[
                 round(ck["arms"][c]["by_ask"][ak]["validator_delta_eff5"], 3)
-                if c in ck["arms"] and ck["arms"][c]["by_ask"][ak].get("validator_delta_eff5") is not None else 0.0
+                if c in ck["arms"] and ck["arms"][c]["by_ask"][ak].get("validator_delta_eff5") is not None else None
                 for c in reversed(arm_codes)
             ],
         ))
     opt = dict(
         grid=dict(left=320, right=28, top=56, bottom=48),
         legend=dict(top=0),
-        tooltip=dict(trigger="axis", axisPointer=dict(type="shadow"), valueFormatter="js:v => (v >= 0 ? '+' : '') + v.toFixed(2) + ' eff5'"),
+        tooltip=dict(trigger="axis", axisPointer=dict(type="shadow"), valueFormatter="js:v => v === null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + ' eff5'"),
         xAxis=dict(type="value", name=f"Validator-redraw Δ eff5 (kept legal − 6-distinct-species drafts) at ask {ak}", nameLocation="middle", nameGap=30),
-        yAxis=dict(type="category", data=names, axisLabel=dict(fontSize=11)),
+        yAxis=dict(type="category", data=names, axisLabel=dict(fontSize=10.5)),
         series=series,
         animation=False,
     )
@@ -1037,8 +1130,8 @@ def _chart_validator_delta_and_seeds(data, fig_dirs):
             opt,
             Path(d) / "validator_redraw_delta.html",
             title=f"Pre-validator vs. post-validator selection bias (Δ eff5 at ask {ak}, tables=False)",
-            subtitle="Small negative values confirm Showdown validator redraw accounts for only a minor fraction of the diversity drop across every decoding order and guidance setting.",
-            note="Measured from per-draft AG84_DRAFTS_LOG records comparing 6-distinct-species raw drafts against Showdown-accepted non-held-out teams (repair=False).",
+            subtitle="Difference in 5-team effective species between Showdown-accepted non-held-out teams and pre-validator 6-distinct-species drafts across all 18 arms (214k ⊂ 450k nested checkpoints).",
+            note="Measured from per-draft records comparing 6-distinct-species drafts against Showdown-accepted non-held-out teams (repair=False). Negative values indicate validator redraw narrows species diversity.",
             height=540,
         )
 

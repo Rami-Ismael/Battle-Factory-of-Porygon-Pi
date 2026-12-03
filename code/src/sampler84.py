@@ -206,9 +206,13 @@ def _record_refusal(refusals, scores, plain, kept, fallback, rows, column, x, dr
     if hasattr(refusals, "note_draw"): refusals.note_draw(column, rows, drawn, probs)
 
 
+def _has_carry(w):
+    return any(getattr(net, "carry", False) for net, _ in getattr(w, "nets", ()))
+
+
 def _logprob_runner(w, x, loops, tables):
     nets = getattr(w, "nets", ())
-    carry = any(getattr(net, "carry", False) for net, _ in nets)
+    carry = _has_carry(w)
     if carry and len(nets) > 1: raise ValueError("a carried state belongs to one network; sample a carried-state model alone")
     state = dict(ask=None, none=None)
 
@@ -242,6 +246,7 @@ def sample_species_first(w, n, ask=None, guidance=1.0, temperature=1.0, top_p=1.
     null_w = torch.full((n,), M.NAN, device=M.DEV)
     x = torch.zeros(n, M.COLS, dtype=torch.long, device=M.DEV)
     logprobs = _logprob_runner(w, x, loops, tables)
+    carry = _has_carry(w)
     guided = ask is not None and any(g != 1.0 for g in gs)
     t_schedule = _default_t_of_pass(w, corrected_t) if t_of_pass is None else t_of_pass
     total_variation = {name: [] for name in other_rules or {}}
@@ -249,7 +254,13 @@ def sample_species_first(w, n, ask=None, guidance=1.0, temperature=1.0, top_p=1.
     def column_logits(t_val, c):
         t = torch.full((n,), t_val, device=M.DEV)
         g = _field_setting(c, gs)
-        if not guided or g == 1.0:
+        if not guided:
+            return w._column(logprobs(t, ask_w, "ask"), c)
+        if carry:
+            lc = w._column(logprobs(t, ask_w, "ask"), c)
+            lpn = w._column(logprobs(t, null_w, "none"), c)
+            return _apply_guidance(lc, lpn, g)
+        if g == 1.0:
             return w._column(logprobs(t, ask_w, "ask"), c)
         if g == 0.0:
             return w._column(logprobs(t, null_w, "none"), c)
@@ -421,7 +432,7 @@ def sample_per_team_order(w, n, perm, ask=None, guidance=1.0, temperature=1.0, t
     x = torch.zeros(n, M.COLS, dtype=torch.long, device=M.DEV)
     logprobs = _logprob_runner(w, x, loops, tables)
     guided = ask is not None and any(g != 1.0 for g in gs)
-    need_cond = not guided or any(g != 0.0 for g in gs)
+    need_cond = not guided or _has_carry(w) or any(g != 0.0 for g in gs)
     perm = torch.as_tensor(perm, dtype=torch.long, device=M.DEV)
     for step in range(M.COLS):
         t = torch.full((n,), 1.0 - step / M.COLS, device=M.DEV)
