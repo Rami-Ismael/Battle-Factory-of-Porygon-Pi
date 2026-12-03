@@ -437,7 +437,7 @@ def _train_epoch(
         optimizer.step()
         step += 1
         if avg_params is not None:
-            with torch.no_grad():
+            with torch.no_grad():                # MDLM's and UDLM's EMA warm-up, with our decay; sources in diffusion84.py
                 decay = min(ema, (1 + step) / (10 + step))
                 alpha = 1.0 - decay
                 for avg_param, net_param in zip(avg_params, net_params, strict=True):

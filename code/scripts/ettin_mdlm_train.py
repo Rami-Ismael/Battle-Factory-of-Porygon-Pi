@@ -502,7 +502,10 @@ def build_optimizer(model: torch.nn.Module, *, lr: float, weight_decay: float) -
 
 @torch.no_grad()
 def update_ema(ema_model: torch.nn.Module, model: torch.nn.Module, *, step: int, decay: float) -> None:
-    """EMA update with warmup `min(decay, (1 + step) / (10 + step))` matching `diffusion84.py`."""
+    """EMA update with warmup `min(decay, (1 + step) / (10 + step))` matching `diffusion84.py`.
+
+    The warmup is MDLM's and UDLM's, which use decay 0.9999. Our 0.999 has no paper source; `diffusion84.py` gives the citations.
+    """
     d = min(float(decay), (1.0 + float(step)) / (10.0 + float(step)))
     for ema_p, p in zip(ema_model.parameters(), model.parameters(), strict=True):
         ema_p.data.mul_(d).add_(p.data, alpha=1.0 - d)

@@ -483,7 +483,7 @@ def train_run(name, cfg):  # noqa: C901
             nn.utils.clip_grad_norm_(net.parameters(), 1.0); opt.step(); step += 1
             if ema is not None:
                 with torch.no_grad():
-                    dec = min(cfg["ema"], (1 + step) / (10 + step))
+                    dec = min(cfg["ema"], (1 + step) / (10 + step))   # MDLM's and UDLM's EMA warm-up, with our decay; sources in diffusion84.py
                     for pe, p in zip(ema.parameters(), net.parameters()): pe.lerp_(p, 1 - dec)
             run += float(loss.detach())
         net.eval()
