@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Supported high-win band vs. extrapolated ridge tail across nested checkpoints (tables=False)</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:580px}
+</style>
+</head>
+<body>
+<main>
+<h1>Supported high-win band vs. extrapolated ridge tail across nested checkpoints (tables=False)</h1>
+<p class="sub">Comparison of 5-team effective species (eff5) across supported asks (12/24, 0.531) and sparse/empty extrapolated asks (14/24, 16/24) on nested 214k ⊂ 450k ridge checkpoints.</p>
+<div id="chart"></div>
+<p class="note">Tables off, repair off, 3 seeds × 64 legal teams per ask. Ask-matched corpus floors (12/24, 0.531, 14/24, 16/24): 214k ridge FP = 11.69 / 11.07 / 8.91 / empty; 450k ridge FP = 11.47 / 11.21 / 10.26 / empty.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"title": [{"text": "214k ridge FP", "left": "40%", "top": "7%", "textStyle": {"fontSize": 12, "fontWeight": "bold"}}, {"text": "450k ridge FP", "left": "71%", "top": "7%", "textStyle": {"fontSize": 12, "fontWeight": "bold"}}], "grid": [{"left": "40%", "width": "26%", "top": "13%", "bottom": "11%"}, {"left": "71%", "width": "26%", "top": "13%", "bottom": "11%"}], "legend": {"top": 0}, "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "xAxis": [{"gridIndex": 0, "type": "value", "min": 6, "max": 17.0, "name": "eff5 (3-seed mean)", "nameLocation": "middle", "nameGap": 26}, {"gridIndex": 1, "type": "value", "min": 6, "max": 17.0, "name": "eff5 (3-seed mean)", "nameLocation": "middle", "nameGap": 26}], "yAxis": [{"gridIndex": 0, "type": "category", "data": ["γ_sp 1.25, T_sp 1.0, sets T 0.75 (species-then-conf)", "γ_sp 1.0, T_sp 1.25, sets T 0.75 (species-then-conf)", "γ_sp 1.0, T_sp 1.0, sets T 0.75 (species-then-conf)", "γ_sp 1.0, T_sp 1.0, sets T 1.0 (species-then-conf)", "Species-first order, γ 2.0", "Tempered confidence (position T 1.0), γ 2.0", "Species-then-confidence order, γ 2.0", "γ_sp 1.0, T_sp 1.25, sets T 0.75 (confidence)", "γ_sp 1.0, T_sp 1.0, sets T 0.75 (confidence)", "γ 0.0 (unconditional reference), confidence", "γ 1.0 (no CFG), confidence", "Confidence order, γ 2.0, T 1.0 (control)"], "axisLabel": {"show": true, "fontSize": 10.5}}, {"gridIndex": 1, "type": "category", "data": ["γ_sp 1.25, T_sp 1.0, sets T 0.75 (species-then-conf)", "γ_sp 1.0, T_sp 1.25, sets T 0.75 (species-then-conf)", "γ_sp 1.0, T_sp 1.0, sets T 0.75 (species-then-conf)", "γ_sp 1.0, T_sp 1.0, sets T 1.0 (species-then-conf)", "Species-first order, γ 2.0", "Tempered confidence (position T 1.0), γ 2.0", "Species-then-confidence order, γ 2.0", "γ_sp 1.0, T_sp 1.25, sets T 0.75 (confidence)", "γ_sp 1.0, T_sp 1.0, sets T 0.75 (confidence)", "γ 0.0 (unconditional reference), confidence", "γ 1.0 (no CFG), confidence", "Confidence order, γ 2.0, T 1.0 (control)"], "axisLabel": {"show": false, "fontSize": 10.5}}], "series": [{"type": "bar", "name": "Ask 12/24 (supported)", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#2563eb", "emphasis": {"focus": "series"}, "data": [10.7, 13.69, 10.88, 10.82, 9.44, 9.63, 9.84, 7.38, 7.46, 15.31, 10.75, 9.65]}, {"type": "bar", "name": "Ask 0.531 (supported)", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#0891b2", "emphasis": {"focus": "series"}, "data": [9.11, 12.96, 10.05, 9.95, 8.06, 8.92, 8.1, 7.06, 7.05, 14.36, 10.53, 8.71]}, {"type": "bar", "name": "Ask 14/24 (extrapolated)", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#d97706", "emphasis": {"focus": "series"}, "data": [8.62, 11.59, 9.38, 8.86, 7.29, 7.66, 7.45, 6.82, 6.73, 15.46, 9.34, 7.46]}, {"type": "bar", "name": "Ask 16/24 (extrapolated)", "xAxisIndex": 0, "yAxisIndex": 0, "color": "#dc2626", "emphasis": {"focus": "series"}, "data": [7.51, 10.34, 8.24, 8.19, 6.91, 7.06, 6.91, 6.9, 6.84, 15.1, 7.92, 7.18]}, {"type": "bar", "name": "Ask 12/24 (supported)", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#2563eb", "emphasis": {"focus": "series"}, "data": [10.85, 13.32, 11.32, 11.19, 9.89, 9.61, 9.82, 7.64, 7.38, 14.85, 11.2, 9.48]}, {"type": "bar", "name": "Ask 0.531 (supported)", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#0891b2", "emphasis": {"focus": "series"}, "data": [10.0, 12.78, 10.88, 10.91, 8.94, 9.57, 8.78, 6.99, 6.98, 15.78, 10.67, 8.95]}, {"type": "bar", "name": "Ask 14/24 (extrapolated)", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#d97706", "emphasis": {"focus": "series"}, "data": [9.5, 12.54, 10.14, 10.23, 7.97, 7.88, 8.03, 6.73, 6.66, 15.43, 9.69, 7.46]}, {"type": "bar", "name": "Ask 16/24 (extrapolated)", "xAxisIndex": 1, "yAxisIndex": 1, "color": "#dc2626", "emphasis": {"focus": "series"}, "data": [9.05, 11.75, 9.71, 9.65, 7.35, 7.86, 7.41, 6.56, 6.56, 14.2, 9.33, 7.49]}], "animation": false}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
