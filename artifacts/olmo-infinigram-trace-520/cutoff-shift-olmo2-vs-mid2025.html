@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mid-2025 pretraining jumps 100x to 7,000x on Gen 9 and Tera Type while Reg M-B stays zero</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:460px}
+</style>
+</head>
+<body>
+<main>
+<h1>Mid-2025 pretraining jumps 100x to 7,000x on Gen 9 and Tera Type while Reg M-B stays zero</h1>
+<p class="sub">Direct exposure contrast across December 2023 OLMo 2 corpora and the live mid-2025+ dolma2 corpus (combining leading-space and bare counts on dolma2).</p>
+<div id="chart"></div>
+<p class="note">Zero-exposure controls (Regulation M-B and Stat Points with VGC/Smogon) stay at 0 across all corpora, while the positive control (Species Clause with VGC/Smogon) registers cleanly (179 in OLMo 2, 84 in mid-2025+).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "legend": {"top": 4}, "grid": {"left": 205, "right": 32, "top": 48, "bottom": 52}, "xAxis": {"type": "value", "name": "log10(occurrences + 1)", "nameLocation": "middle", "nameGap": 30, "min": 0, "max": 7}, "yAxis": {"type": "category", "inverse": true, "data": ["Pikachu (Gen 1)", "Charizard (Gen 1)", "Incineroar (Gen 7)", "EVs: syntax", "Flutter Mane (Gen 9)", "Gholdengo (Gen 9)", "Ogerpon (Gen 9)", "Archaludon (Gen 9)", "Tera Type: syntax", "Regulation M-B (control)", "Stat Points + VGC/Smogon (control)", "Species Clause + VGC/Smogon (+ctrl)"]}, "series": [{"name": "OLMo 2 Stage 1 (Dec 2023, 4.58T)", "type": "bar", "itemStyle": {"color": "#1d4ed8", "borderRadius": [0, 3, 3, 0]}, "data": [6.563, 5.923, 4.628, 5.208, 1.505, 1.663, 0.301, 0.0, 0.301, 0.0, 0.0, 2.255]}, {"name": "OLMo 2 32B corpus (Dec 2023, 4.61T)", "type": "bar", "itemStyle": {"color": "#475569", "borderRadius": [0, 3, 3, 0]}, "data": [6.563, 5.924, 4.628, 5.208, 1.699, 1.663, 0.602, 0.0, 0.301, 0.0, 0.0, 1.944]}, {"name": "OLMo 3.5 Dolma 3.5 (Mid-2025+, 2.38T)", "type": "bar", "itemStyle": {"color": "#0f766e", "borderRadius": [0, 3, 3, 0]}, "data": [6.558, 6.079, 5.07, 5.198, 4.012, 4.303, 4.286, 3.68, 3.941, 0.0, 0.0, 1.929]}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#1d4ed8": "#60a5fa", "#0f766e": "#2dd4bf", "#b45309": "#fbbf24", "#b91c1c": "#f87171", "#6d28d9": "#c084fc", "#475569": "#94a3b8", "#e2e8f0": "#334155"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
