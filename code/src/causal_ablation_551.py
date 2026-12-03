@@ -26,17 +26,17 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 sys.path.insert(0, "/tmp/vgc-pilot/src")
 sys.path.insert(0, str(HERE))
-import lossdown as L  # noqa: E402  (before diffusion84: its imports put /tmp/vgc-pilot/src first)
+import lossdown as L  # before diffusion84: its imports put /tmp/vgc-pilot/src first
 sys.path.insert(0, str(HERE))
-import asked_vs_got as X  # noqa: E402
-import diffusion84 as M  # noqa: E402
-import echarts_chart as EC  # noqa: E402
-import epoch_legality as EL  # noqa: E402
-import heldout as HO  # noqa: E402
-import sampler84 as S  # noqa: E402
-import team84 as T  # noqa: E402
-from hps_generate import Validator  # noqa: E402
-from team_diversity import slots_from_paste  # noqa: E402
+import asked_vs_got as X
+import diffusion84 as M
+import echarts_chart as EC
+import epoch_legality as EL
+import heldout as HO
+import sampler84 as S
+import team84 as T
+from hps_generate import Validator
+from team_diversity import slots_from_paste
 
 OUT_DIR = Path(os.environ.get("CAUSAL_ABLATION_551_OUT", Path.home() / "vgc-data" / "causal_ablation_551"))
 ARTIFACTS_DIR = REPO_ROOT / "artifacts" / "causal-ablation-high-win-band-551"
@@ -200,7 +200,7 @@ def compute_training_floors(table_name, asks=ASKS, slice_size=KEEP, n_slices=3):
         ask_val = ask_spec["ask"]
         mask = np.abs(W - ask_val) <= BIN_HALF_WIDTH
         rows = X_arr[mask]
-        n_bin = int(len(rows))
+        n_bin = len(rows)
         if n_bin == 0:
             out[ask_spec["key"]] = dict(
                 bin_count=0, eff5_mean=None, eff5_slices=[], pooled_eff=None,
@@ -327,32 +327,44 @@ def _species_pass_stats(refusals):
     return float(sp_passes[:, 0].mean()), float(sp_passes[:, -1].mean())
 
 
+def _next_batch_size(batch_idx, batch, max_tries, tried, keep, kept_n):
+    if batch_idx == 0:
+        return min(batch, max_tries)
+    rem = keep - kept_n
+    est_leg = max(0.25, kept_n / max(tried, 1))
+    smart_n = max(32, math.ceil(rem / est_leg * 1.25))
+    return min(batch, max_tries - tried, smart_n)
+
+
+def _eval_draft_row(model, val, row):
+    paste, slots = model.to_paste(row, repair=False)
+    err = val(paste)
+    is_legal = err is None
+    is_ho = is_legal and HO.is_heldout_text(paste)
+    status = "rejected" if not is_legal else "heldout" if is_ho else "kept"
+    reason = None if is_legal else EL.reason(err)
+    n_err = 0 if is_legal else len(EL.errors(err))
+    sp_list = sorted(s["species"] for s in slots)
+    sp_ids = tuple(sorted(int(v) for v in row[::8][:6]))
+    return paste, slots, is_legal, is_ho, status, reason, n_err, sp_list, sp_ids
+
+
 def _run_cell(model, sampler, val, ask_spec, seed, keep, batch, max_tries, drafts_fp):
     """Run one (ask, seed) cell with tables=False, repair=False, logging every draft in AG84_DRAFTS_LOG format."""
     c_seed = _cell_seed(ask_spec, seed)
     ask = ask_spec["ask"]
 
     kept_pastes, kept_rows, kept_sp = [], [], []
-    all_checked_drafts = []
-    first_batch_drafts = []
-    first_legal_count = 0
-    first_err_sum = 0
-    first_rule_counts = None
-    first_sp_pass, sixth_sp_pass = None, None
+    all_checked_drafts, first_batch_drafts = [], []
+    first_legal_count, first_err_sum = 0, 0
+    first_rule_counts, first_sp_pass, sixth_sp_pass = None, None, None
     tried, rejected, heldout, batch_idx = 0, 0, 0, 0
     total_sample_sec, total_sampled = 0.0, 0
 
-    while (batch_idx == 0 or (len(kept_pastes) < keep and tried < max_tries)):
-        if batch_idx == 0:
-            next_n = min(batch, max_tries)
-        else:
-            rem = keep - len(kept_pastes)
-            est_leg = max(0.25, len(kept_pastes) / max(tried, 1))
-            smart_n = max(32, int(math.ceil(rem / est_leg * 1.25)))
-            next_n = min(batch, max_tries - tried, smart_n)
-            if next_n <= 0:
-                break
-
+    while batch_idx == 0 or (len(kept_pastes) < keep and tried < max_tries):
+        next_n = _next_batch_size(batch_idx, batch, max_tries, tried, keep, len(kept_pastes))
+        if next_n <= 0:
+            break
         _sync_device()
         t0 = time.perf_counter()
         rows = sampler.sample(next_n, ask=ask, seed=c_seed + 10_000 * batch_idx).cpu().numpy()
@@ -366,34 +378,23 @@ def _run_cell(model, sampler, val, ask_spec, seed, keep, batch, max_tries, draft
             first_sp_pass, sixth_sp_pass = _species_pass_stats(sampler.last_refusals)
 
         for row in rows:
-            paste, slots = model.to_paste(row, repair=False)
-            err = val(paste)
-            is_legal = err is None
-            is_ho = is_legal and HO.is_heldout_text(paste)
-            status = "rejected" if not is_legal else "heldout" if is_ho else "kept"
-            reason = None if is_legal else EL.reason(err)
-            sp_list = sorted(s["species"] for s in slots)
-            sp_ids = tuple(sorted(int(v) for v in row[::8][:6]))
-
+            paste, slots, is_legal, is_ho, status, reason, n_err, sp_list, sp_ids = _eval_draft_row(model, val, row)
             if batch_idx == 0:
                 first_legal_count += int(is_legal)
-                first_err_sum += 0 if is_legal else len(EL.errors(err))
+                first_err_sum += n_err
                 first_batch_drafts.append(dict(status=status, reason=reason, sp=sp_list, sp_ids=sp_ids))
 
             in_redraw_budget = len(kept_pastes) < keep and tried < max_tries
             if batch_idx == 0 or in_redraw_budget:
-                rec = dict(ask=ask, ask_key=ask_spec["key"], seed=seed, batch=batch_idx, status=status, reason=reason, paste=paste)
                 if drafts_fp is not None:
-                    drafts_fp.write(json.dumps(rec) + "\n")
+                    drafts_fp.write(json.dumps(dict(ask=ask, ask_key=ask_spec["key"], seed=seed, batch=batch_idx, status=status, reason=reason, paste=paste)) + "\n")
                 all_checked_drafts.append(dict(status=status, reason=reason, sp=sp_list, sp_ids=sp_ids))
 
             if in_redraw_budget:
                 tried += 1
-                if not is_legal:
-                    rejected += 1
-                elif is_ho:
-                    heldout += 1
-                else:
+                rejected += int(not is_legal)
+                heldout += int(is_ho)
+                if status == "kept":
                     kept_pastes.append(paste)
                     kept_rows.append(row.tolist())
                     kept_sp.append([sum(s["evs"].values()) for s in slots])
@@ -789,6 +790,53 @@ def _sync_metadata(data):
                 arm["role"] = ARM_BY_CODE[code]["role"]
 
 
+def _format_gap_closure_cell(gc):
+    if gc.get("closure_mean") is None:
+        return "—"
+    if gc.get("is_diagnostic"):
+        tag = "DIAG"
+    elif gc["passes_full_bar"]:
+        tag = "PASS"
+    elif gc["closes_50pct_all_3_seeds"]:
+        tag = "3/3<50%leg"
+    else:
+        tag = f"{gc['seeds_passing_50pct']}/3"
+    return f"{gc['closure_mean']*100:+.0f}% ({tag})"
+
+
+def _format_ask_table(ck, ak):
+    fl = ck["training_floor"][ak]
+    ctrl = ck["arms"].get(CONTROL_CODE, {}).get("by_ask", {}).get(ak)
+    bar_str = ""
+    if ctrl and fl["eff5_mean"] is not None:
+        bar = ctrl["eff5_mean"] + 0.5 * (fl["eff5_mean"] - ctrl["eff5_mean"])
+        bar_str = f" · floor `{fl['eff5_mean']:.2f}`, control `{ctrl['eff5_mean']:.2f}`, ≥50% bar `≥ {bar:.2f}`"
+    lines = [
+        f"### Ask `{ak}` ({ASK_BY_KEY[ak]['regime']}{bar_str})",
+        "",
+        "| Arm | Group | First-try legal | `eff5` (s1, s2, s3) | Gap closure (3/3?) | Pooled eff. | Distinct LU | Top-6 share | Exact copy / LU copy | Val Δ `eff5` | Sp pass 1st/6th | Mean SP |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for spec in ARMS:
+        code = spec["code"]
+        if code not in ck["arms"] or ak not in ck["arms"][code]["by_ask"]:
+            continue
+        arm = ck["arms"][code]
+        m = arm["by_ask"][ak]
+        seeds_s = ", ".join(f"{v:.2f}" for v in m["eff5_by_seed"])
+        dv = f"{m['validator_delta_eff5']:+.2f}" if m.get("validator_delta_eff5") is not None else "—"
+        sp_pass = f"{m['first_species_pass']:.1f}/{m['sixth_species_pass']:.1f}" if m.get("first_species_pass") is not None else "—"
+        sp_s = f"{m['mean_stat_points']:.1f}" if m.get("mean_stat_points") is not None else "—"
+        lines.append(
+            f"| {arm['reader']} | {arm['group']} | {m['first_try_legal']:.1%} | "
+            f"**{m['eff5_mean']:.2f}** ({seeds_s}) | {_format_gap_closure_cell(m.get('gap_closure', {}))} | "
+            f"{m['pooled_eff']:.2f} | {m['distinct_lineups']}/{m['kept_total']} | "
+            f"{m['top6_share']:.1%} | {m['exact_copy_rate']:.1%} / {m['lineup_copy_rate']:.1%} | {dv} | {sp_pass} | {sp_s} |"
+        )
+    lines.append("")
+    return lines
+
+
 def format_markdown_report(data):
     _sync_metadata(data)
     _attach_gap_closures(data)
@@ -799,13 +847,14 @@ def format_markdown_report(data):
         if ck_key not in data["checkpoints"]:
             continue
         ck = data["checkpoints"][ck_key]
-        lines.append(f"## {ck['reader']} (`{ck_key}`)")
-        lines.append("")
-        # Training floor summary
-        lines.append("### Ask-matched training-data floor (3 read-only 64-team slices, `|W − ask| ≤ 1/48`)")
-        lines.append("")
-        lines.append("| Ask | Regime | Bin count `n` | Floor `eff5` (3 slices) | Full-bin pooled eff. species | Full-bin top-6 share |")
-        lines.append("| --- | --- | ---: | ---: | ---: | ---: |")
+        lines += [
+            f"## {ck['reader']} (`{ck_key}`)",
+            "",
+            "### Ask-matched training-data floor (3 read-only 64-team slices, `|W − ask| ≤ 1/48`)",
+            "",
+            "| Ask | Regime | Bin count `n` | Floor `eff5` (3 slices) | Full-bin pooled eff. species | Full-bin top-6 share |",
+            "| --- | --- | ---: | ---: | ---: | ---: |",
+        ]
         for ak in asks:
             fl = ck["training_floor"][ak]
             reg = ASK_BY_KEY[ak]["regime"]
@@ -814,48 +863,8 @@ def format_markdown_report(data):
             t6_s = f"{fl['top6_share']:.1%}" if fl["top6_share"] is not None else "—"
             lines.append(f"| `{ak}` | {reg} | {fl['bin_count']:,} | {eff_s} | {pool_s} | {t6_s} |")
         lines.append("")
-
         for ak in asks:
-            fl = ck["training_floor"][ak]
-            ctrl = ck["arms"].get(CONTROL_CODE, {}).get("by_ask", {}).get(ak)
-            bar_str = ""
-            if ctrl and fl["eff5_mean"] is not None:
-                bar = ctrl["eff5_mean"] + 0.5 * (fl["eff5_mean"] - ctrl["eff5_mean"])
-                bar_str = f" · floor `{fl['eff5_mean']:.2f}`, control `{ctrl['eff5_mean']:.2f}`, ≥50% bar `≥ {bar:.2f}`"
-            lines.append(f"### Ask `{ak}` ({ASK_BY_KEY[ak]['regime']}{bar_str})")
-            lines.append("")
-            lines.append("| Arm | Group | First-try legal | `eff5` (s1, s2, s3) | Gap closure (3/3?) | Pooled eff. | Distinct LU | Top-6 share | Exact copy / LU copy | Val Δ `eff5` | Sp pass 1st/6th | Mean SP |")
-            lines.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
-            for spec in ARMS:
-                code = spec["code"]
-                if code not in ck["arms"] or ak not in ck["arms"][code]["by_ask"]:
-                    continue
-                arm = ck["arms"][code]
-                m = arm["by_ask"][ak]
-                gc = m.get("gap_closure", {})
-                if gc.get("closure_mean") is not None:
-                    if gc.get("is_diagnostic"):
-                        tag = "DIAG"
-                    elif gc["passes_full_bar"]:
-                        tag = "PASS"
-                    elif gc["closes_50pct_all_3_seeds"]:
-                        tag = "3/3<50%leg"
-                    else:
-                        tag = f"{gc['seeds_passing_50pct']}/3"
-                    gc_s = f"{gc['closure_mean']*100:+.0f}% ({tag})"
-                else:
-                    gc_s = "—"
-                seeds_s = ", ".join(f"{v:.2f}" for v in m["eff5_by_seed"])
-                dv = f"{m['validator_delta_eff5']:+.2f}" if m.get("validator_delta_eff5") is not None else "—"
-                sp_pass = f"{m['first_species_pass']:.1f}/{m['sixth_species_pass']:.1f}" if m.get("first_species_pass") is not None else "—"
-                sp_s = f"{m['mean_stat_points']:.1f}" if m.get("mean_stat_points") is not None else "—"
-                lines.append(
-                    f"| {arm['reader']} | {arm['group']} | {m['first_try_legal']:.1%} | "
-                    f"**{m['eff5_mean']:.2f}** ({seeds_s}) | {gc_s} | "
-                    f"{m['pooled_eff']:.2f} | {m['distinct_lineups']}/{m['kept_total']} | "
-                    f"{m['top6_share']:.1%} | {m['exact_copy_rate']:.1%} / {m['lineup_copy_rate']:.1%} | {dv} | {sp_pass} | {sp_s} |"
-                )
-            lines.append("")
+            lines.extend(_format_ask_table(ck, ak))
     return "\n".join(lines) + "\n"
 
 
@@ -884,6 +893,58 @@ def _format_floor_note(data):
     return "Ask-matched corpus floors (" + ", ".join(asks) + "): " + "; ".join(parts) + "."
 
 
+def _pareto_panel_series(ck, ak, idx, groups_in_legend, labeled_codes, fl, bar_e):
+    out = []
+    for g_idx, grp in enumerate(groups_in_legend):
+        pts = []
+        for spec in ARMS:
+            if spec["group"] != grp or spec["code"] not in ck["arms"]:
+                continue
+            arm = ck["arms"][spec["code"]]
+            m = arm["by_ask"][ak]
+            gc = m.get("gap_closure", {})
+            closure_val = round(gc["closure_mean"] * 100, 0) if gc.get("closure_mean") is not None else None
+            verdict = "DIAG (uncond.)" if gc.get("is_diagnostic") else ("PASS 3/3" if gc.get("passes_full_bar") else f"{gc.get('seeds_passing_50pct', 0)}/3")
+            pt = dict(
+                value=[round(m["first_try_legal"] * 100, 1), round(m["eff5_mean"], 2)],
+                name=arm["reader"],
+                code=spec["code"],
+                pooled=m["pooled_eff"],
+                lus=m["distinct_lineups"],
+                top6=round(m["top6_share"] * 100, 1),
+                lu_copy=round(m["lineup_copy_rate"] * 100, 1),
+                closure=closure_val,
+                verdict=verdict,
+                seeds=m["eff5_by_seed"],
+            )
+            if spec["code"] in labeled_codes:
+                lbl_text, lbl_pos = labeled_codes[spec["code"]]
+                pt["label"] = dict(show=True, formatter=lbl_text, position=lbl_pos, fontSize=9.5, distance=5)
+            pts.append(pt)
+        s = dict(
+            type="scatter",
+            name=grp,
+            xAxisIndex=idx,
+            yAxisIndex=idx,
+            color=_group_color(grp),
+            symbol="diamond" if grp == "Control" else "circle",
+            symbolSize=12 if grp in ("Control", "Order × decoupled") else 8.5,
+            emphasis=dict(focus="series"),
+            data=pts,
+        )
+        if g_idx == 0:
+            mark_data = [dict(xAxis=50, lineStyle=dict(type="dashed", color="#6f6e69"), label=dict(formatter="50%", position="insideEndBottom", fontSize=9))]
+            if fl is not None:
+                mark_data.append(dict(yAxis=round(fl, 2), lineStyle=dict(type="solid", color="#059669", width=1.3),
+                                      label=dict(formatter=f"Floor {fl:.2f}", position="insideStartTop", fontSize=9)))
+            if bar_e is not None:
+                mark_data.append(dict(yAxis=round(bar_e, 2), lineStyle=dict(type="dashed", color="#2563eb", width=1.3),
+                                      label=dict(formatter=f"50% bar {bar_e:.2f}", position="insideEndBottom", fontSize=9)))
+            s["markLine"] = dict(silent=True, symbol="none", data=mark_data)
+        out.append(s)
+    return out
+
+
 def _chart_supported_band_pareto(data, fig_dirs):
     """Frame 1: First-try legality vs. 5-team effective species on supported band (12/24 & 0.531) across both checkpoints."""
     panels = [(ck, ak) for ck in CHECKPOINT_ORDER if ck in data["checkpoints"] for ak in SUPPORTED_ASKS if ak in data["config"]["asks"]]
@@ -902,26 +963,15 @@ def _chart_supported_band_pareto(data, fig_dirs):
         "combo_stc_gsp100_tsp125_tset075": ("Sp-then-conf + Tsp1.25", "left"),
     }
 
-    all_legs = [
-        arm["by_ask"][ak]["first_try_legal"] * 100
-        for ck_key, ak in panels
-        for arm in data["checkpoints"][ck_key]["arms"].values()
-        if ak in arm["by_ask"]
-    ]
-    all_effs = [
-        arm["by_ask"][ak]["eff5_mean"]
-        for ck_key, ak in panels
-        for arm in data["checkpoints"][ck_key]["arms"].values()
-        if ak in arm["by_ask"] and arm["by_ask"][ak]["eff5_mean"] is not None
-    ]
+    all_legs = [arm["by_ask"][ak]["first_try_legal"] * 100 for ck_key, ak in panels for arm in data["checkpoints"][ck_key]["arms"].values() if ak in arm["by_ask"]]
+    all_effs = [arm["by_ask"][ak]["eff5_mean"] for ck_key, ak in panels for arm in data["checkpoints"][ck_key]["arms"].values() if ak in arm["by_ask"] and arm["by_ask"][ak]["eff5_mean"] is not None]
     x_min = min(45, max(0, int(min(all_legs, default=45)) - 5))
     y_min = min(6, max(0, math.floor(min(all_effs, default=6) - 0.5)))
     y_max = max(16.5, math.ceil((max(all_effs, default=16) + 0.8) * 2) / 2)
 
     for idx, (ck_key, ak) in enumerate(panels):
         r, c = divmod(idx, cols)
-        left = 8 + c * 49
-        top = 13 + r * 47
+        left, top = 8 + c * 49, 13 + r * 47
         grids.append(dict(left=f"{left}%", top=f"{top}%", width="39%", height="33%"))
         ck = data["checkpoints"][ck_key]
         fl = ck["training_floor"][ak]["eff5_mean"]
@@ -932,57 +982,9 @@ def _chart_supported_band_pareto(data, fig_dirs):
             text=f"{ck['short']} · ask {ak} (floor {fl:.2f}, bar ≥{bar_e:.2f})" if bar_e is not None else f"{ck['short']} · ask {ak}",
             left=f"{left}%", top=f"{top - 5}%", textStyle=dict(fontSize=12, fontWeight="bold"),
         ))
-        xaxes.append(dict(gridIndex=idx, type="value", min=x_min, max=100, name="First-try legal (%)" if r == rows - 1 else "",
-                          nameLocation="middle", nameGap=24))
-        yaxes.append(dict(gridIndex=idx, type="value", min=y_min, max=y_max, name="eff5" if c == 0 else "",
-                          nameLocation="middle", nameGap=32))
-        for g_idx, grp in enumerate(groups_in_legend):
-            pts = []
-            for spec in ARMS:
-                if spec["group"] != grp or spec["code"] not in ck["arms"]:
-                    continue
-                arm = ck["arms"][spec["code"]]
-                m = arm["by_ask"][ak]
-                gc = m.get("gap_closure", {})
-                lbl_info = labeled_codes.get(spec["code"])
-                closure_val = round(gc["closure_mean"] * 100, 0) if gc.get("closure_mean") is not None else None
-                verdict = "DIAG (uncond.)" if gc.get("is_diagnostic") else ("PASS 3/3" if gc.get("passes_full_bar") else f"{gc.get('seeds_passing_50pct', 0)}/3")
-                pt = dict(
-                    value=[round(m["first_try_legal"] * 100, 1), round(m["eff5_mean"], 2)],
-                    name=arm["reader"],
-                    code=spec["code"],
-                    pooled=m["pooled_eff"],
-                    lus=m["distinct_lineups"],
-                    top6=round(m["top6_share"] * 100, 1),
-                    lu_copy=round(m["lineup_copy_rate"] * 100, 1),
-                    closure=closure_val,
-                    verdict=verdict,
-                    seeds=m["eff5_by_seed"],
-                )
-                if lbl_info:
-                    pt["label"] = dict(show=True, formatter=lbl_info[0], position=lbl_info[1], fontSize=9.5, distance=5)
-                pts.append(pt)
-            s = dict(
-                type="scatter",
-                name=grp,
-                xAxisIndex=idx,
-                yAxisIndex=idx,
-                color=_group_color(grp),
-                symbol="diamond" if grp == "Control" else "circle",
-                symbolSize=12 if grp in ("Control", "Order × decoupled") else 8.5,
-                emphasis=dict(focus="series"),
-                data=pts,
-            )
-            if g_idx == 0:
-                mark_data = [dict(xAxis=50, lineStyle=dict(type="dashed", color="#6f6e69"), label=dict(formatter="50%", position="insideEndBottom", fontSize=9))]
-                if fl is not None:
-                    mark_data.append(dict(yAxis=round(fl, 2), lineStyle=dict(type="solid", color="#059669", width=1.3),
-                                          label=dict(formatter=f"Floor {fl:.2f}", position="insideStartTop", fontSize=9)))
-                if bar_e is not None:
-                    mark_data.append(dict(yAxis=round(bar_e, 2), lineStyle=dict(type="dashed", color="#2563eb", width=1.3),
-                                          label=dict(formatter=f"50% bar {bar_e:.2f}", position="insideEndBottom", fontSize=9)))
-                s["markLine"] = dict(silent=True, symbol="none", data=mark_data)
-            series.append(s)
+        xaxes.append(dict(gridIndex=idx, type="value", min=x_min, max=100, name="First-try legal (%)" if r == rows - 1 else "", nameLocation="middle", nameGap=24))
+        yaxes.append(dict(gridIndex=idx, type="value", min=y_min, max=y_max, name="eff5" if c == 0 else "", nameLocation="middle", nameGap=32))
+        series.extend(_pareto_panel_series(ck, ak, idx, groups_in_legend, labeled_codes, fl, bar_e))
 
     opt = dict(
         title=titles,
