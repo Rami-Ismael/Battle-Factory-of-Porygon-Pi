@@ -103,12 +103,12 @@ def plot_training_dynamics(run_data: dict, out_dir: Path) -> Path:
             series.append(_line_series(f"{label} step ratio", pts, color=PALETTE[idx % len(PALETTE)], x_idx=2, y_idx=2))
     option = {
         "tooltip": {"trigger": "axis"},
-        "legend": {"type": "scroll", "top": 0},
+        "legend": {"type": "scroll", "top": 4},
         "axisPointer": {"link": [{"xAxisIndex": "all"}]},
         "grid": [
-            {"left": 68, "right": 28, "top": 42, "height": "22%"},
-            {"left": 68, "right": 28, "top": "38%", "height": "22%"},
-            {"left": 68, "right": 28, "top": "70%", "height": "20%"},
+            {"left": 70, "right": 28, "top": 64, "height": "20%"},
+            {"left": 70, "right": 28, "top": "40%", "height": "20%"},
+            {"left": 70, "right": 28, "top": "71%", "height": "19%"},
         ],
         "xAxis": [
             {"type": "value", "gridIndex": 0, "min": min(epochs, default=1), "max": max(epochs, default=1)},
@@ -118,7 +118,7 @@ def plot_training_dynamics(run_data: dict, out_dir: Path) -> Path:
         ],
         "yAxis": [
             {"type": "value", "gridIndex": 0, "name": "Activation RMS"},
-            {"type": "value", "gridIndex": 1, "name": "Weight RMS"},
+            {"type": "log", "gridIndex": 1, "name": "Weight RMS (log)", "min": 0.02, "max": 1.5},
             {"type": "log", "gridIndex": 2, "name": "||Δw||₂ / ||w||₂"},
         ],
         "dataZoom": _zoom_controls([0, 1, 2]),
@@ -128,9 +128,9 @@ def plot_training_dynamics(run_data: dict, out_dir: Path) -> Path:
         option,
         out_dir / "training_dynamics_magnitudes.html",
         title="Net84 (Matched-214k) activation, weight, and update magnitude dynamics",
-        subtitle="Table-free 5e-4 cosine baseline over training: per-layer activation RMS, weight RMS, and single-step update-to-weight ratio",
+        subtitle="Table-free 5e-4 cosine baseline: per-layer activation RMS, log-scale weight RMS (2–4x backbone/head growth that saturates), and step update ratio",
         note="Measured non-invasively on a fixed 128-team validation probe at each epoch end; single-step ratio averages the last 4 optimizer steps.",
-        height=760,
+        height=780,
     )
 
 
@@ -142,18 +142,18 @@ def plot_per_t_imbalance(run_data: dict, out_dir: Path) -> Path:
     series = []
     for s_idx, t_val in enumerate(strata):
         color = PALETTE[s_idx % len(PALETTE)]
-        label = f"Masking rate t = {t_val:.4f}"
+        label = f"t = {t_val:.4f}"
         g_pts = [[ep, round(float(c["diagnostics"]["per_t"][s_idx]["grad_norm"]), 5)] for ep, c in zip(epochs, curves)]
         l_pts = [[ep, round(float(c["diagnostics"]["per_t"][s_idx]["loss_std"]), 5)] for ep, c in zip(epochs, curves)]
         series.append(_line_series(label, g_pts, color=color, x_idx=0, y_idx=0))
-        series.append(_line_series(f"{label} (loss std)", l_pts, color=color, x_idx=1, y_idx=1))
+        series.append(_line_series(label, l_pts, color=color, x_idx=1, y_idx=1))
     option = {
         "tooltip": {"trigger": "axis"},
-        "legend": {"type": "scroll", "top": 0},
+        "legend": {"top": 4, "itemGap": 10, "itemWidth": 16, "textStyle": {"fontSize": 11}},
         "axisPointer": {"link": [{"xAxisIndex": "all"}]},
         "grid": [
-            {"left": 70, "right": 28, "top": 44, "height": "36%"},
-            {"left": 70, "right": 28, "top": "52%", "height": "34%"},
+            {"left": 70, "right": 28, "top": 86, "height": "31%"},
+            {"left": 70, "right": 28, "top": "55%", "height": "31%"},
         ],
         "xAxis": [
             {"type": "value", "gridIndex": 0, "min": min(epochs, default=1), "max": max(epochs, default=1)},
@@ -171,9 +171,9 @@ def plot_per_t_imbalance(run_data: dict, out_dir: Path) -> Path:
         option,
         out_dir / "per_t_gradient_imbalance.html",
         title="Net84 (Matched-214k) per-masking-rate gradient and loss imbalance",
-        subtitle="Global gradient L2 norm and per-example ELBO standard deviation across 8 fixed masking-rate strata (t = 0.0625 to 0.9375)",
-        note="Computed via torch.autograd.grad on a fixed 128-team validation probe with 1/t ELBO weighting and tables off.",
-        height=640,
+        subtitle="Global gradient L2 norm and per-example ELBO std across 8 fixed masking-rate strata (t = 0.0625 to 0.9375)",
+        note="Computed via torch.autograd.grad on a fixed 128-team validation probe with 1/t ELBO weighting and tables off; clicking a legend item toggles both panels.",
+        height=660,
     )
 
 
@@ -198,11 +198,11 @@ def plot_rule_shares(run_data: dict, out_dir: Path) -> Path:
         series.append(_line_series("No EMA (raw weights) val loss", raw_pts, color="#dc2626", x_idx=1, y_idx=1))
     option = {
         "tooltip": {"trigger": "axis"},
-        "legend": {"type": "scroll", "top": 0},
+        "legend": {"type": "scroll", "top": 4},
         "axisPointer": {"link": [{"xAxisIndex": "all"}]},
         "grid": [
-            {"left": 68, "right": 28, "top": 44, "height": "42%"},
-            {"left": 68, "right": 28, "top": "58%", "height": "28%"},
+            {"left": 70, "right": 28, "top": 66, "height": "39%"},
+            {"left": 70, "right": 28, "top": "59%", "height": "27%"},
         ],
         "xAxis": [
             {"type": "value", "gridIndex": 0, "min": min(v_eps, default=1), "max": max(v_eps, default=1)},
@@ -220,9 +220,9 @@ def plot_rule_shares(run_data: dict, out_dir: Path) -> Path:
         option,
         out_dir / "rule_shares_over_training.html",
         title="Net84 (Matched-214k) unconstrained rule-breaking shares and EMA vs. raw validation loss",
-        subtitle="Per-epoch Showdown legality violation breakdown (tables off, CFG 2.0) alongside Fixed 0.999 EMA and No EMA validation ELBO",
-        note="Matches AGENTS.md logging policy: overall illegal share plus all 8 individual rule_shares over training.",
-        height=660,
+        subtitle="Per-epoch Showdown legality violation breakdown on Fixed 0.999 averaged weights (tables off, CFG 2.0) alongside EMA and raw validation ELBO",
+        note="Matches AGENTS.md logging policy: overall illegal share plus all 8 individual rule_shares over training. Averaged weights lag raw weights during the ep 29–35 phase change.",
+        height=680,
     )
 
 
@@ -241,20 +241,20 @@ def plot_phema_sweep(sweep_data: dict, out_dir: Path) -> Path:
     nats_vals = [round(float(p["nats_off"]["nats"]), 3) for p in profiles]
     guidances = [f"{float(g):g}" for g in sweep_data.get("guidances", (1.0, 2.0, 4.0))]
     series = [{
-        "name": "Held-out nats (tables off, lower is better)",
+        "name": "Held-out nats (tables off)",
         "type": "bar",
         "xAxisIndex": 0,
         "yAxisIndex": 0,
-        "barMaxWidth": 36,
+        "barMaxWidth": 34,
         "itemStyle": {"color": "#2563eb"},
-        "label": {"show": True, "position": "top", "formatter": "{c}"},
+        "label": {"show": True, "position": "top", "formatter": "{c}", "fontSize": 10},
         "data": nats_vals,
     }]
     for idx, g_key in enumerate(guidances):
         leg_vals = [round(float(p["cfg_legality"][g_key]["legal_share"]) * 100.0, 2)
                     for p in profiles if g_key in p.get("cfg_legality", {})]
         series.append({
-            "name": f"First-try legality at CFG {g_key}",
+            "name": f"Legality at CFG {g_key}",
             "type": "line",
             "xAxisIndex": 1,
             "yAxisIndex": 1,
@@ -264,23 +264,26 @@ def plot_phema_sweep(sweep_data: dict, out_dir: Path) -> Path:
             "lineStyle": {"width": 2.2},
             "data": leg_vals,
         })
-    y_min = min(nats_vals) - 1.0 if nats_vals else 0
-    y_max = max(nats_vals) + 1.0 if nats_vals else 100
+    y_min = max(0.0, round(min(nats_vals) - 0.55, 1)) if nats_vals else 0.0
+    y_max = round(max(nats_vals) + 0.55, 1) if nats_vals else 100.0
+    all_leg = [v for s in series[1:] for v in s["data"]]
+    leg_min = max(0, int((min(all_leg) // 10) * 10)) if all_leg else 0
+    leg_max = min(100, int(((max(all_leg) // 5) + 2) * 5)) if all_leg else 100
     option = {
         "tooltip": {"trigger": "axis"},
-        "legend": {"top": 0},
+        "legend": {"top": 4, "itemGap": 12, "textStyle": {"fontSize": 11}},
         "grid": [
-            {"left": 70, "right": 28, "top": 44, "height": "36%"},
-            {"left": 70, "right": 28, "top": "54%", "height": "36%"},
+            {"left": 70, "right": 28, "top": 68, "height": "33%"},
+            {"left": 70, "right": 28, "top": "56%", "height": "31%"},
         ],
         "xAxis": [
-            {"type": "category", "gridIndex": 0, "data": labels, "axisLabel": {"interval": 0}},
+            {"type": "category", "gridIndex": 0, "data": labels, "axisLabel": {"interval": 0, "rotate": 25, "fontSize": 11}},
             {"type": "category", "gridIndex": 1, "data": labels, "name": "Weight averaging profile",
-             "nameLocation": "middle", "nameGap": 30, "axisLabel": {"interval": 0}},
+             "nameLocation": "middle", "nameGap": 46, "axisLabel": {"interval": 0, "rotate": 25, "fontSize": 11}},
         ],
         "yAxis": [
-            {"type": "value", "gridIndex": 0, "name": "Held-out nats (tables off)", "min": round(y_min, 1), "max": round(y_max, 1)},
-            {"type": "value", "gridIndex": 1, "name": "First-try legality (%)", "min": 0, "max": 100},
+            {"type": "value", "gridIndex": 0, "name": "Held-out nats (tables off)", "min": y_min, "max": y_max},
+            {"type": "value", "gridIndex": 1, "name": "First-try legality (%)", "min": leg_min, "max": leg_max},
         ],
         "series": series,
     }
@@ -289,8 +292,8 @@ def plot_phema_sweep(sweep_data: dict, out_dir: Path) -> Path:
         out_dir / "phema_sweep_and_cfg.html",
         title=f"Net84 (Matched-214k, epoch {sweep_data.get('target_epoch')}) post-hoc EMA vs. No EMA & Fixed 0.999 EMA",
         subtitle="Top: exact held-out species-first nats (tables off, lower is better). Bottom: unconstrained first-try legality across CFG 1.0 / 2.0 / 4.0",
-        note=f"Single instrumented training run ({sweep_data.get('target_step')} steps); legality drawn on {sweep_data.get('legality_teams')} teams per cell with tables off.",
-        height=680,
+        note=f"Single instrumented training run ({sweep_data.get('target_step')} steps); legality drawn on {sweep_data.get('legality_teams')} teams per cell with tables off (SE ~2 pp).",
+        height=720,
     )
 
 
