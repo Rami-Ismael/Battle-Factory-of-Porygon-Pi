@@ -61,6 +61,8 @@ ARMS = {
                                                   checkpoint="stat84_foul_play_ridge_linear_lr5e4_min5e5_no_table_loss_es3_cap80"),
     "foul_play_ridge_214k_gidd_lr_no_table_loss": dict(script="src/train84.py",
                                                        checkpoint="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80"),
+    "foul_play_ridge_214k_edm2_diag": dict(script="src/train84.py",
+                                           checkpoint="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_edm2_diag_cap80"),
 }
 SMOKE_PREFIX = "stat84smoke_"            # the trainers' S84_SMOKE name prefix
 SEED_CHECKPOINTS = ("F1_final_medium_noheldout_regmb_v3.pt",)        # read from lossdown.CK at import
@@ -208,6 +210,32 @@ def legality_in_container(trainings, guidance=None, commit=lambda: None):
     return out
 
 
+def phema_sweep_command(checkpoint, *, nats_teams=1024, legality_teams=256, save_best=True):
+    """scripts/eval_net84_phema_sweep.py on one instrumented run's snapshot folder, through BOOT."""
+    cmd = [sys.executable, "-u", "-c", BOOT, f"{REMOTE_CODE}/scripts/eval_net84_phema_sweep.py", checkpoint,
+           "--nats-teams", str(nats_teams), "--legality-teams", str(legality_teams)]
+    if save_best:
+        cmd += ["--save-best-ckpt", str(CHECKPOINTS / f"{checkpoint}_best_phema.pt")]
+    return cmd
+
+
+def phema_sweep_in_container(checkpoint, *, nats_teams=1024, legality_teams=256, commit=lambda: None):
+    """Container body: evaluate No EMA, Fixed 0.999 EMA, and post-hoc power-function EMA sweep on GPU."""
+    volume_dir = prepare_volume()
+    start_time = time.perf_counter()
+    result = RESULTS / f"{checkpoint}_phema_sweep.json"
+    log_path = volume_dir / "logs" / f"{checkpoint}_phema_sweep.log"
+    exit_code = stream(phema_sweep_command(checkpoint, nats_teams=nats_teams, legality_teams=legality_teams),
+                       log_path, trainer_env(), commit)
+    if result.exists():
+        shutil.copy2(result, volume_dir / "results" / result.name)
+    commit()
+    if exit_code:
+        raise RuntimeError(f"eval_net84_phema_sweep.py {checkpoint} exited with code {exit_code}; log: {VOLUME_NAME}:/logs/{log_path.name}")
+    return dict(checkpoint=checkpoint, minutes=round((time.perf_counter() - start_time) / 60, 1),
+                sweep_json=result.read_text() if result.exists() else None)
+
+
 def run_in_container(arm, *, smoke, legality_teams, commit=lambda: None):
     """Container body: seed the volume's checkpoint folder, run the trainer with its log teed to the volume,
     then copy the run JSON to the volume."""
@@ -237,6 +265,7 @@ if modal is not None:
              .env({"HOME": str(HOME), "PYTHONUNBUFFERED": "1"}))
     image = image.run_commands(*[f"mkdir -p '{link.parent}' && ln -sfn '{target}' '{link}'" for link, target in symlinks()])
     image = image.add_local_dir(CODE_DIR / "src", f"{REMOTE_CODE}/src", ignore=["**/__pycache__/**", "*.bak*"])
+    image = image.add_local_file(CODE_DIR / "scripts/eval_net84_phema_sweep.py", f"{REMOTE_CODE}/scripts/eval_net84_phema_sweep.py")
     for local, remote in runtime_inputs():
         image = (image.add_local_dir(local, str(remote), ignore=["**/__pycache__/**", "**/.git/**"]) if local.is_dir()
                  else image.add_local_file(local, str(remote)))
@@ -269,3 +298,27 @@ if modal is not None:
         print(f"[train84_modal] done: {minutes} min. Fetch with:")
         for name in names:
             print(f"  modal volume get {VOLUME_NAME} results/{legality_result_name(name, guidance)} '{RESULTS}/'")
+
+    @app.function(image=image, gpu=GPU, cpu=CPU, memory=MEMORY_MB, timeout=TIMEOUT_SECONDS, volumes={VOLUME: volume})
+    def train_and_sweep(arm: str = "foul_play_ridge_214k_edm2_diag", smoke: bool = False,
+                        legality_teams: int = 64, sweep_legality_teams: int = 256, nats_teams: int = 1024) -> dict:
+        tr = run_in_container(arm, smoke=smoke, legality_teams=legality_teams, commit=volume.commit)
+        sw = phema_sweep_in_container(tr["run"], nats_teams=32 if smoke else nats_teams,
+                                      legality_teams=16 if smoke else sweep_legality_teams, commit=volume.commit)
+        return dict(train=tr, sweep=sw)
+
+    @app.function(image=image, gpu=GPU, cpu=CPU, memory=MEMORY_MB, timeout=2 * 3600, volumes={VOLUME: volume})
+    def run_phema_sweep(checkpoint: str, nats_teams: int = 1024, legality_teams: int = 256) -> dict:
+        return phema_sweep_in_container(checkpoint, nats_teams=nats_teams, legality_teams=legality_teams, commit=volume.commit)
+
+    @app.local_entrypoint()
+    def edm2_diag_main(arm: str = "foul_play_ridge_214k_edm2_diag", smoke: bool = False,
+                       legality_teams: int = 64, sweep_legality_teams: int = 256, nats_teams: int = 1024):
+        name = run_name(arm, smoke)
+        print(f"[train84_modal] instrumented run + post-hoc EMA sweep: {arm} -> {name} on {GPU}", flush=True)
+        out = train_and_sweep.remote(arm, smoke, legality_teams, sweep_legality_teams, nats_teams)
+        print(f"[train84_modal] train {out['train']['minutes']} min, sweep {out['sweep']['minutes']} min. Fetch with:")
+        print(f"  modal volume get {VOLUME_NAME} results/{name}.json '{RESULTS}/'")
+        print(f"  modal volume get {VOLUME_NAME} results/{name}_phema_sweep.json '{RESULTS}/'")
+        print(f"  modal volume get {VOLUME_NAME} lossdown/{name}.pt '{CHECKPOINTS}/'")
+        print(f"  modal volume get {VOLUME_NAME} lossdown/{name}_best_phema.pt '{CHECKPOINTS}/'")

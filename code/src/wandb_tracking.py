@@ -95,6 +95,24 @@ def clean_config(config):
     return {str(k): _clean_value(v) for k, v in config.items() if k not in _SKIP_CONFIG_KEYS}
 
 
+def _add_diagnostics_metrics(metrics, diag):
+    summary = diag.get("summary")
+    if isinstance(summary, dict):
+        for k, v in summary.items():
+            if _is_finite_number(v):
+                metrics[f"diagnostics/{k}"] = float(v)
+    per_t = diag.get("per_t")
+    if isinstance(per_t, list):
+        for row in per_t:
+            if not isinstance(row, dict) or not _is_finite_number(row.get("t")):
+                continue
+            tag = f"t_{float(row['t']):.4f}"
+            if _is_finite_number(row.get("grad_norm")):
+                metrics[f"diagnostics/t_grad_norm/{tag}"] = float(row["grad_norm"])
+            if _is_finite_number(row.get("loss_std")):
+                metrics[f"diagnostics/t_loss_std/{tag}"] = float(row["loss_std"])
+
+
 def epoch_metrics(entry, *, lr=None, step=None, grad_norm=None, best_val_loss=None):
     """Convert one learning-curve entry from Model84._fit into flat finite scalar metrics for wandb.log."""
     metrics = {}
@@ -103,6 +121,8 @@ def epoch_metrics(entry, *, lr=None, step=None, grad_norm=None, best_val_loss=No
             for rule, share in value.items():
                 if _is_finite_number(share):
                     metrics[f"rule_shares/{rule}"] = float(share)
+        elif key == "diagnostics" and isinstance(value, dict):
+            _add_diagnostics_metrics(metrics, value)
         elif _is_finite_number(value):
             metrics[key] = _to_number(value)
     if "illegal_share" in metrics:
