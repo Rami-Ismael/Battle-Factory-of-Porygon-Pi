@@ -256,6 +256,51 @@ def _make_adamw(params, *, lr, wd, device):
     return torch.optim.AdamW(params, lr=lr, weight_decay=wd, betas=(0.9, 0.98)), False
 
 
+_FIELD_SLICES = (("species", slice(0, 1)), ("ability", slice(1, 2)), ("item", slice(2, 3)),
+                 ("move", slice(3, 7)), ("nature", slice(7, 8)))
+
+
+def _fast_mps_bf16_elbo(net, x, m, t, w, sched):
+    """MPS-optimized bfloat16 table-free ELBO for plain Net84: avoids PyTorch MPS's slow bf16 SDPA and
+    fancy-indexed scatter writes while keeping exact Net84 weights and float32 cross-entropy."""
+    B = x.shape[0]
+    xin = x.masked_fill(m, 0)
+    x48 = xin[:, :STAT0].view(B, NSLOT, NF)
+    h48 = torch.cat([net.emb[k](x48[:, :, sl]) for k, sl in _FIELD_SLICES], dim=2).reshape(B, STAT0, -1)
+    h = torch.cat([h48, net.stat_emb(xin[:, STAT0:])], dim=1)
+    h = (h + net.position_vectors().unsqueeze(0) + net.wvec(w).unsqueeze(1)
+         + net.tproj(t.view(-1, 1).float()).unsqueeze(1)).bfloat16()
+    D = h.shape[-1]
+    nhead = net.tr.layers[0].self_attn.num_heads
+    dh = D // nhead
+    scale = dh ** -0.5
+    p_drop = net.tr.layers[0].dropout.p if net.training else 0.0
+    for ly in net.tr.layers:
+        y = F.layer_norm(h, (D,), ly.norm1.weight.bfloat16(), ly.norm1.bias.bfloat16(), ly.norm1.eps)
+        qkv = F.linear(y, ly.self_attn.in_proj_weight.bfloat16(), ly.self_attn.in_proj_bias.bfloat16())
+        q, k, v = qkv.view(B, COLS, 3, nhead, dh).permute(2, 0, 3, 1, 4).unbind(0)
+        att = F.dropout(((q @ k.transpose(-2, -1)) * scale).softmax(-1), p=p_drop, training=net.training)
+        a = (att @ v).transpose(1, 2).reshape(B, COLS, D)
+        h = h + F.dropout(F.linear(a, ly.self_attn.out_proj.weight.bfloat16(), ly.self_attn.out_proj.bias.bfloat16()),
+                          p=p_drop, training=net.training)
+        y = F.layer_norm(h, (D,), ly.norm2.weight.bfloat16(), ly.norm2.bias.bfloat16(), ly.norm2.eps)
+        y = F.linear(F.dropout(F.gelu(F.linear(y, ly.linear1.weight.bfloat16(), ly.linear1.bias.bfloat16())),
+                               p=p_drop, training=net.training),
+                     ly.linear2.weight.bfloat16(), ly.linear2.bias.bfloat16())
+        h = h + F.dropout(y, p=p_drop, training=net.training)
+    h = F.layer_norm(h, (D,), net.ln.weight.bfloat16(), net.ln.bias.bfloat16(), net.ln.eps)
+    h48, xt48, m48, sc48 = h[:, :STAT0].view(B, NSLOT, NF, D), x[:, :STAT0].view(B, NSLOT, NF), m[:, :STAT0].view(B, NSLOT, NF), sched[:STAT0].view(1, NSLOT, NF)
+    tot = torch.zeros(B, device=x.device, dtype=torch.float32)
+    for k, sl in _FIELD_SLICES:
+        lg_k = F.linear(h48[:, :, sl], net.head[k].weight.bfloat16(), net.head[k].bias.bfloat16()).float()
+        ce_k = F.cross_entropy(lg_k.reshape(-1, lg_k.shape[-1]), xt48[:, :, sl].reshape(-1), reduction="none").view(B, NSLOT, -1)
+        tot = tot + (ce_k * m48[:, :, sl] * sc48[:, :, sl]).sum((1, 2))
+    lg_s = F.linear(h[:, STAT0:], net.stat_head.weight.bfloat16(), net.stat_head.bias.bfloat16()).float()
+    ce_s = F.cross_entropy(lg_s.reshape(-1, lg_s.shape[-1]), (x[:, STAT0:] - 1).reshape(-1), reduction="none").view(B, -1)
+    tot = tot + (ce_s * m[:, STAT0:] * sched[STAT0:].view(1, -1)).sum(1)
+    return (tot / t) / COLS
+
+
 def elbo_terms(net, tables, x, m, t, w, sched, loops=None, self_condition=None, table_loss=True, *, amp=False):
     """Per-team ELBO [B] of the true tokens x with the fields in m masked, legality-masked as in sampling.
     table_loss=False (issue #361): the logits go to the cross-entropy unmasked, so the network is taught to avoid the
@@ -264,6 +309,10 @@ def elbo_terms(net, tables, x, m, t, w, sched, loops=None, self_condition=None, 
     a first pass with a zero state, without gradient, hands its hidden state to the scored second pass (Loopholing §3.2,
     Algorithm 3); False scores one pass with a zero state.
     amp=True: runs the transformer forward pass in bfloat16 on MPS/CUDA while keeping the legality mask and cross-entropy in float32."""
+    if (amp and x.device.type == "mps" and not table_loss and loops is None and self_condition is None
+            and not getattr(net, "loop_layers", 0) and not getattr(net, "carry", False) and not getattr(net, "mrow", 0)
+            and w.dim() == 1):
+        return _fast_mps_bf16_elbo(net, x, m, t, w, sched)
     xin = x.masked_fill(m, 0)
     state = None
     with _amp_context(amp, x.device):
@@ -571,7 +620,7 @@ class Model84:
                     if avg_params is not None:
                         with torch.no_grad():
                             alpha = 1 - min(ema, (1 + step) / (10 + step))
-                            for pe, pn in zip(avg_params, net_params): pe.lerp_(pn, alpha)
+                            torch._foreach_lerp_(avg_params, net_params, alpha)
                     if phema_tracker is not None:
                         phema_tracker.update(net, step, delta=1)
                     run_t = run_t + loss.detach().float(); nb += 1
@@ -600,6 +649,8 @@ class Model84:
                 if tracker is not None:
                     tracker.log_epoch(entry, lr=opt.param_groups[0]["lr"], step=step, grad_norm=gnorm / nb, best_val_loss=stopper.best)
                 _print_entry(entry)
+                if x.device.type == "mps":
+                    torch.mps.empty_cache()
                 if stop_now: break
                 if stop_after and p + 1 >= stop_after: break
             m = avg if avg is not None else net

@@ -186,10 +186,11 @@ class PowerFunctionEMA:
     def update(self, net: torch.nn.Module, step: int, delta: int = 1) -> None:
         """Update all power-function EMA tracks after optimizer.step() (1-indexed step)."""
         net_params = list(net.parameters())
+        if not net_params:
+            return
         for gamma, ema_params in zip(self.gammas, self._ema_params):
             alpha = 1.0 - power_function_beta(gamma, step, delta)
-            for pe, pn in zip(ema_params, net_params):
-                pe.lerp_(pn, alpha)
+            torch._foreach_lerp_(ema_params, net_params, alpha)
 
     def should_save(self, epoch: int, total_epochs: int) -> bool:
         """Whether snapshots should be written after 1-indexed `epoch`."""
