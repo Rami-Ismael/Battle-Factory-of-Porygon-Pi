@@ -56,7 +56,7 @@ class EttinLrSweepReportTest(unittest.TestCase):
         self.assertLess(lo_same, 0.0)
         self.assertGreater(hi_same, 0.0)
         # Sharp drop (40/320 vs 81/320) -> upper bound strictly below 0
-        diff_drop, lo_drop, hi_drop = lr_rep.newcombe_diff_ci(40, 320, 81, 320)
+        diff_drop, _lo_drop, hi_drop = lr_rep.newcombe_diff_ci(40, 320, 81, 320)
         self.assertLess(diff_drop, 0.0)
         self.assertLess(hi_drop, 0.0)
 

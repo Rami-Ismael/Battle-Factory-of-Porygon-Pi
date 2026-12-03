@@ -273,7 +273,7 @@ def _rule_breaks_option(summaries: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _format_markdown(report: dict[str, Any]) -> str:
     lines = [
-        f"## Ettin 17M learning-rate screen (epochs 1-20 of 80-epoch schedule, #547)",
+        "## Ettin 17M learning-rate screen (epochs 1-20 of 80-epoch schedule, #547)",
         '',
         f"Pass bar: epoch-20 validation loss <= `{report['pass_bar_val_loss']:.4f}` (control epoch 30) and no clear drop in epochs 16-20 pooled legality vs. control `{report['control_ep16_20_legal']}/{report['control_ep16_20_total']}` (`{100.0 * report['control_ep16_20_legal'] / max(report['control_ep16_20_total'], 1):.1f}%`).",
         '',
