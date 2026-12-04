@@ -381,10 +381,6 @@ class EttinFastBatcher:
             out[keep_idx, :self.prefix_end] = self.ask_prefixes[ask_keys]
         return asks
 
-    def _shuffle_rows_84(self, rows_x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        """Permute the 6 Pokémon slots and each Pokémon's 4 non-empty move slots independently."""
-        return shuffle_rows_84(rows_x, rng, empty_move_id=self.empty_move_id)
-
     def _fill_team_slots(self, out: np.ndarray, rows_x: np.ndarray) -> None:
         """Fill all 84 fields (324 slot tokens) for a batch of `[B, 84]` rows."""
         for s in range(6):
@@ -418,16 +414,24 @@ class EttinFastBatcher:
         win_rates: np.ndarray,
         *,
         shuffle_slots: bool = False,
+        shuffle_moves: bool | None = None,
         label_noise: float = 0.0,
         ask_dropout: float = 0.0,
         rng: np.random.Generator | None = None,
     ) -> tuple[EttinBatch, np.ndarray, np.ndarray]:
         """Assemble a minibatch into `(EttinBatch, shuffled_rows_x, effective_asks)`."""
         rows_np = np.asarray(rows_x, dtype=np.int64)
-        if shuffle_slots:
+        eff_shuffle_moves = shuffle_slots if shuffle_moves is None else bool(shuffle_moves)
+        if shuffle_slots or eff_shuffle_moves:
             if rng is None:
-                raise ValueError('shuffle_slots=True requires an explicit rng')
-            rows_np = self._shuffle_rows_84(rows_np, rng)
+                raise ValueError('shuffle_slots=True or shuffle_moves=True requires an explicit rng')
+            rows_np = shuffle_rows_84(
+                rows_np,
+                rng,
+                empty_move_id=self.empty_move_id,
+                shuffle_slots=shuffle_slots,
+                shuffle_moves=eff_shuffle_moves,
+            )
         batch_size = len(rows_np)
         ids = np.broadcast_to(self.blank_ids[None, :], (batch_size, self.seq_len)).copy()
         asks = self._fill_headers(ids, np.asarray(win_rates, dtype=np.float64), rng, label_noise, ask_dropout)
@@ -442,30 +446,39 @@ class EttinFastBatcher:
         return EttinBatch(input_ids, labels, attention_mask, slot_pad_mask), rows_np, asks
 
 
+def _empty_move_mask(moves: np.ndarray, empty_move_id: int) -> np.ndarray:
+    """Boolean mask identifying empty move slots (`0` or `""` `empty_move_id`)."""
+    return (moves == 0) | (moves == int(empty_move_id))
+
+
 def _apply_row_permutations_84(
     rows_x: np.ndarray,
-    slot_keys: np.ndarray,
-    move_rand: np.ndarray,
+    slot_keys: np.ndarray | None,
+    move_rand: np.ndarray | None,
     *,
     empty_move_id: int = 1,
 ) -> np.ndarray:
-    """Apply Pokémon-slot and non-empty move-slot permutations to `[B, 84]` rows."""
+    """Apply Pokémon-slot and/or non-empty move-slot permutations to `[B, 84]` rows."""
     rows_np = np.asarray(rows_x)
     b = len(rows_np)
     if b == 0:
         return rows_np.copy()
-    perms = np.argsort(slot_keys, axis=1)
-    row_idx = np.arange(b)[:, None]
-    fields = rows_np[:, :48].reshape(b, 6, 8)[row_idx, perms]
-    moves = fields[:, :, 3:7]
-    # Keep any empty (`0` or `""` empty_move_id) move slots at the tail while uniformly permuting populated moves.
-    is_empty = (moves == 0) | (moves == int(empty_move_id))
-    move_keys = move_rand + is_empty.astype(np.float64) * 2.0
-    move_perms = np.argsort(move_keys, axis=2)
-    b_idx = np.arange(b)[:, None, None]
-    s_idx = np.arange(6)[None, :, None]
-    fields[:, :, 3:7] = moves[b_idx, s_idx, move_perms]
-    stats = rows_np[:, 48:].reshape(b, 6, 6)[row_idx, perms].reshape(b, 36)
+    if slot_keys is not None:
+        perms = np.argsort(slot_keys, axis=1)
+        row_idx = np.arange(b)[:, None]
+        fields = rows_np[:, :48].reshape(b, 6, 8)[row_idx, perms]
+        stats = rows_np[:, 48:].reshape(b, 6, 6)[row_idx, perms].reshape(b, 36)
+    else:
+        fields = rows_np[:, :48].reshape(b, 6, 8).copy()
+        stats = rows_np[:, 48:].copy()
+    if move_rand is not None:
+        moves = fields[:, :, 3:7]
+        # Keep empty move slots at the tail while uniformly permuting populated moves.
+        move_keys = move_rand + _empty_move_mask(moves, empty_move_id).astype(np.float64) * 2.0
+        move_perms = np.argsort(move_keys, axis=2)
+        b_idx = np.arange(b)[:, None, None]
+        s_idx = np.arange(6)[None, :, None]
+        fields[:, :, 3:7] = moves[b_idx, s_idx, move_perms]
     return np.concatenate([fields.reshape(b, 48), stats], axis=1)
 
 
@@ -474,13 +487,15 @@ def shuffle_rows_84(
     rng: np.random.Generator,
     *,
     empty_move_id: int = 1,
+    shuffle_slots: bool = True,
+    shuffle_moves: bool = True,
 ) -> np.ndarray:
-    """Uniformly permute the 6 Pokémon slots and each Pokémon's non-empty move slots independently."""
+    """Uniformly permute the 6 Pokémon slots and/or each Pokémon's non-empty move slots independently."""
     b = len(rows_x)
     return _apply_row_permutations_84(
         rows_x,
-        rng.random((b, 6)),
-        rng.random((b, 6, 4)),
+        rng.random((b, 6)) if shuffle_slots else None,
+        rng.random((b, 6, 4)) if shuffle_moves else None,
         empty_move_id=empty_move_id,
     )
 
@@ -491,14 +506,16 @@ def deterministic_shuffle_rows_84(
     *,
     empty_move_id: int = 1,
     base_seed: int = 20261130,
+    shuffle_slots: bool = True,
+    shuffle_moves: bool = True,
 ) -> np.ndarray:
-    """Deterministic per-row permutation of Pokémon slots and non-empty moves keyed strictly by `(base_seed, row_idx)`.
+    """Deterministic per-row permutation of Pokémon slots and/or non-empty moves keyed by `(base_seed, row_idx)`.
 
     Independent of minibatch size or slicing so deterministic validation loss is invariant to batching.
     """
     rows_np = np.asarray(rows_x)
     b = len(rows_np)
-    if b == 0:
+    if b == 0 or (not shuffle_slots and not shuffle_moves):
         return rows_np.copy()
     indices = list(range(b)) if row_indices is None else [int(i) for i in row_indices]
     if len(indices) != b:
@@ -512,7 +529,12 @@ def deterministic_shuffle_rows_84(
         row_rng = np.random.default_rng(seed)
         slot_keys[pos] = row_rng.random(6)
         move_rand[pos] = row_rng.random((6, 4))
-    return _apply_row_permutations_84(rows_np, slot_keys, move_rand, empty_move_id=empty_move_id)
+    return _apply_row_permutations_84(
+        rows_np,
+        slot_keys if shuffle_slots else None,
+        move_rand if shuffle_moves else None,
+        empty_move_id=empty_move_id,
+    )
 
 
 def deterministic_stratum_u_mask(
@@ -696,8 +718,7 @@ def audit_ordering_bias(rows_x: np.ndarray, vocab: RegMBVocab) -> dict[str, floa
     sp_id_asc = float((sp_ids[:, :-1] < sp_ids[:, 1:]).mean())
 
     # Ignore empty (`0` or `""` empty_move_id) move slots when measuring move-order bias, and verify tail placement.
-    empty_id = empty_move_token_id(vocab)
-    is_empty = (mv_ids == 0) | (mv_ids == empty_id)
+    is_empty = _empty_move_mask(mv_ids, empty_move_token_id(vocab))
     empty_not_at_tail = int((is_empty[:, :, :-1] & (~is_empty[:, :, 1:])).sum())
     non_empty_pair = (~is_empty[:, :, :-1]) & (~is_empty[:, :, 1:])
     mv_non_empty_sorted = np.where(non_empty_pair, mv_names[:, :, :-1] <= mv_names[:, :, 1:], True)

@@ -188,8 +188,6 @@ def check_fast_vs_slow_equivalence(
 
     raw_order_audit = edata.audit_ordering_bias(sample_x, batcher.vocab)
     shuffled_order_audit = edata.assert_no_ordering_bias(shuffled_x, batcher.vocab)
-    val_shuffled_x = edata.deterministic_shuffle_rows_84(sample_x, empty_move_id=batcher.empty_move_id)
-    val_shuffled_order_audit = edata.assert_no_ordering_bias(val_shuffled_x, batcher.vocab)
 
     return {
         'passed': mismatches == 0 and dropped_count > 0,
@@ -203,7 +201,6 @@ def check_fast_vs_slow_equivalence(
         'all_101_asks_and_na_verified_644': batcher.seq_len == 644,
         'raw_ordering_bias': raw_order_audit,
         'shuffled_ordering_bias': shuffled_order_audit,
-        'val_shuffled_ordering_bias': val_shuffled_order_audit,
     }
 
 
@@ -439,6 +436,8 @@ def check_16_team_blank_memorization(
         ema_decay=ema_decay,
         patience=epochs + 1,
         shuffle_slots=False,
+        shuffle_moves=False,
+        val_shuffle_slots=False,
         label_noise=0.0,
         ask_dropout=0.0,
         seed=seed,
@@ -573,6 +572,8 @@ def check_256_team_overfit_and_decode(
         ema_decay=ema_decay,
         patience=epochs + 1,
         shuffle_slots=False,
+        shuffle_moves=False,
+        val_shuffle_slots=False,
         label_noise=0.0,
         ask_dropout=0.0,
         seed=seed,
@@ -814,7 +815,7 @@ def run_mps_smoke_arms(
     return results
 
 
-def _check_train_and_val_ordering_bias(
+def check_ordering_bias(
     batcher: edata.EttinFastBatcher,
     train_x: np.ndarray,
     train_w: np.ndarray,
@@ -858,7 +859,7 @@ def run_cuda_preflight(
     sep = check_dataset_separation_and_coverage(data, batcher, table_path=table_path)
     if not sep['passed']:
         raise RuntimeError(f'Dataset separation check failed on CUDA preflight: {sep}')
-    ordering_check = _check_train_and_val_ordering_bias(batcher, data['train_x'], data['train_w'], data['val_x'])
+    ordering_check = check_ordering_bias(batcher, data['train_x'], data['train_w'], data['val_x'])
 
     model = etrain.build_ettin_model(scale, init_mode='pretrained', seed=0).to(device)
     batch, _, _ = batcher.assemble(data['train_x'][:8], data['train_w'][:8])
@@ -992,9 +993,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         flush=True,
     )
 
-    print('[2/7] Fast vs. slow batch assembly equivalence (256 rows + noise + dropout)...', flush=True)
+    print('[2/7] Fast vs. slow batch assembly equivalence & train/val ordering audit (256 rows + noise + dropout)...', flush=True)
     equiv = check_fast_vs_slow_equivalence(batcher, data['train_x'], data['train_w'], n_rows=256)
-    print(f'      passed={equiv["passed"]} mismatches={equiv["mismatches"]} speedup={equiv["speedup_x"]}x', flush=True)
+    ordering = check_ordering_bias(batcher, data['train_x'], data['train_w'], data['val_x'], n_rows=256)
+    print(f'      passed={equiv["passed"] and ordering["passed"]} mismatches={equiv["mismatches"]} speedup={equiv["speedup_x"]}x', flush=True)
 
     print('[3/7] 2-decimal ask rounding audit...', flush=True)
     rounding = edata.ask_rounding_audit()
@@ -1074,6 +1076,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     all_passed = bool(
         sep['passed']
         and equiv['passed']
+        and ordering['passed']
         and blank_mem['passed']
         and overfit['passed']
         and bench['passed']
@@ -1088,6 +1091,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         'preflight': {
             'separation_and_coverage': sep,
             'fast_vs_slow_equivalence': equiv,
+            'ordering_bias_check': ordering,
             'ask_rounding_audit': rounding,
             'overfit_16_blank_memorization': blank_mem,
             'overfit_256_and_decode': overfit,

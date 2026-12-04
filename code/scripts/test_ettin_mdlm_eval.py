@@ -308,14 +308,22 @@ class EttinEvalHarnessTests(unittest.TestCase):
         self.assertEqual(sorted_t['masked_team'][1]['moves'], ['Protect', None, '', ''])
         self.assertEqual(sorted_t['masked_paths'], ['team[0].moves[1]', 'team[1].moves[1]'])
 
-        # Stage 2 CLI must default to shuffled validation slots (`#556`) and allow `--no-shuffle-val-slots`.
+        # Stage 2 CLI defaults to matching the checkpoint's shuffling config, with explicit override flags.
         p = eeval.build_arg_parser()
         args_default = p.parse_args(['stage2', '--checkpoint', 'c.pt', '--table', 't.npz', '--out', 'o.json'])
-        self.assertTrue(args_default.shuffle_val_slots)
-        args_off = p.parse_args(
-            ['stage2', '--checkpoint', 'c.pt', '--table', 't.npz', '--out', 'o.json', '--no-shuffle-val-slots']
+        self.assertIsNone(args_default.shuffle_heldout_order)
+        args_on = p.parse_args(
+            ['stage2', '--checkpoint', 'c.pt', '--table', 't.npz', '--out', 'o.json', '--shuffle-heldout-order']
         )
-        self.assertFalse(args_off.shuffle_val_slots)
+        self.assertTrue(args_on.shuffle_heldout_order)
+        args_off = p.parse_args(
+            ['stage2', '--checkpoint', 'c.pt', '--table', 't.npz', '--out', 'o.json', '--no-shuffle-heldout-order']
+        )
+        self.assertFalse(args_off.shuffle_heldout_order)
+        self.assertEqual(eeval._resolve_stage2_shuffle_flags({'val_shuffle_slots': True, 'shuffle_moves': True}, None), (True, True))
+        self.assertEqual(eeval._resolve_stage2_shuffle_flags({}, None), (False, False))
+        self.assertEqual(eeval._resolve_stage2_shuffle_flags({}, True), (True, True))
+        self.assertEqual(eeval._resolve_stage2_shuffle_flags({'val_shuffle_slots': True, 'shuffle_moves': True}, False), (False, False))
 
         with tempfile.TemporaryDirectory() as td:
             mp = Path(td) / 'meta.json'

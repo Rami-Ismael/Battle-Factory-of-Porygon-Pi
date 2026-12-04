@@ -177,6 +177,8 @@ class TrainConfig:
     worse_than_control_after_epoch: int = 5
     worse_than_control_patience: int = 3
     shuffle_slots: bool = True
+    shuffle_moves: bool = True
+    val_shuffle_slots: bool = True
     label_noise: float = edata.LABEL_NOISE_DEFAULT
     ask_dropout: float = edata.ASK_DROPOUT_DEFAULT
     seed: int = 0
@@ -981,21 +983,29 @@ def evaluate_deterministic_val(
     use_amp_bf16: bool = False,
     base_seed: int = 20261130,
     shuffle_slots: bool = True,
+    shuffle_moves: bool | None = None,
 ) -> dict[str, Any]:
     """Evaluate exact noise-free validation rows across fixed `t` strata with per-(row, stratum) masks.
 
-    When `shuffle_slots=True` (the default, `#556`), each row receives a fixed per-`(base_seed, row_idx)`
-    permutation of its 6 Pokémon slots and non-empty move slots before evaluation, decoupling validation
-    from on-disk alphabetical ordering while remaining strictly invariant to `batch_size`.
+    When `shuffle_slots=True` (default), each row receives a fixed per-`(base_seed, row_idx)` permutation
+    of its 6 Pokémon slots (and non-empty moves when `shuffle_moves` is True, defaulting to `shuffle_slots`),
+    decoupling validation from on-disk alphabetical ordering while staying strictly invariant to `batch_size`.
     """
     was_training = model.training
     model.eval()
     total_acc = LossAccumulator()
     per_stratum: dict[str, dict[str, float]] = {}
     n_rows = len(val_x)
+    eff_shuffle_moves = shuffle_slots if shuffle_moves is None else bool(shuffle_moves)
     eval_x = (
-        edata.deterministic_shuffle_rows_84(val_x, empty_move_id=batcher.empty_move_id, base_seed=base_seed)
-        if shuffle_slots
+        edata.deterministic_shuffle_rows_84(
+            val_x,
+            empty_move_id=batcher.empty_move_id,
+            base_seed=base_seed,
+            shuffle_slots=shuffle_slots,
+            shuffle_moves=eff_shuffle_moves,
+        )
+        if (shuffle_slots or eff_shuffle_moves)
         else val_x
     )
 
@@ -1024,6 +1034,7 @@ def evaluate_deterministic_val(
         model.train()
     summary = total_acc.finalize()
     summary['shuffle_slots'] = bool(shuffle_slots)
+    summary['shuffle_moves'] = bool(eff_shuffle_moves)
     summary['by_stratum'] = per_stratum
     return summary
 
@@ -1148,6 +1159,7 @@ def _train_one_epoch(
             train_x[step_idx],
             train_w[step_idx],
             shuffle_slots=cfg.shuffle_slots,
+            shuffle_moves=cfg.shuffle_moves,
             label_noise=cfg.label_noise,
             ask_dropout=cfg.ask_dropout,
             rng=epoch_rng,
@@ -1331,8 +1343,8 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
         'seed': int(cfg.seed),
         'val_strata_t': [float(t) for t in cfg.val_strata_t],
         'shuffle_slots': bool(cfg.shuffle_slots),
-        'shuffle_moves': bool(cfg.shuffle_slots),
-        'val_shuffle_slots': bool(cfg.shuffle_slots),
+        'shuffle_moves': bool(cfg.shuffle_moves),
+        'val_shuffle_slots': bool(cfg.val_shuffle_slots),
     }
 
 
@@ -1465,7 +1477,8 @@ def _run_eval_and_legality(
         batch_size=cfg.val_batch,
         strata_t=cfg.val_strata_t,
         use_amp_bf16=use_amp_bf16,
-        shuffle_slots=cfg.shuffle_slots,
+        shuffle_slots=cfg.val_shuffle_slots,
+        shuffle_moves=bool(cfg.val_shuffle_slots and cfg.shuffle_moves),
     )
     legality = esample.evaluate_epoch_legality(
         ema_model,
@@ -2174,6 +2187,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--control-curve-json', default=None, help='Control run JSON for worse-than-control early stop')
     p.add_argument('--worse-than-control-after-epoch', type=int, default=5)
     p.add_argument('--worse-than-control-patience', type=int, default=3)
+    p.add_argument(
+        '--shuffle-moves',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Uniformly permute non-empty moves per Pokémon during training while keeping empty move slots at the tail',
+    )
+    p.add_argument(
+        '--val-shuffle-slots',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Apply a fixed per-row deterministic permutation to validation Pokémon slots (and moves when enabled)',
+    )
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--device', default='auto')
     p.add_argument('--amp-bf16', action='store_true', help='Enable CUDA amp_bf16 (forbidden on MPS)')
@@ -2251,6 +2276,8 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
         control_curve_path=args.control_curve_json,
         worse_than_control_after_epoch=int(args.worse_than_control_after_epoch),
         worse_than_control_patience=int(args.worse_than_control_patience),
+        shuffle_moves=bool(args.shuffle_moves),
+        val_shuffle_slots=bool(args.val_shuffle_slots),
         seed=int(args.seed),
         device=str(args.device),
         amp_bf16=bool(args.amp_bf16),

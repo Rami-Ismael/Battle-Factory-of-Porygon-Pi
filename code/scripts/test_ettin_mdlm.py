@@ -333,7 +333,7 @@ class FastBatcherAndHeaderTest(unittest.TestCase):
         self.assertLess(stats['species_all_sorted_share'], 0.03)
         self.assertLess(stats['moves_all_sorted_share'], 0.12)
 
-    def test_preflight_fast_vs_slow_audits_both_train_and_deterministic_val_ordering(self):
+    def test_preflight_ordering_bias_audits_both_train_and_deterministic_val(self):
         import ettin_mdlm_preflight as epreflight
 
         tok = FakeEttinTokenizer()
@@ -343,14 +343,20 @@ class FastBatcherAndHeaderTest(unittest.TestCase):
         sample_x = nats_rows[:256]
         sample_w = np.linspace(0.1, 0.9, len(sample_x), dtype=np.float32)
 
-        rep = epreflight.check_fast_vs_slow_equivalence(batcher, sample_x, sample_w, n_rows=256, seed=42)
+        rep = epreflight.check_ordering_bias(batcher, sample_x, sample_w, sample_x, n_rows=256, seed=42)
         self.assertTrue(rep['passed'])
-        self.assertEqual(rep['mismatches'], 0)
-        self.assertIn('val_shuffled_ordering_bias', rep)
-        self.assertEqual(rep['shuffled_ordering_bias']['empty_move_not_at_tail_count'], 0.0)
-        self.assertEqual(rep['val_shuffled_ordering_bias']['empty_move_not_at_tail_count'], 0.0)
-        self.assertLess(rep['val_shuffled_ordering_bias']['species_all_sorted_share'], 0.03)
-        self.assertLess(rep['val_shuffled_ordering_bias']['moves_all_sorted_share'], 0.12)
+        self.assertEqual(rep['train_shuffled']['empty_move_not_at_tail_count'], 0.0)
+        self.assertEqual(rep['val_shuffled']['empty_move_not_at_tail_count'], 0.0)
+        self.assertLess(rep['val_shuffled']['species_all_sorted_share'], 0.03)
+        self.assertLess(rep['val_shuffled']['moves_all_sorted_share'], 0.12)
+
+        # Independent shuffle_moves=False reproduces legacy slot-only shuffling without perturbing moves.
+        _, slot_only_x, _ = batcher.assemble(
+            sample_x, sample_w, shuffle_slots=True, shuffle_moves=False, rng=np.random.default_rng(11)
+        )
+        slot_only_audit = edata.audit_ordering_bias(slot_only_x, vocab)
+        self.assertLess(slot_only_audit['species_all_sorted_share'], 0.03)
+        self.assertGreater(slot_only_audit['moves_all_sorted_share'], 0.95)
 
 
 class PlantedBugAndLossParityTest(unittest.TestCase):
@@ -549,18 +555,32 @@ class DeterministicValAndSamplerTest(unittest.TestCase):
         self.assertAlmostEqual(r_default_b4['value_ce'], r_explicit_preshuf['value_ce'], places=6)
         self.assertGreater(abs(r_default_b4['loss'] - r_unshuffled['loss']), 1e-4)
 
-        # Resume provenance must guard shuffle_slots / shuffle_moves / val_shuffle_slots so pre-#556
-        # checkpoints (missing val_shuffle_slots) cannot be silently spliced into shuffled runs.
+        # Resume provenance must guard shuffle_slots / shuffle_moves / val_shuffle_slots independently.
         spec = edata.ETTIN_SCALES['17m']
-        prov_on = etrain._resume_provenance(etrain.TrainConfig(shuffle_slots=True), spec, 'sha-test')
-        prov_off = etrain._resume_provenance(etrain.TrainConfig(shuffle_slots=False), spec, 'sha-test')
+        prov_on = etrain._resume_provenance(etrain.TrainConfig(), spec, 'sha-test')
+        prov_legacy_547 = etrain._resume_provenance(
+            etrain.TrainConfig(shuffle_slots=True, shuffle_moves=False, val_shuffle_slots=False), spec, 'sha-test'
+        )
         self.assertTrue(prov_on['shuffle_slots'])
         self.assertTrue(prov_on['shuffle_moves'])
         self.assertTrue(prov_on['val_shuffle_slots'])
-        self.assertFalse(prov_off['val_shuffle_slots'])
+        self.assertTrue(prov_legacy_547['shuffle_slots'])
+        self.assertFalse(prov_legacy_547['shuffle_moves'])
+        self.assertFalse(prov_legacy_547['val_shuffle_slots'])
         legacy_prov = {k: v for k, v in prov_on.items() if k not in ('shuffle_slots', 'shuffle_moves', 'val_shuffle_slots')}
         with self.assertRaises(ValueError):
             etrain._verify_resume_provenance(legacy_prov, prov_on, Path('legacy_resume.pt'))
+
+        # CLI defaults to shuffling moves and validation slots while allowing opt-out for legacy controls.
+        parser = etrain.build_arg_parser()
+        cfg_def = etrain.config_from_args(parser.parse_args(['--table', 't.npz', '--out-dir', 'o']))
+        self.assertTrue(cfg_def.shuffle_moves)
+        self.assertTrue(cfg_def.val_shuffle_slots)
+        cfg_opt_out = etrain.config_from_args(
+            parser.parse_args(['--table', 't.npz', '--out-dir', 'o', '--no-shuffle-moves', '--no-val-shuffle-slots'])
+        )
+        self.assertFalse(cfg_opt_out.shuffle_moves)
+        self.assertFalse(cfg_opt_out.val_shuffle_slots)
 
     def test_sampler_never_emits_mask_tracks_commit_ranks_and_mid_slot_pad(self):
         self.assertTrue(esample.has_mid_slot_pad([5, 0, 7], pad_id=0))

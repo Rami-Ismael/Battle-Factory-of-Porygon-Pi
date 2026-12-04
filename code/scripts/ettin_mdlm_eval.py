@@ -155,6 +155,7 @@ def load_ettin_ema_checkpoint(
     if not etrain.verify_tied_embeddings(model):
         model.tie_weights()
     model.to(device).eval()
+    ck_cfg = ck.get('config') if isinstance(ck.get('config'), dict) else {}
     meta = {
         'checkpoint_path': str(ckpt_path),
         'checkpoint_sha256': hashlib.sha256(ckpt_path.read_bytes()).hexdigest(),
@@ -166,6 +167,8 @@ def load_ettin_ema_checkpoint(
         'step': int(ck.get('step', -1)),
         'best_val_loss': ck.get('best_val_loss'),
         'null_ask': null_ask,
+        'shuffle_moves': bool(ck_cfg.get('shuffle_moves', False)),
+        'val_shuffle_slots': bool(ck_cfg.get('val_shuffle_slots', False)),
     }
     return model, meta
 
@@ -273,6 +276,18 @@ def summarize_stage1(
 # Stage 2: Within-model held-out diffusion bound & 256-candidate legality
 # ---------------------------------------------------------------------------
 
+def _resolve_stage2_shuffle_flags(
+    ckpt_meta: dict[str, Any],
+    shuffle_heldout_order: bool | None,
+) -> tuple[bool, bool]:
+    if shuffle_heldout_order is not None:
+        flag = bool(shuffle_heldout_order)
+        return flag, flag
+    val_slots = bool(ckpt_meta.get('val_shuffle_slots', False))
+    val_moves = bool(ckpt_meta.get('shuffle_moves', False) and val_slots)
+    return val_slots, val_moves
+
+
 def run_stage2_ettin(
     ckpt_path: Path,
     *,
@@ -290,7 +305,7 @@ def run_stage2_ettin(
     auto_batch: bool = False,
     target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
     tune_fields: Sequence[str] = ('val_batch', 'legality_batch'),
-    shuffle_slots: bool = True,
+    shuffle_heldout_order: bool | None = None,
     showdown_dir: str | None = None,
     validate_fn: Callable[[str], str | None] | None = None,
     model_and_meta: tuple[torch.nn.Module, dict[str, Any]] | None = None,
@@ -355,6 +370,7 @@ def run_stage2_ettin(
                 flush=True,
             )
 
+    eff_shuffle_slots, eff_shuffle_moves = _resolve_stage2_shuffle_flags(ckpt_meta, shuffle_heldout_order)
     t0 = time.perf_counter()
     diffusion_bound = etrain.evaluate_deterministic_val(
         model,
@@ -366,7 +382,8 @@ def run_stage2_ettin(
         strata_t=edata.VAL_STRATA_T,
         use_amp_bf16=use_amp,
         base_seed=20261114,
-        shuffle_slots=shuffle_slots,
+        shuffle_slots=eff_shuffle_slots,
+        shuffle_moves=eff_shuffle_moves,
     )
     bound_seconds = round(time.perf_counter() - t0, 3)
 
@@ -417,7 +434,8 @@ def run_stage2_ettin(
             'train_overlap': int(train_overlap),
             'val_overlap': int(val_overlap),
             'ask_mode': 'unconditional_n/a',
-            'shuffle_slots': bool(shuffle_slots),
+            'shuffle_slots': bool(eff_shuffle_slots),
+            'shuffle_moves': bool(eff_shuffle_moves),
             'cross_model_nats_comparable': False,
             'note': 'Within-model Ettin diffusion bound only; never compare against Net84 exact field nats.',
             'seconds': bound_seconds,
@@ -1477,7 +1495,7 @@ def _cmd_stage2(args: argparse.Namespace) -> None:
         auto_batch=auto_batch,
         target_vram_frac=float(args.target_vram_frac),
         tune_fields=tune_fields,
-        shuffle_slots=bool(args.shuffle_val_slots),
+        shuffle_heldout_order=args.shuffle_heldout_order,
         showdown_dir=args.showdown_dir,
     )
     atomic_write_json(Path(args.out), res)
@@ -1606,10 +1624,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     s2.add_argument('--auto-batch', action=argparse.BooleanOptionalAction, default=None)
     s2.add_argument('--target-vram-frac', type=float, default=etrain.DEFAULT_TARGET_VRAM_FRAC)
     s2.add_argument(
-        '--shuffle-val-slots',
+        '--shuffle-heldout-order',
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help='Deterministically permute held-out Pokémon slots and non-empty moves before scoring (#556).',
+        default=None,
+        help='Deterministically permute held-out Pokémon slots and non-empty moves before scoring '
+             '(defaults to matching the checkpoint training config).',
     )
     s2.add_argument('--showdown-dir', default=None)
     s2.set_defaults(func=_cmd_stage2)
