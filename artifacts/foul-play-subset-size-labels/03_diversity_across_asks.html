@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team variety across asks: distinct six-species line-ups and 5-team effective species</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:460px}
+</style>
+</head>
+<body>
+<main>
+<h1>Team variety across asks: distinct six-species line-ups and 5-team effective species</h1>
+<p class="sub">96 Showdown-legal teams per ask (3 seeds x 32 teams), species-first decoding, guidance 2.0, legal Pokémon construction filter on.</p>
+<div id="chart"></div>
+<p class="note">Shows distinct six-species line-ups and 5-team effective species across asks; highest training label in the corpus is 0.616 (between 14/24 and 15/24).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis"}, "legend": {"top": 4}, "grid": [{"left": 62, "right": "53%", "top": 58, "bottom": 56}, {"left": "54%", "right": 28, "top": 58, "bottom": 56}], "xAxis": [{"type": "category", "gridIndex": 0, "data": ["2/24", "4/24", "6/24", "8/24", "10/24", "12/24", "14/24", "16/24"], "name": "Asked Foul Play win rate", "nameLocation": "middle", "nameGap": 32}, {"type": "category", "gridIndex": 1, "data": ["2/24", "4/24", "6/24", "8/24", "10/24", "12/24", "14/24", "16/24"], "name": "Asked Foul Play win rate", "nameLocation": "middle", "nameGap": 32}], "yAxis": [{"type": "value", "gridIndex": 0, "name": "Distinct line-ups (of 96 teams)", "min": 0, "max": 96}, {"type": "value", "gridIndex": 1, "name": "5-team effective species", "min": 0, "max": 24}], "series": [{"name": "All 39 opponents (control)", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "data": [96, 96, 95, 82, 74, 50, 13, 6], "symbolSize": 7, "lineStyle": {"width": 2.5, "color": "#2563eb"}, "itemStyle": {"color": "#2563eb"}, "emphasis": {"focus": "series"}}, {"name": "10 to 39 opponents", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "data": [96, 96, 96, 82, 63, 45, 22, 20], "symbolSize": 7, "lineStyle": {"width": 2.5, "color": "#10b981"}, "itemStyle": {"color": "#10b981"}, "emphasis": {"focus": "series"}}, {"name": "1 to 39 opponents", "type": "line", "xAxisIndex": 0, "yAxisIndex": 0, "data": [96, 96, 95, 82, 64, 50, 44, 52], "symbolSize": 7, "lineStyle": {"width": 2.5, "color": "#f59e0b"}, "itemStyle": {"color": "#f59e0b"}, "emphasis": {"focus": "series"}}, {"name": "All 39 opponents (control)", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "data": [23.032, 20.733, 16.943, 13.921, 11.996, 9.788, 6.69, 6.393], "symbolSize": 7, "lineStyle": {"width": 2.5, "color": "#2563eb"}, "itemStyle": {"color": "#2563eb"}, "emphasis": {"focus": "series"}}, {"name": "10 to 39 opponents", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "data": [23.455, 20.946, 17.193, 13.739, 12.043, 9.936, 7.308, 7.103], "symbolSize": 7, "lineStyle": {"width": 2.5, "color": "#10b981"}, "itemStyle": {"color": "#10b981"}, "emphasis": {"focus": "series"}}, {"name": "1 to 39 opponents", "type": "line", "xAxisIndex": 1, "yAxisIndex": 1, "data": [23.675, 21.099, 17.137, 13.839, 12.138, 10.402, 9.686, 10.494], "symbolSize": 7, "lineStyle": {"width": 2.5, "color": "#f59e0b"}, "itemStyle": {"color": "#f59e0b"}, "emphasis": {"focus": "series"}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
