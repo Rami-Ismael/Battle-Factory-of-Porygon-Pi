@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Probe 1A: VGC 2024 Regulation F Paste Bits-per-Byte Across Training</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:450px}
+</style>
+</head>
+<body>
+<main>
+<h1>Probe 1A: VGC 2024 Regulation F Paste Bits-per-Byte Across Training</h1>
+<p class="sub">Lower bits-per-byte (BPB) means stronger native Showdown paste modeling across 250 deduplicated Regulation F teams.</p>
+<div id="chart"></div>
+<p class="note">Tokens on log scale; step 0 anchored at 0.5B. Compare OLMo 2 7B (Dec 2023) vs OLMo 3 7B (Mid-2025) for Prediction P2.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis"}, "legend": {"top": 4, "type": "plain"}, "grid": {"left": 68, "right": 32, "top": 84, "bottom": 88}, "xAxis": {"type": "log", "name": "Cumulative training tokens (billions; step 0 plotted at 0.5B)", "nameLocation": "middle", "nameGap": 26, "min": 0.4, "max": 8000}, "yAxis": {"type": "value", "name": "Bits per byte (lower is better)", "nameGap": 14}, "dataZoom": [{"type": "inside"}, {"type": "slider", "height": 18, "bottom": 8}], "series": [{"name": "OLMo 2 1B (Dec 2023) — Reg F EV", "type": "line", "symbolSize": 6, "smooth": false, "data": [[0.5, 6.5228, "stage1-step0-tokens0B"], [1.0, 4.0064, "stage1-step300-tokens1B"], [21.0, 1.2447, "stage1-step10000-tokens21B"], [49.0, 1.1272, "stage1-step23100-tokens49B"], [105.0, 1.0488, "stage1-step50000-tokens105B"], [504.0, 1.0488, "stage1-step240000-tokens504B"], [1007.0, 1.0526, "stage1-step480000-tokens1007B"], [4001.0, 0.9646, "stage1-step1907359-tokens4001B"], [4052.0, 1.0675, "stage2-ingredient1-step23852-tokens51B"], [4052.0, 1.0374, "main"]], "itemStyle": {"color": "#475569"}, "lineStyle": {"width": 2.4, "color": "#475569"}, "emphasis": {"focus": "series"}}, {"name": "OLMo 2 7B (Dec 2023) — Reg F EV", "type": "line", "symbolSize": 6, "smooth": false, "data": [[1.0, 4.3998, "stage1-step150-tokens1B"], [5.0, 2.2635, "stage1-step1000-tokens5B"], [26.0, 1.1375, "stage1-step6000-tokens26B"], [51.0, 1.009, "stage1-step12000-tokens51B"], [101.0, 0.9664, "stage1-step24000-tokens101B"], [500.0, 0.9164, "stage1-step119000-tokens500B"], [999.0, 0.8917, "stage1-step238000-tokens999B"], [3896.0, 0.8453, "stage1-step928646-tokens3896B"], [3946.0, 0.8581, "stage2-ingredient1-step11931-tokens50B"], [3946.0, 0.8502, "main"]], "itemStyle": {"color": "#1d4ed8"}, "lineStyle": {"width": 2.4, "color": "#1d4ed8"}, "emphasis": {"focus": "series"}}, {"name": "OLMo 2 13B (Dec 2023) — Reg F EV", "type": "line", "symbolSize": 6, "smooth": false, "data": [[0.5, 6.8427, "stage1-step0-tokens0B"], [51.0, 5.9164, "stage1-step6000-tokens51B"], [504.0, 0.8873, "stage1-step60000-tokens504B"], [999.0, 0.8823, "stage1-step119000-tokens999B"], [1997.0, 0.8522, "stage1-step238000-tokens1997B"], [5001.0, 0.7781, "stage1-step596057-tokens5001B"], [5301.0, 0.8002, "main"]], "itemStyle": {"color": "#6d28d9"}, "lineStyle": {"width": 2.4, "color": "#6d28d9"}, "emphasis": {"focus": "series"}}, {"name": "OLMo 2 32B final (Dec 2023) — Reg F EV", "type": "scatter", "symbolSize": 10, "smooth": false, "data": [[6357.0, 0.748, "main"]], "itemStyle": {"color": "#b91c1c"}, "lineStyle": {"width": 2.4, "color": "#b91c1c"}, "emphasis": {"focus": "series"}}, {"name": "OLMo 3 7B (Mid-2025) — Reg F EV", "type": "line", "symbolSize": 6, "smooth": false, "data": [[0.5, 6.9186, "stage1-step0"], [50.0, 0.9222, "stage1-step12000"], [500.0, 0.7412, "stage1-step119000"], [1000.0, 0.7238, "stage1-step238000"], [3000.0, 0.6923, "stage1-step715000"], [5930.0, 0.6233, "stage1-step1413814"], [6080.0, 0.7974, "main"]], "itemStyle": {"color": "#0f766e"}, "lineStyle": {"width": 2.4, "color": "#0f766e"}, "emphasis": {"focus": "series"}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#475569": "#94a3b8", "#1d4ed8": "#60a5fa", "#6d28d9": "#c084fc", "#b91c1c": "#f87171", "#0f766e": "#2dd4bf", "#b45309": "#fbbf24"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
