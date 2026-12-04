@@ -27,6 +27,7 @@ def _synthetic_arm(run_name: str, reader_name: str, peak_lr: float, val20: float
             'rule_shares': {
                 'Stat Points over 66': 0.35,
                 'item used more than once': 0.28,
+                'not a Reg M-B item': 0.26,
                 'a name Showdown does not know': 0.25,
                 'species used more than once': 0.02,
                 "move the species can't learn": 0.02,
@@ -60,16 +61,16 @@ class EttinLrSweepReportTest(unittest.TestCase):
         self.assertLess(diff_drop, 0.0)
         self.assertLess(hi_drop, 0.0)
 
-    def test_build_report_judges_pass_fail_and_writes_echarts_figures(self):
+    def test_build_report_judges_pass_fail_includes_all_active_rules_and_writes_per_epoch_curves(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             p_pass = root / 'lr5e4.json'
             p_fail_drop = root / 'lr1e3.json'
-            # Beats 0.300631 and keeps legality (~25% -> 16/64 = 80/320) -> PASS
+            # Beats 0.300631 and keeps legality (~25% -> 16/64 = 80/320)
             p_pass.write_text(json.dumps(_synthetic_arm(
                 'enc_mdlm_full_17m_lr5e4', 'Peak 5e-4, floor 5e-5 (enc_mdlm_full_17m_lr5e4)', 5e-4, 0.2995, 16,
             )))
-            # Beats 0.300631 on loss, but legality collapses (8/64 = 40/320) -> FAIL legality guard
+            # Beats 0.300631 on loss, but legality collapses (8/64 = 40/320)
             p_fail_drop.write_text(json.dumps(_synthetic_arm(
                 'enc_mdlm_full_17m_lr1e3', 'Peak 1e-3, floor 1e-4 (enc_mdlm_full_17m_lr1e3)', 1e-3, 0.2990, 8,
             )))
@@ -79,13 +80,22 @@ class EttinLrSweepReportTest(unittest.TestCase):
             self.assertEqual(rep['passing_arms'], ['enc_mdlm_full_17m_lr5e4'])
             self.assertEqual(rep['control_ep16_20_legal'], 81)
             self.assertEqual(rep['control_ep16_20_total'], 320)
-            for fname in ('lr_sweep_val_loss.html', 'lr_sweep_legality.html', 'lr_sweep_rule_breaks.html'):
+            self.assertIn('not a Reg M-B item', rep['active_rules'])
+            self.assertIn('not a Reg M-B item', rep['arms'][0]['rule_shares_by_epoch'])
+            for fname in (
+                'lr_sweep_val_loss.html',
+                'lr_sweep_legality.html',
+                'lr_sweep_rule_breaks.html',
+                'lr_sweep_rule_curves.html',
+            ):
                 fp = out_dir / 'figures' / fname
                 self.assertTrue(fp.exists(), f'missing {fname}')
-                self.assertIn('echarts', fp.read_text())
+                txt = fp.read_text()
+                self.assertIn('echarts', txt)
+                self.assertNotIn('Gate A', txt)
             md = (out_dir / 'lr_sweep_summary.md').read_text()
-            self.assertIn('PASS', md)
-            self.assertIn('FAIL', md)
+            self.assertIn('Clears loss bar, holds legality', md)
+            self.assertIn('Clears loss bar, loses legality', md)
 
 
 if __name__ == '__main__':

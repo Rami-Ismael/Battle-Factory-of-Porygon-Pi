@@ -6,41 +6,54 @@ import json
 import math
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 _SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
-if _SRC_DIR not in sys.path:
-    sys.path.insert(0, _SRC_DIR)
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
 from echarts_chart import write_chart
+from ettin_mdlm_eval import wilson_ci as _eval_wilson_ci
 
 DEFAULT_CONTROL_JSON = Path(__file__).resolve().parents[1] / 'data/ettin_17m_control_curve.json'
-KEY_RULES: tuple[str, ...] = (
+CURVE_RULES: tuple[str, ...] = (
     'Stat Points over 66',
-    'item used more than once',
     'a name Showdown does not know',
+    'item used more than once',
+    'not a Reg M-B item',
     'species used more than once',
     "move the species can't learn",
-    "ability the species can't have",
 )
-ARM_COLORS: dict[str, str] = {
-    'enc_mdlm_full_17m': '#4f46e5',
-    'enc_mdlm_full_17m_lr5e4': '#059669',
-    'enc_mdlm_full_17m_lr1e3': '#d97706',
+
+
+@dataclass(frozen=True)
+class ArmMeta:
+    label: str
+    color: str
+    is_control: bool = False
+
+
+ARM_META: dict[str, ArmMeta] = {
+    'enc_mdlm_full_17m': ArmMeta('Peak 3e-4, floor 3e-5 (control)', '#4f46e5', is_control=True),
+    'enc_mdlm_full_17m_lr5e4': ArmMeta('Peak 5e-4, floor 5e-5', '#059669'),
+    'enc_mdlm_full_17m_lr1e3': ArmMeta('Peak 1e-3, floor 1e-4', '#d97706'),
 }
 
 
+def _arm_meta(run_name: str, fallback_label: str) -> ArmMeta:
+    return ARM_META.get(run_name, ArmMeta(fallback_label or run_name, '#64748b'))
+
+
 def wilson_ci(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
-    """Wilson score 95% confidence interval for binomial proportion `k / n`."""
-    if n <= 0:
+    """Wilson score 95% confidence interval `(lo, hi)` delegating to `ettin_mdlm_eval.wilson_ci`."""
+    res = _eval_wilson_ci(k, n, z=z)
+    if res['lo'] is None or res['hi'] is None:
         return (0.0, 0.0)
-    p = float(k) / float(n)
-    z2 = z * z
-    denom = 1.0 + z2 / n
-    center = (p + z2 / (2.0 * n)) / denom
-    half = (z / denom) * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)
-    return (max(0.0, center - half), min(1.0, center + half))
+    return (float(res['lo']), float(res['hi']))
 
 
 def newcombe_diff_ci(k1: int, n1: int, k2: int, n2: int) -> tuple[float, float, float]:
@@ -57,6 +70,16 @@ def newcombe_diff_ci(k1: int, n1: int, k2: int, n2: int) -> tuple[float, float, 
 
 def _curve_map(run_data: dict[str, Any]) -> dict[int, dict[str, Any]]:
     return {int(row['epoch']): row for row in (run_data.get('curves') or []) if row.get('epoch') is not None}
+
+
+def _all_rules(loaded: Sequence[tuple[dict[str, Any], dict[int, dict[str, Any]]]]) -> list[str]:
+    names: set[str] = set()
+    for _, cmap in loaded:
+        for row in cmap.values():
+            rs = row.get('rule_shares')
+            if isinstance(rs, dict):
+                names.update(rs.keys())
+    return sorted(names)
 
 
 def _legal_count_for_row(row: dict[str, Any]) -> tuple[int, int]:
@@ -85,22 +108,16 @@ def pooled_legality(curves_by_ep: dict[int, dict[str, Any]], start_ep: int = 16,
             epochs_present.append(ep)
     rate = (legal / total) if total > 0 else None
     ci = wilson_ci(legal, total) if total > 0 else (None, None)
-    return {
-        'epochs': epochs_present,
-        'legal': legal,
-        'total': total,
-        'rate': rate,
-        'ci95': list(ci),
-    }
+    return {'epochs': epochs_present, 'legal': legal, 'total': total, 'rate': rate, 'ci95': list(ci)}
 
 
 def mean_rule_shares(
     curves_by_ep: dict[int, dict[str, Any]],
+    rules: Sequence[str],
     start_ep: int = 16,
     end_ep: int = 20,
-    rules: Sequence[str] = KEY_RULES,
 ) -> dict[str, float | None]:
-    """Mean per-rule violation share across `[start_ep, end_ep]` for each rule."""
+    """Mean per-rule violation share across `[start_ep, end_ep]` for every rule."""
     out: dict[str, float | None] = {}
     for rule in rules:
         vals = [
@@ -111,6 +128,25 @@ def mean_rule_shares(
             and row['rule_shares'].get(rule) is not None
         ]
         out[rule] = (sum(vals) / len(vals)) if vals else None
+    return out
+
+
+def rule_shares_by_epoch(
+    curves_by_ep: dict[int, dict[str, Any]],
+    rules: Sequence[str],
+    start_ep: int = 1,
+    end_ep: int = 20,
+) -> dict[str, dict[int, float | None]]:
+    """Per-epoch rule violation shares across `[start_ep, end_ep]` for every rule."""
+    out: dict[str, dict[int, float | None]] = {}
+    for rule in rules:
+        per_ep: dict[int, float | None] = {}
+        for ep in range(start_ep, end_ep + 1):
+            row = curves_by_ep.get(ep)
+            rs = row.get('rule_shares') if isinstance(row, dict) else None
+            val = rs.get(rule) if isinstance(rs, dict) else None
+            per_ep[ep] = None if val is None else float(val)
+        out[rule] = per_ep
     return out
 
 
@@ -125,15 +161,33 @@ def _legality_comparison(pooled: dict[str, Any], control_pooled: dict[str, Any])
     }
 
 
+def _verdict_text(arm: dict[str, Any]) -> str:
+    if _arm_meta(arm['run_name'], arm['reader_name']).is_control:
+        return 'Control baseline'
+    val_ok = bool(arm['val_loss_passed'])
+    leg_ok = bool(arm['legality_diff_vs_control']['no_clear_drop'])
+    diff = arm['legality_diff_vs_control']['diff']
+    if val_ok and leg_ok:
+        return 'Clears loss bar, holds legality'
+    if val_ok:
+        return 'Clears loss bar, loses legality'
+    if not leg_ok:
+        return 'Misses loss bar, loses legality'
+    if diff is not None and diff < 0:
+        return 'Misses loss bar, trails legality'
+    return 'Misses loss bar, holds legality'
+
+
 def summarize_arm(
     arm_data: dict[str, Any],
     *,
     control_curves: dict[int, dict[str, Any]],
     control_pooled: dict[str, Any],
+    rules: Sequence[str],
     screen_epoch: int = 20,
     target_control_epoch: int = 30,
 ) -> dict[str, Any]:
-    """Evaluate one arm against `#547`'s epoch-20 validation loss and epochs 16-20 legality criteria."""
+    """Evaluate one arm against `#547`'s epoch-20 validation loss, epochs 16-20 legality, and per-epoch rule log."""
     curves = _curve_map(arm_data)
     ep_row = curves.get(screen_epoch, {})
     last_ep = max(curves, default=0)
@@ -164,40 +218,36 @@ def summarize_arm(
         'last_epoch_val_loss': curves.get(last_ep, {}).get('val_loss'),
         'pooled_legality_16_20': pooled,
         'legality_diff_vs_control': leg_cmp,
-        'mean_rule_shares_16_20': mean_rule_shares(curves, 16, screen_epoch),
+        'mean_rule_shares_16_20': mean_rule_shares(curves, rules, 16, screen_epoch),
+        'rule_shares_by_epoch': rule_shares_by_epoch(curves, rules, 1, screen_epoch),
         'passes_screen': bool(val_pass and leg_cmp['no_clear_drop']),
     }
 
 
-def _short_legend(run_name: str, reader_name: str) -> str:
-    if run_name == 'enc_mdlm_full_17m':
-        return 'Peak 3e-4, floor 3e-5 (control)'
-    if run_name == 'enc_mdlm_full_17m_lr5e4':
-        return 'Peak 5e-4, floor 5e-5'
-    if run_name == 'enc_mdlm_full_17m_lr1e3':
-        return 'Peak 1e-3, floor 1e-4'
-    return reader_name
-
-
-def _val_loss_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]], ctrl_ep20: float, ctrl_ep30: float) -> dict[str, Any]:
+def _val_loss_option(
+    arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]],
+    ctrl_ep20: float,
+    ctrl_ep30: float,
+) -> dict[str, Any]:
     series: list[dict[str, Any]] = []
     for arm_data, cmap in arms:
         run_name = str(arm_data.get('run_name', ''))
+        meta = _arm_meta(run_name, str(arm_data.get('reader_name') or run_name))
         pts = [
             [ep, round(float(cmap[ep]['val_loss']), 6)]
             for ep in range(1, 21)
             if ep in cmap and cmap[ep].get('val_loss') is not None
         ]
         s: dict[str, Any] = {
-            'name': _short_legend(run_name, str(arm_data.get('reader_name') or run_name)),
+            'name': meta.label,
             'type': 'line',
             'data': pts,
             'emphasis': {'focus': 'series'},
             'symbolSize': 6,
             'lineStyle': {'width': 2.5},
-            'itemStyle': {'color': ARM_COLORS.get(run_name, '#64748b')},
+            'itemStyle': {'color': meta.color},
         }
-        if run_name == 'enc_mdlm_full_17m':
+        if meta.is_control:
             s['markLine'] = {
                 'silent': True,
                 'symbol': 'none',
@@ -212,7 +262,11 @@ def _val_loss_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]
                         'yAxis': ctrl_ep30,
                         'name': 'Pass bar',
                         'lineStyle': {'color': '#dc2626', 'type': 'dashed', 'width': 1.6},
-                        'label': {'formatter': f'Pass bar = control ep 30 ({ctrl_ep30:.4f})', 'position': 'insideStartBottom', 'color': '#dc2626'},
+                        'label': {
+                            'formatter': f'Pass bar = control ep 30 ({ctrl_ep30:.4f})',
+                            'position': 'insideStartBottom',
+                            'color': '#dc2626',
+                        },
                     },
                 ],
             }
@@ -221,8 +275,14 @@ def _val_loss_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]
         'tooltip': {'trigger': 'axis'},
         'legend': {'top': 6},
         'grid': {'left': 74, 'right': 28, 'top': 52, 'bottom': 48},
-        'xAxis': {'type': 'value', 'name': 'Epoch (80-epoch cosine schedule)', 'nameLocation': 'middle', 'nameGap': 28, 'min': 1, 'max': 20},
-        'yAxis': {'type': 'value', 'name': 'Validation loss', 'nameLocation': 'middle', 'nameGap': 52, 'min': 0.292, 'max': 0.435},
+        'xAxis': {
+            'type': 'value', 'name': 'Epoch (80-epoch cosine schedule)',
+            'nameLocation': 'middle', 'nameGap': 28, 'min': 1, 'max': 20,
+        },
+        'yAxis': {
+            'type': 'value', 'name': 'Validation loss',
+            'nameLocation': 'middle', 'nameGap': 52, 'min': 0.292, 'max': 0.435,
+        },
         'series': series,
     }
 
@@ -231,21 +291,22 @@ def _legality_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]
     series: list[dict[str, Any]] = []
     for arm_data, cmap in arms:
         run_name = str(arm_data.get('run_name', ''))
-        pts = []
-        for ep in range(1, 21):
-            row = cmap.get(ep)
-            if row is not None and row.get('illegal_share') is not None:
-                pts.append([ep, round((1.0 - float(row['illegal_share'])) * 100.0, 2)])
+        meta = _arm_meta(run_name, str(arm_data.get('reader_name') or run_name))
+        pts = [
+            [ep, round((1.0 - float(row['illegal_share'])) * 100.0, 2)]
+            for ep in range(1, 21)
+            if (row := cmap.get(ep)) is not None and row.get('illegal_share') is not None
+        ]
         s: dict[str, Any] = {
-            'name': _short_legend(run_name, str(arm_data.get('reader_name') or run_name)),
+            'name': meta.label,
             'type': 'line',
             'data': pts,
             'emphasis': {'focus': 'series'},
             'symbolSize': 6,
             'lineStyle': {'width': 2.5},
-            'itemStyle': {'color': ARM_COLORS.get(run_name, '#64748b')},
+            'itemStyle': {'color': meta.color},
         }
-        if run_name == 'enc_mdlm_full_17m':
+        if meta.is_control:
             s['markArea'] = {
                 'silent': True,
                 'itemStyle': {'color': 'rgba(148, 163, 184, 0.14)'},
@@ -255,7 +316,10 @@ def _legality_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]
                 'silent': True,
                 'symbol': 'none',
                 'lineStyle': {'type': 'dashed', 'width': 1.4, 'color': '#dc2626'},
-                'data': [{'yAxis': 50.0, 'label': {'formatter': 'Gate A battle threshold (50%)', 'position': 'insideStartBottom', 'color': '#dc2626'}}],
+                'data': [{
+                    'yAxis': 50.0,
+                    'label': {'formatter': '50% legal, needed before battles', 'position': 'insideStartBottom', 'color': '#dc2626'},
+                }],
             }
         series.append(s)
     return {
@@ -268,40 +332,97 @@ def _legality_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]
     }
 
 
-def _rule_breaks_option(summaries: list[dict[str, Any]]) -> dict[str, Any]:
+def _active_rules_sorted(summaries: Sequence[dict[str, Any]], min_share: float = 0.01) -> list[str]:
+    max_by_rule: dict[str, float] = {}
+    for summ in summaries:
+        for rule, share in (summ.get('mean_rule_shares_16_20') or {}).items():
+            if share is not None:
+                max_by_rule[rule] = max(max_by_rule.get(rule, 0.0), float(share))
+    chosen = [r for r, v in sorted(max_by_rule.items(), key=lambda kv: (-kv[1], kv[0])) if v >= min_share]
+    return chosen or list(CURVE_RULES)
+
+
+def _rule_breaks_option(summaries: list[dict[str, Any]], active_rules: Sequence[str]) -> dict[str, Any]:
     series: list[dict[str, Any]] = []
     for summ in summaries:
-        run_name = summ['run_name']
+        meta = _arm_meta(summ['run_name'], summ['reader_name'])
         vals = [
             round(float(summ['mean_rule_shares_16_20'][r]) * 100.0, 1)
             if summ['mean_rule_shares_16_20'].get(r) is not None
             else 0.0
-            for r in KEY_RULES
+            for r in active_rules
         ]
         series.append({
-            'name': _short_legend(run_name, summ['reader_name']),
+            'name': meta.label,
             'type': 'bar',
             'data': vals,
             'emphasis': {'focus': 'series'},
-            'itemStyle': {'color': ARM_COLORS.get(run_name, '#64748b')},
+            'itemStyle': {'color': meta.color},
         })
     return {
         'tooltip': {'trigger': 'axis', 'axisPointer': {'type': 'shadow'}},
         'legend': {'top': 6},
-        'grid': {'left': 68, 'right': 24, 'top': 52, 'bottom': 94},
-        'xAxis': {'type': 'category', 'data': list(KEY_RULES), 'axisLabel': {'rotate': 18, 'interval': 0}},
+        'grid': {'left': 68, 'right': 24, 'top': 52, 'bottom': 102},
+        'xAxis': {'type': 'category', 'data': list(active_rules), 'axisLabel': {'rotate': 20, 'interval': 0}},
         'yAxis': {'type': 'value', 'name': 'Mean violation share (%)', 'nameLocation': 'middle', 'nameGap': 44, 'min': 0},
         'series': series,
     }
 
 
+def _rule_curves_option(summaries: list[dict[str, Any]], panel_rules: Sequence[str]) -> dict[str, Any]:
+    """2x3 multi-grid showing per-epoch rule-breaking percentages over epochs 1 to 20."""
+    grids: list[dict[str, Any]] = []
+    x_axes: list[dict[str, Any]] = []
+    y_axes: list[dict[str, Any]] = []
+    titles: list[dict[str, Any]] = []
+    series: list[dict[str, Any]] = []
+    n_cols = 3
+    for idx, rule in enumerate(panel_rules[:6]):
+        row_i, col_i = divmod(idx, n_cols)
+        left_pct = 6 + col_i * 32
+        top_pct = 13 + row_i * 45
+        grids.append({'left': f'{left_pct}%', 'top': f'{top_pct}%', 'width': '26%', 'height': '32%'})
+        titles.append({'text': rule, 'left': f'{left_pct}%', 'top': f'{top_pct - 6}%', 'textStyle': {'fontSize': 12}})
+        x_axes.append({'type': 'value', 'gridIndex': idx, 'min': 1, 'max': 20, 'interval': 5})
+        y_axes.append({'type': 'value', 'gridIndex': idx, 'min': 0, 'max': 100, 'axisLabel': {'formatter': '{value}%'}})
+        for summ in summaries:
+            meta = _arm_meta(summ['run_name'], summ['reader_name'])
+            per_ep = (summ.get('rule_shares_by_epoch') or {}).get(rule) or {}
+            pts = [
+                [ep, round(float(per_ep[ep]) * 100.0, 1)]
+                for ep in range(1, 21)
+                if per_ep.get(ep) is not None
+            ]
+            series.append({
+                'name': meta.label,
+                'type': 'line',
+                'xAxisIndex': idx,
+                'yAxisIndex': idx,
+                'data': pts,
+                'emphasis': {'focus': 'series'},
+                'symbolSize': 4,
+                'lineStyle': {'width': 2.0},
+                'itemStyle': {'color': meta.color},
+            })
+    return {
+        'title': titles,
+        'tooltip': {'trigger': 'axis'},
+        'legend': {'top': 4},
+        'grid': grids,
+        'xAxis': x_axes,
+        'yAxis': y_axes,
+        'series': series,
+    }
+
+
 def _format_markdown(report: dict[str, Any]) -> str:
+    ctrl_pct = 100.0 * report['control_ep16_20_legal'] / max(report['control_ep16_20_total'], 1)
     lines = [
-        "## Ettin 17M learning-rate screen (epochs 1-20 of 80-epoch schedule, #547)",
+        '## Ettin 17M learning-rate screen (epochs 1-20 of 80-epoch schedule, #547)',
         '',
-        f"Pass bar: epoch-20 validation loss <= `{report['pass_bar_val_loss']:.4f}` (control epoch 30) and no clear drop in epochs 16-20 pooled legality vs. control `{report['control_ep16_20_legal']}/{report['control_ep16_20_total']}` (`{100.0 * report['control_ep16_20_legal'] / max(report['control_ep16_20_total'], 1):.1f}%`).",
+        f"Pass bar: epoch-20 validation loss <= `{report['pass_bar_val_loss']:.4f}` (control epoch 30) and no clear drop in epochs 16-20 pooled legality vs. control `{report['control_ep16_20_legal']}/{report['control_ep16_20_total']}` (`{ctrl_pct:.1f}%`).",
         '',
-        '| Arm | Stop | Val loss @ ep 20 | Delta vs control ep 20 | Pooled legal (ep 16-20) | Legality diff 95% CI | Screen verdict |',
+        '| Arm | Stop | Val loss @ ep 20 | Delta vs control ep 20 | Pooled legal (ep 16-20) | Legality diff 95% CI | Outcome |',
         '| --- | --- | ---: | ---: | ---: | ---: | --- |',
     ]
     for arm in report['arms']:
@@ -315,9 +436,8 @@ def _format_markdown(report: dict[str, Any]) -> str:
             if dc['diff'] is None
             else f"{dc['diff'] * 100:+.1f} pp [{dc['ci95'][0] * 100:+.1f}, {dc['ci95'][1] * 100:+.1f}]"
         )
-        verdict = 'Control' if arm['run_name'] == 'enc_mdlm_full_17m' else ('PASS' if arm['passes_screen'] else 'FAIL')
         lines.append(
-            f"| {arm['reader_name']} | `{arm['stop_reason']}` @ ep {arm['stopped_epoch']} | {vl} | {dv} | {pl_s} | {dc_s} | {verdict} |"
+            f"| {arm['reader_name']} | `{arm['stop_reason']}` @ ep {arm['stopped_epoch']} | {vl} | {dv} | {pl_s} | {dc_s} | {_verdict_text(arm)} |"
         )
     return '\n'.join(lines) + '\n'
 
@@ -328,7 +448,7 @@ def build_report(
     control_path: Path = DEFAULT_CONTROL_JSON,
     out_dir: Path,
 ) -> dict[str, Any]:
-    """Generate JSON summary, Markdown table, and three ECharts HTML figures for `#547`."""
+    """Generate JSON summary, Markdown table, and four ECharts HTML figures (including per-epoch rule curves) for `#547`."""
     ctrl_data = json.loads(Path(control_path).read_text())
     ctrl_curves = _curve_map(ctrl_data)
     ctrl_pooled = pooled_legality(ctrl_curves, 16, 20)
@@ -341,10 +461,14 @@ def build_report(
             d = json.loads(Path(path).read_text())
             loaded.append((d, _curve_map(d)))
 
+    rules = _all_rules(loaded)
     summaries = [
-        summarize_arm(d, control_curves=ctrl_curves, control_pooled=ctrl_pooled)
+        summarize_arm(d, control_curves=ctrl_curves, control_pooled=ctrl_pooled, rules=rules)
         for d, _ in loaded
     ]
+    active_rules = _active_rules_sorted(summaries, min_share=0.01)
+    panel_rules = [r for r in CURVE_RULES if r in rules] or active_rules[:6]
+
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     fig_dir = out_dir / 'figures'
@@ -353,7 +477,7 @@ def build_report(
         fig_dir / 'lr_sweep_val_loss.html',
         title='Ettin 17M validation loss over epochs 1 to 20 by peak learning rate',
         subtitle='Deterministic 8-stratum fixed-t validation loss on 3,344 clean rows; 80-epoch cosine schedule.',
-        note='Dashed lines mark control epoch 20 (0.3069) and the pass bar from control epoch 30 (0.3006).',
+        note=f'Dashed lines mark control epoch 20 ({ctrl_ep20:.4f}) and the pass bar from control epoch 30 ({ctrl_ep30:.4f}).',
     )
     write_chart(
         _legality_option(loaded),
@@ -363,10 +487,17 @@ def build_report(
         note='Shaded region highlights epochs 16 to 20 (320 pooled draws per arm) used for the legality guard.',
     )
     write_chart(
-        _rule_breaks_option(summaries),
+        _rule_breaks_option(summaries, active_rules),
         fig_dir / 'lr_sweep_rule_breaks.html',
-        title='Rule-breaking shares in epochs 16 to 20 by peak learning rate',
-        subtitle='Mean share of unconstrained teams violating each rule across epochs 16 to 20.',
+        title='Active rule-breaking shares in epochs 16 to 20 by peak learning rate',
+        subtitle='Mean share of unconstrained teams violating every rule with >= 1% violations across epochs 16 to 20.',
+    )
+    write_chart(
+        _rule_curves_option(summaries, panel_rules),
+        fig_dir / 'lr_sweep_rule_curves.html',
+        title='Rule-breaking log over training (epochs 1 to 20) by peak learning rate',
+        subtitle='Per-epoch share of unconstrained teams breaking each of the six most frequent rules (64 draws/epoch).',
+        height=560,
     )
 
     report: dict[str, Any] = {
@@ -374,8 +505,13 @@ def build_report(
         'pass_bar_val_loss': ctrl_ep30,
         'control_ep16_20_legal': ctrl_pooled['legal'],
         'control_ep16_20_total': ctrl_pooled['total'],
+        'active_rules': active_rules,
         'arms': summaries,
-        'passing_arms': [a['run_name'] for a in summaries if a['run_name'] != 'enc_mdlm_full_17m' and a['passes_screen']],
+        'passing_arms': [
+            a['run_name']
+            for a in summaries
+            if not _arm_meta(a['run_name'], a['reader_name']).is_control and a['passes_screen']
+        ],
     }
     (out_dir / 'lr_sweep_summary.json').write_text(json.dumps(report, indent=2) + '\n')
     (out_dir / 'lr_sweep_summary.md').write_text(_format_markdown(report))

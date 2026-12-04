@@ -1188,6 +1188,73 @@ class LrSweepControlsTest(unittest.TestCase):
         self.assertAlmostEqual(losses[30], 0.300631, places=5)
         self.assertIn(80, losses)
 
+    def test_continued_run_crash_recovery_overwrites_stale_final_checkpoint(self):
+        import checkpoints as ckpt_io
+
+        tok, dataset = self._tiny_dataset()
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            cfg1 = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=str(out_dir),
+                run_name='cont_crash', epochs=6, stop_after_epoch=1, global_batch=4, micro_batch=4,
+                val_batch=2, peak_lr=5e-4, min_lr=5e-5, warmup_steps=1, patience=10, seed=0, device='cpu',
+                legality_teams=2, legality_steps=4, legality_batch=2, val_strata_t=(0.5,),
+                matched_epochs=(1,), resume=True,
+            )
+            m1 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            etrain.train_ettin_mdlm(cfg1, model=m1, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            # Save the epoch-1 _final.pt bytes, then continue to epoch 2 and restore stale epoch-1 _final.pt
+            stale_final_bytes = (out_dir / 'cont_crash_final.pt').read_bytes()
+            cfg2 = etrain.TrainConfig(**{**etrain.asdict(cfg1), 'stop_after_epoch': 2})
+            m2 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            etrain.train_ettin_mdlm(cfg2, model=m2, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            (out_dir / 'cont_crash_final.pt').write_bytes(stale_final_bytes)
+            stale_json = json.loads((out_dir / 'cont_crash.json').read_text())
+            stale_json['stop_reason'] = 'running'
+            (out_dir / 'cont_crash.json').write_text(json.dumps(stale_json))
+
+            m3 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            rec = etrain.train_ettin_mdlm(cfg2, model=m3, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            self.assertEqual(rec['stop_reason'], 'scheduled_stop')
+            repaired_ck = ckpt_io.load_checkpoint(out_dir / 'cont_crash_final.pt', trusted_objects=True, map_location='cpu')
+            self.assertEqual(int(repaired_ck['epoch']), 2)
+
+    def test_non_finite_validation_loss_still_logs_legality_to_wandb(self):
+        tok, dataset = self._tiny_dataset()
+        logged_entries: list[dict[str, Any]] = []
+        fake_tracker = types.SimpleNamespace(
+            run=None,
+            metadata=lambda: None,
+            log_epoch=lambda entry, **_kw: logged_entries.append(dict(entry)),
+            log_summary=lambda *_a, **_kw: None,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp,
+                run_name='nan_val_arm', epochs=3, stop_after_epoch=2, global_batch=4, micro_batch=4,
+                val_batch=2, peak_lr=5e-4, min_lr=5e-5, warmup_steps=1, patience=5, seed=0, device='cpu',
+                legality_teams=2, legality_steps=4, legality_batch=2, val_strata_t=(0.5,), matched_epochs=(1,),
+            )
+            m = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            real_eval = etrain.evaluate_deterministic_val
+            eval_calls = {'n': 0}
+
+            def _nan_on_ep1(*args, **kwargs):
+                eval_calls['n'] += 1
+                res = real_eval(*args, **kwargs)
+                if eval_calls['n'] == 2:
+                    res['loss'] = float('nan')
+                return res
+
+            with mock.patch.object(etrain, 'evaluate_deterministic_val', side_effect=_nan_on_ep1):
+                rec = etrain.train_ettin_mdlm(
+                    cfg, model=m, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None, tracker=fake_tracker,
+                )
+            self.assertEqual(rec['stop_reason'], 'non_finite_loss')
+            # Epoch 0 AND non-finite Epoch 1 (with rule_shares) must both be logged to W&B
+            self.assertEqual([e['epoch'] for e in logged_entries], [0, 1])
+            self.assertIn('rule_shares', logged_entries[1])
+
 
 if __name__ == '__main__':
     unittest.main()

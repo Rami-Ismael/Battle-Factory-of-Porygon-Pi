@@ -68,23 +68,22 @@ class EttinLossOutput:
 
 
 MAX_EPOCHS = 80
-TERMINAL_STOP_REASONS = frozenset({'early_stopping', 'epoch_cap', 'scheduled_stop', 'non_finite_loss', 'worse_than_control'})
+PERMANENT_STOP_REASONS = frozenset({'early_stopping', 'non_finite_loss', 'worse_than_control'})
 
 
 def load_control_val_losses(path: str | Path) -> dict[int, float]:
-    """Load `{epoch: val_loss}` from a control run JSON (`curves` list) or compact epoch-to-loss map."""
+    """Load `{epoch: val_loss}` from a control run JSON (`curves` list)."""
     raw = json.loads(Path(path).read_text())
-    if isinstance(raw, dict) and isinstance(raw.get('curves'), list):
-        out = {
+    curves = raw.get('curves') if isinstance(raw, dict) else None
+    out = (
+        {
             int(row['epoch']): float(row['val_loss'])
-            for row in raw['curves']
+            for row in curves
             if row.get('epoch') is not None and row.get('val_loss') is not None
         }
-    elif isinstance(raw, dict):
-        mapping = raw.get('val_loss_by_epoch', raw)
-        out = {int(k): float(v) for k, v in mapping.items()}
-    else:
-        out = {}
+        if isinstance(curves, list)
+        else {}
+    )
     if not out:
         raise ValueError(f'Control curve JSON {path} contained no epoch val_loss entries')
     return out
@@ -117,11 +116,7 @@ class ControlCurveGuard:
         return bool(self.control_val_losses and self.patience > 0 and self.consecutive_worse >= self.patience)
 
     def state_dict(self) -> dict[str, int]:
-        return {
-            'after_epoch': self.after_epoch,
-            'patience': self.patience,
-            'consecutive_worse': self.consecutive_worse,
-        }
+        return {'consecutive_worse': self.consecutive_worse}
 
     def load_state_dict(self, state: dict[str, Any] | None) -> None:
         if not isinstance(state, dict):
@@ -1063,7 +1058,7 @@ def _determine_resume_stop_reason(
 ) -> str | None:
     if start_epoch <= 0:
         return None
-    if saved_term_reason in ('non_finite_loss', 'worse_than_control', 'early_stopping'):
+    if saved_term_reason in PERMANENT_STOP_REASONS:
         return saved_term_reason
     if stopper.should_stop(start_epoch):
         return 'early_stopping'
@@ -1073,6 +1068,16 @@ def _determine_resume_stop_reason(
     if start_epoch >= end_epoch:
         return 'scheduled_stop' if end_epoch < cfg.epochs else 'epoch_cap'
     return None
+
+
+def _final_ckpt_needs_update(final_ckpt_path: Path, expected_epoch: int) -> bool:
+    if not final_ckpt_path.exists():
+        return True
+    try:
+        ck = ckpt_io.load_checkpoint(final_ckpt_path, trusted_objects=True, map_location='cpu')
+        return int(ck.get('epoch', -1)) < int(expected_epoch)
+    except Exception:
+        return True
 
 
 def _apply_control_guard(entry: dict[str, Any], epoch: int, control_guard: ControlCurveGuard) -> bool:
@@ -1121,7 +1126,7 @@ def _finalize_already_stopped(
 ) -> dict[str, Any]:
     """Repair missing final weights or stale run JSON when resuming after a terminal epoch."""
     final_ckpt_path = out_dir / f'{run_name}_final.pt'
-    if not final_ckpt_path.exists():
+    if _final_ckpt_needs_update(final_ckpt_path, start_epoch):
         _atomic_save_torch(
             final_ckpt_path,
             _ema_checkpoint_payload(ema_net, cfg, spec, epoch=start_epoch, step=step, best_val_loss=stopper.best),
@@ -1147,164 +1152,173 @@ def _finalize_already_stopped(
     return final_record
 
 
-def _run_epoch_zero(
-    ema_net: torch.nn.Module,
-    batcher: edata.EttinFastBatcher,
-    val_x: np.ndarray,
-    val_w: np.ndarray,
-    val_callable: Callable[[str], str | None],
-    *,
-    cfg: TrainConfig,
-    spec: edata.EttinScaleSpec,
-    out_dir: Path,
-    results_path: Path,
-    run_name: str,
-    table_sha256: str,
-    n_train: int,
-    device: torch.device,
-    use_amp: bool,
-    stopper: EarlyStopper,
-    curves: list[dict[str, Any]],
-    known_train_keys: set[tuple[tuple[Any, ...], ...]] | None,
-    train_name_lengths: dict[str, dict[str, float]] | None,
-    tracker: wandb_track.WandbTracker | None,
-    nats_excluded: int,
-    t_start: float,
-) -> None:
+@dataclass(frozen=True)
+class _RunContext:
+    cfg: TrainConfig
+    spec: edata.EttinScaleSpec
+    run_name: str
+    display_name: str
+    out_dir: Path
+    results_path: Path
+    resume_path: Path
+    device: torch.device
+    use_amp: bool
+    batcher: edata.EttinFastBatcher
+    data: dict[str, Any]
+    train_x: np.ndarray
+    train_w: np.ndarray
+    val_x: np.ndarray
+    val_w: np.ndarray
+    known_train_keys: set[tuple[tuple[Any, ...], ...]]
+    train_name_lengths: dict[str, dict[str, float]]
+    net: torch.nn.Module
+    ema_net: torch.nn.Module
+    optimizer: torch.optim.Optimizer
+    stopper: EarlyStopper
+    control_guard: ControlCurveGuard
+    lr_at: Callable[[int], float]
+    provenance: dict[str, Any]
+    nats_excluded: int
+    tracker: wandb_track.WandbTracker | None
+    wandb_run_id: str | None
+    t_start: float
+
+
+def _run_epoch_zero(ctx: _RunContext, val_callable: Callable[[str], str | None], curves: list[dict[str, Any]]) -> None:
     t0 = time.perf_counter()
     val_m, leg_m = _run_eval_and_legality(
-        ema_net, batcher, val_x, val_w, val_callable,
-        cfg=cfg, device=device, use_amp_bf16=use_amp,
-        known_train_keys=known_train_keys, train_name_lengths=train_name_lengths,
+        ctx.ema_net, ctx.batcher, ctx.val_x, ctx.val_w, val_callable,
+        cfg=ctx.cfg, device=ctx.device, use_amp_bf16=ctx.use_amp,
+        known_train_keys=ctx.known_train_keys, train_name_lengths=ctx.train_name_lengths,
     )
     entry0 = _flatten_epoch_entry(0, val_m, legality=leg_m, epoch_seconds=time.perf_counter() - t0, step=0)
-    stopper.observe(0, entry0['val_loss'], meta={'step': 0})
+    ctx.stopper.observe(0, entry0['val_loss'], meta={'step': 0})
     curves.append(entry0)
-    _log_entry(tracker, entry0, lr=0.0, step=0, grad_norm=None, best_val_loss=stopper.best)
+    _log_entry(ctx.tracker, entry0, lr=0.0, step=0, grad_norm=None, best_val_loss=ctx.stopper.best)
     _save_epoch_checkpoints(
-        ema_net, cfg, spec, out_dir, run_name,
-        epoch=0, step=0, is_best=True, best_val_loss=stopper.best,
+        ctx.ema_net, ctx.cfg, ctx.spec, ctx.out_dir, ctx.run_name,
+        epoch=0, step=0, is_best=True, best_val_loss=ctx.stopper.best,
     )
     _atomic_write_json(
-        results_path,
+        ctx.results_path,
         _build_run_record(
-            cfg, spec, table_sha256=table_sha256, n_train=n_train, n_val=len(val_x),
-            device=device, use_amp_bf16=use_amp, stopper=stopper, stopped_epoch=0,
-            stop_reason='running', minutes=(time.perf_counter() - t_start) / 60.0,
-            curves=curves, train_name_lengths=train_name_lengths,
-            tracker=tracker, nats_excluded_from_val=nats_excluded,
+            ctx.cfg, ctx.spec, table_sha256=ctx.data['sha256'], n_train=len(ctx.train_x), n_val=len(ctx.val_x),
+            device=ctx.device, use_amp_bf16=ctx.use_amp, stopper=ctx.stopper, stopped_epoch=0,
+            stop_reason='running', minutes=(time.perf_counter() - ctx.t_start) / 60.0,
+            curves=curves, train_name_lengths=ctx.train_name_lengths,
+            tracker=ctx.tracker, nats_excluded_from_val=ctx.nats_excluded,
         ),
     )
 
 
+def _abort_non_finite_epoch(
+    ctx: _RunContext,
+    entry: dict[str, Any],
+    *,
+    epoch: int,
+    end_epoch: int,
+    step: int,
+    last_lr: float,
+    last_gn: float | None,
+    curves: list[dict[str, Any]],
+    log_to_wandb: bool,
+) -> tuple[int, str]:
+    entry['non_finite'] = True
+    curves.append(entry)
+    if log_to_wandb:
+        _log_entry(ctx.tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=ctx.stopper.best)
+    _save_resume_state(
+        ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.stopper,
+        epoch=epoch, step=step, curves=curves, provenance=ctx.provenance,
+        wandb_run_id=ctx.wandb_run_id, control_guard=ctx.control_guard, terminal_stop_reason='non_finite_loss',
+    )
+    print(f'[{ctx.display_name}] ep {epoch:02d}/{end_epoch} | NON-FINITE LOSS — stopping cleanly.', flush=True)
+    return step, 'non_finite_loss'
+
+
 def _step_epoch(
+    ctx: _RunContext,
     epoch: int,
     end_epoch: int,
     *,
-    net: torch.nn.Module,
-    ema_net: torch.nn.Module,
-    optimizer: torch.optim.Optimizer,
-    batcher: edata.EttinFastBatcher,
-    train_x: np.ndarray,
-    train_w: np.ndarray,
-    val_x: np.ndarray,
-    val_w: np.ndarray,
     val_callable: Callable[[str], str | None],
-    cfg: TrainConfig,
-    spec: edata.EttinScaleSpec,
-    out_dir: Path,
-    results_path: Path,
-    resume_path: Path,
-    run_name: str,
-    display_name: str,
-    provenance: dict[str, Any],
-    wandb_run_id: str | None,
-    device: torch.device,
-    use_amp: bool,
-    lr_at: Callable[[int], float],
     step: int,
-    stopper: EarlyStopper,
-    control_guard: ControlCurveGuard,
     curves: list[dict[str, Any]],
-    known_train_keys: set[tuple[tuple[Any, ...], ...]] | None,
-    train_name_lengths: dict[str, dict[str, float]] | None,
-    tracker: wandb_track.WandbTracker | None,
-    nats_excluded: int,
-    t_start: float,
 ) -> tuple[int, str | None]:
     t_ep = time.perf_counter()
-    ep_rng = np.random.default_rng(cfg.seed * 100_003 + epoch)
-    mask_gen = torch.Generator(device=device).manual_seed(cfg.seed * 1_000_003 + epoch)
+    ep_rng = np.random.default_rng(ctx.cfg.seed * 100_003 + epoch)
+    mask_gen = torch.Generator(device=ctx.device).manual_seed(ctx.cfg.seed * 1_000_003 + epoch)
     train_m, step, last_lr, last_gn = _train_one_epoch(
-        net, ema_net, optimizer, batcher, train_x, train_w,
-        cfg=cfg, device=device, use_amp_bf16=use_amp, lr_at=lr_at,
+        ctx.net, ctx.ema_net, ctx.optimizer, ctx.batcher, ctx.train_x, ctx.train_w,
+        cfg=ctx.cfg, device=ctx.device, use_amp_bf16=ctx.use_amp, lr_at=ctx.lr_at,
         step=step, epoch_rng=ep_rng, mask_gen=mask_gen,
     )
     if train_m.get('non_finite') or not math.isfinite(float(train_m['loss'])):
         entry = {
             'epoch': int(epoch), 'step': int(step), 'train_loss': None, 'val_loss': None,
-            'non_finite': True, 'learning_rate': float(last_lr), 'epoch_seconds': round(time.perf_counter() - t_ep, 3),
+            'learning_rate': float(last_lr), 'epoch_seconds': round(time.perf_counter() - t_ep, 3),
         }
-        curves.append(entry)
-        _save_resume_state(
-            resume_path, net, ema_net, optimizer, stopper, epoch=epoch, step=step, curves=curves,
-            provenance=provenance, wandb_run_id=wandb_run_id,
-            control_guard=control_guard, terminal_stop_reason='non_finite_loss',
+        return _abort_non_finite_epoch(
+            ctx, entry, epoch=epoch, end_epoch=end_epoch, step=step,
+            last_lr=last_lr, last_gn=None, curves=curves, log_to_wandb=False,
         )
-        print(f'[{display_name}] ep {epoch:02d}/{end_epoch} | NON-FINITE LOSS — stopping cleanly.', flush=True)
-        return step, 'non_finite_loss'
 
     val_m, leg_m = _run_eval_and_legality(
-        ema_net, batcher, val_x, val_w, val_callable,
-        cfg=cfg, device=device, use_amp_bf16=use_amp,
-        known_train_keys=known_train_keys, train_name_lengths=train_name_lengths,
+        ctx.ema_net, ctx.batcher, ctx.val_x, ctx.val_w, val_callable,
+        cfg=ctx.cfg, device=ctx.device, use_amp_bf16=ctx.use_amp,
+        known_train_keys=ctx.known_train_keys, train_name_lengths=ctx.train_name_lengths,
     )
     entry = _flatten_epoch_entry(
         epoch, val_m, train_metrics=train_m, legality=leg_m,
         epoch_seconds=time.perf_counter() - t_ep, lr=last_lr, step=step, grad_norm=last_gn,
     )
     if not math.isfinite(entry['val_loss']):
-        entry['non_finite'] = True
-        curves.append(entry)
-        _save_resume_state(
-            resume_path, net, ema_net, optimizer, stopper, epoch=epoch, step=step, curves=curves,
-            provenance=provenance, wandb_run_id=wandb_run_id,
-            control_guard=control_guard, terminal_stop_reason='non_finite_loss',
+        return _abort_non_finite_epoch(
+            ctx, entry, epoch=epoch, end_epoch=end_epoch, step=step,
+            last_lr=last_lr, last_gn=last_gn, curves=curves, log_to_wandb=True,
         )
-        return step, 'non_finite_loss'
 
-    is_best, plateau_stop = stopper.observe(epoch, entry['val_loss'], meta={'step': step})
-    worse_stop = _apply_control_guard(entry, epoch, control_guard)
+    is_best, plateau_stop = ctx.stopper.observe(epoch, entry['val_loss'], meta={'step': step})
+    worse_stop = _apply_control_guard(entry, epoch, ctx.control_guard)
     early_reason = 'early_stopping' if plateau_stop else ('worse_than_control' if worse_stop else None)
     curves.append(entry)
-    _log_entry(tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=stopper.best)
+    _log_entry(ctx.tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=ctx.stopper.best)
     _save_epoch_checkpoints(
-        ema_net, cfg, spec, out_dir, run_name, epoch=epoch, step=step, is_best=is_best, best_val_loss=stopper.best,
+        ctx.ema_net, ctx.cfg, ctx.spec, ctx.out_dir, ctx.run_name,
+        epoch=epoch, step=step, is_best=is_best, best_val_loss=ctx.stopper.best,
     )
     _save_resume_state(
-        resume_path, net, ema_net, optimizer, stopper, epoch=epoch, step=step, curves=curves,
-        provenance=provenance, wandb_run_id=wandb_run_id,
-        control_guard=control_guard, terminal_stop_reason=early_reason,
+        ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.stopper,
+        epoch=epoch, step=step, curves=curves, provenance=ctx.provenance,
+        wandb_run_id=ctx.wandb_run_id, control_guard=ctx.control_guard, terminal_stop_reason=early_reason,
     )
     record = _build_run_record(
-        cfg, spec, table_sha256=provenance['table_sha256'], n_train=len(train_x), n_val=len(val_x),
-        device=device, use_amp_bf16=use_amp, stopper=stopper, stopped_epoch=epoch,
-        stop_reason=early_reason or 'running', minutes=(time.perf_counter() - t_start) / 60.0,
-        curves=curves, train_name_lengths=train_name_lengths, tracker=tracker, nats_excluded_from_val=nats_excluded,
+        ctx.cfg, ctx.spec, table_sha256=ctx.provenance['table_sha256'], n_train=len(ctx.train_x), n_val=len(ctx.val_x),
+        device=ctx.device, use_amp_bf16=ctx.use_amp, stopper=ctx.stopper, stopped_epoch=epoch,
+        stop_reason=early_reason or 'running', minutes=(time.perf_counter() - ctx.t_start) / 60.0,
+        curves=curves, train_name_lengths=ctx.train_name_lengths, tracker=ctx.tracker,
+        nats_excluded_from_val=ctx.nats_excluded,
     )
-    _atomic_write_json(results_path, record)
-    _print_epoch_line(display_name, epoch, end_epoch, step, entry)
+    _atomic_write_json(ctx.results_path, record)
+    _print_epoch_line(ctx.display_name, epoch, end_epoch, step, entry)
     return step, early_reason
 
 
-def _init_training_components(
+def _build_run_context(
     cfg: TrainConfig,
     *,
     model: torch.nn.Module | None,
     tokenizer: Any,
     dataset: dict[str, Any] | None,
-    device: torch.device,
-) -> dict[str, Any]:
+    tracker: wandb_track.WandbTracker | None,
+    t_start: float,
+) -> _RunContext:
+    spec = edata.ETTIN_SCALES[cfg.scale]
+    run_name = cfg.run_name or spec.arm_code(cfg.init_mode)
+    out_dir = Path(cfg.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    device = resolve_device(cfg.device)
+    use_amp = resolve_amp_bf16(cfg.amp_bf16, device)
     tok = load_ettin_tokenizer(cfg.scale) if tokenizer is None else tokenizer
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
@@ -1333,60 +1347,52 @@ def _init_training_components(
         warmup_steps=cfg.warmup_steps,
         min_lr=cfg.min_lr,
     )
-    return {
-        'batcher': batcher,
-        'data': data,
-        'train_x': train_x,
-        'train_w': train_w,
-        'val_x': val_x,
-        'val_w': val_w,
-        'known_train_keys': edata.canonical_team_keys_from_npz(train_x, batcher.vocab),
-        'train_name_lengths': edata.training_name_length_reference(batcher, train_x),
-        'net': net,
-        'ema_net': ema_net,
-        'optimizer': optimizer,
-        'stopper': stopper,
-        'control_guard': control_guard,
-        'lr_at': lr_at,
-    }
+    return _RunContext(
+        cfg=cfg,
+        spec=spec,
+        run_name=run_name,
+        display_name=reader_run_name(cfg.scale, cfg.init_mode, run_name, cfg.reader_name),
+        out_dir=out_dir,
+        results_path=out_dir / f'{run_name}.json',
+        resume_path=out_dir / f'{run_name}_resume.pt',
+        device=device,
+        use_amp=use_amp,
+        batcher=batcher,
+        data=data,
+        train_x=train_x,
+        train_w=train_w,
+        val_x=val_x,
+        val_w=val_w,
+        known_train_keys=edata.canonical_team_keys_from_npz(train_x, batcher.vocab),
+        train_name_lengths=edata.training_name_length_reference(batcher, train_x),
+        net=net,
+        ema_net=ema_net,
+        optimizer=optimizer,
+        stopper=stopper,
+        control_guard=control_guard,
+        lr_at=lr_at,
+        provenance=_resume_provenance(cfg, spec, data['sha256']),
+        nats_excluded=int(data.get('n_val_nats_excluded', 0)),
+        tracker=tracker,
+        wandb_run_id=getattr(getattr(tracker, 'run', None), 'id', None) if tracker is not None else None,
+        t_start=t_start,
+    )
 
 
-def _finalize_run(
-    cfg: TrainConfig,
-    spec: edata.EttinScaleSpec,
-    *,
-    out_dir: Path,
-    results_path: Path,
-    run_name: str,
-    ema_net: torch.nn.Module,
-    table_sha256: str,
-    n_train: int,
-    n_val: int,
-    device: torch.device,
-    use_amp: bool,
-    stopper: EarlyStopper,
-    stopped_epoch: int,
-    step: int,
-    stop_reason: str,
-    minutes: float,
-    curves: list[dict[str, Any]],
-    train_name_lengths: dict[str, dict[str, float]] | None,
-    tracker: wandb_track.WandbTracker | None,
-    nats_excluded: int,
-) -> dict[str, Any]:
+def _finalize_run(ctx: _RunContext, *, stopped_epoch: int, step: int, stop_reason: str, curves: list[dict[str, Any]]) -> dict[str, Any]:
     _atomic_save_torch(
-        out_dir / f'{run_name}_final.pt',
-        _ema_checkpoint_payload(ema_net, cfg, spec, epoch=stopped_epoch, step=step, best_val_loss=stopper.best),
+        ctx.out_dir / f'{ctx.run_name}_final.pt',
+        _ema_checkpoint_payload(ctx.ema_net, ctx.cfg, ctx.spec, epoch=stopped_epoch, step=step, best_val_loss=ctx.stopper.best),
     )
     final_record = _build_run_record(
-        cfg, spec, table_sha256=table_sha256, n_train=n_train, n_val=n_val,
-        device=device, use_amp_bf16=use_amp, stopper=stopper, stopped_epoch=stopped_epoch,
-        stop_reason=stop_reason, minutes=minutes, curves=curves,
-        train_name_lengths=train_name_lengths, tracker=tracker, nats_excluded_from_val=nats_excluded,
+        ctx.cfg, ctx.spec, table_sha256=ctx.data['sha256'], n_train=len(ctx.train_x), n_val=len(ctx.val_x),
+        device=ctx.device, use_amp_bf16=ctx.use_amp, stopper=ctx.stopper, stopped_epoch=stopped_epoch,
+        stop_reason=stop_reason, minutes=(time.perf_counter() - ctx.t_start) / 60.0, curves=curves,
+        train_name_lengths=ctx.train_name_lengths, tracker=ctx.tracker, nats_excluded_from_val=ctx.nats_excluded,
     )
-    _atomic_write_json(results_path, final_record)
-    if tracker is not None:
-        tracker.log_summary(final_record, stop_reason=stop_reason, checkpoint_name=f'{run_name}.pt')
+    _atomic_write_json(ctx.results_path, final_record)
+    if ctx.tracker is not None:
+        ctx.tracker.log_summary(final_record, stop_reason=stop_reason, checkpoint_name=f'{ctx.run_name}.pt')
     return final_record
 
 
@@ -1400,41 +1406,24 @@ def train_ettin_mdlm(
     tracker: wandb_track.WandbTracker | None = None,
 ) -> dict[str, Any]:
     """Train one Ettin MDLM arm (`pretrained` or `random`) with deterministic validation & `rule_shares`."""
-    t_start = time.perf_counter()
-    spec = edata.ETTIN_SCALES[cfg.scale]
-    run_name = cfg.run_name or spec.arm_code(cfg.init_mode)
-    out_dir = Path(cfg.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    device = resolve_device(cfg.device)
-    use_amp = resolve_amp_bf16(cfg.amp_bf16, device)
-    state = _init_training_components(cfg, model=model, tokenizer=tokenizer, dataset=dataset, device=device)
-
-    data = state['data']
-    train_x, train_w, val_x, val_w = state['train_x'], state['train_w'], state['val_x'], state['val_w']
-    net, ema_net, optimizer = state['net'], state['ema_net'], state['optimizer']
-    stopper, control_guard = state['stopper'], state['control_guard']
-    resume_path = out_dir / f'{run_name}_resume.pt'
-    provenance = _resume_provenance(cfg, spec, data['sha256'])
-    nats_excluded = int(data.get('n_val_nats_excluded', 0))
-    display_name = reader_run_name(cfg.scale, cfg.init_mode, run_name, cfg.reader_name)
-    wandb_run_id = getattr(getattr(tracker, 'run', None), 'id', None) if tracker is not None else None
+    ctx = _build_run_context(
+        cfg, model=model, tokenizer=tokenizer, dataset=dataset, tracker=tracker, t_start=time.perf_counter(),
+    )
     start_epoch, step, curves, saved_term_reason = (
         _maybe_resume_state(
-            resume_path, net, ema_net, optimizer, stopper,
-            device=device, expected_provenance=provenance, control_guard=control_guard,
+            ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.stopper,
+            device=ctx.device, expected_provenance=ctx.provenance, control_guard=ctx.control_guard,
         )
         if cfg.resume
         else (0, 0, [], None)
     )
-
-    results_path = out_dir / f'{run_name}.json'
-    resume_stop = _determine_resume_stop_reason(cfg, stopper, control_guard, start_epoch, saved_term_reason)
+    resume_stop = _determine_resume_stop_reason(cfg, ctx.stopper, ctx.control_guard, start_epoch, saved_term_reason)
     if resume_stop is not None:
         return _finalize_already_stopped(
-            cfg, spec, out_dir=out_dir, results_path=results_path, run_name=run_name,
-            ema_net=ema_net, table_sha256=data['sha256'], n_train=len(train_x), n_val=len(val_x),
-            device=device, use_amp_bf16=use_amp, stopper=stopper, start_epoch=start_epoch,
-            step=step, curves=curves, train_name_lengths=state['train_name_lengths'], tracker=tracker,
+            cfg, ctx.spec, out_dir=ctx.out_dir, results_path=ctx.results_path, run_name=ctx.run_name,
+            ema_net=ctx.ema_net, table_sha256=ctx.data['sha256'], n_train=len(ctx.train_x), n_val=len(ctx.val_x),
+            device=ctx.device, use_amp_bf16=ctx.use_amp, stopper=ctx.stopper, start_epoch=start_epoch,
+            step=step, curves=curves, train_name_lengths=ctx.train_name_lengths, tracker=tracker,
             stop_reason=resume_stop,
         )
 
@@ -1445,42 +1434,20 @@ def train_ettin_mdlm(
 
     try:
         if start_epoch == 0 and not curves:
-            _run_epoch_zero(
-                ema_net, state['batcher'], val_x, val_w, val_callable,
-                cfg=cfg, spec=spec, out_dir=out_dir, results_path=results_path, run_name=run_name,
-                table_sha256=data['sha256'], n_train=len(train_x), device=device, use_amp=use_amp,
-                stopper=stopper, curves=curves, known_train_keys=state['known_train_keys'],
-                train_name_lengths=state['train_name_lengths'], tracker=tracker,
-                nats_excluded=nats_excluded, t_start=t_start,
-            )
+            _run_epoch_zero(ctx, val_callable, curves)
 
         for epoch in range(start_epoch + 1, end_epoch + 1):
             step, early_reason = _step_epoch(
-                epoch, end_epoch,
-                net=net, ema_net=ema_net, optimizer=optimizer, batcher=state['batcher'],
-                train_x=train_x, train_w=train_w, val_x=val_x, val_w=val_w, val_callable=val_callable,
-                cfg=cfg, spec=spec, out_dir=out_dir, results_path=results_path, resume_path=resume_path,
-                run_name=run_name, display_name=display_name, provenance=provenance,
-                wandb_run_id=wandb_run_id, device=device, use_amp=use_amp, lr_at=state['lr_at'], step=step,
-                stopper=stopper, control_guard=control_guard, curves=curves,
-                known_train_keys=state['known_train_keys'], train_name_lengths=state['train_name_lengths'],
-                tracker=tracker, nats_excluded=nats_excluded, t_start=t_start,
+                ctx, epoch, end_epoch, val_callable=val_callable, step=step, curves=curves,
             )
             stopped_epoch = epoch
             if early_reason is not None:
                 stop_reason = early_reason
                 break
-            if device.type == 'mps':
+            if ctx.device.type == 'mps':
                 torch.mps.empty_cache()
 
-        return _finalize_run(
-            cfg, spec, out_dir=out_dir, results_path=results_path, run_name=run_name,
-            ema_net=ema_net, table_sha256=data['sha256'], n_train=len(train_x), n_val=len(val_x),
-            device=device, use_amp=use_amp, stopper=stopper, stopped_epoch=stopped_epoch, step=step,
-            stop_reason=stop_reason, minutes=(time.perf_counter() - t_start) / 60.0,
-            curves=curves, train_name_lengths=state['train_name_lengths'],
-            tracker=tracker, nats_excluded=nats_excluded,
-        )
+        return _finalize_run(ctx, stopped_epoch=stopped_epoch, step=step, stop_reason=stop_reason, curves=curves)
     finally:
         if owned_validator is not None:
             owned_validator.close()

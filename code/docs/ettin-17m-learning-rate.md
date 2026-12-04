@@ -2,7 +2,7 @@
 
 Pre-registered 2026-12-03, before launching either new learning-rate arm. Run type: **confirmatory for the 20-epoch screening decision, single-seed directional scope** (training seed `0` per arm — detects a large learning-rate speedup, not a small multi-seed effect).
 
-Wayfinder map: [Pretrained Ettin text encoder as a masked diffusion model: does scaling 17M to 150M beat the 84-field from-scratch discrete diffusion baseline?](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/499). Ticket: [Does a higher learning rate make pretrained Ettin 17M learn faster? Peak 5e-4 and 1e-3 against 3e-4](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/547). Builds on the locked Ettin MDLM contract in `code/docs/ettin-encoder-diffusion.md` (`#500`, `#502`, `#503`, `#504`).
+Wayfinder map: [Pretrained Ettin text encoder as a masked diffusion model: does scaling 17M to 150M beat the 84-field from-scratch discrete diffusion baseline?](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/499). Ticket: [Does a higher learning rate make pretrained Ettin 17M learn faster? Peak 5e-4 and 1e-3 against 3e-4](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/547). Builds on the locked Ettin Masked Diffusion Language Model (MDLM) contract in `code/docs/ettin-encoder-diffusion.md` (`#500`, `#502`, `#503`, `#504`).
 
 ## Prior-work check (`build-experiment` step 1)
 
@@ -11,13 +11,13 @@ Wayfinder map: [Pretrained Ettin text encoder as a masked diffusion model: does 
 
 ## External model & tokenizer audit (`AGENTS.md`)
 
-Carried forward unchanged from `code/docs/ettin-encoder-diffusion.md` (`#500` / `#503` / `#504`, `jhu-clsp/ettin-encoder-17m@987607455c61e7a5bbc85f7758e0512ea6d0ae4c`, `transformers 4.57.3`, 50,280-token BPE vocabulary / `50,368` embedding table, base MLM encoder with no chat template and no `<think>` blocks, `right_shift = False`, `tok_embeddings.padding_idx = None`, `attn_implementation = "sdpa"`, `reference_compile = False`, fixed `644`-token `[PAD]`-padded JSON infill layout with `n/a` null ask, CUDA `amp_bf16` parity `max_logit_diff = 0.3474 < 0.5` verified on Colab L4 in `~/vgc-data/ettin_17m_runs/cuda_preflight_17m.json`, and 3 eye-read smoke decodes verified in `#503` and `#504`).
+Carried forward unchanged from `code/docs/ettin-encoder-diffusion.md` (`#500` / `#503` / `#504`, `jhu-clsp/ettin-encoder-17m@987607455c61e7a5bbc85f7758e0512ea6d0ae4c`, `transformers 4.57.3`, 50,280-token Byte-Pair Encoding (BPE) vocabulary / `50,368` embedding table, base MLM encoder with no chat template and no `<think>` blocks, `right_shift = False`, `tok_embeddings.padding_idx = None`, `attn_implementation = "sdpa"`, `reference_compile = False`, fixed `644`-token `[PAD]`-padded JSON infill layout with `n/a` null ask, CUDA `amp_bf16` parity `max_logit_diff = 0.3474 < 0.5` verified on Colab L4 in `~/vgc-data/ettin_17m_runs/cuda_preflight_17m.json`, and 3 eye-read smoke decodes verified in `#503` and `#504`).
 
 ## Arms
 
 Named following `.claude/skills/name-experiments/SKILL.md` (difference first; shared settings in the caption).
 
-**Shared by all arms:** `Pretrained Ettin 17M` (`jhu-clsp/ettin-encoder-17m@98760745`, `16.91M` total / `3.97M` non-vocab parameters, `L = 7`, `d = 256`, `4` heads, global attention layers `[0, 3, 6]`), training seed `0`, `lossdata84_foul_play_ridge_214k.npz` (`214,055` train / `3,344` clean validation rows excluding all `1,024` `nats_check` held-out rows), 644-token fixed-width JSON infill template with `n/a` null ask, pure token-level absorbing MDLM (`t ~ U(1e-3, 1)` antithetic, `1 / (t + 1e-6)` masked CE on the `324` slot tokens, table-free loss, slot shuffling, `±1/48` label noise, `15%` ask dropout), AdamW `(0.9, 0.98)`, `eps = 1e-6`, `wd = 0.01`, `grad_clip = 1.0`, EMA `0.999` with `min(0.999, (1 + step) / (10 + step))` warmup, global batch `128` (`micro_batch = 32`, `val_batch = 32`, `legality_batch = 16`, `1,673` steps/epoch), `1,000`-step warmup, **80-epoch GIDD cosine schedule** (`133,840` schedule steps), Colab L4 `float32` master weights + `amp_bf16`, per-epoch deterministic 8-stratum fixed-`t` validation (`26,752` evals/epoch), and per-epoch 64-team unconstrained table-free confidence-order legality logging (`ask = 0.53`, `guidance = 2.0`, `temperature = 1.0`, `128` passes, seed `12345`).
+**Shared by all arms:** `Pretrained Ettin 17M` (`jhu-clsp/ettin-encoder-17m@98760745`, `16.91M` total / `3.97M` non-vocab parameters, `L = 7`, `d = 256`, `4` heads, global attention layers `[0, 3, 6]`), training seed `0`, `lossdata84_foul_play_ridge_214k.npz` (`214,055` train / `3,344` clean validation rows excluding all `1,024` `nats_check` held-out rows), 644-token fixed-width JSON infill template with `n/a` null ask, pure token-level absorbing MDLM (`t ~ U(1e-3, 1)` antithetic, `1 / (t + 1e-6)` masked CE on the `324` slot tokens, table-free loss, slot shuffling, `±1/48` label noise, `15%` ask dropout), AdamW `(0.9, 0.98)`, `eps = 1e-6`, `wd = 0.01`, `grad_clip = 1.0`, EMA `0.999` with `min(0.999, (1 + step) / (10 + step))` warmup, global batch `128` (`micro_batch = 32`, `val_batch = 32`, `legality_batch = 16`, `1,673` steps/epoch), `1,000`-step warmup, **80-epoch Generalized Interpolating Discrete Diffusion (GIDD) cosine schedule** (`133,840` schedule steps), Colab L4 `float32` master weights + `amp_bf16`, per-epoch deterministic 8-stratum fixed-`t` validation (`26,752` evals/epoch), and per-epoch 64-team unconstrained table-free confidence-order legality logging (`ask = 0.53`, `guidance = 2.0`, `temperature = 1.0`, `128` passes, seed `12345`).
 
 | Reader name | Code ID | Peak LR → floor | Schedule / screen stop | State at pre-registration |
 | --- | --- | --- | --- | --- |
@@ -86,30 +86,45 @@ Issue `#547` noted reading the `#504` fill-rule redraw (`ettin_redraw.zsh`) befo
 
 ### Primary screen table (Epoch 20 of 80-epoch cosine schedule; pass bar = control epoch 30 `0.300631`)
 
-| Arm | Code ID | Stop | Ep 20 val loss (`value CE` / `[PAD] CE`) | Delta vs control ep 20 | Control-equivalent epoch | Pooled legal, ep 16–20 (`n=320`) | Legality diff vs control (Newcombe 95% CI) | Screen verdict |
+| Arm | Code ID | Stop | Ep 20 val loss (`value CE` / `[PAD] CE`) | Delta vs control ep 20 | Control-equivalent epoch | Pooled legal, ep 16–20 (`n=320`) | Legality diff vs control (approximate Newcombe 95% CI) | Outcome |
 | --- | --- | --- | ---: | ---: | --- | ---: | ---: | --- |
-| **Peak 3e-4, floor 3e-5 (control)** | `enc_mdlm_full_17m` | `epoch_cap` @ 80 (`#504`) | `0.306925` (`0.8022` / `0.0485`) | — | ep `20.0` | `81/320` (`25.3%`, `[20.9%, 30.3%]`) | — | Control |
-| **Peak 5e-4, floor 5e-5** | `enc_mdlm_full_17m_lr5e4` | `scheduled_stop` @ 20 | `0.304425` (`0.7960` / `0.0483`) | `-0.00250` (`+0.00379` above pass bar) | ~ep `23.5` (`+3.5` ep) | `63/320` (`19.7%`, `[15.7%, 24.4%]`) | `-5.6 pp` (`[-12.0, +0.9] pp`) | **FAIL** (missed loss bar) |
-| **Peak 1e-3, floor 1e-4** | `enc_mdlm_full_17m_lr1e3` | `scheduled_stop` @ 20 | `0.304027` (`0.7942` / `0.0488`) | `-0.00290` (`+0.00340` above pass bar) | ~ep `24.0` (`+4.0` ep) | `58/320` (`18.1%`, `[14.3%, 22.7%]`) | **`-7.2 pp` (`[-13.5, -0.8] pp`)** | **FAIL** (missed loss bar + clear legality drop) |
+| **Peak 3e-4, floor 3e-5 (control)** | `enc_mdlm_full_17m` | `epoch_cap` @ 80 (`#504`) | `0.306925` (`0.8022` / `0.0485`) | — | ep `20.0` | `81/320` (`25.3%`, `[20.9%, 30.3%]`) | — | Control baseline |
+| **Peak 5e-4, floor 5e-5** | `enc_mdlm_full_17m_lr5e4` | `scheduled_stop` @ 20 | `0.304425` (`0.7960` / `0.0483`) | `-0.00250` (`+0.00379` above pass bar) | ~ep `23.5` (`+3.5` ep) | `63/320` (`19.7%`, `[15.7%, 24.4%]`) | `-5.6 pp` (`[-12.0, +0.9] pp`) | **Misses loss bar, trails legality** |
+| **Peak 1e-3, floor 1e-4** | `enc_mdlm_full_17m_lr1e3` | `scheduled_stop` @ 20 | `0.304027` (`0.7942` / `0.0488`) | `-0.00290` (`+0.00340` above pass bar) | ~ep `24.0` (`+4.0` ep) | `58/320` (`18.1%`, `[14.3%, 22.7%]`) | **`-7.2 pp` (`[-13.5, -0.8] pp`)** | **Misses loss bar, loses legality** |
 
-### Rule-by-rule violation shares (Epochs 16–20 mean across `320` unconstrained teams/arm)
+### Rule-by-rule violation shares (Epochs 16–20 mean across `320` unconstrained teams/arm; all rules ≥ 1% in any arm)
 
 | Rule (`inplace_prompt_grid.RULES`) | Peak 3e-4 (control) | Peak 5e-4 | Peak 1e-3 | Direction at higher LR |
 | --- | ---: | ---: | ---: | --- |
 | `Stat Points over 66` | `48.8%` | `44.4%` | `48.8%` | Flat (~half of teams) |
-| `item used more than once` | `24.4%` | `32.8%` | `32.5%` | **Worse (`+8.1` to `+8.4 pp`)** |
-| `a name Showdown does not know` | `28.1%` | `34.4%` | `33.8%` | **Worse (`+5.6` to `+6.3 pp`)** |
+| `a name Showdown does not know` | `28.1%` | `34.4%` | `33.8%` | **Higher (`+5.6` to `+6.3 pp`)** |
+| `item used more than once` | `24.4%` | `32.8%` | `32.5%` | **Higher (`+8.1` to `+8.4 pp`)** |
+| `not a Reg M-B item` | `25.9%` | `30.9%` | `31.9%` | **Higher (`+5.0` to `+6.0 pp`)** |
 | `species used more than once` | `6.6%` | `10.6%` | `3.8%` | Mixed |
-| `move the species can't learn` | `8.4%` | `3.1%` | `2.2%` | Better (`-5.3` to `-6.3 pp`) |
-| `ability the species can't have` | `1.3%` | `0.0%` | `0.0%` | Better (`-1.3 pp`) |
+| `move the species can't learn` | `8.4%` | `3.1%` | `2.2%` | Lower (`-5.3` to `-6.3 pp`) |
+| `not a Reg M-B move` | `2.2%` | `3.4%` | `1.2%` | Small / mixed |
+| `ability the species can't have` | `1.2%` | `0.0%` | `0.0%` | Lower (`-1.2 pp`) |
+
+### Rule-breaking log over training (epochs `1 → 5 → 10 → 15 → 20`, 64 unconstrained teams/epoch)
+
+Full epoch-by-epoch curves for all 17 rules are saved in each run JSON, `~/vgc-data/ettin_17m_lr_sweep/report/lr_sweep_summary.json`, Weights & Biases (`rule_shares/<rule>`), and plotted in `~/vgc-data/ettin_17m_lr_sweep/report/figures/lr_sweep_rule_curves.html`:
+
+| Rule | Peak 3e-4 (`ep 1 → 5 → 10 → 15 → 20`) | Peak 5e-4 (`ep 1 → 5 → 10 → 15 → 20`) | Peak 1e-3 (`ep 1 → 5 → 10 → 15 → 20`) |
+| --- | --- | --- | --- |
+| `Stat Points over 66` | `67.2 → 40.6 → 51.6 → 51.6 → 51.6%` | `57.8 → 54.7 → 50.0 → 39.1 → 31.2%` | `35.9 → 53.1 → 56.2 → 46.9 → 40.6%` |
+| `a name Showdown does not know` | `20.3 → 21.9 → 40.6 → 35.9 → 14.1%` | `21.9 → 32.8 → 35.9 → 39.1 → 26.6%` | `14.1 → 39.1 → 31.2 → 37.5 → 39.1%` |
+| `item used more than once` | `98.4 → 21.9 → 32.8 → 25.0 → 26.6%` | `100.0 → 32.8 → 21.9 → 34.4 → 39.1%` | `100.0 → 45.3 → 28.1 → 32.8 → 26.6%` |
+| `not a Reg M-B item` | `12.5 → 10.9 → 40.6 → 31.2 → 14.1%` | `7.8 → 25.0 → 29.7 → 34.4 → 21.9%` | `10.9 → 20.3 → 29.7 → 35.9 → 34.4%` |
+| `species used more than once` | `100.0 → 32.8 → 28.1 → 15.6 → 14.1%` | `100.0 → 15.6 → 20.3 → 10.9 → 6.2%` | `100.0 → 14.1 → 7.8 → 3.1 → 3.1%` |
+| `move the species can't learn` | `18.8 → 1.6 → 1.6 → 3.1 → 4.7%` | `12.5 → 4.7 → 4.7 → 1.6 → 1.6%` | `42.2 → 4.7 → 0.0 → 0.0 → 0.0%` |
 
 ### Interpretation & scorecard against pre-registered predictions
 
-- **Why higher learning rates missed the bar and hurt legality:** Raising peak LR from `3e-4` to `5e-4` or `1e-3` gave only a ~3.5–4.0 epoch head start on validation loss by epoch 20 (less than half the required 10-epoch gain to `0.3006`). While higher LRs accelerated local single-Pokémon learnset rules (`move the species can't learn` dropped from `8.4%` to `2.2%–3.1%`), they *worsened* cross-team item duplication (`+8.1` to `+8.4 pp`) and multi-token BPE name splicing (`+5.6` to `+6.3 pp`), pulling pooled legality down from `25.3%` to `19.7%` (`5e-4`) and `18.1%` (`1e-3`, 95% CI strictly below zero). This confirms `#547`'s core hypothesis check: slow convergence and the ~20–26% legality ceiling on Ettin 17M are not a learning-rate bottleneck.
+- **Single-seed directional interpretation:** Raising peak LR from `3e-4` to `5e-4` or `1e-3` gave only a ~3.5–4.0 epoch head start on deterministic validation loss by epoch 20 (less than half the 10-epoch gain needed to reach `0.3006`). On this single seed (`0`), `5e-4` trailed control on pooled epochs 16–20 legality within approximate interval noise (`-5.6 pp`, `[-12.0, +0.9] pp`), while `1e-3` dropped further (`-7.2 pp`, approximate autocorrelated CI `[-13.5, -0.8] pp`). Across rules, higher LRs dropped single-Pokémon learnset errors (`move the species can't learn` `8.4% → 2.2%–3.1%`) faster, while cross-team duplicate items (`+8.1` to `+8.4 pp`), non-Reg M-B items (`+5.0` to `+6.0 pp`), and unknown BPE-spliced names (`+5.6` to `+6.3 pp`) were higher. Because this is a single-seed screen with approximate autocorrelated legality intervals, small differences are not established — what the screen shows is that raising the learning rate does not deliver the large speedup needed, pointing away from learning rate as the primary bottleneck on Ettin 17M.
 - **Prediction scorecard:**
-  - `5e-4` stability & epoch-20 loss: predicted finite, beating control, narrowly missing `0.3006` (`0.3015–0.3040`) → **Confirmed** (landed at `0.3044`, slightly slower than predicted).
-  - `1e-3` stability & epoch-20 loss: predicted noisier/worse than `5e-4` (`0.304–0.312`) → **Partially surprised on stability** (`1e-3` stayed completely finite and slightly beat `5e-4` on validation loss at `0.3040`, yet dropped legality significantly to `18.1%`).
-  - Epochs 16–20 legality: predicted no lift above control (`25.3%`), with `1e-3` matching or dropping slightly → **Confirmed** (`19.7%` and `18.1%`).
+  - `5e-4` stability & epoch-20 loss: predicted finite, beating control, narrowly missing `0.3006` (`0.3015–0.3040`) → **Direction right, range missed** (landed at `0.3044`, slightly slower than the predicted `0.3015–0.3040` band).
+  - `1e-3` stability & epoch-20 loss: predicted noisier/worse than `5e-4` (`0.304–0.312`) → **Partially surprised on stability** (`1e-3` stayed completely finite and slightly beat `5e-4` on validation loss at `0.3040`, at the lower edge of the predicted range).
+  - Epochs 16–20 legality: predicted no lift above control (`25.3%`), with `5e-4` in `21–29%` and `1e-3` matching or dropping slightly (`15–26%`) → **Direction right; `5e-4` range missed** (`5e-4` landed at `19.7%`, slightly below `21–29%`; `1e-3` landed at `18.1%`, inside `15–26%`).
 - **Artifacts:**
   - Live CoreWeave W&B runs: [Peak 3e-4 control (q6jtkxfp)](https://forge.coreweave.com/wandb/compress_rl/battle-factory-of-porygon-pi/runs/q6jtkxfp), [Peak 5e-4 (ekaj5ldc)](https://forge.coreweave.com/wandb/compress_rl/battle-factory-of-porygon-pi/runs/ekaj5ldc), [Peak 1e-3 (kzptgaib)](https://forge.coreweave.com/wandb/compress_rl/battle-factory-of-porygon-pi/runs/kzptgaib).
   - Local authoritative JSONs, checkpoints, and report: `~/vgc-data/ettin_17m_lr_sweep/` and `~/vgc-data/ettin_17m_lr_sweep/report/`.
