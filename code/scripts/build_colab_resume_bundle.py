@@ -192,7 +192,7 @@ subprocess.check_call(['pip', 'install', '-q', 'beartype', 'jaxtyping', 'tqdm'])
 print('Layout ready! Checkpoints & JSON will stream directly to:', OUT_DRIVE)
 """),
         _code_cell(f"""# Cell 3: Resume training epochs 43 -> 80 on CUDA GPU (auto-detects latest saved epoch if re-run!)
-import glob, os, re, subprocess, sys, torch
+import os, re, subprocess, sys, torch
 from pathlib import Path
 
 FAKE_HOME = {laptop_home!r}
@@ -245,6 +245,7 @@ env = dict(
     HOME=FAKE_HOME,
     PYTHONUNBUFFERED='1',
     VGC_AMP='1' if torch.cuda.is_bf16_supported() else '0',
+    PYTORCH_CUDA_ALLOC_CONF=os.environ.get('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True'),
 )
 cmd = [
     sys.executable, '-u', '-c', BOOT,

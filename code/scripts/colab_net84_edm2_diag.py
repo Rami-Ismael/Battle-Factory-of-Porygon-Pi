@@ -318,7 +318,7 @@ wrapper = Path('/content/run_{job_name}.py')
 wrapper.write_text('''import json, os, subprocess, sys
 from pathlib import Path
 cfg = json.loads(Path(sys.argv[1]).read_text())
-env = dict(os.environ, HOME=cfg['home'], PYTHONUNBUFFERED='1', WANDB_DIR='/content/vgc_outputs/wandb', WANDB_MODE='offline')
+env = dict(os.environ, HOME=cfg['home'], PYTHONUNBUFFERED='1', WANDB_DIR='/content/vgc_outputs/wandb', WANDB_MODE='offline', PYTORCH_CUDA_ALLOC_CONF=os.environ.get('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True'))
 cmd = [sys.executable, '-u', '-c', cfg['boot'], cfg['script'], *cfg['args']]
 with open(cfg['log_remote'], 'w') as lf:
     rc = subprocess.call(cmd, env=env, cwd='/content/vgc_work/repo/code', stdout=lf, stderr=subprocess.STDOUT)
