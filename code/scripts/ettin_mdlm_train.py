@@ -21,13 +21,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import gc
 import json
 import math
 import os
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,23 @@ class EttinLossOutput:
 
 
 MAX_EPOCHS = 80
+DEFAULT_TARGET_VRAM_FRAC = 0.85
+MAX_TARGET_VRAM_FRAC = 0.95
+DEFAULT_VAL_BATCH = 32
+DEFAULT_LEGALITY_BATCH = 16
+DEFAULT_VAL_BATCH_CAP = 256
+_EVAL_BATCH_LADDER: tuple[int, ...] = (1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256)
+_ALL_AUTOBATCH_FIELDS: tuple[str, ...] = ('micro_batch', 'val_batch', 'legality_batch')
+
+
+def _train_probe_t(batch_size: int, global_batch: int | None = None) -> float:
+    """High-quantile upper bound on mean `t` for a micro-batch sliced from a global-step antithetic draw."""
+    mb = max(1, int(batch_size))
+    gb = mb if global_batch is None else max(mb, int(global_batch))
+    if mb >= gb:
+        return min(1.0, 0.5 + 0.5 / mb + 0.01)
+    # Finite-population std of a size-mb slice drawn without replacement from Uniform(0, 1) is sqrt((1 - mb/gb) / (12 * mb)).
+    return min(1.0, 0.5 + 5.0 * math.sqrt((1.0 - mb / gb) / (12.0 * mb)) + 0.01)
 
 
 def reader_run_name(scale: str, init_mode: str, run_name: str) -> str:
@@ -117,6 +135,10 @@ class TrainConfig:
     resume: bool = False
     smoke: bool = False
     showdown_dir: str | None = None
+    auto_batch: bool = False
+    auto_batch_fields: tuple[str, ...] = _ALL_AUTOBATCH_FIELDS
+    target_vram_frac: float = DEFAULT_TARGET_VRAM_FRAC
+    vram_receipt_path: str | None = None
 
     def __post_init__(self) -> None:
         if not (1 <= self.epochs <= MAX_EPOCHS):
@@ -132,6 +154,10 @@ class TrainConfig:
                 raise ValueError(f'{field_name} must be >= 1, got {val}')
         if not self.val_strata_t:
             raise ValueError('val_strata_t must be non-empty')
+        if not (0.0 < float(self.target_vram_frac) <= MAX_TARGET_VRAM_FRAC):
+            raise ValueError(
+                f'target_vram_frac must be in (0, {MAX_TARGET_VRAM_FRAC}], got {self.target_vram_frac}'
+            )
 
 
 def resolve_device(requested: str = 'auto') -> torch.device:
@@ -370,6 +396,439 @@ def verify_cuda_bf16_parity(
     return {'skipped': False, 'passed': passed, 'max_logit_diff': max_diff, 'mean_logit_diff': mean_diff}
 
 
+def _micro_batch_candidates(global_batch: int) -> list[int]:
+    """Return sorted exact divisors of `global_batch` so gradient accumulation stays mathematically exact."""
+    gb = max(1, int(global_batch))
+    return [d for d in range(1, gb + 1) if gb % d == 0]
+
+
+def _eval_batch_candidates(base: int, cap: int) -> list[int]:
+    """Return sorted candidate batch sizes up to `cap`, including 1.5x steps (12/24/48/96/192)."""
+    limit = max(1, int(cap))
+    vals = {b for b in _EVAL_BATCH_LADDER if b <= limit}
+    vals.add(max(1, min(int(base), limit)))
+    vals.add(limit)
+    return sorted(vals)
+
+
+def _is_cuda_oom(exc: BaseException) -> bool:
+    oom_cls = getattr(torch.cuda, 'OutOfMemoryError', ())
+    return bool((oom_cls and isinstance(exc, oom_cls)) or 'out of memory' in str(exc).lower())
+
+
+def _normalize_probe_result(res: int | tuple[int, int] | None) -> tuple[int, int] | None:
+    if res is None:
+        return None
+    if isinstance(res, tuple):
+        return int(res[0]), int(res[1])
+    val = int(res)
+    return val, val
+
+
+def _probe_row(
+    bsz: int,
+    mem_pair: tuple[int, int] | None,
+    *,
+    target_bytes: int,
+    total_bytes: int,
+) -> dict[str, Any]:
+    if mem_pair is None:
+        return {
+            'batch_size': int(bsz),
+            'peak_alloc_mib': None,
+            'peak_reserved_mib': None,
+            'peak_mem_mib': None,
+            'vram_pct': None,
+            'oom': True,
+            'fits_target': False,
+        }
+    alloc_b, reserved_b = mem_pair
+    peak_b = max(alloc_b, reserved_b)
+    pct = 100.0 * peak_b / max(total_bytes, 1)
+    return {
+        'batch_size': int(bsz),
+        'peak_alloc_mib': round(alloc_b / (1024 ** 2), 1),
+        'peak_reserved_mib': round(reserved_b / (1024 ** 2), 1),
+        'peak_mem_mib': round(peak_b / (1024 ** 2), 1),
+        'vram_pct': round(pct, 1),
+        'oom': False,
+        'fits_target': peak_b <= target_bytes,
+    }
+
+
+def _probe_ascending(
+    candidates: Sequence[int],
+    probe_fn: Callable[[int], int | tuple[int, int] | None],
+    *,
+    target_bytes: int,
+    total_bytes: int,
+) -> tuple[int | None, tuple[int, int], int | None, tuple[int, int], list[dict[str, Any]]]:
+    rows: list[dict[str, Any]] = []
+    best_b: int | None = None
+    best_pair = (0, 0)
+    fallback_b: int | None = None
+    fallback_pair = (0, 0)
+    for bsz in candidates:
+        pair = _normalize_probe_result(probe_fn(bsz))
+        rows.append(_probe_row(bsz, pair, target_bytes=target_bytes, total_bytes=total_bytes))
+        if pair is None:
+            break
+        if fallback_b is None:
+            fallback_b, fallback_pair = bsz, pair
+        if max(pair) <= target_bytes:
+            best_b, best_pair = bsz, pair
+        else:
+            break
+    return best_b, best_pair, fallback_b, fallback_pair, rows
+
+
+def _probe_descending(
+    candidates: Sequence[int],
+    probe_fn: Callable[[int], int | tuple[int, int] | None],
+    *,
+    target_bytes: int,
+    total_bytes: int,
+    fallback_b: int | None,
+    fallback_pair: tuple[int, int],
+) -> tuple[int | None, tuple[int, int], int | None, tuple[int, int], list[dict[str, Any]]]:
+    rows: list[dict[str, Any]] = []
+    best_b: int | None = None
+    best_pair = (0, 0)
+    for bsz in reversed(candidates):
+        pair = _normalize_probe_result(probe_fn(bsz))
+        rows.append(_probe_row(bsz, pair, target_bytes=target_bytes, total_bytes=total_bytes))
+        if pair is None:
+            continue
+        fallback_b, fallback_pair = bsz, pair
+        if max(pair) <= target_bytes:
+            best_b, best_pair = bsz, pair
+            break
+    return best_b, best_pair, fallback_b, fallback_pair, rows
+
+
+def _select_batch_for_vram_target(
+    candidates: Sequence[int],
+    base: int,
+    probe_fn: Callable[[int], int | tuple[int, int] | None],
+    *,
+    target_bytes: int,
+    total_bytes: int,
+    label: str = 'batch',
+) -> tuple[int, tuple[int, int], bool, list[dict[str, Any]]]:
+    """Pick the largest candidate batch whose measured peak VRAM stays within `target_bytes`."""
+    ordered = sorted({max(1, int(c)) for c in candidates})
+    start_idx = max((i for i, val in enumerate(ordered) if val <= int(base)), default=0)
+
+    best_b, best_pair, fb_b, fb_pair, rows = _probe_ascending(
+        ordered[start_idx:], probe_fn, target_bytes=target_bytes, total_bytes=total_bytes
+    )
+    if best_b is None and start_idx > 0:
+        best_b, best_pair, fb_b, fb_pair, down_rows = _probe_descending(
+            ordered[:start_idx], probe_fn, target_bytes=target_bytes, total_bytes=total_bytes,
+            fallback_b=fb_b, fallback_pair=fb_pair,
+        )
+        rows.extend(down_rows)
+
+    if best_b is not None:
+        return best_b, best_pair, True, rows
+    if fb_b is not None:
+        return fb_b, fb_pair, False, rows
+    raise RuntimeError(
+        f'CUDA VRAM autotune failed for {label}: every candidate batch {ordered} ran out of memory'
+    )
+
+
+def _estimate_unallocated_training_overhead_bytes(
+    model: torch.nn.Module,
+    *,
+    optimizer: torch.optim.Optimizer | None = None,
+    include_ema: bool = False,
+    include_optim: bool = False,
+    include_grad: bool = False,
+) -> int:
+    """Estimate GPU bytes for EMA weights, AdamW moments, and accumulated gradients not yet allocated."""
+    total_param_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+    trainable_bytes = sum(p.numel() * p.element_size() for p in model.parameters() if p.requires_grad)
+    overhead = total_param_bytes if include_ema else 0
+    if include_optim and (optimizer is None or len(optimizer.state) == 0):
+        overhead += 2 * trainable_bytes
+    if include_grad:
+        has_grad = any(p.grad is not None for p in model.parameters() if p.requires_grad)
+        if not has_grad:
+            overhead += trainable_bytes
+    return int(overhead)
+
+
+def _tile_rows(rows_x: np.ndarray, rows_w: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
+    if len(rows_x) >= count:
+        return rows_x[:count], rows_w[:count]
+    reps = math.ceil(count / max(len(rows_x), 1))
+    return np.tile(rows_x, (reps, 1))[:count], np.tile(rows_w, reps)[:count]
+
+
+def _cuda_peak_bytes_after(device: torch.device, overhead_bytes: int) -> tuple[int, int]:
+    torch.cuda.synchronize(device)
+    alloc = int(torch.cuda.max_memory_allocated(device)) + int(overhead_bytes)
+    reserved = int(torch.cuda.max_memory_reserved(device)) + int(overhead_bytes)
+    return alloc, reserved
+
+
+def _reset_cuda_probe_memory(device: torch.device, model: torch.nn.Module) -> None:
+    model.zero_grad(set_to_none=True)
+    gc.collect()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats(device)
+
+
+def _make_cuda_batch_probes(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    *,
+    device: torch.device,
+    global_batch: int = 128,
+    use_amp_bf16: bool,
+    val_strata_t: Sequence[float],
+    legality_ask: float,
+    legality_guidance: float,
+    eval_overhead_bytes: int,
+    train_overhead_bytes: int,
+) -> dict[str, Callable[[int], tuple[int, int] | None]]:
+    """Build non-mutating CUDA peak-memory probes for training, validation, and CFG legality sampling."""
+    max_val_t = float(max(val_strata_t))
+    dev_idx = 0 if device.index is None else int(device.index)
+    cond_row = torch.from_numpy(batcher.blank_canvas_ids(legality_ask)).to(device)
+    uncond_row = (
+        torch.from_numpy(batcher.blank_canvas_ids(None)).to(device)
+        if float(legality_guidance) != 1.0
+        else None
+    )
+
+    def probe_train(bsz: int) -> tuple[int, int] | None:
+        was_training = model.training
+        model.train()
+        try:
+            _reset_cuda_probe_memory(device, model)
+            with torch.random.fork_rng(devices=[dev_idx], device_type='cuda'):
+                sx, sw = _tile_rows(train_x, train_w, bsz)
+                batch, _, _ = batcher.assemble(sx, sw)
+                t_vec = torch.full((bsz,), _train_probe_t(bsz, global_batch), device=device, dtype=torch.float32)
+                out = ettin_mdlm_loss(
+                    model, batch.to(device), mask_id=batcher.mask_id, t_values=t_vec, use_amp_bf16=use_amp_bf16
+                )
+                out.loss.backward()
+                del out, batch, t_vec
+            return _cuda_peak_bytes_after(device, train_overhead_bytes)
+        except RuntimeError as exc:
+            if not _is_cuda_oom(exc):
+                raise
+            return None
+        finally:
+            model.zero_grad(set_to_none=True)
+            model.train(was_training)
+            gc.collect()
+            torch.cuda.empty_cache()
+
+    def probe_val(bsz: int) -> tuple[int, int] | None:
+        was_training = model.training
+        model.eval()
+        try:
+            _reset_cuda_probe_memory(device, model)
+            with torch.no_grad(), torch.random.fork_rng(devices=[dev_idx], device_type='cuda'):
+                sx, sw = _tile_rows(val_x, val_w, bsz)
+                batch, _, _ = batcher.assemble(sx, sw)
+                t_vec = torch.full((bsz,), max_val_t, device=device, dtype=torch.float32)
+                out = ettin_mdlm_loss(
+                    model, batch.to(device), mask_id=batcher.mask_id, t_values=t_vec, use_amp_bf16=use_amp_bf16
+                )
+                del out, batch, t_vec
+            return _cuda_peak_bytes_after(device, eval_overhead_bytes)
+        except RuntimeError as exc:
+            if not _is_cuda_oom(exc):
+                raise
+            return None
+        finally:
+            model.train(was_training)
+            gc.collect()
+            torch.cuda.empty_cache()
+
+    def probe_legality(bsz: int) -> tuple[int, int] | None:
+        was_training = model.training
+        model.eval()
+        try:
+            _reset_cuda_probe_memory(device, model)
+            with torch.no_grad(), torch.random.fork_rng(devices=[dev_idx], device_type='cuda'):
+                res = esample.sample_ettin_mdlm(
+                    model,
+                    cond_row.unsqueeze(0).expand(bsz, -1),
+                    batcher.slot_indices,
+                    mask_id=batcher.mask_id,
+                    canvas_uncond=None if uncond_row is None else uncond_row.unsqueeze(0).expand(bsz, -1),
+                    guidance=legality_guidance,
+                    temperature=1.0,
+                    steps=2,
+                    row_seeds=list(range(2026, 2026 + bsz)),
+                    use_amp_bf16=use_amp_bf16,
+                )
+                del res
+            return _cuda_peak_bytes_after(device, eval_overhead_bytes)
+        except RuntimeError as exc:
+            if not _is_cuda_oom(exc):
+                raise
+            return None
+        finally:
+            model.train(was_training)
+            gc.collect()
+            torch.cuda.empty_cache()
+
+    return {'micro_batch': probe_train, 'val_batch': probe_val, 'legality_batch': probe_legality}
+
+
+def _tune_or_pin(
+    field_name: str,
+    tune_set: set[str],
+    candidates: Sequence[int],
+    base: int,
+    probe_fn: Callable[[int], int | tuple[int, int] | None],
+    *,
+    target_bytes: int,
+    total_bytes: int,
+) -> tuple[int, tuple[int, int], bool, list[dict[str, Any]]]:
+    if field_name not in tune_set:
+        return int(base), (0, 0), True, []
+    return _select_batch_for_vram_target(
+        candidates, base, probe_fn, target_bytes=target_bytes, total_bytes=total_bytes, label=field_name
+    )
+
+
+def autotune_cuda_batch_sizes(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    *,
+    device: torch.device,
+    global_batch: int = 128,
+    base_micro_batch: int = 32,
+    base_val_batch: int = DEFAULT_VAL_BATCH,
+    base_legality_batch: int = DEFAULT_LEGALITY_BATCH,
+    legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS,
+    val_strata_t: Sequence[float] = edata.VAL_STRATA_T,
+    legality_ask: float = esample.DEFAULT_LEGALITY_ASK,
+    legality_guidance: float = esample.DEFAULT_GUIDANCE,
+    use_amp_bf16: bool = True,
+    target_vram_frac: float = DEFAULT_TARGET_VRAM_FRAC,
+    tune_fields: Sequence[str] = _ALL_AUTOBATCH_FIELDS,
+    optimizer: torch.optim.Optimizer | None = None,
+    include_ema_overhead: bool = False,
+    include_optim_overhead: bool = True,
+    _total_bytes: int | None = None,
+    _gpu_name: str | None = None,
+    _probes: dict[str, Callable[[int], int | tuple[int, int] | None]] | None = None,
+) -> dict[str, Any]:
+    """Tune `micro_batch`, `val_batch`, and `legality_batch` to target `target_vram_frac` on CUDA without altering `global_batch`."""
+    if not (0.0 < float(target_vram_frac) <= MAX_TARGET_VRAM_FRAC):
+        raise ValueError(f'target_vram_frac must be in (0, {MAX_TARGET_VRAM_FRAC}], got {target_vram_frac}')
+    if _probes is None and device.type != 'cuda':
+        raise ValueError(f'autotune_cuda_batch_sizes requires a CUDA device, got {device}')
+
+    total_bytes = int(
+        _total_bytes if _total_bytes is not None else torch.cuda.get_device_properties(device).total_memory
+    )
+    gpu_name = str(_gpu_name if _gpu_name is not None else torch.cuda.get_device_name(device))
+    target_bytes = int(total_bytes * float(target_vram_frac))
+    tune_set = set(tune_fields)
+
+    if _probes is None:
+        eval_overhead = _estimate_unallocated_training_overhead_bytes(
+            model, optimizer=optimizer, include_ema=include_ema_overhead,
+            include_optim=include_optim_overhead, include_grad=False,
+        )
+        train_overhead = _estimate_unallocated_training_overhead_bytes(
+            model, optimizer=optimizer, include_ema=include_ema_overhead,
+            include_optim=include_optim_overhead, include_grad=True,
+        )
+        probes = _make_cuda_batch_probes(
+            model, batcher, train_x, train_w, val_x, val_w,
+            device=device, global_batch=global_batch, use_amp_bf16=use_amp_bf16, val_strata_t=val_strata_t,
+            legality_ask=legality_ask, legality_guidance=legality_guidance,
+            eval_overhead_bytes=eval_overhead, train_overhead_bytes=train_overhead,
+        )
+    else:
+        probes = _probes
+
+    micro_b, micro_pair, micro_ok, micro_rows = _tune_or_pin(
+        'micro_batch', tune_set, _micro_batch_candidates(global_batch), base_micro_batch,
+        probes['micro_batch'], target_bytes=target_bytes, total_bytes=total_bytes,
+    )
+    val_cap = min(DEFAULT_VAL_BATCH_CAP, max(1, len(val_x)))
+    val_b, val_pair, val_ok, val_rows = _tune_or_pin(
+        'val_batch', tune_set, _eval_batch_candidates(base_val_batch, val_cap), base_val_batch,
+        probes['val_batch'], target_bytes=target_bytes, total_bytes=total_bytes,
+    )
+    leg_cap = max(1, int(legality_teams))
+    leg_b, leg_pair, leg_ok, leg_rows = _tune_or_pin(
+        'legality_batch', tune_set, _eval_batch_candidates(base_legality_batch, leg_cap), base_legality_batch,
+        probes['legality_batch'], target_bytes=target_bytes, total_bytes=total_bytes,
+    )
+
+    if _probes is None and device.type == 'cuda':
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    def _mib(n: int) -> float:
+        return round(n / (1024 ** 2), 1)
+
+    def _pct(n: int) -> float:
+        return round(100.0 * n / max(total_bytes, 1), 1)
+
+    micro_peak, val_peak, leg_peak = max(micro_pair), max(val_pair), max(leg_pair)
+    overall_alloc = max(micro_pair[0], val_pair[0], leg_pair[0])
+    overall_res = max(micro_pair[1], val_pair[1], leg_pair[1])
+    overall_peak = max(overall_alloc, overall_res)
+    return {
+        'passed': bool(micro_ok and val_ok and leg_ok),
+        'gpu_name': gpu_name,
+        'total_mem_mib': _mib(total_bytes),
+        'target_vram_frac': float(target_vram_frac),
+        'target_mem_mib': _mib(target_bytes),
+        'tuned_fields': sorted(tune_set),
+        'global_batch': int(global_batch),
+        'micro_batch': int(micro_b),
+        'val_batch': int(val_b),
+        'legality_batch': int(leg_b),
+        'micro_batch_fits_target': bool(micro_ok),
+        'val_batch_fits_target': bool(val_ok),
+        'legality_batch_fits_target': bool(leg_ok),
+        'micro_batch_peak_alloc_mib': _mib(micro_pair[0]),
+        'micro_batch_peak_reserved_mib': _mib(micro_pair[1]),
+        'micro_batch_peak_mib': _mib(micro_peak),
+        'micro_batch_vram_pct': _pct(micro_peak),
+        'val_batch_peak_alloc_mib': _mib(val_pair[0]),
+        'val_batch_peak_reserved_mib': _mib(val_pair[1]),
+        'val_batch_peak_mib': _mib(val_peak),
+        'val_batch_vram_pct': _pct(val_peak),
+        'legality_batch_peak_alloc_mib': _mib(leg_pair[0]),
+        'legality_batch_peak_reserved_mib': _mib(leg_pair[1]),
+        'legality_batch_peak_mib': _mib(leg_peak),
+        'legality_batch_vram_pct': _pct(leg_peak),
+        'peak_alloc_mib': _mib(overall_alloc),
+        'peak_reserved_mib': _mib(overall_res),
+        'peak_mem_mib': _mib(overall_peak),
+        'peak_vram_pct': _pct(overall_peak),
+        'probes': {
+            'micro_batch': micro_rows,
+            'val_batch': val_rows,
+            'legality_batch': leg_rows,
+        },
+    }
+
+
 class LossAccumulator:
     """Typed running accumulator for total, value-token, `[PAD]`-token, and per-`t`-stratum MDLM losses."""
 
@@ -550,6 +1009,15 @@ def _ema_checkpoint_payload(
     }
 
 
+def _slice_ettin_batch(batch: edata.EttinBatch, start: int, end: int) -> edata.EttinBatch:
+    return edata.EttinBatch(
+        batch.input_ids[start:end],
+        batch.labels[start:end],
+        batch.attention_mask[start:end],
+        batch.slot_pad_mask[start:end],
+    )
+
+
 def _train_one_epoch(
     model: torch.nn.Module,
     ema_model: torch.nn.Module,
@@ -566,7 +1034,7 @@ def _train_one_epoch(
     epoch_rng: np.random.Generator,
     mask_gen: torch.Generator,
 ) -> tuple[dict[str, float], int, float, float]:
-    """Run one epoch with gradient accumulation and return `(train_metrics, new_step, last_lr, last_grad_norm)`."""
+    """Run one epoch with micro-batch-invariant global-step draws & gradient accumulation."""
     model.train()
     n_train = len(train_x)
     perm = epoch_rng.permutation(n_train)
@@ -576,27 +1044,34 @@ def _train_one_epoch(
 
     for step_start in range(0, n_train, cfg.global_batch):
         step_idx = perm[step_start:step_start + cfg.global_batch]
-        chunks = [step_idx[i:i + cfg.micro_batch] for i in range(0, len(step_idx), cfg.micro_batch)]
+        step_n = len(step_idx)
+        step_batch, _, _ = batcher.assemble(
+            train_x[step_idx],
+            train_w[step_idx],
+            shuffle_slots=cfg.shuffle_slots,
+            label_noise=cfg.label_noise,
+            ask_dropout=cfg.ask_dropout,
+            rng=epoch_rng,
+        )
+        step_t = antithetic_t(step_n, device, mask_gen)
+        step_u = torch.rand(
+            (step_n, step_batch.input_ids.shape[1]), device=device, generator=mask_gen, dtype=torch.float32
+        )
         optimizer.zero_grad(set_to_none=True)
-        step_rows = float(len(step_idx))
-        for chunk in chunks:
-            batch, _, _ = batcher.assemble(
-                train_x[chunk],
-                train_w[chunk],
-                shuffle_slots=cfg.shuffle_slots,
-                label_noise=cfg.label_noise,
-                ask_dropout=cfg.ask_dropout,
-                rng=epoch_rng,
-            )
+        step_rows = float(step_n)
+        for micro_start in range(0, step_n, cfg.micro_batch):
+            micro_end = min(micro_start + cfg.micro_batch, step_n)
+            chunk_batch = _slice_ettin_batch(step_batch, micro_start, micro_end).to(device)
             out = ettin_mdlm_loss(
                 model,
-                batch.to(device),
+                chunk_batch,
                 mask_id=batcher.mask_id,
-                generator=mask_gen,
+                t_values=step_t[micro_start:micro_end],
+                u_mask=step_u[micro_start:micro_end],
                 use_amp_bf16=use_amp_bf16,
                 track_strata=True,
             )
-            (out.loss * (float(len(chunk)) / step_rows)).backward()
+            (out.loss * (float(micro_end - micro_start) / step_rows)).backward()
             acc.add(out)
 
         last_lr = float(lr_at(step))
@@ -604,10 +1079,27 @@ def _train_one_epoch(
             group['lr'] = last_lr
         last_grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip).item())
         optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
         step += 1
         update_ema(ema_model, model, step=step, decay=cfg.ema_decay)
 
     return acc.finalize(), step, last_lr, last_grad_norm
+
+
+def _cuda_epoch_vram_stats(device: torch.device) -> dict[str, Any]:
+    if device.type != 'cuda':
+        return {}
+    total_mib = torch.cuda.get_device_properties(device).total_memory / (1024 ** 2)
+    alloc_mib = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
+    res_mib = torch.cuda.max_memory_reserved(device) / (1024 ** 2)
+    return {
+        'gpu_name': torch.cuda.get_device_name(device),
+        'cuda_total_mem_mib': round(total_mib, 1),
+        'cuda_max_mem_allocated_mib': round(alloc_mib, 1),
+        'cuda_max_mem_reserved_mib': round(res_mib, 1),
+        'cuda_max_mem_allocated_pct': round(100.0 * alloc_mib / max(total_mib, 1e-6), 1),
+        'cuda_max_mem_reserved_pct': round(100.0 * res_mib / max(total_mib, 1e-6), 1),
+    }
 
 
 def _flatten_epoch_entry(
@@ -620,6 +1112,8 @@ def _flatten_epoch_entry(
     lr: float | None = None,
     step: int = 0,
     grad_norm: float | None = None,
+    cfg: TrainConfig | None = None,
+    vram_stats: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         'epoch': int(epoch),
@@ -633,6 +1127,14 @@ def _flatten_epoch_entry(
         'val_by_stratum': val_metrics['by_stratum'],
         'epoch_seconds': round(float(epoch_seconds), 3),
     }
+    if cfg is not None:
+        entry.update({
+            'micro_batch': int(cfg.micro_batch),
+            'val_batch': int(cfg.val_batch),
+            'legality_batch': int(cfg.legality_batch),
+        })
+    if vram_stats:
+        entry.update(vram_stats)
     if train_metrics is not None:
         entry.update({
             'train_loss': float(train_metrics['loss']),
@@ -881,6 +1383,7 @@ def _build_run_record(
     train_name_lengths: dict[str, dict[str, float]] | None,
     tracker: wandb_track.WandbTracker | None = None,
     nats_excluded_from_val: int = 0,
+    vram_autotune: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     run_name = cfg.run_name or spec.arm_code(cfg.init_mode)
     return {
@@ -904,6 +1407,7 @@ def _build_run_record(
         'stop_reason': stop_reason,
         'minutes': round(float(minutes), 3),
         'wandb': tracker.metadata() if tracker is not None else None,
+        'vram_autotune': vram_autotune,
         'config': asdict(cfg),
         'train_name_lengths': train_name_lengths,
         'curves': curves,
@@ -964,6 +1468,7 @@ def _finalize_already_stopped(
     curves: list[dict[str, Any]],
     train_name_lengths: dict[str, dict[str, float]] | None,
     tracker: wandb_track.WandbTracker | None,
+    nats_excluded_from_val: int = 0,
 ) -> dict[str, Any]:
     """Repair missing final weights or stale run JSON when resuming after a terminal epoch."""
     reason = 'early_stopping' if stopper.should_stop(start_epoch) else 'epoch_cap'
@@ -982,16 +1487,138 @@ def _finalize_already_stopped(
     )
     if not stale_json:
         return existing
+    vram_autotune = (existing or {}).get('vram_autotune') or _load_vram_receipt(cfg.vram_receipt_path, strict=False)
     final_record = _build_run_record(
         cfg, spec, table_sha256=table_sha256, n_train=n_train, n_val=n_val,
         device=device, use_amp_bf16=use_amp_bf16, stopper=stopper, stopped_epoch=start_epoch,
         stop_reason=reason, minutes=float((existing or {}).get('minutes', 0.0)),
         curves=curves, train_name_lengths=train_name_lengths, tracker=tracker,
+        nats_excluded_from_val=nats_excluded_from_val, vram_autotune=vram_autotune,
     )
     _atomic_write_json(results_path, final_record)
     if tracker is not None:
         tracker.log_summary(final_record, stop_reason=reason, checkpoint_name=f'{run_name}.pt')
     return final_record
+
+
+def _load_vram_receipt(
+    receipt_path: str | None,
+    *,
+    cfg: TrainConfig | None = None,
+    strict: bool = True,
+) -> dict[str, Any] | None:
+    if not receipt_path:
+        return None
+    path = Path(receipt_path)
+    if not path.exists():
+        if strict:
+            raise FileNotFoundError(f'VRAM receipt not found: {path}')
+        return None
+    raw = json.loads(path.read_text())
+    rec = raw.get('recommended_batches') if isinstance(raw, dict) else None
+    if not isinstance(rec, dict):
+        rec = raw if (isinstance(raw, dict) and 'micro_batch' in raw) else None
+    if rec is None:
+        if strict:
+            raise ValueError(f'VRAM receipt {path} is missing recommended_batches')
+        return None
+    if strict and cfg is not None:
+        mismatches = [
+            f'{k}: receipt={rec.get(k)!r} vs active={getattr(cfg, k)!r}'
+            for k in ('micro_batch', 'val_batch', 'legality_batch')
+            if k in rec and int(rec[k]) != int(getattr(cfg, k))
+        ]
+        if mismatches:
+            raise ValueError(f'VRAM receipt {path} does not match active batch sizes: ' + '; '.join(mismatches))
+    return {**rec, 'source': 'preflight_receipt', 'receipt_path': path.name}
+
+
+def _sync_autotune_wandb_config(
+    tracker: wandb_track.WandbTracker | None,
+    cfg: TrainConfig,
+    tuned: dict[str, Any] | None,
+) -> None:
+    if tracker is None or tuned is None:
+        return
+    tracker.start(
+        config={
+            'micro_batch': cfg.micro_batch,
+            'val_batch': cfg.val_batch,
+            'legality_batch': cfg.legality_batch,
+            'vram_autotune_peak_pct': tuned.get('peak_vram_pct'),
+            'vram_autotune_source': tuned.get('source', 'live_autotune'),
+        }
+    )
+
+
+def _maybe_autotune_cuda_batches(
+    cfg: TrainConfig,
+    model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    *,
+    device: torch.device,
+    use_amp_bf16: bool,
+    display_name: str,
+    tracker: wandb_track.WandbTracker | None,
+) -> tuple[TrainConfig, dict[str, Any] | None]:
+    if not (cfg.auto_batch and device.type == 'cuda' and cfg.auto_batch_fields):
+        receipt = _load_vram_receipt(cfg.vram_receipt_path, cfg=cfg, strict=True)
+        _sync_autotune_wandb_config(tracker, cfg, receipt)
+        return cfg, receipt
+    tuned = autotune_cuda_batch_sizes(
+        model,
+        batcher,
+        train_x,
+        train_w,
+        val_x,
+        val_w,
+        device=device,
+        global_batch=cfg.global_batch,
+        base_micro_batch=cfg.micro_batch,
+        base_val_batch=cfg.val_batch,
+        base_legality_batch=cfg.legality_batch,
+        legality_teams=cfg.legality_teams,
+        val_strata_t=cfg.val_strata_t,
+        legality_ask=cfg.legality_ask,
+        legality_guidance=cfg.legality_guidance,
+        use_amp_bf16=use_amp_bf16,
+        target_vram_frac=cfg.target_vram_frac,
+        tune_fields=cfg.auto_batch_fields,
+        optimizer=optimizer,
+        include_ema_overhead=False,
+        include_optim_overhead=True,
+    )
+    tuned['source'] = 'live_autotune'
+    updated = replace(
+        cfg,
+        micro_batch=int(tuned['micro_batch']),
+        val_batch=int(tuned['val_batch']),
+        legality_batch=int(tuned['legality_batch']),
+    )
+    print(
+        f'[{display_name}] CUDA VRAM autotune ({tuned["gpu_name"]}, '
+        f'{tuned["total_mem_mib"]:.0f} MiB, target {cfg.target_vram_frac:.0%}): '
+        f'micro_batch={updated.micro_batch} (alloc {tuned["micro_batch_peak_alloc_mib"]:.0f} / res {tuned["micro_batch_peak_reserved_mib"]:.0f} MiB, {tuned["micro_batch_vram_pct"]:.1f}%), '
+        f'val_batch={updated.val_batch} ({tuned["val_batch_vram_pct"]:.1f}%), '
+        f'legality_batch={updated.legality_batch} ({tuned["legality_batch_vram_pct"]:.1f}%)',
+        flush=True,
+    )
+    if not tuned.get('passed', True):
+        print(
+            f'[{display_name}] WARNING: smallest candidate batch exceeded target VRAM ceiling '
+            f'({cfg.target_vram_frac:.0%}); peak={tuned["peak_vram_pct"]:.1f}% '
+            f'(fits: micro={tuned["micro_batch_fits_target"]}, val={tuned["val_batch_fits_target"]}, '
+            f'legality={tuned["legality_batch_fits_target"]})',
+            file=sys.stderr,
+            flush=True,
+        )
+    _sync_autotune_wandb_config(tracker, updated, tuned)
+    return updated, tuned
 
 
 def train_ettin_mdlm(
@@ -1062,7 +1689,13 @@ def train_ettin_mdlm(
             ema_net=ema_net, table_sha256=data['sha256'], n_train=len(train_x), n_val=len(val_x),
             device=device, use_amp_bf16=use_amp, stopper=stopper, start_epoch=start_epoch,
             step=step, curves=curves, train_name_lengths=train_name_lengths, tracker=tracker,
+            nats_excluded_from_val=nats_excluded,
         )
+
+    cfg, vram_autotune = _maybe_autotune_cuda_batches(
+        cfg, net, optimizer, batcher, train_x, train_w, val_x, val_w,
+        device=device, use_amp_bf16=use_amp, display_name=display_name, tracker=tracker,
+    )
 
     val_callable, owned_validator = _open_validator(cfg, validate_fn)
     stop_reason = 'epoch_cap'
@@ -1071,12 +1704,17 @@ def train_ettin_mdlm(
     try:
         if start_epoch == 0 and not curves:
             t0 = time.perf_counter()
+            if device.type == 'cuda':
+                torch.cuda.reset_peak_memory_stats(device)
             val_m, leg_m = _run_eval_and_legality(
                 ema_net, batcher, val_x, val_w, val_callable,
                 cfg=cfg, device=device, use_amp_bf16=use_amp,
                 known_train_keys=known_train_keys, train_name_lengths=train_name_lengths,
             )
-            entry0 = _flatten_epoch_entry(0, val_m, legality=leg_m, epoch_seconds=time.perf_counter() - t0, step=0)
+            entry0 = _flatten_epoch_entry(
+                0, val_m, legality=leg_m, epoch_seconds=time.perf_counter() - t0, step=0,
+                cfg=cfg, vram_stats=_cuda_epoch_vram_stats(device),
+            )
             stopper.observe(0, entry0['val_loss'], meta={'step': 0})
             curves.append(entry0)
             _log_entry(tracker, entry0, lr=0.0, step=0, grad_norm=None, best_val_loss=stopper.best)
@@ -1092,11 +1730,14 @@ def train_ettin_mdlm(
                     stop_reason='running', minutes=(time.perf_counter() - t_start) / 60.0,
                     curves=curves, train_name_lengths=train_name_lengths,
                     tracker=tracker, nats_excluded_from_val=nats_excluded,
+                    vram_autotune=vram_autotune,
                 ),
             )
 
         for epoch in range(start_epoch + 1, cfg.epochs + 1):
             t_ep = time.perf_counter()
+            if device.type == 'cuda':
+                torch.cuda.reset_peak_memory_stats(device)
             ep_rng = np.random.default_rng(cfg.seed * 100_003 + epoch)
             mask_gen = torch.Generator(device=device).manual_seed(cfg.seed * 1_000_003 + epoch)
             train_m, step, last_lr, last_gn = _train_one_epoch(
@@ -1112,6 +1753,7 @@ def train_ettin_mdlm(
             entry = _flatten_epoch_entry(
                 epoch, val_m, train_metrics=train_m, legality=leg_m,
                 epoch_seconds=time.perf_counter() - t_ep, lr=last_lr, step=step, grad_norm=last_gn,
+                cfg=cfg, vram_stats=_cuda_epoch_vram_stats(device),
             )
             is_best, should_stop = stopper.observe(epoch, entry['val_loss'], meta={'step': step})
             curves.append(entry)
@@ -1132,6 +1774,7 @@ def train_ettin_mdlm(
                 minutes=(time.perf_counter() - t_start) / 60.0,
                 curves=curves, train_name_lengths=train_name_lengths,
                 tracker=tracker, nats_excluded_from_val=nats_excluded,
+                vram_autotune=vram_autotune,
             )
             _atomic_write_json(results_path, record)
             print(
@@ -1157,6 +1800,7 @@ def train_ettin_mdlm(
             stop_reason=stop_reason, minutes=(time.perf_counter() - t_start) / 60.0,
             curves=curves, train_name_lengths=train_name_lengths,
             tracker=tracker, nats_excluded_from_val=nats_excluded,
+            vram_autotune=vram_autotune,
         )
         _atomic_write_json(results_path, final_record)
         if tracker is not None:
@@ -1192,8 +1836,26 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--run-name', default='', help='Override run name (default: enc_mdlm_full_<scale> / enc_mdlm_rand_<scale>)')
     p.add_argument('--epochs', type=_epoch_cap_int, default=MAX_EPOCHS, help=f'Epochs to train (1..{MAX_EPOCHS})')
     p.add_argument('--global-batch', type=int, default=128)
-    p.add_argument('--micro-batch', type=int, default=0, help='0 uses scale default (32/16/8)')
-    p.add_argument('--val-batch', type=int, default=32)
+    p.add_argument('--micro-batch', type=int, default=0, help='0 uses scale default (32/16/8) or CUDA --auto-batch')
+    p.add_argument('--val-batch', type=int, default=0, help=f'0 uses default ({DEFAULT_VAL_BATCH}) or CUDA --auto-batch')
+    p.add_argument(
+        '--auto-batch',
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help='Auto-tune unspecified batch sizes on CUDA to target --target-vram-frac '
+             '(defaults to True on CUDA for omitted batch flags when not --smoke)',
+    )
+    p.add_argument(
+        '--target-vram-frac',
+        type=float,
+        default=DEFAULT_TARGET_VRAM_FRAC,
+        help=f'Target CUDA VRAM ceiling fraction for --auto-batch (default: {DEFAULT_TARGET_VRAM_FRAC})',
+    )
+    p.add_argument(
+        '--vram-receipt',
+        default=None,
+        help='Optional cuda_preflight_<scale>.json receipt to record in run JSON vram_autotune when reusing tuned batches',
+    )
     p.add_argument('--peak-lr', type=float, default=0.0, help='0 uses scale default (3e-4/2e-4/1e-4)')
     p.add_argument('--min-lr', type=float, default=0.0, help='0 uses 10%% of peak-lr')
     p.add_argument('--warmup-steps', type=int, default=1000)
@@ -1212,7 +1874,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help='Fixed-seed teams sampled per epoch for rule-breaking log (must be >= 1)',
     )
     p.add_argument('--legality-steps', type=int, default=esample.DEFAULT_STEPS)
-    p.add_argument('--legality-batch', type=int, default=16)
+    p.add_argument(
+        '--legality-batch',
+        type=int,
+        default=0,
+        help=f'0 uses default ({DEFAULT_LEGALITY_BATCH}) or CUDA --auto-batch',
+    )
     p.add_argument('--max-train-rows', type=int, default=None)
     p.add_argument('--max-val-rows', type=int, default=None)
     p.add_argument('--resume', action='store_true')
@@ -1222,12 +1889,35 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _resolve_auto_batch_plan(args: argparse.Namespace) -> tuple[bool, tuple[str, ...]]:
+    omitted = tuple(
+        name
+        for name, raw in (
+            ('micro_batch', int(args.micro_batch)),
+            ('val_batch', int(args.val_batch)),
+            ('legality_batch', int(args.legality_batch)),
+        )
+        if raw == 0
+    )
+    if args.auto_batch is False:
+        return False, ()
+    if args.auto_batch is True:
+        return True, (omitted if omitted else _ALL_AUTOBATCH_FIELDS)
+    resolved_dev = resolve_device(str(args.device))
+    if resolved_dev.type == 'cuda' and not args.smoke and omitted:
+        return True, omitted
+    return False, ()
+
+
 def config_from_args(args: argparse.Namespace) -> TrainConfig:
     spec = edata.ETTIN_SCALES[args.scale]
     peak_lr = float(args.peak_lr) if args.peak_lr > 0 else spec.peak_lr
     min_lr = float(args.min_lr) if args.min_lr > 0 else (peak_lr * 0.1)
     micro_batch = int(args.micro_batch) if args.micro_batch > 0 else spec.default_micro_batch
+    val_batch = int(args.val_batch) if args.val_batch > 0 else DEFAULT_VAL_BATCH
+    legality_batch = int(args.legality_batch) if args.legality_batch > 0 else DEFAULT_LEGALITY_BATCH
     run_name = args.run_name or spec.arm_code(args.init_mode)
+    auto_batch, auto_batch_fields = _resolve_auto_batch_plan(args)
     return TrainConfig(
         scale=args.scale,
         init_mode=args.init_mode,
@@ -1237,7 +1927,7 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
         epochs=int(args.epochs),
         global_batch=int(args.global_batch),
         micro_batch=micro_batch,
-        val_batch=int(args.val_batch),
+        val_batch=val_batch,
         peak_lr=peak_lr,
         min_lr=min_lr,
         warmup_steps=int(args.warmup_steps),
@@ -1251,12 +1941,16 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
         grad_checkpointing=bool(args.grad_checkpointing),
         legality_teams=int(args.legality_teams),
         legality_steps=int(args.legality_steps),
-        legality_batch=int(args.legality_batch),
+        legality_batch=legality_batch,
         max_train_rows=args.max_train_rows,
         max_val_rows=args.max_val_rows,
         resume=bool(args.resume),
         smoke=bool(args.smoke),
         showdown_dir=args.showdown_dir,
+        auto_batch=auto_batch,
+        auto_batch_fields=auto_batch_fields,
+        target_vram_frac=float(args.target_vram_frac),
+        vram_receipt_path=args.vram_receipt,
     )
 
 

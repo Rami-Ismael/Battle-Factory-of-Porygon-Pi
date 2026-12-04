@@ -125,6 +125,28 @@ def _step_guided_logits(
     return apply_cfg_and_forbid_mask(logits_cond, logits_uncond, guidance=guidance, mask_id=mask_id)
 
 
+def _gumbel_argmax_per_row(
+    logits: torch.Tensor,
+    temperature: float,
+    row_seeds: Sequence[int],
+    step_idx: int,
+) -> torch.Tensor:
+    """Batch-size-invariant Gumbel-max keyed by `(row_seed, step_idx)` so chunking never shifts samples."""
+    if temperature == 0:
+        return logits.argmax(-1)
+    if len(row_seeds) != logits.shape[0]:
+        raise ValueError(f'row_seeds length ({len(row_seeds)}) != batch size ({logits.shape[0]})')
+    tiny = torch.finfo(torch.float32).tiny
+    out = torch.empty(logits.shape[:-1], dtype=torch.long, device=logits.device)
+    for idx, rseed in enumerate(row_seeds):
+        seed_val = (int(rseed) * 1_000_003 + int(step_idx) * 9_973) & 0x7FFF_FFFF_FFFF_FFFF
+        row_gen = torch.Generator(device=logits.device).manual_seed(seed_val)
+        u = torch.rand(logits[idx].shape, generator=row_gen, device=logits.device, dtype=torch.float32)
+        u.clamp_(min=tiny).log_().neg_().log_().mul_(-temperature).add_(logits[idx])
+        out[idx] = u.argmax(-1)
+    return out
+
+
 @torch.no_grad()
 def sample_ettin_mdlm(
     model: torch.nn.Module,
@@ -137,12 +159,15 @@ def sample_ettin_mdlm(
     temperature: float = DEFAULT_TEMPERATURE,
     steps: int = DEFAULT_STEPS,
     generator: torch.Generator | None = None,
+    row_seeds: Sequence[int] | None = None,
     use_amp_bf16: bool = False,
 ) -> SampleResult:
     """Table-free confidence-order MDLM sampler with fixed-width ask-only CFG and commit tracking.
 
     `canvas_cond` has shape `[B, L]`. When `canvas_uncond` is provided and `guidance != 1.0`,
     both canvases must share identical shape `[B, L]` and identical `slot_indices` (zero shift).
+    When `row_seeds` is supplied, Gumbel noise is keyed per `(row_seed, step_idx)` so every team
+    receives identical noise draws regardless of chunk/batch size (modulo bf16 matmul rounding).
     """
     device = canvas_cond.device
     x_cond = canvas_cond.clone().to(dtype=torch.long)
@@ -190,7 +215,10 @@ def sample_ettin_mdlm(
             model, x_cond, x_uncond, slot_idx,
             guidance=guidance, mask_id=mask_id, use_amp_bf16=use_amp_bf16,
         )
-        x0 = memory_bench.gumbel_argmax(guided, float(temperature), generator)
+        if row_seeds is not None:
+            x0 = _gumbel_argmax_per_row(guided, float(temperature), row_seeds, step_idx)
+        else:
+            x0 = memory_bench.gumbel_argmax(guided, float(temperature), generator)
         conf = torch.softmax(guided, dim=-1).gather(-1, x0.unsqueeze(-1)).squeeze(-1)
         conf = torch.where(still_masked, conf, torch.full_like(conf, -math.inf))
 
@@ -530,10 +558,10 @@ def evaluate_epoch_legality(
     all_ids: list[torch.Tensor] = []
     all_ranks: list[torch.Tensor] = []
     with torch.random.fork_rng(devices=_fork_devices(device), device_type=device.type):
-        gen = torch.Generator(device=device).manual_seed(int(seed))
-        remaining = int(n_teams)
-        while remaining > 0:
-            bsz = min(int(batch_size), remaining)
+        offset = 0
+        while offset < int(n_teams):
+            bsz = min(int(batch_size), int(n_teams) - offset)
+            row_seeds = [int(seed) + offset + i for i in range(bsz)]
             res = sample_ettin_mdlm(
                 model,
                 cond_row.unsqueeze(0).expand(bsz, -1),
@@ -543,12 +571,12 @@ def evaluate_epoch_legality(
                 guidance=guidance,
                 temperature=temperature,
                 steps=steps,
-                generator=gen,
+                row_seeds=row_seeds,
                 use_amp_bf16=use_amp_bf16,
             )
             all_ids.append(res.ids.cpu())
             all_ranks.append(res.commit_rank.cpu())
-            remaining -= bsz
+            offset += bsz
     if was_training:
         model.train()
 

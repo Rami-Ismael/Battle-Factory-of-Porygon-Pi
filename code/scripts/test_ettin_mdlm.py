@@ -16,6 +16,7 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -34,6 +35,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
         sys.path.insert(0, _d)
 
 import build_ettin_colab_bundle as colab_bundle
+import colab_ettin_supervisor as colab_sup
 import ettin_mdlm_data as edata
 import ettin_mdlm_sample as esample
 import ettin_mdlm_train as etrain
@@ -973,6 +975,9 @@ class RegressionSafetyTest(unittest.TestCase):
             {'legality_steps': 0},
             {'legality_batch': 0},
             {'val_strata_t': ()},
+            {'target_vram_frac': 0.0},
+            {'target_vram_frac': -0.5},
+            {'target_vram_frac': 0.96},
         ):
             with self.assertRaises(ValueError):
                 etrain.TrainConfig(**bad_kw)
@@ -981,6 +986,581 @@ class RegressionSafetyTest(unittest.TestCase):
         rows, sha = edata.load_nats_check_1024()
         self.assertEqual(rows.shape, (1024, 84))
         self.assertEqual(sha, edata.NATS_CHECK_1024_SHA256)
+
+
+class CudaVramAutotuneTest(unittest.TestCase):
+    def _dummy_arrays(self, n_train: int = 256, n_val: int = 3344):
+        return (
+            np.zeros((n_train, 84), dtype=np.int16),
+            np.zeros(n_train, dtype=np.float32),
+            np.zeros((n_val, 84), dtype=np.int16),
+            np.zeros(n_val, dtype=np.float32),
+        )
+
+    def test_autotune_scales_up_batches_on_l4_24gb_without_changing_global_batch(self):
+        gib = 1024 ** 3
+        total_bytes = int(22.5 * gib)
+        tx, tw, vx, vw = self._dummy_arrays()
+        # Simulate L4 memory scaling: base 32 uses ~10.5 GiB (47%), 64 uses ~18.0 GiB (80%), 128 OOMs.
+        # Validation: 32 -> 6.0 GiB, 64 -> 11.5 GiB, 96 -> 17.5 GiB (78%), 128 -> 21.0 GiB (>85%).
+        # Legality CFG: 16 -> 6.0 GiB, 32 -> 12.0 GiB, 48 -> 18.0 GiB (80%), 64 -> OOM.
+        probes = {
+            'micro_batch': lambda b: None if b >= 128 else int((0.28 * b + 1.2) * gib),
+            'val_batch': lambda b: int((0.175 * b + 0.5) * gib),
+            'legality_batch': lambda b: None if b >= 64 else int((0.375 * b + 0.2) * gib),
+        }
+        res = etrain.autotune_cuda_batch_sizes(
+            TinyModernBertForMaskedLM(),
+            None,
+            tx,
+            tw,
+            vx,
+            vw,
+            device=torch.device('cpu'),
+            global_batch=128,
+            base_micro_batch=32,
+            base_val_batch=32,
+            base_legality_batch=16,
+            legality_teams=64,
+            target_vram_frac=0.85,
+            _total_bytes=total_bytes,
+            _gpu_name='NVIDIA L4',
+            _probes=probes,
+        )
+        self.assertTrue(res['passed'])
+        self.assertTrue(res['micro_batch_fits_target'])
+        self.assertTrue(res['val_batch_fits_target'])
+        self.assertTrue(res['legality_batch_fits_target'])
+        self.assertEqual(res['global_batch'], 128)
+        self.assertEqual(res['micro_batch'], 64)
+        self.assertEqual(128 % res['micro_batch'], 0)
+        self.assertEqual(res['val_batch'], 96)
+        self.assertEqual(res['legality_batch'], 48)
+        self.assertGreaterEqual(res['peak_vram_pct'], 75.0)
+        self.assertLessEqual(res['peak_vram_pct'], 85.0)
+
+    def test_autotune_caps_at_global_batch_and_legality_teams_on_a100_80gb(self):
+        gib = 1024 ** 3
+        total_bytes = 80 * gib
+        tx, tw, vx, vw = self._dummy_arrays()
+        probes = {
+            'micro_batch': lambda b: (int((0.20 * b + 1.0) * gib), int((0.25 * b + 1.0) * gib)),
+            'val_batch': lambda b: int((0.15 * b + 1.0) * gib),
+            'legality_batch': lambda b: int((0.35 * b + 1.0) * gib),
+        }
+        res = etrain.autotune_cuda_batch_sizes(
+            TinyModernBertForMaskedLM(),
+            None,
+            tx,
+            tw,
+            vx,
+            vw,
+            device=torch.device('cpu'),
+            global_batch=128,
+            base_micro_batch=32,
+            base_val_batch=32,
+            base_legality_batch=16,
+            legality_teams=64,
+            target_vram_frac=0.85,
+            _total_bytes=total_bytes,
+            _gpu_name='NVIDIA A100-SXM4-80GB',
+            _probes=probes,
+        )
+        self.assertTrue(res['passed'])
+        self.assertEqual(res['micro_batch'], 128)
+        self.assertEqual(res['val_batch'], 256)
+        self.assertEqual(res['legality_batch'], 64)
+        self.assertLess(res['micro_batch_peak_alloc_mib'], res['micro_batch_peak_reserved_mib'])
+
+    def test_autotune_steps_down_when_base_batch_ooms_and_flags_over_target_and_all_oom(self):
+        gib = 1024 ** 3
+        total_bytes = 16 * gib
+        tx, tw, vx, vw = self._dummy_arrays()
+        probes = {
+            'micro_batch': lambda b: None if b >= 8 else int((2.5 * b + 2.0) * gib),
+            'val_batch': lambda b: int(15.0 * gib),  # even batch 1 exceeds 85% without OOM
+            'legality_batch': lambda b: None if b >= 8 else int((2.0 * b + 1.0) * gib),
+        }
+        res = etrain.autotune_cuda_batch_sizes(
+            TinyModernBertForMaskedLM(),
+            None,
+            tx,
+            tw,
+            vx,
+            vw,
+            device=torch.device('cpu'),
+            global_batch=128,
+            base_micro_batch=8,
+            base_val_batch=32,
+            base_legality_batch=16,
+            legality_teams=64,
+            target_vram_frac=0.85,
+            _total_bytes=total_bytes,
+            _gpu_name='Tesla T4',
+            _probes=probes,
+        )
+        self.assertEqual(res['micro_batch'], 4)
+        self.assertEqual(res['val_batch'], 1)
+        self.assertEqual(res['legality_batch'], 4)
+        self.assertTrue(res['micro_batch_fits_target'])
+        self.assertFalse(res['val_batch_fits_target'])
+        self.assertFalse(res['passed'])
+
+        # If every candidate OOMs, autotune must fail loudly instead of returning 0%.
+        all_oom = {
+            'micro_batch': lambda b: None,
+            'val_batch': lambda b: int(2.0 * gib),
+            'legality_batch': lambda b: int(2.0 * gib),
+        }
+        with self.assertRaises(RuntimeError):
+            etrain.autotune_cuda_batch_sizes(
+                TinyModernBertForMaskedLM(), None, tx, tw, vx, vw,
+                device=torch.device('cpu'), global_batch=128, base_micro_batch=8,
+                _total_bytes=total_bytes, _gpu_name='Tesla T4', _probes=all_oom,
+            )
+
+    def test_cli_auto_batch_defaults_and_preserves_explicit_eval_batch_sizes(self):
+        parser = etrain.build_arg_parser()
+        base_argv = ['--table', 'dummy.npz', '--out-dir', 'out']
+        cfg_cuda_default = etrain.config_from_args(parser.parse_args([*base_argv, '--device', 'cuda']))
+        self.assertTrue(cfg_cuda_default.auto_batch)
+        self.assertEqual(cfg_cuda_default.auto_batch_fields, ('micro_batch', 'val_batch', 'legality_batch'))
+        self.assertAlmostEqual(cfg_cuda_default.target_vram_frac, etrain.DEFAULT_TARGET_VRAM_FRAC)
+
+        # Explicit --val-batch 8 with --micro-batch omitted preserves val_batch=8 and tunes only omitted fields.
+        cfg_cuda_pin_val = etrain.config_from_args(
+            parser.parse_args([*base_argv, '--device', 'cuda', '--val-batch', '8'])
+        )
+        self.assertTrue(cfg_cuda_pin_val.auto_batch)
+        self.assertEqual(cfg_cuda_pin_val.val_batch, 8)
+        self.assertEqual(cfg_cuda_pin_val.auto_batch_fields, ('micro_batch', 'legality_batch'))
+
+        # All three explicit -> auto_batch off unless --auto-batch is requested.
+        cfg_cuda_all_explicit = etrain.config_from_args(
+            parser.parse_args([*base_argv, '--device', 'cuda', '--micro-batch', '64', '--val-batch', '64', '--legality-batch', '32'])
+        )
+        self.assertFalse(cfg_cuda_all_explicit.auto_batch)
+        self.assertEqual(cfg_cuda_all_explicit.micro_batch, 64)
+
+        cfg_cuda_force_auto = etrain.config_from_args(
+            parser.parse_args([*base_argv, '--device', 'cuda', '--micro-batch', '32', '--auto-batch', '--target-vram-frac', '0.80'])
+        )
+        self.assertTrue(cfg_cuda_force_auto.auto_batch)
+        self.assertEqual(cfg_cuda_force_auto.auto_batch_fields, ('val_batch', 'legality_batch'))
+        self.assertAlmostEqual(cfg_cuda_force_auto.target_vram_frac, 0.80)
+
+        cfg_cuda_no_auto = etrain.config_from_args(
+            parser.parse_args([*base_argv, '--device', 'cuda', '--no-auto-batch'])
+        )
+        self.assertFalse(cfg_cuda_no_auto.auto_batch)
+        self.assertEqual(cfg_cuda_no_auto.val_batch, etrain.DEFAULT_VAL_BATCH)
+        self.assertEqual(cfg_cuda_no_auto.legality_batch, etrain.DEFAULT_LEGALITY_BATCH)
+
+        cfg_cuda_smoke = etrain.config_from_args(parser.parse_args([*base_argv, '--device', 'cuda', '--smoke']))
+        self.assertFalse(cfg_cuda_smoke.auto_batch)
+
+        cfg_cpu = etrain.config_from_args(parser.parse_args([*base_argv, '--device', 'cpu']))
+        self.assertFalse(cfg_cpu.auto_batch)
+
+    def test_unallocated_training_overhead_accounts_for_ema_adamw_and_grads(self):
+        model = TinyModernBertForMaskedLM(vocab_size=128, dim=16)
+        param_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+        opt = etrain.build_optimizer(model, lr=1e-3, weight_decay=0.01)
+        self.assertEqual(
+            etrain._estimate_unallocated_training_overhead_bytes(
+                model, optimizer=opt, include_ema=True, include_optim=True, include_grad=True
+            ),
+            4 * param_bytes,
+        )
+        self.assertEqual(
+            etrain._estimate_unallocated_training_overhead_bytes(
+                model, optimizer=opt, include_ema=False, include_optim=True, include_grad=False
+            ),
+            2 * param_bytes,
+        )
+        # Once backward + step allocate grads and AdamW state, unallocated overhead drops to 0.
+        loss = model(torch.ones((1, 4), dtype=torch.long), torch.ones((1, 4), dtype=torch.long)).logits.sum()
+        loss.backward()
+        opt.step()
+        self.assertEqual(
+            etrain._estimate_unallocated_training_overhead_bytes(
+                model, optimizer=opt, include_ema=False, include_optim=True, include_grad=True
+            ),
+            0,
+        )
+
+    def test_micro_batch_size_invariance_gives_identical_losses_and_weights(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        rows_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(16)], axis=0)
+        rows_w = np.linspace(0.2, 0.8, 16, dtype=np.float32)
+
+        torch.manual_seed(7)
+        base_model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        etrain.clear_embedding_padding_idx(base_model)
+        base_state = {k: v.clone() for k, v in base_model.state_dict().items()}
+
+        outputs = {}
+        for mb in (2, 4, 8):
+            m = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+            etrain.clear_embedding_padding_idx(m)
+            m.load_state_dict(base_state)
+            ema = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+            ema.load_state_dict(base_state)
+            opt = etrain.build_optimizer(m, lr=1e-3, weight_decay=0.01)
+            cfg = etrain.TrainConfig(
+                epochs=1, global_batch=8, micro_batch=mb, val_batch=4, legality_teams=2, legality_batch=2,
+            )
+            metrics, step, _, grad_norm = etrain._train_one_epoch(
+                m, ema, opt, batcher, rows_x, rows_w,
+                cfg=cfg, device=torch.device('cpu'), use_amp_bf16=False,
+                lr_at=lambda _s: 1e-3, step=0,
+                epoch_rng=np.random.default_rng(100_004),
+                mask_gen=torch.Generator(device='cpu').manual_seed(1_000_004),
+            )
+            outputs[mb] = (metrics['loss'], grad_norm, step, {k: v.clone() for k, v in m.state_dict().items()})
+            # Stale gradients must be cleared after optimizer.step()
+            self.assertTrue(all(p.grad is None for p in m.parameters()))
+
+        ref_loss, ref_gn, ref_step, ref_state = outputs[2]
+        for mb in (4, 8):
+            loss, gn, step, st = outputs[mb]
+            self.assertEqual(step, ref_step)
+            self.assertAlmostEqual(loss, ref_loss, delta=1e-5 * max(1.0, abs(ref_loss)))
+            self.assertAlmostEqual(gn, ref_gn, delta=1e-5 * max(1.0, abs(ref_gn)))
+            for k in ref_state:
+                self.assertTrue(torch.allclose(st[k], ref_state[k], atol=1e-5), f'weight mismatch at micro_batch={mb} ({k})')
+
+    def test_legality_sampling_is_invariant_to_legality_batch_size(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        torch.manual_seed(11)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id).eval()
+
+        previews_by_bsz = {}
+        for bsz in (1, 2, 4):
+            res = esample.evaluate_epoch_legality(
+                model, batcher, lambda _p: None,
+                device=torch.device('cpu'), n_teams=4, ask=0.53, guidance=2.0,
+                temperature=1.0, steps=4, seed=4242, batch_size=bsz, keep_samples=4,
+            )
+            previews_by_bsz[bsz] = [p['raw_text'] for p in res['sample_previews']]
+
+        self.assertEqual(previews_by_bsz[1], previews_by_bsz[2])
+        self.assertEqual(previews_by_bsz[1], previews_by_bsz[4])
+
+    def test_real_cuda_probes_leave_state_untouched_and_recover_from_backward_oom(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        rows_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(8)], axis=0)
+        rows_w = np.linspace(0.2, 0.8, 8, dtype=np.float32)
+
+        torch.manual_seed(99)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        etrain.clear_embedding_padding_idx(model)
+        model.train()
+        before_weights = {k: v.clone() for k, v in model.state_dict().items()}
+        rng_before = torch.get_rng_state()
+
+        # Run real _make_cuda_batch_probes on CPU by mocking torch.cuda memory stats & fork_rng
+        # and injecting an OOM during backward when batch_size >= 4.
+        orig_loss_fn = etrain.ettin_mdlm_loss
+        seen_train_bsz: list[int] = []
+
+        def fake_loss(m, batch, **kw):
+            if m.training:
+                seen_train_bsz.append(int(batch.input_ids.shape[0]))
+                if int(batch.input_ids.shape[0]) >= 4:
+                    raise RuntimeError('CUDA out of memory while trying to allocate 2.00 GiB')
+            return orig_loss_fn(m, batch, **kw)
+
+        orig_fork_rng = torch.random.fork_rng
+
+        with (
+            mock.patch.object(etrain, 'ettin_mdlm_loss', side_effect=fake_loss),
+            mock.patch.object(torch.random, 'fork_rng', side_effect=lambda **_kw: orig_fork_rng(devices=[])),
+            mock.patch.object(torch.cuda, 'empty_cache', return_value=None),
+            mock.patch.object(torch.cuda, 'reset_peak_memory_stats', return_value=None),
+            mock.patch.object(torch.cuda, 'synchronize', return_value=None),
+            mock.patch.object(torch.cuda, 'max_memory_allocated', return_value=4 * 1024 ** 3),
+            mock.patch.object(torch.cuda, 'max_memory_reserved', return_value=5 * 1024 ** 3),
+        ):
+            probes = etrain._make_cuda_batch_probes(
+                model, batcher, rows_x, rows_w, rows_x, rows_w,
+                device=torch.device('cpu'), use_amp_bf16=False, val_strata_t=(0.5, 0.9375),
+                legality_ask=0.53, legality_guidance=2.0,
+                eval_overhead_bytes=128 * 1024 ** 2, train_overhead_bytes=256 * 1024 ** 2,
+            )
+            self.assertIsNone(probes['micro_batch'](4))
+            pair = probes['micro_batch'](2)
+            self.assertIsNotNone(pair)
+            self.assertLess(pair[0], pair[1])
+            self.assertIsNotNone(probes['val_batch'](2))
+            self.assertIsNotNone(probes['legality_batch'](2))
+
+        self.assertEqual(seen_train_bsz, [4, 2])
+        self.assertTrue(model.training)
+        self.assertTrue(all(p.grad is None for p in model.parameters()))
+        for k, v in before_weights.items():
+            self.assertTrue(torch.equal(model.state_dict()[k], v))
+        self.assertTrue(torch.equal(torch.get_rng_state(), rng_before))
+
+    def test_vram_receipt_populates_run_json_and_resume_changes_micro_batch_cleanly(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        rows_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(12)], axis=0)
+        rows_w = np.linspace(0.2, 0.8, 12, dtype=np.float32)
+        dataset = {
+            'train_x': rows_x[:8], 'train_w': rows_w[:8],
+            'val_x': rows_x[8:], 'val_w': rows_w[8:],
+            'sha256': 'unit_sha', 'n_val_nats_excluded': 1024,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            receipt_path = root / 'cuda_preflight_17m.json'
+            receipt_path.write_text(json.dumps({
+                'passed': True,
+                'gpu_name': 'NVIDIA L4',
+                'recommended_batches': {
+                    'passed': True, 'gpu_name': 'NVIDIA L4', 'micro_batch': 4, 'val_batch': 4,
+                    'legality_batch': 2, 'peak_vram_pct': 81.2,
+                },
+            }))
+            m1 = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+            cfg1 = etrain.TrainConfig(
+                out_dir=str(root / 'run'), run_name='receipt_test', epochs=2,
+                global_batch=8, micro_batch=4, val_batch=4, legality_teams=2,
+                legality_steps=2, legality_batch=2, val_strata_t=(0.5,),
+                device='cpu', smoke=True, vram_receipt_path=str(receipt_path),
+            )
+            # Train epoch 1 only first via max epochs=1? Resume checks epochs in provenance, so train 2 epochs then verify resume already_stopped!
+            rec1 = etrain.train_ettin_mdlm(
+                cfg1, model=m1, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None
+            )
+            self.assertEqual(rec1['vram_autotune']['source'], 'preflight_receipt')
+            self.assertEqual(rec1['vram_autotune']['peak_vram_pct'], 81.2)
+            self.assertEqual(rec1['curves'][0]['micro_batch'], 4)
+            self.assertEqual(rec1['curves'][1]['val_batch'], 4)
+            self.assertEqual(rec1['curves'][1]['legality_batch'], 2)
+
+            # Corrupt run JSON stop_reason to running and resume with a different micro_batch=8;
+            # _finalize_already_stopped must preserve vram_autotune & val_nats_1024_excluded.
+            json_path = root / 'run/receipt_test.json'
+            stale = json.loads(json_path.read_text())
+            stale['stop_reason'] = 'running'
+            json_path.write_text(json.dumps(stale))
+            m2 = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+            cfg2 = etrain.TrainConfig(
+                out_dir=str(root / 'run'), run_name='receipt_test', epochs=2,
+                global_batch=8, micro_batch=8, val_batch=4, legality_teams=2,
+                legality_steps=2, legality_batch=2, val_strata_t=(0.5,),
+                device='cpu', smoke=True, resume=True, vram_receipt_path=str(receipt_path),
+            )
+            rec2 = etrain.train_ettin_mdlm(
+                cfg2, model=m2, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None
+            )
+            self.assertEqual(rec2['stop_reason'], 'epoch_cap')
+            self.assertEqual(rec2['val_nats_1024_excluded'], 1024)
+            self.assertEqual(rec2['vram_autotune']['peak_vram_pct'], 81.2)
+
+    def test_colab_ettin_supervisor_command_builders_enforce_vram_contract(self):
+        env = colab_sup.remote_cuda_env()
+        self.assertEqual(env['PYTORCH_CUDA_ALLOC_CONF'], 'expandable_segments:True')
+
+        pf_cmd = colab_sup.build_preflight_cmd(scale='68m', target_vram_frac=0.85)
+        self.assertIn('--mode', pf_cmd)
+        self.assertIn('cuda-preflight', pf_cmd)
+        self.assertIn('--target-vram-frac', pf_cmd)
+
+        receipt = {
+            'gpu_name': 'NVIDIA L4',
+            'recommended_batches': {'micro_batch': 64, 'val_batch': 96, 'legality_batch': 48},
+        }
+        same_gpu_cmd = colab_sup.build_train_cmd(
+            scale='17m', init_mode='pretrained', arm='enc_mdlm_full_17m',
+            preflight_receipt=receipt, live_gpu_name='NVIDIA L4',
+            remote_receipt_path='/content/outputs/cuda_preflight_17m.json',
+        )
+        self.assertIn('--micro-batch', same_gpu_cmd)
+        self.assertIn('64', same_gpu_cmd)
+        self.assertIn('--vram-receipt', same_gpu_cmd)
+        self.assertIn('--no-auto-batch', same_gpu_cmd)
+
+        # If Colab recycles onto a different GPU (e.g. A100), supervisor falls back to live --auto-batch.
+        diff_gpu_cmd = colab_sup.build_train_cmd(
+            scale='17m', init_mode='pretrained', arm='enc_mdlm_full_17m',
+            preflight_receipt=receipt, live_gpu_name='NVIDIA A100-SXM4-40GB',
+            remote_receipt_path='/content/outputs/cuda_preflight_17m.json',
+        )
+        self.assertIn('--auto-batch', diff_gpu_cmd)
+        self.assertNotIn('--micro-batch', diff_gpu_cmd)
+
+        s2_cmd = colab_sup.build_stage2_cmd(arm='enc_mdlm_full_17m')
+        self.assertIn('--auto-batch', s2_cmd)
+        self.assertIn('80.0% VRAM', colab_sup.format_heartbeat_vram('98 %, 18427 MiB, 23034 MiB'))
+
+    def test_train_probe_t_bounds_sliced_global_antithetic_draws(self):
+        gen = torch.Generator(device='cpu').manual_seed(2026)
+        gb = 128
+        for mb in (8, 16, 32, 64, 128):
+            probe_t = etrain._train_probe_t(mb, gb)
+            max_slice_mean = 0.0
+            for _ in range(1500):
+                t_full = etrain.antithetic_t(gb, torch.device('cpu'), gen)
+                for start in range(0, gb, mb):
+                    m = float(t_full[start:start + mb].mean().item())
+                    if m > max_slice_mean:
+                        max_slice_mean = m
+            self.assertGreaterEqual(
+                probe_t,
+                max_slice_mean,
+                f'probe_t={probe_t:.4f} did not bound max_slice_mean={max_slice_mean:.4f} at mb={mb}, gb={gb}',
+            )
+
+    def test_strict_vram_receipt_rejects_missing_or_mismatched_batches(self):
+        cfg = etrain.TrainConfig(micro_batch=64, val_batch=96, legality_batch=48)
+        with self.assertRaises(FileNotFoundError):
+            etrain._load_vram_receipt('/nonexistent/cuda_preflight_17m.json', cfg=cfg, strict=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / 'bad.json'
+            bad.write_text(json.dumps({
+                'recommended_batches': {'micro_batch': 32, 'val_batch': 96, 'legality_batch': 48}
+            }))
+            with self.assertRaises(ValueError):
+                etrain._load_vram_receipt(str(bad), cfg=cfg, strict=True)
+
+    def test_colab_supervisor_vm_recycle_and_unknown_heartbeat_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            arm = 'enc_mdlm_full_17m'
+            arm_dir = root / arm
+            arm_dir.mkdir()
+            lock = root / 'colab.lock'
+
+            (arm_dir / f'{arm}_resume.pt').write_bytes(b'resume-bytes')
+            (arm_dir / f'{arm}.pt').write_bytes(b'best-bytes')
+            (arm_dir / f'{arm}.json').write_text(json.dumps({'curves': [{'epoch': 12}]}))
+            uploaded: list[str] = []
+
+            def fake_recycle(args, **_kw):
+                if args[0] == 'exec' and 'REMOTE_STATE' in (_kw.get('stdin_text') or ''):
+                    return types.SimpleNamespace(returncode=0, stdout='REMOTE_STATE has_resume=0 ep=-1\n', stderr='')
+                if args[0] == 'upload':
+                    uploaded.append(args[-1])
+                return types.SimpleNamespace(returncode=0, stdout='OK\n', stderr='')
+
+            with mock.patch.object(colab_sup, 'run_colab', side_effect=fake_recycle):
+                did_upload = colab_sup.ensure_remote_resume_state('s1', arm, arm_dir, lock_file=lock)
+            self.assertTrue(did_upload)
+            self.assertIn(f'/content/outputs/{arm}/{arm}_resume.pt', uploaded)
+
+            with mock.patch.object(
+                colab_sup, 'run_colab',
+                return_value=types.SimpleNamespace(returncode=1, stdout='', stderr='timeout'),
+            ):
+                state, _ = colab_sup.heartbeat('s1', arm, lock_file=lock)
+            self.assertEqual(state, 'unknown')
+
+            with (
+                mock.patch.object(
+                    colab_sup, 'run_colab',
+                    return_value=types.SimpleNamespace(returncode=1, stdout='', stderr='vm gone'),
+                ),
+                mock.patch.object(time, 'sleep', return_value=None),
+            ):
+                with self.assertRaises(RuntimeError):
+                    colab_sup._wait_remote_pid('s1', 'test', '99', '/tmp/x.log', lock_file=lock, poll_sec=0, max_failures=3)
+
+    def test_colab_supervisor_refuses_to_stop_vm_when_terminal_download_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            arm = 'enc_mdlm_full_17m'
+            arm_dir = root / arm
+            arm_dir.mkdir()
+            lock = root / 'colab.lock'
+            stopped_sessions: list[str] = []
+
+            def fake_fail_dl(args, **_kw):
+                if args[0] == 'stop':
+                    stopped_sessions.append(args[-1])
+                elif args[0] == 'exec':
+                    return types.SimpleNamespace(returncode=0, stdout='ALIVE STOPPED | GPU: 0 %, 0 MiB, 23034 MiB\n', stderr='')
+                elif args[0] == 'download' and args[-2].endswith('.json'):
+                    Path(args[-1]).write_text(json.dumps({'stopped_epoch': 5, 'best_epoch': 5, 'stop_reason': 'epoch_cap'}))
+                elif args[0] == 'download' and args[-2].endswith('.pt'):
+                    if _kw.get('check', True):
+                        raise RuntimeError('simulated download failure')
+                    return types.SimpleNamespace(returncode=1, stdout='', stderr='dl fail')
+                return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            fake_args = colab_sup.build_arg_parser().parse_args([
+                '--session', 's1', '--bundle', str(root / 'b.tar.gz'), '--runs-root', str(root),
+                '--heartbeat-sec', '0', '--skip-stage2',
+            ])
+            with mock.patch.object(colab_sup, 'run_colab', side_effect=fake_fail_dl):
+                with self.assertRaises(RuntimeError):
+                    colab_sup._finish_terminal_run('s1', fake_args, arm, arm_dir, root, 0, {1, 5}, lock_file=lock)
+            self.assertEqual(stopped_sessions, [])
+            self.assertFalse((arm_dir / 'SUPERVISOR_DONE').exists())
+
+    def test_colab_supervisor_stops_vm_on_failed_preflight_and_enforces_eyeread_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock = root / 'colab.lock'
+            fake_args = colab_sup.build_arg_parser().parse_args([
+                '--session', 's1', '--bundle', str(root / 'b.tar.gz'), '--runs-root', str(root),
+                '--heartbeat-sec', '0', '--skip-stage2',
+            ])
+            stopped_pf: list[str] = []
+            bad_receipt = {'passed': False, 'gpu_name': 'NVIDIA L4', 'sample_previews': []}
+
+            def fake_bad_pf(args, **_kw):
+                if args[0] == 'stop':
+                    stopped_pf.append(args[-1])
+                elif args[0] == 'exec' and 'LAUNCHED_PID' in (_kw.get('stdin_text') or ''):
+                    return types.SimpleNamespace(returncode=0, stdout='LAUNCHED_PID 99\n', stderr='')
+                elif args[0] == 'exec':
+                    return types.SimpleNamespace(returncode=0, stdout='DONE ok\n', stderr='')
+                elif args[0] == 'download':
+                    Path(args[-1]).write_text(json.dumps(bad_receipt))
+                return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            with (
+                mock.patch.object(colab_sup, 'run_colab', side_effect=fake_bad_pf),
+                mock.patch.object(time, 'sleep', return_value=None),
+            ):
+                with self.assertRaises(colab_sup.FatalSupervisorError):
+                    colab_sup._ensure_preflight('s1', fake_args, root, gpu_name='NVIDIA L4', lock_file=lock)
+            self.assertEqual(stopped_pf, ['s1'])
+
+            good_receipt = {
+                'passed': True,
+                'gpu_name': 'NVIDIA L4',
+                'recommended_batches': {
+                    'passed': True, 'global_batch': 128, 'target_vram_frac': 0.85,
+                    'micro_batch': 64, 'val_batch': 96, 'legality_batch': 48,
+                },
+                'sample_previews': [{'ask': 0.53, 'legal': False, 'raw_text': 'preview'}],
+            }
+            self.assertTrue(colab_sup.preflight_receipt_matches(
+                good_receipt, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64, target_vram_frac=0.85
+            ))
+            self.assertFalse(colab_sup.preflight_receipt_matches(
+                good_receipt, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64, target_vram_frac=0.80
+            ))
+            digest = colab_sup.eye_read_preview_digest(good_receipt)
+            stopped_eye: list[str] = []
+            with mock.patch.object(
+                colab_sup, 'run_colab',
+                side_effect=lambda a, **_kw: stopped_eye.append(a[-1]) if a[0] == 'stop' else types.SimpleNamespace(returncode=0, stdout='', stderr=''),
+            ):
+                with self.assertRaises(colab_sup.FatalSupervisorError):
+                    colab_sup._enforce_eye_read_gate('s1', good_receipt, confirm_token=None, lock_file=lock)
+                self.assertEqual(stopped_eye, ['s1'])
+                colab_sup._enforce_eye_read_gate('s1', good_receipt, confirm_token=digest, lock_file=lock)
 
 
 class ColabBundleBuilderTest(unittest.TestCase):
@@ -1000,6 +1580,12 @@ class ColabBundleBuilderTest(unittest.TestCase):
             self.assertIn('--init-mode', joined)
             self.assertIn('cuda-preflight', joined)
             self.assertIn('--resume', joined)
+            self.assertIn('PYTORCH_CUDA_ALLOC_CONF', joined)
+            self.assertIn('expandable_segments:True', joined)
+            self.assertIn('recommended_batches', joined)
+            self.assertIn('--vram-receipt', joined)
+            self.assertIn('--auto-batch', joined)
+            self.assertIn('--target-vram-frac', joined)
 
     def test_closing_summary_cell_prints_legality_curve_and_rule_shares(self):
         with tempfile.TemporaryDirectory() as tmp:

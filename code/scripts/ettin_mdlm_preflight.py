@@ -811,11 +811,20 @@ def run_mps_smoke_arms(
     return results
 
 
-def run_cuda_preflight(table_path: Path, scale: str = '17m', *, showdown_dir: str | None = None) -> dict[str, Any]:
-    """Colab CUDA preflight: SHA-256, held-out split, `amp_bf16` parity (<0.5), 128-pass benchmark, & 3 eye-read decodes."""
+def run_cuda_preflight(
+    table_path: Path,
+    scale: str = '17m',
+    *,
+    showdown_dir: str | None = None,
+    global_batch: int = 128,
+    legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS,
+    target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
+) -> dict[str, Any]:
+    """Colab CUDA preflight: SHA-256, held-out split, `amp_bf16` parity (<0.5), VRAM batch autotune, 128-pass benchmark, & 3 eye-read decodes."""
     from showdown_validator import Validator
 
     device = torch.device('cuda')
+    spec = edata.ETTIN_SCALES[scale]
     tok = etrain.load_ettin_tokenizer(scale)
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(table_path)
@@ -829,8 +838,39 @@ def run_cuda_preflight(table_path: Path, scale: str = '17m', *, showdown_dir: st
     model = etrain.build_ettin_model(scale, init_mode='pretrained', seed=0).to(device)
     batch, _, _ = batcher.assemble(data['train_x'][:8], data['train_w'][:8])
     bf16_parity = etrain.verify_cuda_bf16_parity(model, batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5)
+    recommended_batches = etrain.autotune_cuda_batch_sizes(
+        model,
+        batcher,
+        data['train_x'],
+        data['train_w'],
+        data['val_x'],
+        data['val_w'],
+        device=device,
+        global_batch=global_batch,
+        base_micro_batch=spec.default_micro_batch,
+        base_val_batch=32,
+        base_legality_batch=16,
+        legality_teams=legality_teams,
+        use_amp_bf16=True,
+        target_vram_frac=target_vram_frac,
+        include_ema_overhead=True,
+        include_optim_overhead=True,
+    )
+    print(
+        f'[cuda-preflight] VRAM autotune ({recommended_batches["gpu_name"]}, '
+        f'{recommended_batches["total_mem_mib"]:.0f} MiB, target {target_vram_frac:.0%}, '
+        f'passed={recommended_batches["passed"]}): '
+        f'micro_batch={recommended_batches["micro_batch"]} '
+        f'(alloc {recommended_batches["micro_batch_peak_alloc_mib"]:.0f} / res {recommended_batches["micro_batch_peak_reserved_mib"]:.0f} MiB, '
+        f'{recommended_batches["micro_batch_vram_pct"]:.1f}%), '
+        f'val_batch={recommended_batches["val_batch"]} ({recommended_batches["val_batch_vram_pct"]:.1f}%), '
+        f'legality_batch={recommended_batches["legality_batch"]} ({recommended_batches["legality_batch_vram_pct"]:.1f}%)',
+        flush=True,
+    )
+    rec_leg = int(recommended_batches['legality_batch'])
+    decode_batch_sizes = tuple(sorted({min(16, rec_leg), rec_leg}))
     bench = benchmark_decode_throughput(
-        model, batcher, device=device, batch_sizes=(16, 32), steps=128, guidance=2.0, use_amp_bf16=True
+        model, batcher, device=device, batch_sizes=decode_batch_sizes, steps=128, guidance=2.0, use_amp_bf16=True
     )
     val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
     try:
@@ -854,13 +894,15 @@ def run_cuda_preflight(table_path: Path, scale: str = '17m', *, showdown_dir: st
     )
     return {
         'passed': bool(
-            sha_ok and sep['passed'] and bf16_parity.get('passed') and bench.get('passed')
+            sha_ok and sep['passed'] and bf16_parity.get('passed')
+            and recommended_batches.get('passed') and bench.get('passed')
             and len(previews) == 3 and no_mask_in_slots
         ),
         'gpu_name': torch.cuda.get_device_name(0),
         'table_sha256': data['sha256'],
         'separation_and_coverage': sep,
         'bf16_parity': bf16_parity,
+        'recommended_batches': recommended_batches,
         'decode_benchmark': bench,
         'sample_previews': previews,
     }
@@ -882,6 +924,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     p.add_argument('--out-dir', default=str(_default_out_dir()))
     p.add_argument('--overfit-epochs', type=int, default=50)
     p.add_argument('--smoke-epochs', type=int, default=2)
+    p.add_argument('--global-batch', type=int, default=128)
+    p.add_argument('--legality-teams', type=int, default=esample.DEFAULT_LEGALITY_TEAMS)
+    p.add_argument('--target-vram-frac', type=float, default=etrain.DEFAULT_TARGET_VRAM_FRAC)
     p.add_argument('--showdown-dir', default=None)
     args = p.parse_args(argv)
 
@@ -890,7 +935,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.mode == 'cuda-preflight':
-        report = run_cuda_preflight(table_path, scale=args.scale, showdown_dir=args.showdown_dir)
+        report = run_cuda_preflight(
+            table_path,
+            scale=args.scale,
+            showdown_dir=args.showdown_dir,
+            global_batch=int(args.global_batch),
+            legality_teams=int(args.legality_teams),
+            target_vram_frac=float(args.target_vram_frac),
+        )
         out_path = out_dir / f'cuda_preflight_{args.scale}.json'
         out_path.write_text(json.dumps(report, indent=2) + '\n')
         print(json.dumps({k: v for k, v in report.items() if k != 'sample_previews'}, indent=2), flush=True)
