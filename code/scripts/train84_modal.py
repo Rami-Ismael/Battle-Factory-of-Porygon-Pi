@@ -43,7 +43,7 @@ RESULTS = HOME / "Documents/code/vgc-team-generator-pilot/results"   # asked_vs_
 PILOT_SRC = Path("/tmp/vgc-pilot/src")
 VALIDATOR = RUNTIME / "validator-913da36"                            # showdown_validator.SHOWDOWN
 TABLE = "lossdata84_shuffled_only.npz"
-EXTRA_TABLES = ("lossdata84_foul_play_ridge.npz", "lossdata84_foul_play_ridge_214k.npz")
+EXTRA_TABLES = ("lossdata84_foul_play_ridge.npz", "lossdata84_foul_play_ridge_214k.npz", "lossdata84_foul_play_subset.npz")
 VOLUME_NAME = "vgc-train84"
 VOLUME = "/vol"
 GPU = ["L4", "A10G"]                     # bf16 on both; L4 is the cheaper
@@ -63,6 +63,12 @@ ARMS = {
                                                        checkpoint="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80"),
     "foul_play_ridge_214k_edm2_diag": dict(script="src/train84.py",
                                            checkpoint="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_edm2_diag_cap80"),
+    "fp_subset_39": dict(script="src/train84.py",
+                         checkpoint="stat84_fp_subset_39_linear_lr5e4_min5e5_no_table_loss_es3_cap80"),
+    "fp_subset_10_39": dict(script="src/train84.py",
+                            checkpoint="stat84_fp_subset_10_39_linear_lr5e4_min5e5_no_table_loss_es3_cap80"),
+    "fp_subset_1_39": dict(script="src/train84.py",
+                           checkpoint="stat84_fp_subset_1_39_linear_lr5e4_min5e5_no_table_loss_es3_cap80"),
 }
 SMOKE_PREFIX = "stat84smoke_"            # the trainers' S84_SMOKE name prefix
 SEED_CHECKPOINTS = ("F1_final_medium_noheldout_regmb_v3.pt",)        # read from lossdown.CK at import
@@ -98,12 +104,16 @@ def run_name(arm, smoke=False):
     return (SMOKE_PREFIX if smoke else "") + ARMS[arm]["checkpoint"]
 
 
-def trainer_command(arm, *, legality_teams=64, wandb_mode="offline"):
+def trainer_command(arm, *, legality_teams=64, wandb_mode="offline", resume_epoch=0):
     """The trainer's own CLI, run through BOOT so its device is CUDA."""
     script = f"{REMOTE_CODE}/{ARMS[arm]['script']}"
-    run_name(arm)                                                     # validates arm
-    return [sys.executable, "-u", "-c", BOOT, script, arm,
-            "--legality-teams", str(legality_teams), "--wandb-mode", wandb_mode]
+    name = run_name(arm)                                              # validates arm
+    cmd = [sys.executable, "-u", "-c", BOOT, script, arm,
+           "--legality-teams", str(legality_teams), "--wandb-mode", wandb_mode]
+    if resume_epoch > 0:
+        ckpt = f"{VOLUME}/lossdown/{name}/{name}_ep{resume_epoch:02d}.pt"
+        cmd += ["--resume-from", ckpt, "--resume-epoch", str(resume_epoch)]
+    return cmd
 
 
 def trainer_env(*, smoke=False, base=None):
@@ -236,14 +246,18 @@ def phema_sweep_in_container(checkpoint, *, nats_teams=1024, legality_teams=256,
                 sweep_json=result.read_text() if result.exists() else None)
 
 
-def run_in_container(arm, *, smoke, legality_teams, commit=lambda: None):
+def run_in_container(arm, *, smoke, legality_teams, resume_epoch=0, commit=lambda: None):
     """Container body: seed the volume's checkpoint folder, run the trainer with its log teed to the volume,
     then copy the run JSON to the volume."""
+    if smoke and resume_epoch > 0:
+        raise ValueError("cannot combine smoke=True (1-epoch cap) with resume_epoch > 0")
     volume_dir = prepare_volume()
     name = run_name(arm, smoke)
-    log_path = volume_dir / "logs" / f"{name}.log"
+    suffix = f"_resume_ep{resume_epoch:02d}" if resume_epoch > 0 else ""
+    log_path = volume_dir / "logs" / f"{name}{suffix}.log"
     start_time = time.perf_counter()
-    exit_code = stream(trainer_command(arm, legality_teams=legality_teams), log_path, trainer_env(smoke=smoke), commit)
+    exit_code = stream(trainer_command(arm, legality_teams=legality_teams, resume_epoch=resume_epoch),
+                       log_path, trainer_env(smoke=smoke), commit)
     run_json = RESULTS / f"{name}.json"
     if run_json.exists():
         shutil.copy2(run_json, volume_dir / "results" / run_json.name)
@@ -274,13 +288,16 @@ if modal is not None:
     app = modal.App("train84-gidd-lr")
 
     @app.function(image=image, gpu=GPU, cpu=CPU, memory=MEMORY_MB, timeout=TIMEOUT_SECONDS, volumes={VOLUME: volume})
-    def train(arm: str, smoke: bool = False, legality_teams: int = 64) -> dict:
-        return run_in_container(arm, smoke=smoke, legality_teams=legality_teams, commit=volume.commit)
+    def train(arm: str, smoke: bool = False, legality_teams: int = 64, resume_epoch: int = 0) -> dict:
+        return run_in_container(arm, smoke=smoke, legality_teams=legality_teams, resume_epoch=resume_epoch, commit=volume.commit)
 
     @app.local_entrypoint()
-    def main(arm: str, smoke: bool = False, legality_teams: int = 64):
-        print(f"[train84_modal] {arm} -> {run_name(arm, smoke)} on {GPU}, timeout {TIMEOUT_SECONDS // 3600} h", flush=True)
-        out = train.remote(arm, smoke, legality_teams)
+    def main(arm: str, smoke: bool = False, legality_teams: int = 64, resume_epoch: int = 0):
+        if smoke and resume_epoch > 0:
+            raise ValueError("cannot combine --smoke with --resume-epoch > 0")
+        extra = f" (resume from ep {resume_epoch})" if resume_epoch > 0 else ""
+        print(f"[train84_modal] {arm} -> {run_name(arm, smoke)}{extra} on {GPU}, timeout {TIMEOUT_SECONDS // 3600} h", flush=True)
+        out = train.remote(arm, smoke, legality_teams, resume_epoch)
         print(f"[train84_modal] done in {out['minutes']} min. Fetch with:")
         for cmd in fetch_commands(arm, smoke):
             print("  " + cmd)
