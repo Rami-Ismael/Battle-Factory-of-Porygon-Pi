@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
@@ -111,6 +114,37 @@ def bundle_items(
     return items
 
 
+def _repo_git_commit(code_dir: Path = CODE_DIR) -> str | None:
+    try:
+        out = subprocess.check_output(
+            ['git', 'rev-parse', '--short=12', 'HEAD'],
+            cwd=str(code_dir),
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def build_bundle_manifest(
+    items: Sequence[tuple[Path, str]],
+    *,
+    code_dir: Path = CODE_DIR,
+) -> dict[str, Any]:
+    """Compute a deterministic content manifest (`bundle_sha256` + `git_commit`) for bundled repo files."""
+    file_hashes: dict[str, str] = {}
+    for src, arcname in sorted(items, key=lambda pair: pair[1]):
+        if arcname.startswith('repo/code/') and src.is_file():
+            file_hashes[arcname] = hashlib.sha256(src.read_bytes()).hexdigest()
+    digest_blob = json.dumps(file_hashes, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return {
+        'git_commit': _repo_git_commit(code_dir),
+        'bundle_sha256': hashlib.sha256(digest_blob).hexdigest(),
+        'files': file_hashes,
+    }
+
+
 def build_bundle(
     out_path: Path = DEFAULT_BUNDLE_OUT,
     *,
@@ -119,7 +153,7 @@ def build_bundle(
     table_path: Path = DEFAULT_TABLE,
     verify_table_sha: bool = True,
 ) -> Path:
-    """Create the self-contained `.tar.gz` bundle atomically."""
+    """Create the self-contained `.tar.gz` bundle atomically with a `repo/bundle_manifest.json` stamp."""
     items = bundle_items(code_dir=code_dir, validator_dir=validator_dir, table_path=table_path)
     missing = [str(src) for src, _ in items if not src.exists()]
     if missing:
@@ -129,11 +163,17 @@ def build_bundle(
         if sha != edata.EXPECTED_TABLE_SHA256:
             raise ValueError(f'Table SHA-256 mismatch: {sha} != {edata.EXPECTED_TABLE_SHA256}')
 
+    manifest = build_bundle_manifest(items, code_dir=code_dir)
+    manifest_bytes = (json.dumps(manifest, indent=2) + '\n').encode('utf-8')
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_path.with_suffix('.tar.gz.tmp')
     with tarfile.open(tmp, 'w:gz', compresslevel=6) as tf:
         for src, arcname in items:
             tf.add(src, arcname=arcname, filter=_tar_filter)
+        info = tarfile.TarInfo(name='repo/bundle_manifest.json')
+        info.size = len(manifest_bytes)
+        tf.addfile(info, io.BytesIO(manifest_bytes))
     tmp.replace(out_path)
     return out_path
 
@@ -185,6 +225,15 @@ TARGET_VRAM_FRAC = 0.85
 assert PREFLIGHT_JSON.exists(), f'Missing CUDA preflight receipt {{PREFLIGHT_JSON}}; run Cell 3 first!'
 pf_receipt = json.loads(PREFLIGHT_JSON.read_text())
 assert pf_receipt.get('passed') is True, 'CUDA preflight receipt did not pass — STOP before training!'
+assert (pf_receipt.get('ordering_bias_check') or {{}}).get('passed') is True, (
+    'CUDA preflight receipt is missing a passing ordering_bias_check — rerun Cell 3 with a fresh bundle!'
+)
+manifest_path = WORK / 'repo/bundle_manifest.json'
+if manifest_path.exists():
+    bundle_sha = json.loads(manifest_path.read_text()).get('bundle_sha256')
+    assert pf_receipt.get('bundle_sha256') == bundle_sha, (
+        f'Stale CUDA preflight receipt ({{pf_receipt.get("bundle_sha256")}} != {{bundle_sha}}); rerun Cell 3!'
+    )
 assert globals().get('CONFIRM_CUDA_EYE_READ', False) is True, (
     'Inspect the 3 raw eye-read smoke decodes printed by Cell 3 and set CONFIRM_CUDA_EYE_READ = True in Cell 3b before launching paid training.'
 )
@@ -236,6 +285,8 @@ cmd = [
     '--min-lr', '{spec.min_lr}',
     '--warmup-steps', '1000',
     '--patience', '3',
+    '--shuffle-moves',
+    '--val-shuffle-slots',
     '--seed', '0',
     '--device', 'cuda',
     '--amp-bf16',

@@ -257,20 +257,119 @@ class FastBatcherAndHeaderTest(unittest.TestCase):
         tok = FakeEttinTokenizer()
         vocab = edata.load_regmb_vocab(VOCAB_PATH)
         batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
-        row = _synthetic_row(vocab, offset=0)
-        row[3 + 2] = 0
-        row[3 + 3] = 0
-        rows_x = np.repeat(row[None, :], 32, axis=0)
-        rng = np.random.default_rng(7)
-        shuffled = batcher._shuffle_rows_84(rows_x, rng)
-        fields = shuffled[:, :48].reshape(32, 6, 8)
-        for team_idx in range(32):
-            for s in range(6):
-                mv = fields[team_idx, s, 3:7].tolist()
-                if 0 in mv:
-                    first_zero = mv.index(0)
-                    self.assertTrue(all(x == 0 for x in mv[first_zero:]), f'empty move not at tail: {mv}')
-                    self.assertEqual(sorted(mv[:first_zero]), sorted(row[3:5].tolist()))
+        empty_move_id = vocab.itos['move'].index('')
+        self.assertEqual(empty_move_id, 1)
+
+        # Real `.npz` rows encode unused move slots with empty_move_id (1, `""`), not 0 (`[MASK]`).
+        for empty_code in (empty_move_id, 0):
+            row = _synthetic_row(vocab, offset=2)
+            row[3 + 0] = 10
+            row[3 + 1] = 20
+            row[3 + 2] = empty_code
+            row[3 + 3] = empty_code
+            rows_x = np.repeat(row[None, :], 64, axis=0)
+            win_rates = np.full(64, 0.5, dtype=np.float32)
+            _, shuffled, _ = batcher.assemble(rows_x, win_rates, shuffle_slots=True, rng=np.random.default_rng(7))
+            fields = shuffled[:, :48].reshape(64, 6, 8)
+            seen_first_moves = set()
+            for team_idx in range(64):
+                for s in range(6):
+                    mv = fields[team_idx, s, 3:7].tolist()
+                    if empty_code in mv:
+                        first_empty = mv.index(empty_code)
+                        self.assertTrue(
+                            all(x == empty_code for x in mv[first_empty:]),
+                            f'empty move ({empty_code}) not at tail: {mv}',
+                        )
+                        self.assertEqual(sorted(mv[:first_empty]), [10, 20])
+                        seen_first_moves.add(mv[0])
+            self.assertEqual(seen_first_moves, {10, 20})
+
+        # audit_ordering_bias must treat empty_move_id as empty and flag non-tail empty moves.
+        bad_row = _synthetic_row(vocab, offset=2)
+        bad_row[3 + 0] = empty_move_id
+        bad_row[3 + 1] = 10
+        bad_row[3 + 2] = 20
+        bad_row[3 + 3] = 30
+        bad_rows = np.repeat(bad_row[None, :], 8, axis=0)
+        stats = edata.audit_ordering_bias(bad_rows, vocab)
+        self.assertGreater(stats['empty_move_not_at_tail_count'], 0)
+        with self.assertRaises(AssertionError):
+            edata.assert_no_ordering_bias(bad_rows, vocab)
+
+    def test_deterministic_shuffle_rows_84_decouples_slots_and_moves_invariantly(self):
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        empty_move_id = edata.empty_move_token_id(vocab)
+        nats_rows, _ = edata.load_nats_check_1024()
+        sample = nats_rows[:256].copy()
+        sample_before = sample.copy()
+
+        # Raw nats_check_1024 rows are alphabetically ordered and must fail the ordering guard.
+        with self.assertRaises(AssertionError):
+            edata.assert_no_ordering_bias(sample, vocab)
+
+        shuf_a = edata.deterministic_shuffle_rows_84(sample, empty_move_id=empty_move_id, base_seed=20261130)
+        shuf_b = edata.deterministic_shuffle_rows_84(sample, empty_move_id=empty_move_id, base_seed=20261130)
+        self.assertTrue(np.array_equal(sample, sample_before))
+        self.assertTrue(np.array_equal(shuf_a, shuf_b))
+
+        # Slicing with explicit row_indices must match full-array shuffling bit-for-bit (batch-size invariant).
+        slice_shuf = edata.deterministic_shuffle_rows_84(
+            sample[17:49], row_indices=range(17, 49), empty_move_id=empty_move_id, base_seed=20261130
+        )
+        self.assertTrue(np.array_equal(slice_shuf, shuf_a[17:49]))
+
+        # Different base_seed produces a distinct permutation.
+        shuf_other = edata.deterministic_shuffle_rows_84(sample, empty_move_id=empty_move_id, base_seed=20261114)
+        self.assertFalse(np.array_equal(shuf_a, shuf_other))
+
+        # Canonical team identities are preserved and all ordering bias (species + moves + empty-tail) is removed.
+        self.assertEqual(
+            edata.canonical_team_keys_from_npz(sample, vocab),
+            edata.canonical_team_keys_from_npz(shuf_a, vocab),
+        )
+        stats = edata.assert_no_ordering_bias(shuf_a, vocab)
+        self.assertEqual(stats['empty_move_not_at_tail_count'], 0.0)
+        self.assertLess(stats['species_all_sorted_share'], 0.03)
+        self.assertLess(stats['moves_all_sorted_share'], 0.12)
+
+    def test_preflight_ordering_bias_audits_both_train_and_deterministic_val(self):
+        import ettin_mdlm_preflight as epreflight
+
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        nats_rows, _ = edata.load_nats_check_1024()
+        sample_x = nats_rows[:256]
+        sample_w = np.linspace(0.1, 0.9, len(sample_x), dtype=np.float32)
+
+        rep = epreflight.check_ordering_bias(batcher, sample_x, sample_w, sample_x, n_rows=256, seed=42)
+        self.assertTrue(rep['passed'])
+        self.assertEqual(rep['train_shuffled']['empty_move_not_at_tail_count'], 0.0)
+        self.assertEqual(rep['val_shuffled']['empty_move_not_at_tail_count'], 0.0)
+        self.assertLess(rep['val_shuffled']['species_all_sorted_share'], 0.03)
+        self.assertLess(rep['val_shuffled']['moves_all_sorted_share'], 0.12)
+
+        # Independent shuffle_moves=False reproduces legacy slot-only shuffling without perturbing moves.
+        _, slot_only_x, _ = batcher.assemble(
+            sample_x, sample_w, shuffle_slots=True, shuffle_moves=False, rng=np.random.default_rng(11)
+        )
+        slot_only_audit = edata.audit_ordering_bias(slot_only_x, vocab)
+        self.assertLess(slot_only_audit['species_all_sorted_share'], 0.03)
+        self.assertGreater(slot_only_audit['moves_all_sorted_share'], 0.95)
+
+        # Per-position bias (e.g. slot 1 always holding the alphabetically first species) must be caught.
+        pinned = edata.deterministic_shuffle_rows_84(sample_x, empty_move_id=batcher.empty_move_id, base_seed=77)
+        p_fields = pinned[:, :48].reshape(-1, 6, 8)
+        p_stats = pinned[:, 48:].reshape(-1, 6, 6)
+        min_pos = np.argmin(p_fields[:, :, 0], axis=1)
+        for idx_r, mp in enumerate(min_pos):
+            if mp != 1:
+                p_fields[idx_r, [1, mp]] = p_fields[idx_r, [mp, 1]]
+                p_stats[idx_r, [1, mp]] = p_stats[idx_r, [mp, 1]]
+        pinned = np.concatenate([p_fields.reshape(-1, 48), p_stats.reshape(-1, 36)], axis=1)
+        with self.assertRaises(AssertionError):
+            edata.assert_no_ordering_bias(pinned, vocab)
 
 
 class PlantedBugAndLossParityTest(unittest.TestCase):
@@ -418,6 +517,149 @@ class DeterministicValAndSamplerTest(unittest.TestCase):
             model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=3, strata_t=(0.25, 0.75)
         )
         self.assertGreater(abs(r_perturbed['loss'] - r3['loss']), 1e-3)
+
+    def test_deterministic_val_shuffles_slots_and_moves_by_default_and_guards_resume(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        val_x = np.stack([_synthetic_row(vocab, offset=i * 3) for i in range(6)], axis=0)
+        val_w = np.linspace(0.2, 0.8, 6, dtype=np.float32)
+
+        class PositionSensitiveModel(nn.Module):
+            """Tiny model whose logits depend strictly on sequence position so slot/move order changes loss."""
+
+            def __init__(self, seq_len: int, vocab_size: int) -> None:
+                super().__init__()
+                gen = torch.Generator().manual_seed(17)
+                self.pos_logits = nn.Parameter(torch.randn(seq_len, vocab_size, generator=gen) * 0.5)
+
+            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                del attention_mask
+                b, seq_len = input_ids.shape
+                return types.SimpleNamespace(logits=self.pos_logits[:seq_len].unsqueeze(0).expand(b, -1, -1))
+
+        model = PositionSensitiveModel(batcher.seq_len, len(tok))
+        base_seed = 20261130
+
+        # Default (shuffle_slots=True) must match pre-shuffled rows evaluated with shuffle_slots=False,
+        # stay invariant to batch_size, and differ from raw unshuffled order.
+        r_default_b1 = etrain.evaluate_deterministic_val(
+            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=1,
+            strata_t=(0.25, 0.75), base_seed=base_seed,
+        )
+        r_default_b4 = etrain.evaluate_deterministic_val(
+            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=4,
+            strata_t=(0.25, 0.75), base_seed=base_seed,
+        )
+        r_unshuffled = etrain.evaluate_deterministic_val(
+            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=4,
+            strata_t=(0.25, 0.75), base_seed=base_seed, shuffle_slots=False,
+        )
+        pre_shuffled_x = edata.deterministic_shuffle_rows_84(
+            val_x, empty_move_id=batcher.empty_move_id, base_seed=base_seed
+        )
+        r_explicit_preshuf = etrain.evaluate_deterministic_val(
+            model, batcher, pre_shuffled_x, val_w, device=torch.device('cpu'), batch_size=4,
+            strata_t=(0.25, 0.75), base_seed=base_seed, shuffle_slots=False,
+        )
+
+        self.assertAlmostEqual(r_default_b1['loss'], r_default_b4['loss'], places=6)
+        self.assertAlmostEqual(r_default_b4['loss'], r_explicit_preshuf['loss'], places=6)
+        self.assertAlmostEqual(r_default_b4['value_ce'], r_explicit_preshuf['value_ce'], places=6)
+        self.assertGreater(abs(r_default_b4['loss'] - r_unshuffled['loss']), 1e-4)
+
+        # Resume provenance must guard shuffle_slots / shuffle_moves / val_shuffle_slots independently.
+        spec = edata.ETTIN_SCALES['17m']
+        prov_on = etrain._resume_provenance(etrain.TrainConfig(), spec, 'sha-test')
+        prov_legacy_547 = etrain._resume_provenance(
+            etrain.TrainConfig(shuffle_slots=True, shuffle_moves=False, val_shuffle_slots=False), spec, 'sha-test'
+        )
+        self.assertTrue(prov_on['shuffle_slots'])
+        self.assertTrue(prov_on['shuffle_moves'])
+        self.assertTrue(prov_on['val_shuffle_slots'])
+        self.assertTrue(prov_legacy_547['shuffle_slots'])
+        self.assertFalse(prov_legacy_547['shuffle_moves'])
+        self.assertFalse(prov_legacy_547['val_shuffle_slots'])
+        legacy_prov = {k: v for k, v in prov_on.items() if k not in ('shuffle_slots', 'shuffle_moves', 'val_shuffle_slots')}
+        with self.assertRaises(ValueError):
+            etrain._verify_resume_provenance(legacy_prov, prov_on, Path('legacy_resume.pt'))
+
+        # CLI defaults to shuffling moves and validation slots while allowing opt-out for legacy controls.
+        parser = etrain.build_arg_parser()
+        cfg_def = etrain.config_from_args(parser.parse_args(['--table', 't.npz', '--out-dir', 'o']))
+        self.assertTrue(cfg_def.shuffle_moves)
+        self.assertTrue(cfg_def.val_shuffle_slots)
+        cfg_opt_out = etrain.config_from_args(
+            parser.parse_args(['--table', 't.npz', '--out-dir', 'o', '--no-shuffle-moves', '--no-val-shuffle-slots'])
+        )
+        self.assertFalse(cfg_opt_out.shuffle_moves)
+        self.assertFalse(cfg_opt_out.val_shuffle_slots)
+
+    def test_trainer_and_eval_wiring_actually_shuffle_slots_and_moves_end_to_end(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        nats_rows, _ = edata.load_nats_check_1024()
+        alpha_x = nats_rows[:256].copy()
+        alpha_w = np.linspace(0.2, 0.8, 256, dtype=np.float32)
+
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id)
+        etrain.clear_embedding_padding_idx(model)
+        ema_model = TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id)
+        ema_model.load_state_dict(model.state_dict())
+        opt = etrain.build_optimizer(model, lr=1e-4, weight_decay=0.0)
+        cfg = etrain.TrainConfig(
+            scale='17m', init_mode='random', out_dir='/tmp', run_name='wiring_test',
+            epochs=1, global_batch=128, micro_batch=128, val_batch=128, device='cpu',
+            legality_teams=1, legality_steps=2, legality_batch=1, val_strata_t=(0.5,),
+        )
+
+        # Capture the actual rows assembled inside `_train_one_epoch` and `_run_eval_and_legality`.
+        captured_train: list[np.ndarray] = []
+        captured_val: list[np.ndarray] = []
+        real_assemble = batcher.assemble
+
+        def _spy_assemble(*args, **kwargs):
+            batch, out_rows, asks = real_assemble(*args, **kwargs)
+            if kwargs.get('shuffle_slots') or kwargs.get('shuffle_moves'):
+                captured_train.append(out_rows.copy())
+            else:
+                captured_val.append(out_rows.copy())
+            return batch, out_rows, asks
+
+        with mock.patch.object(batcher, 'assemble', side_effect=_spy_assemble):
+            etrain._train_one_epoch(
+                model, ema_model, opt, batcher, alpha_x, alpha_w,
+                cfg=cfg, device=torch.device('cpu'), use_amp_bf16=False,
+                lr_at=lambda _s: 1e-4, step=0,
+                epoch_rng=np.random.default_rng(7),
+                mask_gen=torch.Generator().manual_seed(7),
+            )
+            with mock.patch.object(
+                esample, 'evaluate_epoch_legality',
+                return_value={'illegal_share': 1.0, 'legal_count': 0, 'legality_teams': 1, 'rule_shares': {}},
+            ):
+                etrain._run_eval_and_legality(
+                    ema_model, batcher, alpha_x, alpha_w, lambda _p: None,
+                    cfg=cfg, device=torch.device('cpu'), use_amp_bf16=False,
+                    known_train_keys=set(), train_name_lengths={},
+                )
+
+        train_seen = np.concatenate(captured_train, axis=0)
+        val_seen = np.concatenate(captured_val, axis=0)
+        self.assertEqual(len(train_seen), 256)
+        self.assertEqual(len(val_seen), 256)
+        edata.assert_no_ordering_bias(train_seen, vocab)
+        edata.assert_no_ordering_bias(val_seen, vocab)
+
+        # Runtime ordering guard inside train_ettin_mdlm passes on real shuffled rows and catches a broken shuffle.
+        fake_ctx = types.SimpleNamespace(
+            cfg=cfg, display_name='test', batcher=batcher, train_x=alpha_x, train_w=alpha_w, val_x=alpha_x
+        )
+        etrain._assert_runtime_ordering_contract(fake_ctx)
+        with mock.patch.object(edata, 'shuffle_rows_84', side_effect=lambda x, *_a, **_k: np.asarray(x).copy()):
+            with self.assertRaises(AssertionError):
+                etrain._assert_runtime_ordering_contract(fake_ctx)
 
     def test_sampler_never_emits_mask_tracks_commit_ranks_and_mid_slot_pad(self):
         self.assertTrue(esample.has_mid_slot_pad([5, 0, 7], pad_id=0))
@@ -1388,6 +1630,8 @@ class CudaVramAutotuneTest(unittest.TestCase):
         self.assertIn('64', same_gpu_cmd)
         self.assertIn('--vram-receipt', same_gpu_cmd)
         self.assertIn('--no-auto-batch', same_gpu_cmd)
+        self.assertIn('--shuffle-moves', same_gpu_cmd)
+        self.assertIn('--val-shuffle-slots', same_gpu_cmd)
 
         # If Colab recycles onto a different GPU (e.g. A100), supervisor falls back to live --auto-batch.
         diff_gpu_cmd = colab_sup.build_train_cmd(
@@ -1396,7 +1640,18 @@ class CudaVramAutotuneTest(unittest.TestCase):
             remote_receipt_path='/content/outputs/cuda_preflight_17m.json',
         )
         self.assertIn('--auto-batch', diff_gpu_cmd)
+        self.assertIn('--shuffle-moves', diff_gpu_cmd)
+        self.assertIn('--val-shuffle-slots', diff_gpu_cmd)
         self.assertNotIn('--micro-batch', diff_gpu_cmd)
+        self.assertEqual(
+            colab_sup.detect_fatal_trainer_error('ValueError: Resume checkpoint provenance mismatch'),
+            'provenance mismatch',
+        )
+        self.assertEqual(
+            colab_sup.detect_fatal_trainer_error('error: unrecognized arguments: --val-shuffle-slots'),
+            'unrecognized arguments',
+        )
+        self.assertIsNone(colab_sup.detect_fatal_trainer_error('epoch 1 completed cleanly'))
 
         s2_cmd = colab_sup.build_stage2_cmd(arm='enc_mdlm_full_17m')
         self.assertIn('--auto-batch', s2_cmd)
@@ -1539,6 +1794,8 @@ class CudaVramAutotuneTest(unittest.TestCase):
             good_receipt = {
                 'passed': True,
                 'gpu_name': 'NVIDIA L4',
+                'bundle_sha256': 'sha_bundle_ok',
+                'ordering_bias_check': {'passed': True},
                 'recommended_batches': {
                     'passed': True, 'global_batch': 128, 'target_vram_frac': 0.85,
                     'micro_batch': 64, 'val_batch': 96, 'legality_batch': 48,
@@ -1546,10 +1803,20 @@ class CudaVramAutotuneTest(unittest.TestCase):
                 'sample_previews': [{'ask': 0.53, 'legal': False, 'raw_text': 'preview'}],
             }
             self.assertTrue(colab_sup.preflight_receipt_matches(
-                good_receipt, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64, target_vram_frac=0.85
+                good_receipt, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64,
+                target_vram_frac=0.85, bundle_sha256='sha_bundle_ok',
             ))
             self.assertFalse(colab_sup.preflight_receipt_matches(
-                good_receipt, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64, target_vram_frac=0.80
+                good_receipt, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64,
+                target_vram_frac=0.80, bundle_sha256='sha_bundle_ok',
+            ))
+            self.assertFalse(colab_sup.preflight_receipt_matches(
+                good_receipt, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64,
+                target_vram_frac=0.85, bundle_sha256='sha_bundle_stale',
+            ))
+            stale_no_ordering = {k: v for k, v in good_receipt.items() if k != 'ordering_bias_check'}
+            self.assertFalse(colab_sup.preflight_receipt_matches(
+                stale_no_ordering, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64, target_vram_frac=0.85
             ))
             digest = colab_sup.eye_read_preview_digest(good_receipt)
             stopped_eye: list[str] = []
@@ -1579,6 +1846,10 @@ class ColabBundleBuilderTest(unittest.TestCase):
             self.assertIn('enc_mdlm_rand_17m', joined)
             self.assertIn('--init-mode', joined)
             self.assertIn('cuda-preflight', joined)
+            self.assertIn('--shuffle-moves', joined)
+            self.assertIn('--val-shuffle-slots', joined)
+            self.assertIn('ordering_bias_check', joined)
+            self.assertIn('bundle_manifest.json', joined)
             self.assertIn('--resume', joined)
             self.assertIn('PYTORCH_CUDA_ALLOC_CONF', joined)
             self.assertIn('expandable_segments:True', joined)
@@ -1586,6 +1857,34 @@ class ColabBundleBuilderTest(unittest.TestCase):
             self.assertIn('--vram-receipt', joined)
             self.assertIn('--auto-batch', joined)
             self.assertIn('--target-vram-frac', joined)
+
+    def test_build_bundle_stamps_manifest_readable_by_supervisor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            fake_code = t / 'code'
+            for d, names in (
+                (fake_code / 'scripts', colab_bundle.REPO_SCRIPT_FILES),
+                (fake_code / 'src', colab_bundle.REPO_SRC_FILES),
+                (fake_code / 'data', colab_bundle.REPO_DATA_FILES),
+            ):
+                d.mkdir(parents=True, exist_ok=True)
+                for n in names:
+                    (d / n).write_text(f'# {n}\n')
+            fake_val = t / 'val'
+            fake_val.mkdir()
+            for entry in colab_bundle.VALIDATOR_ENTRIES:
+                (fake_val / entry).write_text('ok')
+            fake_table = t / 'lossdata84_foul_play_ridge_214k.npz'
+            fake_table.write_bytes(b'npz')
+            out_tgz = t / 'bundle.tar.gz'
+            colab_bundle.build_bundle(
+                out_tgz, code_dir=fake_code, validator_dir=fake_val, table_path=fake_table, verify_table_sha=False
+            )
+            manifest = colab_sup.read_bundle_manifest(out_tgz)
+            self.assertIsNotNone(manifest)
+            assert manifest is not None
+            self.assertEqual(len(manifest['bundle_sha256']), 64)
+            self.assertIn('repo/code/scripts/ettin_mdlm_train.py', manifest['files'])
 
     def test_closing_summary_cell_prints_legality_curve_and_rule_shares(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1796,7 +2095,10 @@ class LrSweepControlsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ctrl_path = Path(tmp) / 'ctrl.json'
             # Control val_loss = 0.01 everywhere -> tiny untrained model (~12.0) is worse every epoch
-            ctrl_path.write_text(json.dumps({'curves': [{'epoch': e, 'val_loss': 0.01} for e in range(1, 15)]}))
+            ctrl_path.write_text(json.dumps({
+                'config': {'val_shuffle_slots': True, 'shuffle_moves': True},
+                'curves': [{'epoch': e, 'val_loss': 0.01} for e in range(1, 15)],
+            }))
             cfg = etrain.TrainConfig(
                 scale='17m', init_mode='random', table_path='in_memory', out_dir=str(Path(tmp) / 'run_ctrl'),
                 run_name='worse_arm', epochs=12, stop_after_epoch=10, global_batch=4, micro_batch=4,
@@ -1856,10 +2158,13 @@ class LrSweepControlsTest(unittest.TestCase):
 
     def test_bundled_control_curve_matches_issue_547_thresholds(self):
         ctrl_path = Path(__file__).resolve().parents[1] / 'data/ettin_17m_control_curve.json'
-        losses = etrain.load_control_val_losses(ctrl_path)
+        losses = etrain.load_control_val_losses(ctrl_path, expected_val_ordering=(False, False))
         self.assertAlmostEqual(losses[20], 0.306925, places=5)
         self.assertAlmostEqual(losses[30], 0.300631, places=5)
         self.assertIn(80, losses)
+        # Comparing shuffled validation against the unshuffled #504 control curve must be refused.
+        with self.assertRaises(ValueError):
+            etrain.load_control_val_losses(ctrl_path, expected_val_ordering=(True, True))
 
     def test_continued_run_crash_recovery_overwrites_stale_final_checkpoint(self):
         import checkpoints as ckpt_io

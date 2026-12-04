@@ -25,6 +25,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from collections.abc import Sequence
@@ -42,6 +43,13 @@ COLAB_BIN = os.environ.get('COLAB_CLI_BIN', '/Users/ramiismael/.local/bin/colab'
 WANDB_BIN = os.environ.get('WANDB_CLI_BIN', '/tmp/vgc-pilot/.venv/bin/wandb')
 DEFAULT_ALLOC_CONF = 'expandable_segments:True'
 TERMINAL_REASONS = frozenset({'early_stopping', 'epoch_cap'})
+FATAL_TRAINER_MARKERS: tuple[str, ...] = (
+    'provenance mismatch',
+    'ordering bias',
+    'unrecognized arguments',
+    'validation ordering mismatch',
+    'missing config metadata',
+)
 
 
 class FatalSupervisorError(RuntimeError):
@@ -109,6 +117,28 @@ def eye_read_preview_digest(receipt: dict[str, Any]) -> str:
     return hashlib.sha256(blob).hexdigest()[:12]
 
 
+def read_bundle_manifest(bundle_local: Path) -> dict[str, Any] | None:
+    """Read `repo/bundle_manifest.json` from a local `.tar.gz` bundle, or return `None` if absent."""
+    if not bundle_local.exists():
+        return None
+    try:
+        with tarfile.open(bundle_local, 'r:gz') as tf:
+            fh = tf.extractfile('repo/bundle_manifest.json')
+            if fh is None:
+                return None
+            raw = json.loads(fh.read().decode('utf-8'))
+            return raw if isinstance(raw, dict) else None
+    except Exception:
+        return None
+
+
+def _receipt_ordering_and_bundle_ok(receipt: dict[str, Any], bundle_sha256: str | None) -> bool:
+    ord_chk = receipt.get('ordering_bias_check')
+    if not isinstance(ord_chk, dict) or ord_chk.get('passed') is not True:
+        return False
+    return bundle_sha256 is None or receipt.get('bundle_sha256') == bundle_sha256
+
+
 def preflight_receipt_matches(
     receipt: dict[str, Any],
     *,
@@ -116,11 +146,12 @@ def preflight_receipt_matches(
     global_batch: int,
     legality_teams: int,
     target_vram_frac: float,
+    bundle_sha256: str | None = None,
 ) -> bool:
-    """True only when a cached preflight receipt passed on the same GPU with identical tuning settings."""
-    if receipt.get('passed') is not True:
+    """True only when a cached preflight receipt passed on the same GPU, bundle, ordering audit, and tuning settings."""
+    if receipt.get('passed') is not True or receipt.get('gpu_name') != gpu_name:
         return False
-    if receipt.get('gpu_name') != gpu_name:
+    if not _receipt_ordering_and_bundle_ok(receipt, bundle_sha256):
         return False
     rec = receipt.get('recommended_batches')
     if not isinstance(rec, dict) or rec.get('passed') is not True:
@@ -175,6 +206,8 @@ def build_train_cmd(
     preflight_receipt: dict[str, Any] | None = None,
     live_gpu_name: str | None = None,
     remote_receipt_path: str | None = None,
+    shuffle_moves: bool = True,
+    val_shuffle_slots: bool = True,
     python_bin: str = '/usr/bin/python3',
 ) -> list[str]:
     """Build the remote `ettin_mdlm_train.py` command using preflight batches or live `--auto-batch`."""
@@ -194,6 +227,8 @@ def build_train_cmd(
         '--min-lr', str(eff_min_lr),
         '--warmup-steps', str(int(warmup_steps)),
         '--patience', str(int(patience)),
+        '--shuffle-moves' if shuffle_moves else '--no-shuffle-moves',
+        '--val-shuffle-slots' if val_shuffle_slots else '--no-val-shuffle-slots',
         '--seed', str(int(seed)),
         '--device', 'cuda',
         '--amp-bf16',
@@ -609,6 +644,7 @@ def _ensure_remote_setup(
     *,
     lock_file: Path,
     max_active: int,
+    expected_bundle_sha256: str | None = None,
 ) -> str:
     status = run_colab(['status', '-s', session], lock_file=lock_file, timeout=45, check=False)
     if status.returncode != 0 or 'not found' in (status.stdout + status.stderr).lower():
@@ -619,10 +655,14 @@ def _ensure_remote_setup(
         ['exec', '-s', session, '--timeout', '30'],
         lock_file=lock_file,
         stdin_text=(
-            "import importlib.metadata, torch; from pathlib import Path\n"
+            "import importlib.metadata, json, torch; from pathlib import Path\n"
+            f"exp_sha = {expected_bundle_sha256!r}\n"
+            "mpath = Path('/content/ettin_work/repo/bundle_manifest.json')\n"
+            "rem_sha = json.loads(mpath.read_text()).get('bundle_sha256') if mpath.exists() else None\n"
+            "sha_ok = (exp_sha is None) or (rem_sha == exp_sha)\n"
             "ok = Path('/content/ettin_work/repo/code/scripts/ettin_mdlm_train.py').exists() "
             "and Path('/content/ettin_work/repo/code/scripts/ettin_mdlm_eval.py').exists() "
-            "and importlib.metadata.version('transformers') == '4.57.3'\n"
+            "and importlib.metadata.version('transformers') == '4.57.3' and sha_ok\n"
             "print(('READY' if ok else 'NOT_READY') + '|' + torch.cuda.get_device_name(0), flush=True)"
         ),
         timeout=60,
@@ -658,6 +698,40 @@ print('SETUP_OK|' + torch.cuda.get_device_name(0), flush=True)
     return res.stdout.strip().splitlines()[-1].split('|', 1)[1]
 
 
+def _run_fresh_preflight(
+    session: str,
+    args: argparse.Namespace,
+    remote_receipt: str,
+    local_receipt: Path,
+    *,
+    lock_file: Path,
+) -> dict[str, Any]:
+    run_colab(
+        ['exec', '-s', session, '--timeout', '30'],
+        lock_file=lock_file,
+        stdin_text=f"from pathlib import Path\nPath({remote_receipt!r}).unlink(missing_ok=True)\n",
+        timeout=60,
+        check=False,
+    )
+    cmd = build_preflight_cmd(
+        scale=args.scale,
+        target_vram_frac=args.target_vram_frac,
+        global_batch=args.global_batch,
+        legality_teams=args.legality_teams,
+    )
+    log_remote = f'/content/outputs/logs/cuda_preflight_{args.scale}.log'
+    out = _launch_remote_detached(session, cmd, log_remote, lock_file=lock_file, extra_env=remote_cuda_env())
+    _wait_remote_pid(session, f'preflight:{args.scale}', out.split()[-1], log_remote, lock_file=lock_file, timeout_sec=3600.0)
+    try:
+        _download_verified(session, remote_receipt, local_receipt, lock_file=lock_file, timeout=120)
+        return json.loads(local_receipt.read_text())
+    except Exception as exc:
+        run_colab(['stop', '-s', session], lock_file=lock_file, timeout=60, check=False)
+        raise FatalSupervisorError(
+            f'CUDA preflight did not produce a valid receipt ({exc}); stopped Colab VM {session!r}.'
+        ) from exc
+
+
 def _ensure_preflight(
     session: str,
     args: argparse.Namespace,
@@ -665,6 +739,7 @@ def _ensure_preflight(
     *,
     gpu_name: str,
     lock_file: Path,
+    bundle_sha256: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     remote_receipt = f'/content/outputs/cuda_preflight_{args.scale}.json'
     local_receipt = runs_root / f'cuda_preflight_{args.scale}.json'
@@ -680,24 +755,15 @@ def _ensure_preflight(
             global_batch=args.global_batch,
             legality_teams=args.legality_teams,
             target_vram_frac=args.target_vram_frac,
+            bundle_sha256=bundle_sha256,
         )
     )
     if reuse:
         run_colab(['upload', '-s', session, str(local_receipt), remote_receipt], lock_file=lock_file, timeout=120)
         receipt = cached
     else:
-        cmd = build_preflight_cmd(
-            scale=args.scale,
-            target_vram_frac=args.target_vram_frac,
-            global_batch=args.global_batch,
-            legality_teams=args.legality_teams,
-        )
-        log_remote = f'/content/outputs/logs/cuda_preflight_{args.scale}.log'
-        out = _launch_remote_detached(session, cmd, log_remote, lock_file=lock_file, extra_env=remote_cuda_env())
-        _wait_remote_pid(session, f'preflight:{args.scale}', out.split()[-1], log_remote, lock_file=lock_file, timeout_sec=3600.0)
-        _download_verified(session, remote_receipt, local_receipt, lock_file=lock_file, timeout=120)
-        receipt = json.loads(local_receipt.read_text())
-    if receipt.get('passed') is not True:
+        receipt = _run_fresh_preflight(session, args, remote_receipt, local_receipt, lock_file=lock_file)
+    if receipt.get('passed') is not True or not _receipt_ordering_and_bundle_ok(receipt, bundle_sha256):
         run_colab(['stop', '-s', session], lock_file=lock_file, timeout=60, check=False)
         raise FatalSupervisorError(f'CUDA preflight FAILED ({local_receipt}); stopped Colab VM {session!r}.')
     return receipt, remote_receipt
@@ -795,6 +861,35 @@ def _finish_terminal_run(
     return final_data
 
 
+def detect_fatal_trainer_error(log_tail: str) -> str | None:
+    """Return the matched fatal marker if `log_tail` shows a non-retryable trainer configuration/provenance error."""
+    lower = log_tail.lower()
+    for marker in FATAL_TRAINER_MARKERS:
+        if marker in lower:
+            return marker
+    return None
+
+
+def _check_fatal_remote_log(session: str, arm: str, *, lock_file: Path) -> None:
+    res = run_colab(
+        ['exec', '-s', session, '--timeout', '30'],
+        lock_file=lock_file,
+        stdin_text=(
+            f"from pathlib import Path\n"
+            f"p = Path('/content/outputs/logs/{arm}.log')\n"
+            f"print(p.read_text()[-4000:] if p.exists() else '', end='', flush=True)\n"
+        ),
+        timeout=60,
+        check=False,
+    )
+    matched = detect_fatal_trainer_error(res.stdout)
+    if matched is not None:
+        run_colab(['stop', '-s', session], lock_file=lock_file, timeout=60, check=False)
+        raise FatalSupervisorError(
+            f'[{arm}] trainer exited with non-retryable error ({matched!r}); stopped Colab VM {session!r}.'
+        )
+
+
 def _monitor_training_loop(
     session: str,
     args: argparse.Namespace,
@@ -826,6 +921,7 @@ def _monitor_training_loop(
             )
             return True, last_synced_ep
         if state == 'stopped':
+            _check_fatal_remote_log(session, arm, lock_file=lock_file)
             return False, last_synced_ep
 
 
@@ -842,14 +938,21 @@ def main(argv: Sequence[str] | None = None) -> None:
         log(f'[{arm}] already marked SUPERVISOR_DONE; exiting.')
         return
 
+    bundle_path = Path(args.bundle)
+    bundle_manifest = read_bundle_manifest(bundle_path)
+    bundle_sha256 = str(bundle_manifest['bundle_sha256']) if bundle_manifest and bundle_manifest.get('bundle_sha256') else None
     last_synced_ep = _local_last_epoch(local_arm_dir, arm)
     while True:
         try:
             gpu_name = _ensure_remote_setup(
-                args.session, args.gpu, Path(args.bundle),
+                args.session, args.gpu, bundle_path,
                 lock_file=lock_file, max_active=args.max_active_sessions,
+                expected_bundle_sha256=bundle_sha256,
             )
-            receipt, remote_receipt = _ensure_preflight(args.session, args, runs_root, gpu_name=gpu_name, lock_file=lock_file)
+            receipt, remote_receipt = _ensure_preflight(
+                args.session, args, runs_root, gpu_name=gpu_name, lock_file=lock_file,
+                bundle_sha256=bundle_sha256,
+            )
             _enforce_eye_read_gate(args.session, receipt, args.confirm_eye_read, lock_file=lock_file)
             ensure_remote_resume_state(args.session, arm, local_arm_dir, lock_file=lock_file)
             state, hb_line = heartbeat(args.session, arm, lock_file=lock_file)
