@@ -71,6 +71,7 @@ REPO_DATA_FILES: tuple[str, ...] = (
     'masked-lora-excluded-teams.json',
     'inplace-example-team.json',
     'nats_check_1024.npz',
+    'ettin_17m_control_curve.json',
 )
 VALIDATOR_ENTRIES: tuple[str, ...] = (
     'dist',
