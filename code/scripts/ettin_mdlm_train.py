@@ -980,20 +980,31 @@ def evaluate_deterministic_val(
     strata_t: Sequence[float] = edata.VAL_STRATA_T,
     use_amp_bf16: bool = False,
     base_seed: int = 20261130,
+    shuffle_slots: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate exact noise-free validation rows across fixed `t` strata with per-(row, stratum) masks."""
+    """Evaluate exact noise-free validation rows across fixed `t` strata with per-(row, stratum) masks.
+
+    When `shuffle_slots=True` (the default, `#556`), each row receives a fixed per-`(base_seed, row_idx)`
+    permutation of its 6 Pokémon slots and non-empty move slots before evaluation, decoupling validation
+    from on-disk alphabetical ordering while remaining strictly invariant to `batch_size`.
+    """
     was_training = model.training
     model.eval()
     total_acc = LossAccumulator()
     per_stratum: dict[str, dict[str, float]] = {}
     n_rows = len(val_x)
+    eval_x = (
+        edata.deterministic_shuffle_rows_84(val_x, empty_move_id=batcher.empty_move_id, base_seed=base_seed)
+        if shuffle_slots
+        else val_x
+    )
 
     for s_idx, t_val in enumerate(strata_t):
         s_acc = LossAccumulator()
         for start in range(0, n_rows, int(batch_size)):
             end = min(start + int(batch_size), n_rows)
             row_ids = list(range(start, end))
-            batch, _, _ = batcher.assemble(val_x[start:end], val_w[start:end])
+            batch, _, _ = batcher.assemble(eval_x[start:end], val_w[start:end])
             batch = batch.to(device)
             u_mask = edata.deterministic_stratum_u_mask(row_ids, s_idx, batcher.seq_len, base_seed=base_seed)
             t_vec = torch.full((end - start,), float(t_val), device=device, dtype=torch.float32)
@@ -1012,6 +1023,7 @@ def evaluate_deterministic_val(
     if was_training:
         model.train()
     summary = total_acc.finalize()
+    summary['shuffle_slots'] = bool(shuffle_slots)
     summary['by_stratum'] = per_stratum
     return summary
 
@@ -1318,6 +1330,9 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
         'warmup_steps': int(cfg.warmup_steps),
         'seed': int(cfg.seed),
         'val_strata_t': [float(t) for t in cfg.val_strata_t],
+        'shuffle_slots': bool(cfg.shuffle_slots),
+        'shuffle_moves': bool(cfg.shuffle_slots),
+        'val_shuffle_slots': bool(cfg.shuffle_slots),
     }
 
 
@@ -1450,6 +1465,7 @@ def _run_eval_and_legality(
         batch_size=cfg.val_batch,
         strata_t=cfg.val_strata_t,
         use_amp_bf16=use_amp_bf16,
+        shuffle_slots=cfg.shuffle_slots,
     )
     legality = esample.evaluate_epoch_legality(
         ema_model,

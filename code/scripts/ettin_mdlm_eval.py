@@ -290,6 +290,7 @@ def run_stage2_ettin(
     auto_batch: bool = False,
     target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
     tune_fields: Sequence[str] = ('val_batch', 'legality_batch'),
+    shuffle_slots: bool = True,
     showdown_dir: str | None = None,
     validate_fn: Callable[[str], str | None] | None = None,
     model_and_meta: tuple[torch.nn.Module, dict[str, Any]] | None = None,
@@ -365,6 +366,7 @@ def run_stage2_ettin(
         strata_t=edata.VAL_STRATA_T,
         use_amp_bf16=use_amp,
         base_seed=20261114,
+        shuffle_slots=shuffle_slots,
     )
     bound_seconds = round(time.perf_counter() - t0, 3)
 
@@ -415,6 +417,7 @@ def run_stage2_ettin(
             'train_overlap': int(train_overlap),
             'val_overlap': int(val_overlap),
             'ask_mode': 'unconditional_n/a',
+            'shuffle_slots': bool(shuffle_slots),
             'cross_model_nats_comparable': False,
             'note': 'Within-model Ettin diffusion bound only; never compare against Net84 exact field nats.',
             'seconds': bound_seconds,
@@ -602,7 +605,7 @@ def sort_task_moves_alphabetically(task: dict[str, Any]) -> dict[str, Any]:
     new_masked: list[str] = [p for p in (out.get('masked_paths') or ()) if '.moves[' not in p]
     for p_idx, mon in enumerate(out['original']):
         orig_moves = list(mon['moves'])
-        order = sorted(range(len(orig_moves)), key=lambda j: orig_moves[j].lower())
+        order = sorted(range(len(orig_moves)), key=lambda j: (orig_moves[j] == '', orig_moves[j].lower()))
         mon['moves'] = [orig_moves[j] for j in order]
         inv = {old_j: new_j for new_j, old_j in enumerate(order)}
         if out['masked_team'][p_idx] is not None:
@@ -1474,6 +1477,7 @@ def _cmd_stage2(args: argparse.Namespace) -> None:
         auto_batch=auto_batch,
         target_vram_frac=float(args.target_vram_frac),
         tune_fields=tune_fields,
+        shuffle_slots=bool(args.shuffle_val_slots),
         showdown_dir=args.showdown_dir,
     )
     atomic_write_json(Path(args.out), res)
@@ -1601,6 +1605,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     s2.add_argument('--sample-batch', type=int, default=0, help='0 uses default (16) or CUDA --auto-batch')
     s2.add_argument('--auto-batch', action=argparse.BooleanOptionalAction, default=None)
     s2.add_argument('--target-vram-frac', type=float, default=etrain.DEFAULT_TARGET_VRAM_FRAC)
+    s2.add_argument(
+        '--shuffle-val-slots',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Deterministically permute held-out Pokémon slots and non-empty moves before scoring (#556).',
+    )
     s2.add_argument('--showdown-dir', default=None)
     s2.set_defaults(func=_cmd_stage2)
 

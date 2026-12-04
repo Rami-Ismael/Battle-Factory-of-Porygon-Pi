@@ -257,20 +257,100 @@ class FastBatcherAndHeaderTest(unittest.TestCase):
         tok = FakeEttinTokenizer()
         vocab = edata.load_regmb_vocab(VOCAB_PATH)
         batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
-        row = _synthetic_row(vocab, offset=0)
-        row[3 + 2] = 0
-        row[3 + 3] = 0
-        rows_x = np.repeat(row[None, :], 32, axis=0)
-        rng = np.random.default_rng(7)
-        shuffled = batcher._shuffle_rows_84(rows_x, rng)
-        fields = shuffled[:, :48].reshape(32, 6, 8)
-        for team_idx in range(32):
-            for s in range(6):
-                mv = fields[team_idx, s, 3:7].tolist()
-                if 0 in mv:
-                    first_zero = mv.index(0)
-                    self.assertTrue(all(x == 0 for x in mv[first_zero:]), f'empty move not at tail: {mv}')
-                    self.assertEqual(sorted(mv[:first_zero]), sorted(row[3:5].tolist()))
+        empty_move_id = vocab.itos['move'].index('')
+        self.assertEqual(empty_move_id, 1)
+
+        # Real `.npz` rows encode unused move slots with empty_move_id (1, `""`), not 0 (`[MASK]`).
+        for empty_code in (empty_move_id, 0):
+            row = _synthetic_row(vocab, offset=2)
+            row[3 + 0] = 10
+            row[3 + 1] = 20
+            row[3 + 2] = empty_code
+            row[3 + 3] = empty_code
+            rows_x = np.repeat(row[None, :], 64, axis=0)
+            win_rates = np.full(64, 0.5, dtype=np.float32)
+            _, shuffled, _ = batcher.assemble(rows_x, win_rates, shuffle_slots=True, rng=np.random.default_rng(7))
+            fields = shuffled[:, :48].reshape(64, 6, 8)
+            seen_first_moves = set()
+            for team_idx in range(64):
+                for s in range(6):
+                    mv = fields[team_idx, s, 3:7].tolist()
+                    if empty_code in mv:
+                        first_empty = mv.index(empty_code)
+                        self.assertTrue(
+                            all(x == empty_code for x in mv[first_empty:]),
+                            f'empty move ({empty_code}) not at tail: {mv}',
+                        )
+                        self.assertEqual(sorted(mv[:first_empty]), [10, 20])
+                        seen_first_moves.add(mv[0])
+            self.assertEqual(seen_first_moves, {10, 20})
+
+        # audit_ordering_bias must treat empty_move_id as empty and flag non-tail empty moves.
+        bad_row = _synthetic_row(vocab, offset=2)
+        bad_row[3 + 0] = empty_move_id
+        bad_row[3 + 1] = 10
+        bad_row[3 + 2] = 20
+        bad_row[3 + 3] = 30
+        bad_rows = np.repeat(bad_row[None, :], 8, axis=0)
+        stats = edata.audit_ordering_bias(bad_rows, vocab)
+        self.assertGreater(stats['empty_move_not_at_tail_count'], 0)
+        with self.assertRaises(AssertionError):
+            edata.assert_no_ordering_bias(bad_rows, vocab)
+
+    def test_deterministic_shuffle_rows_84_decouples_slots_and_moves_invariantly(self):
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        empty_move_id = edata.empty_move_token_id(vocab)
+        nats_rows, _ = edata.load_nats_check_1024()
+        sample = nats_rows[:256].copy()
+        sample_before = sample.copy()
+
+        # Raw nats_check_1024 rows are alphabetically ordered and must fail the ordering guard.
+        with self.assertRaises(AssertionError):
+            edata.assert_no_ordering_bias(sample, vocab)
+
+        shuf_a = edata.deterministic_shuffle_rows_84(sample, empty_move_id=empty_move_id, base_seed=20261130)
+        shuf_b = edata.deterministic_shuffle_rows_84(sample, empty_move_id=empty_move_id, base_seed=20261130)
+        self.assertTrue(np.array_equal(sample, sample_before))
+        self.assertTrue(np.array_equal(shuf_a, shuf_b))
+
+        # Slicing with explicit row_indices must match full-array shuffling bit-for-bit (batch-size invariant).
+        slice_shuf = edata.deterministic_shuffle_rows_84(
+            sample[17:49], row_indices=range(17, 49), empty_move_id=empty_move_id, base_seed=20261130
+        )
+        self.assertTrue(np.array_equal(slice_shuf, shuf_a[17:49]))
+
+        # Different base_seed produces a distinct permutation.
+        shuf_other = edata.deterministic_shuffle_rows_84(sample, empty_move_id=empty_move_id, base_seed=20261114)
+        self.assertFalse(np.array_equal(shuf_a, shuf_other))
+
+        # Canonical team identities are preserved and all ordering bias (species + moves + empty-tail) is removed.
+        self.assertEqual(
+            edata.canonical_team_keys_from_npz(sample, vocab),
+            edata.canonical_team_keys_from_npz(shuf_a, vocab),
+        )
+        stats = edata.assert_no_ordering_bias(shuf_a, vocab)
+        self.assertEqual(stats['empty_move_not_at_tail_count'], 0.0)
+        self.assertLess(stats['species_all_sorted_share'], 0.03)
+        self.assertLess(stats['moves_all_sorted_share'], 0.12)
+
+    def test_preflight_fast_vs_slow_audits_both_train_and_deterministic_val_ordering(self):
+        import ettin_mdlm_preflight as epreflight
+
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        nats_rows, _ = edata.load_nats_check_1024()
+        sample_x = nats_rows[:256]
+        sample_w = np.linspace(0.1, 0.9, len(sample_x), dtype=np.float32)
+
+        rep = epreflight.check_fast_vs_slow_equivalence(batcher, sample_x, sample_w, n_rows=256, seed=42)
+        self.assertTrue(rep['passed'])
+        self.assertEqual(rep['mismatches'], 0)
+        self.assertIn('val_shuffled_ordering_bias', rep)
+        self.assertEqual(rep['shuffled_ordering_bias']['empty_move_not_at_tail_count'], 0.0)
+        self.assertEqual(rep['val_shuffled_ordering_bias']['empty_move_not_at_tail_count'], 0.0)
+        self.assertLess(rep['val_shuffled_ordering_bias']['species_all_sorted_share'], 0.03)
+        self.assertLess(rep['val_shuffled_ordering_bias']['moves_all_sorted_share'], 0.12)
 
 
 class PlantedBugAndLossParityTest(unittest.TestCase):
@@ -418,6 +498,69 @@ class DeterministicValAndSamplerTest(unittest.TestCase):
             model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=3, strata_t=(0.25, 0.75)
         )
         self.assertGreater(abs(r_perturbed['loss'] - r3['loss']), 1e-3)
+
+    def test_deterministic_val_shuffles_slots_and_moves_by_default_and_guards_resume(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        val_x = np.stack([_synthetic_row(vocab, offset=i * 3) for i in range(6)], axis=0)
+        val_w = np.linspace(0.2, 0.8, 6, dtype=np.float32)
+
+        class PositionSensitiveModel(nn.Module):
+            """Tiny model whose logits depend strictly on sequence position so slot/move order changes loss."""
+
+            def __init__(self, seq_len: int, vocab_size: int) -> None:
+                super().__init__()
+                gen = torch.Generator().manual_seed(17)
+                self.pos_logits = nn.Parameter(torch.randn(seq_len, vocab_size, generator=gen) * 0.5)
+
+            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                del attention_mask
+                b, seq_len = input_ids.shape
+                return types.SimpleNamespace(logits=self.pos_logits[:seq_len].unsqueeze(0).expand(b, -1, -1))
+
+        model = PositionSensitiveModel(batcher.seq_len, len(tok))
+        base_seed = 20261130
+
+        # Default (shuffle_slots=True) must match pre-shuffled rows evaluated with shuffle_slots=False,
+        # stay invariant to batch_size, and differ from raw unshuffled order.
+        r_default_b1 = etrain.evaluate_deterministic_val(
+            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=1,
+            strata_t=(0.25, 0.75), base_seed=base_seed,
+        )
+        r_default_b4 = etrain.evaluate_deterministic_val(
+            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=4,
+            strata_t=(0.25, 0.75), base_seed=base_seed,
+        )
+        r_unshuffled = etrain.evaluate_deterministic_val(
+            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=4,
+            strata_t=(0.25, 0.75), base_seed=base_seed, shuffle_slots=False,
+        )
+        pre_shuffled_x = edata.deterministic_shuffle_rows_84(
+            val_x, empty_move_id=batcher.empty_move_id, base_seed=base_seed
+        )
+        r_explicit_preshuf = etrain.evaluate_deterministic_val(
+            model, batcher, pre_shuffled_x, val_w, device=torch.device('cpu'), batch_size=4,
+            strata_t=(0.25, 0.75), base_seed=base_seed, shuffle_slots=False,
+        )
+
+        self.assertAlmostEqual(r_default_b1['loss'], r_default_b4['loss'], places=6)
+        self.assertAlmostEqual(r_default_b4['loss'], r_explicit_preshuf['loss'], places=6)
+        self.assertAlmostEqual(r_default_b4['value_ce'], r_explicit_preshuf['value_ce'], places=6)
+        self.assertGreater(abs(r_default_b4['loss'] - r_unshuffled['loss']), 1e-4)
+
+        # Resume provenance must guard shuffle_slots / shuffle_moves / val_shuffle_slots so pre-#556
+        # checkpoints (missing val_shuffle_slots) cannot be silently spliced into shuffled runs.
+        spec = edata.ETTIN_SCALES['17m']
+        prov_on = etrain._resume_provenance(etrain.TrainConfig(shuffle_slots=True), spec, 'sha-test')
+        prov_off = etrain._resume_provenance(etrain.TrainConfig(shuffle_slots=False), spec, 'sha-test')
+        self.assertTrue(prov_on['shuffle_slots'])
+        self.assertTrue(prov_on['shuffle_moves'])
+        self.assertTrue(prov_on['val_shuffle_slots'])
+        self.assertFalse(prov_off['val_shuffle_slots'])
+        legacy_prov = {k: v for k, v in prov_on.items() if k not in ('shuffle_slots', 'shuffle_moves', 'val_shuffle_slots')}
+        with self.assertRaises(ValueError):
+            etrain._verify_resume_provenance(legacy_prov, prov_on, Path('legacy_resume.pt'))
 
     def test_sampler_never_emits_mask_tracks_commit_ranks_and_mid_slot_pad(self):
         self.assertTrue(esample.has_mid_slot_pad([5, 0, 7], pad_id=0))

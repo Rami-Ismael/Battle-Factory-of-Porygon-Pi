@@ -188,6 +188,8 @@ def check_fast_vs_slow_equivalence(
 
     raw_order_audit = edata.audit_ordering_bias(sample_x, batcher.vocab)
     shuffled_order_audit = edata.assert_no_ordering_bias(shuffled_x, batcher.vocab)
+    val_shuffled_x = edata.deterministic_shuffle_rows_84(sample_x, empty_move_id=batcher.empty_move_id)
+    val_shuffled_order_audit = edata.assert_no_ordering_bias(val_shuffled_x, batcher.vocab)
 
     return {
         'passed': mismatches == 0 and dropped_count > 0,
@@ -201,6 +203,7 @@ def check_fast_vs_slow_equivalence(
         'all_101_asks_and_na_verified_644': batcher.seq_len == 644,
         'raw_ordering_bias': raw_order_audit,
         'shuffled_ordering_bias': shuffled_order_audit,
+        'val_shuffled_ordering_bias': val_shuffled_order_audit,
     }
 
 
@@ -811,6 +814,27 @@ def run_mps_smoke_arms(
     return results
 
 
+def _check_train_and_val_ordering_bias(
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    val_x: np.ndarray,
+    *,
+    n_rows: int = 256,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Verify both stochastic training batches and deterministic validation rows have zero slot/move ordering bias."""
+    rng = np.random.default_rng(seed)
+    tr_n = min(int(n_rows), len(train_x))
+    tr_idx = rng.choice(len(train_x), size=tr_n, replace=False)
+    _, train_shuf, _ = batcher.assemble(train_x[tr_idx], train_w[tr_idx], shuffle_slots=True, rng=rng)
+    train_audit = edata.assert_no_ordering_bias(train_shuf, batcher.vocab)
+    val_n = min(int(n_rows), len(val_x))
+    val_shuf = edata.deterministic_shuffle_rows_84(val_x[:val_n], empty_move_id=batcher.empty_move_id)
+    val_audit = edata.assert_no_ordering_bias(val_shuf, batcher.vocab)
+    return {'passed': True, 'train_shuffled': train_audit, 'val_shuffled': val_audit}
+
+
 def run_cuda_preflight(
     table_path: Path,
     scale: str = '17m',
@@ -820,7 +844,7 @@ def run_cuda_preflight(
     legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS,
     target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
 ) -> dict[str, Any]:
-    """Colab CUDA preflight: SHA-256, held-out split, `amp_bf16` parity (<0.5), VRAM batch autotune, 128-pass benchmark, & 3 eye-read decodes."""
+    """Colab CUDA preflight: SHA-256, held-out split, ordering bias, `amp_bf16` parity (<0.5), VRAM batch autotune, 128-pass benchmark, & 3 eye-read decodes."""
     from showdown_validator import Validator
 
     device = torch.device('cuda')
@@ -834,6 +858,7 @@ def run_cuda_preflight(
     sep = check_dataset_separation_and_coverage(data, batcher, table_path=table_path)
     if not sep['passed']:
         raise RuntimeError(f'Dataset separation check failed on CUDA preflight: {sep}')
+    ordering_check = _check_train_and_val_ordering_bias(batcher, data['train_x'], data['train_w'], data['val_x'])
 
     model = etrain.build_ettin_model(scale, init_mode='pretrained', seed=0).to(device)
     batch, _, _ = batcher.assemble(data['train_x'][:8], data['train_w'][:8])
@@ -894,13 +919,14 @@ def run_cuda_preflight(
     )
     return {
         'passed': bool(
-            sha_ok and sep['passed'] and bf16_parity.get('passed')
+            sha_ok and sep['passed'] and ordering_check['passed'] and bf16_parity.get('passed')
             and recommended_batches.get('passed') and bench.get('passed')
             and len(previews) == 3 and no_mask_in_slots
         ),
         'gpu_name': torch.cuda.get_device_name(0),
         'table_sha256': data['sha256'],
         'separation_and_coverage': sep,
+        'ordering_bias_check': ordering_check,
         'bf16_parity': bf16_parity,
         'recommended_batches': recommended_batches,
         'decode_benchmark': bench,

@@ -296,13 +296,26 @@ class EttinEvalHarnessTests(unittest.TestCase):
 
         team = _fake_team(0)
         team[0]['moves'] = ['Protect', 'Fake Out', 'Wave Crash', 'Aqua Jet']
+        team[1]['moves'] = ['Protect', '', 'Wave Crash', '']
         masked = [dict(m) for m in team]
         masked[0] = {**team[0], 'moves': ['Protect', None, 'Wave Crash', 'Aqua Jet']}
-        task = {'id': 'm1', 'masked_paths': ['team[0].moves[1]'], 'masked_team': masked, 'original': team}
+        masked[1] = {**team[1], 'moves': ['Protect', '', None, '']}
+        task = {'id': 'm1', 'masked_paths': ['team[0].moves[1]', 'team[1].moves[2]'], 'masked_team': masked, 'original': team}
         sorted_t = eeval.sort_task_moves_alphabetically(task)
         self.assertEqual(sorted_t['original'][0]['moves'], ['Aqua Jet', 'Fake Out', 'Protect', 'Wave Crash'])
         self.assertEqual(sorted_t['masked_team'][0]['moves'], ['Aqua Jet', None, 'Protect', 'Wave Crash'])
-        self.assertEqual(sorted_t['masked_paths'], ['team[0].moves[1]'])
+        self.assertEqual(sorted_t['original'][1]['moves'], ['Protect', 'Wave Crash', '', ''])
+        self.assertEqual(sorted_t['masked_team'][1]['moves'], ['Protect', None, '', ''])
+        self.assertEqual(sorted_t['masked_paths'], ['team[0].moves[1]', 'team[1].moves[1]'])
+
+        # Stage 2 CLI must default to shuffled validation slots (`#556`) and allow `--no-shuffle-val-slots`.
+        p = eeval.build_arg_parser()
+        args_default = p.parse_args(['stage2', '--checkpoint', 'c.pt', '--table', 't.npz', '--out', 'o.json'])
+        self.assertTrue(args_default.shuffle_val_slots)
+        args_off = p.parse_args(
+            ['stage2', '--checkpoint', 'c.pt', '--table', 't.npz', '--out', 'o.json', '--no-shuffle-val-slots']
+        )
+        self.assertFalse(args_off.shuffle_val_slots)
 
         with tempfile.TemporaryDirectory() as td:
             mp = Path(td) / 'meta.json'
