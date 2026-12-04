@@ -821,19 +821,32 @@ def check_ordering_bias(
     train_w: np.ndarray,
     val_x: np.ndarray,
     *,
-    n_rows: int = 256,
+    n_rows: int = 4096,
     seed: int = 42,
 ) -> dict[str, Any]:
     """Verify both stochastic training batches and deterministic validation rows have zero slot/move ordering bias."""
     rng = np.random.default_rng(seed)
     tr_n = min(int(n_rows), len(train_x))
     tr_idx = rng.choice(len(train_x), size=tr_n, replace=False)
-    _, train_shuf, _ = batcher.assemble(train_x[tr_idx], train_w[tr_idx], shuffle_slots=True, rng=rng)
-    train_audit = edata.assert_no_ordering_bias(train_shuf, batcher.vocab)
+    _, train_shuf, _ = batcher.assemble(
+        train_x[tr_idx], train_w[tr_idx], shuffle_slots=True, shuffle_moves=True, rng=rng
+    )
     val_n = min(int(n_rows), len(val_x))
     val_shuf = edata.deterministic_shuffle_rows_84(val_x[:val_n], empty_move_id=batcher.empty_move_id)
-    val_audit = edata.assert_no_ordering_bias(val_shuf, batcher.vocab)
-    return {'passed': True, 'train_shuffled': train_audit, 'val_shuffled': val_audit}
+    train_audit = edata.audit_ordering_bias(train_shuf, batcher.vocab)
+    val_audit = edata.audit_ordering_bias(val_shuf, batcher.vocab)
+    errors: list[str] = []
+    for label, rows in (('train', train_shuf), ('val', val_shuf)):
+        try:
+            edata.assert_no_ordering_bias(rows, batcher.vocab)
+        except AssertionError as exc:
+            errors.append(f'{label}: {exc}')
+    return {
+        'passed': not errors,
+        'error': '; '.join(errors) if errors else None,
+        'train_shuffled': train_audit,
+        'val_shuffled': val_audit,
+    }
 
 
 def run_cuda_preflight(
@@ -918,6 +931,7 @@ def run_cuda_preflight(
         (p.get('emitted_special_tokens', {}).get('slot_special_counts') or {}).get('mask', 1) == 0
         for p in previews
     )
+    bundle_manifest = etrain._read_bundle_manifest()
     return {
         'passed': bool(
             sha_ok and sep['passed'] and ordering_check['passed'] and bf16_parity.get('passed')
@@ -925,6 +939,8 @@ def run_cuda_preflight(
             and len(previews) == 3 and no_mask_in_slots
         ),
         'gpu_name': torch.cuda.get_device_name(0),
+        'git_commit': etrain._git_head_sha(),
+        'bundle_sha256': bundle_manifest.get('bundle_sha256') if bundle_manifest else None,
         'table_sha256': data['sha256'],
         'separation_and_coverage': sep,
         'ordering_bias_check': ordering_check,
@@ -962,16 +978,26 @@ def main(argv: Sequence[str] | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.mode == 'cuda-preflight':
-        report = run_cuda_preflight(
-            table_path,
-            scale=args.scale,
-            showdown_dir=args.showdown_dir,
-            global_batch=int(args.global_batch),
-            legality_teams=int(args.legality_teams),
-            target_vram_frac=float(args.target_vram_frac),
-        )
         out_path = out_dir / f'cuda_preflight_{args.scale}.json'
-        out_path.write_text(json.dumps(report, indent=2) + '\n')
+        try:
+            report = run_cuda_preflight(
+                table_path,
+                scale=args.scale,
+                showdown_dir=args.showdown_dir,
+                global_batch=int(args.global_batch),
+                legality_teams=int(args.legality_teams),
+                target_vram_frac=float(args.target_vram_frac),
+            )
+        except Exception as exc:
+            bundle_manifest = etrain._read_bundle_manifest()
+            report = {
+                'passed': False,
+                'scale': args.scale,
+                'git_commit': etrain._git_head_sha(),
+                'bundle_sha256': bundle_manifest.get('bundle_sha256') if bundle_manifest else None,
+                'error': f'{type(exc).__name__}: {exc}',
+            }
+        etrain._atomic_write_json(out_path, report)
         print(json.dumps({k: v for k, v in report.items() if k != 'sample_previews'}, indent=2), flush=True)
         if not report['passed']:
             raise SystemExit(1)
@@ -993,9 +1019,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         flush=True,
     )
 
-    print('[2/7] Fast vs. slow batch assembly equivalence & train/val ordering audit (256 rows + noise + dropout)...', flush=True)
+    print('[2/7] Fast vs. slow batch assembly equivalence & train/val ordering audit (4,096 rows)...', flush=True)
     equiv = check_fast_vs_slow_equivalence(batcher, data['train_x'], data['train_w'], n_rows=256)
-    ordering = check_ordering_bias(batcher, data['train_x'], data['train_w'], data['val_x'], n_rows=256)
+    ordering = check_ordering_bias(batcher, data['train_x'], data['train_w'], data['val_x'], n_rows=4096)
     print(f'      passed={equiv["passed"] and ordering["passed"]} mismatches={equiv["mismatches"]} speedup={equiv["speedup_x"]}x', flush=True)
 
     print('[3/7] 2-decimal ask rounding audit...', flush=True)

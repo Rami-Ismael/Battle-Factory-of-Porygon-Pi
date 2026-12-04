@@ -321,9 +321,95 @@ class EttinEvalHarnessTests(unittest.TestCase):
         )
         self.assertFalse(args_off.shuffle_heldout_order)
         self.assertEqual(eeval._resolve_stage2_shuffle_flags({'val_shuffle_slots': True, 'shuffle_moves': True}, None), (True, True))
-        self.assertEqual(eeval._resolve_stage2_shuffle_flags({}, None), (False, False))
+        self.assertEqual(eeval._resolve_stage2_shuffle_flags({'val_shuffle_slots': False, 'shuffle_moves': False}, None), (False, False))
         self.assertEqual(eeval._resolve_stage2_shuffle_flags({}, True), (True, True))
         self.assertEqual(eeval._resolve_stage2_shuffle_flags({'val_shuffle_slots': True, 'shuffle_moves': True}, False), (False, False))
+        # Missing/unknown metadata (legacy or in-between checkpoints) must require an explicit CLI flag.
+        with self.assertRaisesRegex(ValueError, 'shuffle-heldout-order'):
+            eeval._resolve_stage2_shuffle_flags({}, None)
+        with self.assertRaisesRegex(ValueError, 'shuffle-heldout-order'):
+            eeval._resolve_stage2_shuffle_flags({'val_shuffle_slots': None, 'shuffle_moves': None}, None)
+
+    def test_stage2_checkpoint_metadata_and_shuffle_wiring_end_to_end(self) -> None:
+        from unittest import mock
+
+        import ettin_mdlm_data as edata
+        import ettin_mdlm_train as etrain
+        import numpy as np
+        import torch
+        from test_ettin_mdlm import FakeEttinTokenizer, TinyModernBertForMaskedLM
+
+        tok = FakeEttinTokenizer()
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id)
+
+        with tempfile.TemporaryDirectory() as td:
+            new_ckpt = Path(td) / 'new.pt'
+            legacy_ckpt = Path(td) / 'legacy.pt'
+            torch.save({
+                'scale': '17m',
+                'init_mode': 'pretrained',
+                'null_ask': edata.NULL_ASK,
+                'epoch': 5,
+                'step': 100,
+                'model_state_dict': model.state_dict(),
+                'config': {'shuffle_slots': True, 'shuffle_moves': True, 'val_shuffle_slots': True},
+            }, new_ckpt)
+            torch.save({
+                'scale': '17m',
+                'init_mode': 'pretrained',
+                'null_ask': edata.NULL_ASK,
+                'epoch': 5,
+                'step': 100,
+                'model_state_dict': model.state_dict(),
+                'config': {'shuffle_slots': True},
+            }, legacy_ckpt)
+
+            with mock.patch.object(
+                etrain, 'build_ettin_model',
+                side_effect=lambda *_a, **_k: TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id),
+            ):
+                _, new_meta = eeval.load_ettin_ema_checkpoint(new_ckpt, device=torch.device('cpu'))
+                _, legacy_meta = eeval.load_ettin_ema_checkpoint(legacy_ckpt, device=torch.device('cpu'))
+
+            self.assertIs(new_meta['shuffle_moves'], True)
+            self.assertIs(new_meta['val_shuffle_slots'], True)
+            self.assertIsNone(legacy_meta['shuffle_moves'])
+            self.assertIsNone(legacy_meta['val_shuffle_slots'])
+
+            # Verify run_stage2_ettin actually forwards resolved shuffle flags into evaluate_deterministic_val.
+            fake_data = {
+                'sha256': edata.EXPECTED_TABLE_SHA256,
+                'train_x': np.zeros((2, 84), dtype=np.int16),
+                'val_x': np.zeros((2, 84), dtype=np.int16),
+            }
+            seen_calls: list[tuple[bool, bool]] = []
+
+            def _spy_det_val(*_a, **kw):
+                seen_calls.append((bool(kw['shuffle_slots']), bool(kw['shuffle_moves'])))
+                return {'loss': 1.0, 'value_ce': 1.0, 'pad_ce': 0.1, 'by_stratum': {}}
+
+            fake_legality = {'legal_count': 2, 'legality_teams': 4, 'illegal_share': 0.5, 'rule_shares': {}}
+            with (
+                mock.patch.object(edata, 'load_214k_npz', return_value=fake_data),
+                mock.patch.object(edata, 'canonical_team_keys_from_npz', return_value=set()),
+                mock.patch.object(etrain, 'evaluate_deterministic_val', side_effect=_spy_det_val),
+                mock.patch.object(eeval.esample, 'evaluate_epoch_legality', return_value=fake_legality),
+            ):
+                res = eeval.run_stage2_ettin(
+                    new_ckpt, table_path=Path('dummy.npz'), device=torch.device('cpu'),
+                    use_amp_bf16=False, n_teams=4, validate_fn=lambda _p: None,
+                    model_and_meta=(model, new_meta), tokenizer=tok,
+                )
+                self.assertEqual(seen_calls, [(True, True)])
+                self.assertTrue(res['nats_check_1024']['shuffle_slots'])
+                self.assertTrue(res['nats_check_1024']['shuffle_moves'])
+
+                with self.assertRaisesRegex(ValueError, 'shuffle-heldout-order'):
+                    eeval.run_stage2_ettin(
+                        legacy_ckpt, table_path=Path('dummy.npz'), device=torch.device('cpu'),
+                        use_amp_bf16=False, n_teams=4, validate_fn=lambda _p: None,
+                        model_and_meta=(model, legacy_meta), tokenizer=tok,
+                    )
 
         with tempfile.TemporaryDirectory() as td:
             mp = Path(td) / 'meta.json'

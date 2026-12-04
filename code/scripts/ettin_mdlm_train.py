@@ -89,9 +89,31 @@ def _train_probe_t(batch_size: int, global_batch: int | None = None) -> float:
     return min(1.0, 0.5 + 5.0 * math.sqrt((1.0 - mb / gb) / (12.0 * mb)) + 0.01)
 
 
-def load_control_val_losses(path: str | Path) -> dict[int, float]:
-    """Load `{epoch: val_loss}` from a control run JSON (`curves` list)."""
+def load_control_val_losses(
+    path: str | Path,
+    *,
+    expected_val_ordering: tuple[bool, bool] | None = None,
+) -> dict[int, float]:
+    """Load `{epoch: val_loss}` from a control run JSON (`curves` list), verifying validation ordering parity."""
     raw = json.loads(Path(path).read_text())
+    if expected_val_ordering is not None:
+        ctrl_cfg = raw.get('config') if isinstance(raw, dict) else None
+        if not isinstance(ctrl_cfg, dict):
+            raise ValueError(
+                f'Control curve JSON {path} is missing config metadata; cannot verify validation ordering parity '
+                f'(expected val_slots={expected_val_ordering[0]}, val_moves={expected_val_ordering[1]}).'
+            )
+        ctrl_ordering = edata.resolve_val_shuffle_flags(
+            bool(ctrl_cfg.get('val_shuffle_slots', False)),
+            bool(ctrl_cfg.get('shuffle_moves', False)),
+        )
+        if ctrl_ordering != expected_val_ordering:
+            raise ValueError(
+                f'Control curve JSON {path} validation ordering mismatch: '
+                f'control=(val_slots={ctrl_ordering[0]}, val_moves={ctrl_ordering[1]}) vs '
+                f'run=(val_slots={expected_val_ordering[0]}, val_moves={expected_val_ordering[1]}). '
+                'Refusing to compare incompatible validation losses.'
+            )
     curves = raw.get('curves') if isinstance(raw, dict) else None
     out = (
         {
@@ -1313,6 +1335,17 @@ def _wandb_pad_diag_scalars(entry: dict[str, Any]) -> dict[str, float]:
     return extra
 
 
+def _read_bundle_manifest() -> dict[str, Any] | None:
+    manifest = Path(__file__).resolve().parents[2] / 'bundle_manifest.json'
+    if not manifest.exists():
+        return None
+    try:
+        raw = json.loads(manifest.read_text())
+        return raw if isinstance(raw, dict) else None
+    except Exception:
+        return None
+
+
 def _git_head_sha() -> str | None:
     import subprocess
 
@@ -1323,9 +1356,13 @@ def _git_head_sha() -> str | None:
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
-        return out or None
+        if out:
+            return out
     except Exception:
-        return None
+        pass
+    manifest = _read_bundle_manifest()
+    commit = manifest.get('git_commit') if manifest else None
+    return str(commit) if commit else None
 
 
 def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha256: str) -> dict[str, Any]:
@@ -1468,6 +1505,7 @@ def _run_eval_and_legality(
             'validate_fn and legality_teams >= 1 are required: every text diffusion training run '
             'must log per-epoch rule-breaking shares (AGENTS.md)'
         )
+    val_slots, val_moves = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
     val_metrics = evaluate_deterministic_val(
         ema_model,
         batcher,
@@ -1477,8 +1515,8 @@ def _run_eval_and_legality(
         batch_size=cfg.val_batch,
         strata_t=cfg.val_strata_t,
         use_amp_bf16=use_amp_bf16,
-        shuffle_slots=cfg.val_shuffle_slots,
-        shuffle_moves=bool(cfg.val_shuffle_slots and cfg.shuffle_moves),
+        shuffle_slots=val_slots,
+        shuffle_moves=val_moves,
     )
     legality = esample.evaluate_epoch_legality(
         ema_model,
@@ -1879,7 +1917,12 @@ def _build_run_context(
     ema_net = copy.deepcopy(net).eval()
     optimizer = build_optimizer(net, lr=cfg.peak_lr, weight_decay=cfg.weight_decay)
     stopper = EarlyStopper(patience=cfg.patience, threshold=cfg.early_stopping_threshold)
-    ctrl_losses = load_control_val_losses(cfg.control_curve_path) if cfg.control_curve_path else None
+    expected_val_ordering = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
+    ctrl_losses = (
+        load_control_val_losses(cfg.control_curve_path, expected_val_ordering=expected_val_ordering)
+        if cfg.control_curve_path
+        else None
+    )
     control_guard = ControlCurveGuard(
         ctrl_losses,
         after_epoch=cfg.worse_than_control_after_epoch,
@@ -2063,6 +2106,34 @@ def _maybe_autotune_cuda_batches(
     return updated, tuned
 
 
+def _assert_runtime_ordering_contract(ctx: _RunContext, *, min_rows: int = 256, sample_rows: int = 4096) -> None:
+    """Verify assembled training and deterministic validation rows have no alphabetical bias when shuffling is on."""
+    cfg = ctx.cfg
+    val_slots, val_moves = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
+    if not (cfg.shuffle_slots and cfg.shuffle_moves and val_slots and val_moves):
+        print(
+            f'[{ctx.display_name}] ordering notice: shuffle_slots={cfg.shuffle_slots}, '
+            f'shuffle_moves={cfg.shuffle_moves}, val_shuffle_slots={val_slots}, val_shuffle_moves={val_moves}',
+            flush=True,
+        )
+    if cfg.shuffle_slots and cfg.shuffle_moves and len(ctx.train_x) >= min_rows:
+        n_tr = min(int(sample_rows), len(ctx.train_x))
+        guard_rng = np.random.default_rng(cfg.seed * 7919 + 17)
+        idx = guard_rng.choice(len(ctx.train_x), size=n_tr, replace=False)
+        _, shuf_tr, _ = ctx.batcher.assemble(
+            ctx.train_x[idx], ctx.train_w[idx],
+            shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves, rng=guard_rng,
+        )
+        edata.assert_no_ordering_bias(shuf_tr, ctx.batcher.vocab)
+    if val_slots and val_moves and len(ctx.val_x) >= min_rows:
+        n_val = min(int(sample_rows), len(ctx.val_x))
+        shuf_val = edata.deterministic_shuffle_rows_84(
+            ctx.val_x[:n_val], empty_move_id=ctx.batcher.empty_move_id,
+            shuffle_slots=val_slots, shuffle_moves=val_moves,
+        )
+        edata.assert_no_ordering_bias(shuf_val, ctx.batcher.vocab)
+
+
 def train_ettin_mdlm(
     cfg: TrainConfig,
     *,
@@ -2076,6 +2147,7 @@ def train_ettin_mdlm(
     ctx = _build_run_context(
         cfg, model=model, tokenizer=tokenizer, dataset=dataset, tracker=tracker, t_start=time.perf_counter(),
     )
+    _assert_runtime_ordering_contract(ctx)
     start_epoch, step, curves, saved_term_reason = (
         _maybe_resume_state(
             ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.stopper,

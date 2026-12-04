@@ -167,8 +167,8 @@ def load_ettin_ema_checkpoint(
         'step': int(ck.get('step', -1)),
         'best_val_loss': ck.get('best_val_loss'),
         'null_ask': null_ask,
-        'shuffle_moves': bool(ck_cfg.get('shuffle_moves', False)),
-        'val_shuffle_slots': bool(ck_cfg.get('val_shuffle_slots', False)),
+        'shuffle_moves': bool(ck_cfg['shuffle_moves']) if 'shuffle_moves' in ck_cfg else None,
+        'val_shuffle_slots': bool(ck_cfg['val_shuffle_slots']) if 'val_shuffle_slots' in ck_cfg else None,
     }
     return model, meta
 
@@ -283,9 +283,14 @@ def _resolve_stage2_shuffle_flags(
     if shuffle_heldout_order is not None:
         flag = bool(shuffle_heldout_order)
         return flag, flag
-    val_slots = bool(ckpt_meta.get('val_shuffle_slots', False))
-    val_moves = bool(ckpt_meta.get('shuffle_moves', False) and val_slots)
-    return val_slots, val_moves
+    raw_slots = ckpt_meta.get('val_shuffle_slots')
+    raw_moves = ckpt_meta.get('shuffle_moves')
+    if raw_slots is None or raw_moves is None:
+        raise ValueError(
+            'Checkpoint metadata does not record val_shuffle_slots/shuffle_moves (legacy or pre-decision run); '
+            'pass --shuffle-heldout-order or --no-shuffle-heldout-order explicitly.'
+        )
+    return edata.resolve_val_shuffle_flags(bool(raw_slots), bool(raw_moves))
 
 
 def run_stage2_ettin(

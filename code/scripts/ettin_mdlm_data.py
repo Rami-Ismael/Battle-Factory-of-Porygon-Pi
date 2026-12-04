@@ -451,12 +451,18 @@ def _empty_move_mask(moves: np.ndarray, empty_move_id: int) -> np.ndarray:
     return (moves == 0) | (moves == int(empty_move_id))
 
 
+def resolve_val_shuffle_flags(val_shuffle_slots: bool, shuffle_moves: bool) -> tuple[bool, bool]:
+    """Resolve effective `(val_slots, val_moves)` shuffling flags for validation and Stage 2."""
+    slots = bool(val_shuffle_slots)
+    return slots, bool(slots and shuffle_moves)
+
+
 def _apply_row_permutations_84(
     rows_x: np.ndarray,
     slot_keys: np.ndarray | None,
     move_rand: np.ndarray | None,
     *,
-    empty_move_id: int = 1,
+    empty_move_id: int,
 ) -> np.ndarray:
     """Apply Pokémon-slot and/or non-empty move-slot permutations to `[B, 84]` rows."""
     rows_np = np.asarray(rows_x)
@@ -486,7 +492,7 @@ def shuffle_rows_84(
     rows_x: np.ndarray,
     rng: np.random.Generator,
     *,
-    empty_move_id: int = 1,
+    empty_move_id: int,
     shuffle_slots: bool = True,
     shuffle_moves: bool = True,
 ) -> np.ndarray:
@@ -504,7 +510,7 @@ def deterministic_shuffle_rows_84(
     rows_x: np.ndarray,
     row_indices: Sequence[int] | np.ndarray | None = None,
     *,
-    empty_move_id: int = 1,
+    empty_move_id: int,
     base_seed: int = 20261130,
     shuffle_slots: bool = True,
     shuffle_moves: bool = True,
@@ -702,8 +708,18 @@ def length_summary(values: Sequence[int] | np.ndarray) -> dict[str, float]:
     }
 
 
+def _min_slot_share_bounds(indices: np.ndarray, n_slots: int) -> tuple[float, float]:
+    """Return `(min_share, max_share)` across `0..n_slots-1` for where the minimum item lands."""
+    if len(indices) == 0:
+        uniform = 1.0 / float(n_slots)
+        return uniform, uniform
+    counts = np.bincount(indices.ravel(), minlength=n_slots).astype(np.float64)
+    shares = counts / float(counts.sum())
+    return float(shares.min()), float(shares.max())
+
+
 def audit_ordering_bias(rows_x: np.ndarray, vocab: RegMBVocab) -> dict[str, float]:
-    """Measure alphabetical and token-ID ordering bias across 6 Pokémon slots and 4 move slots per Pokémon."""
+    """Measure alphabetical, token-ID, and per-position ordering bias across 6 Pokémon slots and 4 move slots."""
     rows_np = np.asarray(rows_x, dtype=np.int64)
     fields = rows_np[:, :48].reshape(-1, 6, 8)
     sp_ids = fields[:, :, 0]
@@ -716,6 +732,7 @@ def audit_ordering_bias(rows_x: np.ndarray, vocab: RegMBVocab) -> dict[str, floa
     sp_sorted = float(np.all(sp_names[:, :-1] <= sp_names[:, 1:], axis=1).mean())
     sp_pair_asc = float((sp_names[:, :-1] < sp_names[:, 1:]).mean())
     sp_id_asc = float((sp_ids[:, :-1] < sp_ids[:, 1:]).mean())
+    sp_min_lo, sp_min_hi = _min_slot_share_bounds(np.argmin(sp_ids, axis=1), 6)
 
     # Ignore empty (`0` or `""` empty_move_id) move slots when measuring move-order bias, and verify tail placement.
     is_empty = _empty_move_mask(mv_ids, empty_move_token_id(vocab))
@@ -723,6 +740,9 @@ def audit_ordering_bias(rows_x: np.ndarray, vocab: RegMBVocab) -> dict[str, floa
     non_empty_pair = (~is_empty[:, :, :-1]) & (~is_empty[:, :, 1:])
     mv_non_empty_sorted = np.where(non_empty_pair, mv_names[:, :, :-1] <= mv_names[:, :, 1:], True)
     mv_sorted = float(np.all(mv_non_empty_sorted, axis=2).mean())
+    full4_mask = ~is_empty.any(axis=2)
+    full4_mv = mv_ids[full4_mask]
+    mv_min_lo, mv_min_hi = _min_slot_share_bounds(np.argmin(full4_mv, axis=1), 4) if len(full4_mv) > 0 else (0.25, 0.25)
     if bool(non_empty_pair.any()):
         mv_pair_asc = float((mv_names[:, :, :-1] < mv_names[:, :, 1:])[non_empty_pair].mean())
         mv_id_asc = float((mv_ids[:, :, :-1] < mv_ids[:, :, 1:])[non_empty_pair].mean())
@@ -734,11 +754,51 @@ def audit_ordering_bias(rows_x: np.ndarray, vocab: RegMBVocab) -> dict[str, floa
         'species_all_sorted_share': sp_sorted,
         'species_pair_asc_share': sp_pair_asc,
         'species_id_asc_share': sp_id_asc,
+        'species_min_slot_min_share': sp_min_lo,
+        'species_min_slot_max_share': sp_min_hi,
         'moves_all_sorted_share': mv_sorted,
         'moves_pair_asc_share': mv_pair_asc,
         'moves_id_asc_share': mv_id_asc,
+        'moves_min_slot_min_share': mv_min_lo,
+        'moves_min_slot_max_share': mv_min_hi,
         'empty_move_not_at_tail_count': float(empty_not_at_tail),
     }
+
+
+def _check_ordering_bounds(
+    stats: dict[str, float],
+    *,
+    max_species_sorted: float,
+    max_moves_sorted: float,
+    pair_band: tuple[float, float],
+    species_min_slot_band: tuple[float, float],
+    moves_min_slot_band: tuple[float, float],
+) -> list[str]:
+    lo, hi = pair_band
+    sp_lo, sp_hi = species_min_slot_band
+    mv_lo, mv_hi = moves_min_slot_band
+    failures: list[str] = []
+    if stats['empty_move_not_at_tail_count'] > 0:
+        failures.append(f"empty_move_not_at_tail_count={int(stats['empty_move_not_at_tail_count'])} > 0")
+    if stats['species_all_sorted_share'] > max_species_sorted:
+        failures.append(f"species_all_sorted_share={stats['species_all_sorted_share']:.3f} > {max_species_sorted}")
+    if stats['moves_all_sorted_share'] > max_moves_sorted:
+        failures.append(f"moves_all_sorted_share={stats['moves_all_sorted_share']:.3f} > {max_moves_sorted}")
+    checks = (
+        ('species_pair_asc_share', lo, hi),
+        ('species_id_asc_share', lo, hi),
+        ('moves_pair_asc_share', lo, hi),
+        ('moves_id_asc_share', lo, hi),
+        ('species_min_slot_min_share', sp_lo, sp_hi),
+        ('species_min_slot_max_share', sp_lo, sp_hi),
+        ('moves_min_slot_min_share', mv_lo, mv_hi),
+        ('moves_min_slot_max_share', mv_lo, mv_hi),
+    )
+    for key, bound_lo, bound_hi in checks:
+        val = stats[key]
+        if not (bound_lo <= val <= bound_hi):
+            failures.append(f'{key}={val:.3f} outside [{bound_lo}, {bound_hi}]')
+    return failures
 
 
 def assert_no_ordering_bias(
@@ -748,21 +808,19 @@ def assert_no_ordering_bias(
     max_species_sorted: float = 0.03,
     max_moves_sorted: float = 0.12,
     pair_band: tuple[float, float] = (0.40, 0.60),
+    species_min_slot_band: tuple[float, float] = (0.04, 0.30),
+    moves_min_slot_band: tuple[float, float] = (0.15, 0.35),
 ) -> dict[str, float]:
-    """Fail if training batches exhibit clear alphabetical or token-ID ordering across species or moves."""
+    """Fail if batches exhibit alphabetical, token-ID, or per-position ordering bias across species or moves."""
     stats = audit_ordering_bias(rows_x, vocab)
-    lo, hi = pair_band
-    failures: list[str] = []
-    if stats['empty_move_not_at_tail_count'] > 0:
-        failures.append(f"empty_move_not_at_tail_count={int(stats['empty_move_not_at_tail_count'])} > 0")
-    if stats['species_all_sorted_share'] > max_species_sorted:
-        failures.append(f"species_all_sorted_share={stats['species_all_sorted_share']:.3f} > {max_species_sorted}")
-    if stats['moves_all_sorted_share'] > max_moves_sorted:
-        failures.append(f"moves_all_sorted_share={stats['moves_all_sorted_share']:.3f} > {max_moves_sorted}")
-    for key in ('species_pair_asc_share', 'species_id_asc_share', 'moves_pair_asc_share', 'moves_id_asc_share'):
-        val = stats[key]
-        if not (lo <= val <= hi):
-            failures.append(f'{key}={val:.3f} outside [{lo}, {hi}]')
+    failures = _check_ordering_bounds(
+        stats,
+        max_species_sorted=max_species_sorted,
+        max_moves_sorted=max_moves_sorted,
+        pair_band=pair_band,
+        species_min_slot_band=species_min_slot_band,
+        moves_min_slot_band=moves_min_slot_band,
+    )
     if failures:
         raise AssertionError('Dataset batch shows ordering bias: ' + '; '.join(failures))
     return stats
