@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Probe 1C: He Forward-vs-Reverse Directional Asymmetry by Frequency Tier</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:450px}
+</style>
+</head>
+<body>
+<main>
+<h1>Probe 1C: He Forward-vs-Reverse Directional Asymmetry by Frequency Tier</h1>
+<p class="sub">Prior-calibrated True/False accuracy gap (Forward minus Reverse) across 463 strictly 1-to-1 bijective Pokémon facts.</p>
+<div id="chart"></div>
+<p class="note">Positive values favor Forward recall; Balanced-High measures constant template verbalization offset.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "legend": {"top": 4, "type": "scroll"}, "grid": {"left": 68, "right": 28, "top": 62, "bottom": 52}, "xAxis": {"type": "category", "data": ["High → Low\n(fwd favored)", "Balanced-High\n(control)", "Low → High\n(rev favored)"]}, "yAxis": {"type": "value", "name": "Calibrated T/F Δ_acc (Fwd − Rev, pp)"}, "series": [{"name": "OLMo 2 1B (Dec 2023)", "type": "bar", "barMaxWidth": 26, "data": [2.0, 1.2, -1.8], "itemStyle": {"color": "#475569"}, "emphasis": {"focus": "series"}}, {"name": "OLMo 2 7B (Dec 2023)", "type": "bar", "barMaxWidth": 26, "data": [-5.6, -6.0, -3.5], "itemStyle": {"color": "#1d4ed8"}, "emphasis": {"focus": "series"}}, {"name": "OLMo 2 13B (Dec 2023)", "type": "bar", "barMaxWidth": 26, "data": [-6.2, 0.6, -6.1], "itemStyle": {"color": "#6d28d9"}, "emphasis": {"focus": "series"}}, {"name": "OLMo 2 32B final (Dec 2023)", "type": "bar", "barMaxWidth": 26, "data": [-1.4, 0.0, -3.5], "itemStyle": {"color": "#b91c1c"}, "emphasis": {"focus": "series"}}, {"name": "OLMo 3 7B (Mid-2025)", "type": "bar", "barMaxWidth": 26, "data": [10.7, -15.1, -8.8], "itemStyle": {"color": "#0f766e"}, "emphasis": {"focus": "series"}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#475569": "#94a3b8", "#1d4ed8": "#60a5fa", "#6d28d9": "#c084fc", "#b91c1c": "#f87171", "#0f766e": "#2dd4bf", "#b45309": "#fbbf24"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

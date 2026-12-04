@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Probe 2A: First-Try Showdown Legality vs. Post-Cutoff Stat Points Violations</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:450px}
+</style>
+</head>
+<body>
+<main>
+<h1>Probe 2A: First-Try Showdown Legality vs. Post-Cutoff Stat Points Violations</h1>
+<p class="sub">2-shot native Showdown paste completion across 40 Regulation F teams and 40 Champions Regulation M-B control teams.</p>
+<div id="chart"></div>
+<p class="note">Prediction P3 predicts high Stat Points (&gt;66 / &gt;32) violation rates on Champions Reg M-B across both OLMo 2 and OLMo 3.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "legend": {"top": 4, "type": "scroll"}, "grid": {"left": 64, "right": 28, "top": 62, "bottom": 62}, "xAxis": {"type": "category", "data": ["OLMo 2 1B (Dec 2023)", "OLMo 2 7B (Dec 2023)", "OLMo 2 13B (Dec 2023)", "OLMo 2 32B final (Dec 2023)", "OLMo 3 7B (Mid-2025)"], "axisLabel": {"interval": 0, "rotate": 12}}, "yAxis": {"type": "value", "name": "Share (%)", "min": 0, "max": 100}, "series": [{"name": "Reg F first-try legal (%)", "type": "bar", "data": [12.5, 25.0, 32.5, 72.5, 30.0], "itemStyle": {"color": "#0f766e"}}, {"name": "Reg M-B first-try legal (%)", "type": "bar", "data": [2.5, 5.0, 55.0, 37.5, 67.5], "itemStyle": {"color": "#1d4ed8"}}, {"name": "Reg M-B Stat Points > 66 (%)", "type": "bar", "data": [25.0, 0.0, 5.3, 17.5, 0.0], "itemStyle": {"color": "#b91c1c"}}, {"name": "Reg M-B Stat Point > 32 (%)", "type": "bar", "data": [0.0, 0.0, 0.0, 0.0, 0.0], "itemStyle": {"color": "#b45309"}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#475569": "#94a3b8", "#1d4ed8": "#60a5fa", "#6d28d9": "#c084fc", "#b91c1c": "#f87171", "#0f766e": "#2dd4bf", "#b45309": "#fbbf24"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
