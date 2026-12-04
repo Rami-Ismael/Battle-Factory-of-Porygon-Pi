@@ -169,6 +169,16 @@ def summarize_arm(
     }
 
 
+def _short_legend(run_name: str, reader_name: str) -> str:
+    if run_name == 'enc_mdlm_full_17m':
+        return 'Peak 3e-4, floor 3e-5 (control)'
+    if run_name == 'enc_mdlm_full_17m_lr5e4':
+        return 'Peak 5e-4, floor 5e-5'
+    if run_name == 'enc_mdlm_full_17m_lr1e3':
+        return 'Peak 1e-3, floor 1e-4'
+    return reader_name
+
+
 def _val_loss_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]], ctrl_ep20: float, ctrl_ep30: float) -> dict[str, Any]:
     series: list[dict[str, Any]] = []
     for arm_data, cmap in arms:
@@ -179,7 +189,7 @@ def _val_loss_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]
             if ep in cmap and cmap[ep].get('val_loss') is not None
         ]
         s: dict[str, Any] = {
-            'name': str(arm_data.get('reader_name') or run_name),
+            'name': _short_legend(run_name, str(arm_data.get('reader_name') or run_name)),
             'type': 'line',
             'data': pts,
             'emphasis': {'focus': 'series'},
@@ -191,20 +201,28 @@ def _val_loss_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]
             s['markLine'] = {
                 'silent': True,
                 'symbol': 'none',
-                'label': {'formatter': '{b}: {c}', 'position': 'insideEndTop'},
-                'lineStyle': {'type': 'dashed', 'width': 1.5},
+                'lineStyle': {'type': 'dashed', 'width': 1.4},
                 'data': [
-                    {'yAxis': round(ctrl_ep20, 4), 'name': 'Control ep 20'},
-                    {'yAxis': round(ctrl_ep30, 4), 'name': 'Pass bar (control ep 30)'},
+                    {
+                        'yAxis': ctrl_ep20,
+                        'name': 'Control ep 20',
+                        'label': {'formatter': f'Control ep 20 ({ctrl_ep20:.4f})', 'position': 'insideStartTop'},
+                    },
+                    {
+                        'yAxis': ctrl_ep30,
+                        'name': 'Pass bar',
+                        'lineStyle': {'color': '#dc2626', 'type': 'dashed', 'width': 1.6},
+                        'label': {'formatter': f'Pass bar = control ep 30 ({ctrl_ep30:.4f})', 'position': 'insideStartBottom', 'color': '#dc2626'},
+                    },
                 ],
             }
         series.append(s)
     return {
         'tooltip': {'trigger': 'axis'},
         'legend': {'top': 6},
-        'grid': {'left': 64, 'right': 28, 'top': 48, 'bottom': 48},
+        'grid': {'left': 74, 'right': 28, 'top': 52, 'bottom': 48},
         'xAxis': {'type': 'value', 'name': 'Epoch (80-epoch cosine schedule)', 'nameLocation': 'middle', 'nameGap': 28, 'min': 1, 'max': 20},
-        'yAxis': {'type': 'value', 'name': 'Validation loss', 'scale': True},
+        'yAxis': {'type': 'value', 'name': 'Validation loss', 'nameLocation': 'middle', 'nameGap': 52, 'min': 0.292, 'max': 0.435},
         'series': series,
     }
 
@@ -219,7 +237,7 @@ def _legality_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]
             if row is not None and row.get('illegal_share') is not None:
                 pts.append([ep, round((1.0 - float(row['illegal_share'])) * 100.0, 2)])
         s: dict[str, Any] = {
-            'name': str(arm_data.get('reader_name') or run_name),
+            'name': _short_legend(run_name, str(arm_data.get('reader_name') or run_name)),
             'type': 'line',
             'data': pts,
             'emphasis': {'focus': 'series'},
@@ -231,15 +249,21 @@ def _legality_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]
             s['markArea'] = {
                 'silent': True,
                 'itemStyle': {'color': 'rgba(148, 163, 184, 0.14)'},
-                'data': [[{'xAxis': 16, 'name': 'Pooled window'}, {'xAxis': 20}]],
+                'data': [[{'xAxis': 16, 'name': 'Pooled ep 16–20'}, {'xAxis': 20}]],
+            }
+            s['markLine'] = {
+                'silent': True,
+                'symbol': 'none',
+                'lineStyle': {'type': 'dashed', 'width': 1.4, 'color': '#dc2626'},
+                'data': [{'yAxis': 50.0, 'label': {'formatter': 'Gate A battle threshold (50%)', 'position': 'insideStartBottom', 'color': '#dc2626'}}],
             }
         series.append(s)
     return {
         'tooltip': {'trigger': 'axis'},
         'legend': {'top': 6},
-        'grid': {'left': 64, 'right': 28, 'top': 48, 'bottom': 48},
+        'grid': {'left': 68, 'right': 28, 'top': 52, 'bottom': 48},
         'xAxis': {'type': 'value', 'name': 'Epoch', 'nameLocation': 'middle', 'nameGap': 28, 'min': 1, 'max': 20},
-        'yAxis': {'type': 'value', 'name': 'Legal teams (%)', 'min': 0, 'max': 60},
+        'yAxis': {'type': 'value', 'name': 'Legal teams (%)', 'nameLocation': 'middle', 'nameGap': 44, 'min': 0, 'max': 55},
         'series': series,
     }
 
@@ -255,7 +279,7 @@ def _rule_breaks_option(summaries: list[dict[str, Any]]) -> dict[str, Any]:
             for r in KEY_RULES
         ]
         series.append({
-            'name': summ['reader_name'],
+            'name': _short_legend(run_name, summ['reader_name']),
             'type': 'bar',
             'data': vals,
             'emphasis': {'focus': 'series'},
@@ -264,9 +288,9 @@ def _rule_breaks_option(summaries: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         'tooltip': {'trigger': 'axis', 'axisPointer': {'type': 'shadow'}},
         'legend': {'top': 6},
-        'grid': {'left': 64, 'right': 24, 'top': 48, 'bottom': 90},
-        'xAxis': {'type': 'category', 'data': list(KEY_RULES), 'axisLabel': {'rotate': 20, 'interval': 0}},
-        'yAxis': {'type': 'value', 'name': 'Mean violation share, epochs 16-20 (%)', 'min': 0},
+        'grid': {'left': 68, 'right': 24, 'top': 52, 'bottom': 94},
+        'xAxis': {'type': 'category', 'data': list(KEY_RULES), 'axisLabel': {'rotate': 18, 'interval': 0}},
+        'yAxis': {'type': 'value', 'name': 'Mean violation share (%)', 'nameLocation': 'middle', 'nameGap': 44, 'min': 0},
         'series': series,
     }
 

@@ -78,4 +78,40 @@ Issue `#547` noted reading the `#504` fill-rule redraw (`ettin_redraw.zsh`) befo
 
 ## Deviations
 
-*(None at pre-registration.)*
+- **Launch timing relative to `#504`'s fill-rule redraw (`ettin_redraw.zsh`):** As noted above, the owner explicitly requested running `#547` on Google Colab L4 while `ettin_redraw.zsh` remained queued locally behind `#541`'s local MPS training run (`foul_play_ridge_214k_edm2_diag`). No training, data, schedule, or stopping-rule setting deviated from the pre-registered contract.
+
+## Results (2026-12-03, Colab L4 screen completed)
+
+**Verdict: Neither higher learning rate passes the epoch-20 screen — keep `3e-4` (`3e-5` floor) for pretrained Ettin 17M (and do not raise the `#500` learning-rate scaling for `#505`).** Both new arms ran stably for all 20 epochs of the 80-epoch GIDD cosine schedule (`~1,002 s/epoch`, `~5.6 h` wall-clock each, `~31.4` compute units total across both L4s, zero NaNs, zero worse-than-control strikes, `0.0%` exact training copies, `0.0%` mid-slot `[PAD]`), and both VMs shut down automatically at `scheduled_stop`.
+
+### Primary screen table (Epoch 20 of 80-epoch cosine schedule; pass bar = control epoch 30 `0.300631`)
+
+| Arm | Code ID | Stop | Ep 20 val loss (`value CE` / `[PAD] CE`) | Delta vs control ep 20 | Control-equivalent epoch | Pooled legal, ep 16–20 (`n=320`) | Legality diff vs control (Newcombe 95% CI) | Screen verdict |
+| --- | --- | --- | ---: | ---: | --- | ---: | ---: | --- |
+| **Peak 3e-4, floor 3e-5 (control)** | `enc_mdlm_full_17m` | `epoch_cap` @ 80 (`#504`) | `0.306925` (`0.8022` / `0.0485`) | — | ep `20.0` | `81/320` (`25.3%`, `[20.9%, 30.3%]`) | — | Control |
+| **Peak 5e-4, floor 5e-5** | `enc_mdlm_full_17m_lr5e4` | `scheduled_stop` @ 20 | `0.304425` (`0.7960` / `0.0483`) | `-0.00250` (`+0.00379` above pass bar) | ~ep `23.5` (`+3.5` ep) | `63/320` (`19.7%`, `[15.7%, 24.4%]`) | `-5.6 pp` (`[-12.0, +0.9] pp`) | **FAIL** (missed loss bar) |
+| **Peak 1e-3, floor 1e-4** | `enc_mdlm_full_17m_lr1e3` | `scheduled_stop` @ 20 | `0.304027` (`0.7942` / `0.0488`) | `-0.00290` (`+0.00340` above pass bar) | ~ep `24.0` (`+4.0` ep) | `58/320` (`18.1%`, `[14.3%, 22.7%]`) | **`-7.2 pp` (`[-13.5, -0.8] pp`)** | **FAIL** (missed loss bar + clear legality drop) |
+
+### Rule-by-rule violation shares (Epochs 16–20 mean across `320` unconstrained teams/arm)
+
+| Rule (`inplace_prompt_grid.RULES`) | Peak 3e-4 (control) | Peak 5e-4 | Peak 1e-3 | Direction at higher LR |
+| --- | ---: | ---: | ---: | --- |
+| `Stat Points over 66` | `48.8%` | `44.4%` | `48.8%` | Flat (~half of teams) |
+| `item used more than once` | `24.4%` | `32.8%` | `32.5%` | **Worse (`+8.1` to `+8.4 pp`)** |
+| `a name Showdown does not know` | `28.1%` | `34.4%` | `33.8%` | **Worse (`+5.6` to `+6.3 pp`)** |
+| `species used more than once` | `6.6%` | `10.6%` | `3.8%` | Mixed |
+| `move the species can't learn` | `8.4%` | `3.1%` | `2.2%` | Better (`-5.3` to `-6.3 pp`) |
+| `ability the species can't have` | `1.3%` | `0.0%` | `0.0%` | Better (`-1.3 pp`) |
+
+### Interpretation & scorecard against pre-registered predictions
+
+- **Why higher learning rates missed the bar and hurt legality:** Raising peak LR from `3e-4` to `5e-4` or `1e-3` gave only a ~3.5–4.0 epoch head start on validation loss by epoch 20 (less than half the required 10-epoch gain to `0.3006`). While higher LRs accelerated local single-Pokémon learnset rules (`move the species can't learn` dropped from `8.4%` to `2.2%–3.1%`), they *worsened* cross-team item duplication (`+8.1` to `+8.4 pp`) and multi-token BPE name splicing (`+5.6` to `+6.3 pp`), pulling pooled legality down from `25.3%` to `19.7%` (`5e-4`) and `18.1%` (`1e-3`, 95% CI strictly below zero). This confirms `#547`'s core hypothesis check: slow convergence and the ~20–26% legality ceiling on Ettin 17M are not a learning-rate bottleneck.
+- **Prediction scorecard:**
+  - `5e-4` stability & epoch-20 loss: predicted finite, beating control, narrowly missing `0.3006` (`0.3015–0.3040`) → **Confirmed** (landed at `0.3044`, slightly slower than predicted).
+  - `1e-3` stability & epoch-20 loss: predicted noisier/worse than `5e-4` (`0.304–0.312`) → **Partially surprised on stability** (`1e-3` stayed completely finite and slightly beat `5e-4` on validation loss at `0.3040`, yet dropped legality significantly to `18.1%`).
+  - Epochs 16–20 legality: predicted no lift above control (`25.3%`), with `1e-3` matching or dropping slightly → **Confirmed** (`19.7%` and `18.1%`).
+- **Artifacts:**
+  - Live CoreWeave W&B runs: [Peak 3e-4 control (q6jtkxfp)](https://forge.coreweave.com/wandb/compress_rl/battle-factory-of-porygon-pi/runs/q6jtkxfp), [Peak 5e-4 (ekaj5ldc)](https://forge.coreweave.com/wandb/compress_rl/battle-factory-of-porygon-pi/runs/ekaj5ldc), [Peak 1e-3 (kzptgaib)](https://forge.coreweave.com/wandb/compress_rl/battle-factory-of-porygon-pi/runs/kzptgaib).
+  - Local authoritative JSONs, checkpoints, and report: `~/vgc-data/ettin_17m_lr_sweep/` and `~/vgc-data/ettin_17m_lr_sweep/report/`.
+  - Verified hosted figures gist: `https://gist.github.com/Rami-Ismael/6ffdfa1f6c3a47c67bc12a4174a7ce81`.
+
