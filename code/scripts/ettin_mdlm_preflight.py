@@ -811,7 +811,187 @@ def run_mps_smoke_arms(
     return results
 
 
-def run_cuda_preflight(table_path: Path, scale: str = '17m', *, showdown_dir: str | None = None) -> dict[str, Any]:
+def run_phase_bundle_smoke(
+    table_path: Path,
+    out_dir: Path,
+    *,
+    scale: str = '17m',
+    device: torch.device,
+    train_rows: int = 256,
+    val_rows: int = 64,
+    epochs: int = 2,
+    legality_teams: int = 8,
+    legality_steps: int = 64,
+    showdown_dir: str | None = None,
+) -> dict[str, Any]:
+    """Local MPS/CPU smoke preflight for `#559` (all-global + 50/20/30 + uniform + WSD trunk & cooldown + eval load)."""
+    import ettin_mdlm_eval as eeval
+    from showdown_validator import Validator
+
+    tok = etrain.load_ettin_tokenizer(scale)
+    batcher = edata.EttinFastBatcher(tok)
+    data = edata.load_214k_npz(table_path)
+    sep = check_dataset_separation_and_coverage(data, batcher, table_path=table_path)
+    if not sep['passed']:
+        raise RuntimeError(f'Dataset separation failed: {sep}')
+
+    val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
+    try:
+        arm_dir = out_dir / f'enc_mdlm_full_{scale}_phase_bundle_smoke'
+        trunk_cfg = etrain.TrainConfig(
+            scale=scale,
+            init_mode='pretrained',
+            table_path=str(table_path),
+            out_dir=str(arm_dir),
+            run_name=f'enc_mdlm_full_{scale}_phase_bundle_smoke',
+            reader_name=f'All-global, 50/20/30 flat, WSD smoke (enc_mdlm_full_{scale}_phase_bundle_smoke)',
+            epochs=epochs,
+            global_batch=32,
+            micro_batch=16,
+            val_batch=16,
+            peak_lr=edata.ETTIN_SCALES[scale].peak_lr,
+            min_lr=edata.ETTIN_SCALES[scale].peak_lr,
+            lr_schedule='wsd_constant',
+            warmup_steps=4,
+            adam_beta2=0.98,
+            patience=0,
+            best_metric='val_unweighted_ce',
+            global_attn_every_n_layers=1,
+            mask_mix=etrain.PHASE_BUNDLE_MASK_MIX,
+            loss_weighting='uniform',
+            constraint_probe_teams=min(64, val_rows),
+            seed=0,
+            device=device.type,
+            amp_bf16=False,
+            legality_teams=legality_teams,
+            legality_steps=legality_steps,
+            legality_batch=min(8, legality_teams),
+            max_train_rows=train_rows,
+            max_val_rows=val_rows,
+            matched_epochs=(1, epochs),
+            smoke=True,
+            showdown_dir=showdown_dir,
+        )
+        with _offline_tracker(out_dir, trunk_cfg.run_name, trunk_cfg, tags=['ettin', 'preflight', 'phase559']) as tracker:
+            trunk_rec = etrain.train_ettin_mdlm(trunk_cfg, tokenizer=tok, dataset=data, validate_fn=val, tracker=tracker)
+
+        best_ckpt_path = arm_dir / f'{trunk_cfg.run_name}.pt'
+        loaded_model, loaded_meta = eeval.load_ettin_ema_checkpoint(best_ckpt_path, device=device)
+        etrain.verify_attention_config(loaded_model, 1)
+
+        previews = esample.decode_eye_read_previews(
+            loaded_model,
+            batcher,
+            val,
+            device=device,
+            asks=(0.33, 0.53, 0.67),
+            guidance=esample.DEFAULT_GUIDANCE,
+            temperature=esample.DEFAULT_TEMPERATURE,
+            steps=esample.DEFAULT_STEPS,
+            use_amp_bf16=False,
+        )
+        _print_eye_read_previews(f'All-global phase-bundle smoke Ettin {scale.upper()}', previews)
+        del loaded_model
+
+        cd_dir = out_dir / f'enc_mdlm_full_{scale}_phase_bundle_cd_smoke'
+        cd_cfg = etrain.TrainConfig(
+            scale=scale,
+            init_mode='pretrained',
+            table_path=str(table_path),
+            out_dir=str(cd_dir),
+            run_name=f'enc_mdlm_full_{scale}_phase_bundle_cd_smoke',
+            reader_name=f'All-global WSD cooldown smoke (enc_mdlm_full_{scale}_phase_bundle_cd_smoke)',
+            epochs=1,
+            global_batch=32,
+            micro_batch=16,
+            val_batch=16,
+            peak_lr=edata.ETTIN_SCALES[scale].peak_lr,
+            min_lr=0.0,
+            lr_schedule='wsd_sqrt',
+            warmup_steps=0,
+            adam_beta2=0.99,
+            patience=0,
+            best_metric='val_unweighted_ce',
+            global_attn_every_n_layers=1,
+            mask_mix=etrain.PHASE_BUNDLE_MASK_MIX,
+            loss_weighting='uniform',
+            init_from_checkpoint=str(best_ckpt_path),
+            constraint_probe_teams=min(64, val_rows),
+            seed=0,
+            device=device.type,
+            amp_bf16=False,
+            legality_teams=legality_teams,
+            legality_steps=legality_steps,
+            legality_batch=min(8, legality_teams),
+            max_train_rows=train_rows,
+            max_val_rows=val_rows,
+            matched_epochs=(1,),
+            smoke=True,
+            showdown_dir=showdown_dir,
+        )
+        with _offline_tracker(out_dir, cd_cfg.run_name, cd_cfg, tags=['ettin', 'preflight', 'phase559', 'cooldown']) as tracker:
+            cd_rec = etrain.train_ettin_mdlm(cd_cfg, tokenizer=tok, dataset=data, validate_fn=val, tracker=tracker)
+    finally:
+        val.close()
+
+    last = trunk_rec['curves'][-1]
+    cd_last = cd_rec['curves'][-1]
+    no_mask_in_slots = all(
+        (p.get('emitted_special_tokens', {}).get('slot_special_counts') or {}).get('mask', 1) == 0
+        for p in previews
+    )
+    probes_ok = (
+        last.get('high_t_item_value_ce') is not None
+        and last.get('high_t_statPoints_value_ce') is not None
+        and last.get('probe_stat_points_legal_mass') is not None
+        and last.get('probe_dup_item_forbidden_valid_share') is not None
+    )
+    passed = bool(
+        sep['passed']
+        and loaded_meta.get('global_attn_every_n_layers') == 1
+        and len(loaded_meta.get('layer_types') or ()) == 7
+        and all(lt == 'full_attention' for lt in (loaded_meta.get('layer_types') or ()))
+        and np.isfinite(last['val_loss'])
+        and np.isfinite(last['val_unweighted_ce'])
+        and np.isfinite(cd_last['val_unweighted_ce'])
+        and probes_ok
+        and len(previews) == 3
+        and no_mask_in_slots
+    )
+    return {
+        'passed': passed,
+        'scale': scale,
+        'device': device.type,
+        'separation_and_coverage': sep,
+        'loaded_checkpoint_meta': loaded_meta,
+        'trunk_summary': {
+            'best_epoch': trunk_rec['best_epoch'],
+            'best_metric': trunk_rec['best_metric'],
+            'best_metric_value': trunk_rec['best_metric_value'],
+            'ep0_val_unweighted_ce': trunk_rec['curves'][0]['val_unweighted_ce'],
+            'final_val_unweighted_ce': last['val_unweighted_ce'],
+            'final_val_loss': last['val_loss'],
+            'final_high_t_item_value_ce': last.get('high_t_item_value_ce'),
+            'final_high_t_statPoints_value_ce': last.get('high_t_statPoints_value_ce'),
+            'final_constraint_probe': last.get('constraint_probe'),
+            'final_illegal_share': last.get('illegal_share'),
+        },
+        'cooldown_summary': {
+            'ep0_val_unweighted_ce': cd_rec['curves'][0]['val_unweighted_ce'],
+            'final_val_unweighted_ce': cd_last['val_unweighted_ce'],
+            'final_lr': cd_last.get('learning_rate'),
+        },
+        'sample_previews': previews,
+    }
+
+
+def run_cuda_preflight(
+    table_path: Path,
+    scale: str = '17m',
+    *,
+    showdown_dir: str | None = None,
+    global_attn_every_n_layers: int | None = None,
+) -> dict[str, Any]:
     """Colab CUDA preflight: SHA-256, held-out split, `amp_bf16` parity (<0.5), 128-pass benchmark, & 3 eye-read decodes."""
     from showdown_validator import Validator
 
@@ -826,11 +1006,19 @@ def run_cuda_preflight(table_path: Path, scale: str = '17m', *, showdown_dir: st
     if not sep['passed']:
         raise RuntimeError(f'Dataset separation check failed on CUDA preflight: {sep}')
 
-    model = etrain.build_ettin_model(scale, init_mode='pretrained', seed=0).to(device)
+    model = etrain.build_ettin_model(
+        scale,
+        init_mode='pretrained',
+        seed=0,
+        global_attn_every_n_layers=global_attn_every_n_layers,
+    ).to(device)
     batch, _, _ = batcher.assemble(data['train_x'][:8], data['train_w'][:8])
     bf16_parity = etrain.verify_cuda_bf16_parity(model, batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5)
     bench = benchmark_decode_throughput(
         model, batcher, device=device, batch_sizes=(16, 32), steps=128, guidance=2.0, use_amp_bf16=True
+    )
+    probe_bench = etrain.evaluate_constraint_mass_probes(
+        model, batcher, data['val_x'], data['val_w'], device=device, use_amp_bf16=True, max_teams=64
     )
     val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
     try:
@@ -858,10 +1046,13 @@ def run_cuda_preflight(table_path: Path, scale: str = '17m', *, showdown_dir: st
             and len(previews) == 3 and no_mask_in_slots
         ),
         'gpu_name': torch.cuda.get_device_name(0),
+        'global_attn_every_n_layers': getattr(model.config, 'global_attn_every_n_layers', None),
+        'layer_types': list(getattr(model.config, 'layer_types', ()) or ()) or None,
         'table_sha256': data['sha256'],
         'separation_and_coverage': sep,
         'bf16_parity': bf16_parity,
         'decode_benchmark': bench,
+        'constraint_probe_benchmark': probe_bench,
         'sample_previews': previews,
     }
 
@@ -875,13 +1066,14 @@ def _default_out_dir() -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    p = argparse.ArgumentParser(description='Ettin 17M MDLM preflight checks and local MPS smoke run (#503).')
-    p.add_argument('--mode', choices=('mps-full', 'cuda-preflight'), default='mps-full')
+    p = argparse.ArgumentParser(description='Ettin 17M MDLM preflight checks and local MPS smoke run (#503, #559).')
+    p.add_argument('--mode', choices=('mps-full', 'cuda-preflight', 'phase-bundle-smoke'), default='mps-full')
     p.add_argument('--scale', choices=tuple(edata.ETTIN_SCALES), default='17m')
     p.add_argument('--table', default=str(_default_table_path()))
     p.add_argument('--out-dir', default=str(_default_out_dir()))
     p.add_argument('--overfit-epochs', type=int, default=50)
     p.add_argument('--smoke-epochs', type=int, default=2)
+    p.add_argument('--global-attn-every-n-layers', type=int, default=None)
     p.add_argument('--showdown-dir', default=None)
     args = p.parse_args(argv)
 
@@ -890,8 +1082,30 @@ def main(argv: Sequence[str] | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.mode == 'cuda-preflight':
-        report = run_cuda_preflight(table_path, scale=args.scale, showdown_dir=args.showdown_dir)
+        report = run_cuda_preflight(
+            table_path,
+            scale=args.scale,
+            showdown_dir=args.showdown_dir,
+            global_attn_every_n_layers=args.global_attn_every_n_layers,
+        )
         out_path = out_dir / f'cuda_preflight_{args.scale}.json'
+        out_path.write_text(json.dumps(report, indent=2) + '\n')
+        print(json.dumps({k: v for k, v in report.items() if k != 'sample_previews'}, indent=2), flush=True)
+        if not report['passed']:
+            raise SystemExit(1)
+        return
+
+    if args.mode == 'phase-bundle-smoke':
+        device = etrain.resolve_device('auto')
+        report = run_phase_bundle_smoke(
+            table_path,
+            out_dir,
+            scale=args.scale,
+            device=device,
+            epochs=args.smoke_epochs,
+            showdown_dir=args.showdown_dir,
+        )
+        out_path = out_dir / f'phase_bundle_smoke_{args.scale}.json'
         out_path.write_text(json.dumps(report, indent=2) + '\n')
         print(json.dumps({k: v for k, v in report.items() if k != 'sample_previews'}, indent=2), flush=True)
         if not report['passed']:
