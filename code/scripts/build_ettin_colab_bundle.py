@@ -51,6 +51,7 @@ REPO_SCRIPT_FILES: tuple[str, ...] = (
     'ettin_mdlm_data.py',
     'ettin_mdlm_sample.py',
     'ettin_mdlm_train.py',
+    'ettin_mdlm_eval.py',
     'ettin_mdlm_preflight.py',
     'ettin_mdlm_eval.py',
     'masked_diffusion_text.py',
@@ -65,6 +66,7 @@ REPO_SRC_FILES: tuple[str, ...] = (
     'early_stopping.py',
     'wandb_tracking.py',
     'checkpoints.py',
+    'matchup_cache_metrics.py',
     'showdown_validator.py',
     'matchup_cache_metrics.py',
 )

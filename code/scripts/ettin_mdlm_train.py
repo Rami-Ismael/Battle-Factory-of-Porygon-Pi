@@ -52,7 +52,7 @@ from early_stopping import EarlyStopper
 
 @dataclass(frozen=True)
 class EttinLossOutput:
-    """Scalar MDLM loss plus separated value-token and `[PAD]`-token diagnostics."""
+    """Scalar MDLM loss plus separated value-token, `[PAD]`-token, and `(t_band, field_type)` diagnostics."""
 
     loss: torch.Tensor
     weighted_nll_sum: float
@@ -66,9 +66,17 @@ class EttinLossOutput:
     pad_masked_count: int
     pad_weighted_nll_sum: float
     stratum_sums: dict[str, tuple[float, int, float, int]] | None = None
+    t_band_field_sums: dict[str, tuple[float, int]] | None = None
 
 
+DEFAULT_EPOCHS = 80
 MAX_EPOCHS = 80
+LOSS_WEIGHTINGS: tuple[str, ...] = ('inv_t', 'uniform')
+BEST_METRICS: tuple[str, ...] = ('val_loss', 'val_unweighted_ce')
+EXPECTED_ETTIN_ROPE_THETA = 160000.0
+DEFAULT_MASK_MIX: tuple[float, float, float] = (0.0, 0.0, 1.0)
+PHASE_BUNDLE_MASK_MIX: tuple[float, float, float] = (0.5, 0.2, 0.3)
+HIGH_T_THRESHOLD = 0.8125
 PERMANENT_STOP_REASONS = frozenset({'early_stopping', 'non_finite_loss', 'worse_than_control'})
 DEFAULT_TARGET_VRAM_FRAC = 0.85
 MAX_TARGET_VRAM_FRAC = 0.95
@@ -164,12 +172,57 @@ class ControlCurveGuard:
         self.consecutive_worse = int(state.get('consecutive_worse', 0))
 
 
-def reader_run_name(scale: str, init_mode: str, run_name: str, custom_name: str = '') -> str:
+def reader_run_name(scale: str, init_mode: str, run_name: str, custom_name: str = '', *, explicit: str = '') -> str:
     """Descriptive reader-facing label with the code identifier in parentheses (`AGENTS.md`)."""
-    if custom_name.strip():
-        return custom_name.strip()
+    chosen = (explicit or custom_name).strip()
+    if chosen:
+        return chosen
     prefix = 'Pretrained' if init_mode == 'pretrained' else 'Random-init'
     return f'{prefix} Ettin {scale.upper()} masked diffusion ({run_name})'
+
+
+def _validate_mask_mix(mask_mix: tuple[float, float, float]) -> None:
+    if len(mask_mix) != 3:
+        raise ValueError(f'mask_mix must have 3 floats (field, mon, token), got {mask_mix!r}')
+    if any(not math.isfinite(float(p)) or float(p) < 0.0 for p in mask_mix):
+        raise ValueError(f'mask_mix entries must be finite and >= 0, got {mask_mix!r}')
+    if abs(sum(float(p) for p in mask_mix) - 1.0) > 1e-6:
+        raise ValueError(f'mask_mix must sum to 1.0, got {mask_mix!r} (sum={sum(mask_mix):.6f})')
+
+
+def _validate_train_config(cfg: TrainConfig) -> None:
+    if cfg.epochs < 1:
+        raise ValueError(f'epochs must be >= 1, got {cfg.epochs}')
+    if cfg.legality_teams < 1:
+        raise ValueError(
+            'legality_teams must be >= 1: every text diffusion training run must log '
+            f'per-epoch rule-breaking shares (AGENTS.md), got {cfg.legality_teams}'
+        )
+    if int(cfg.patience) < 0:
+        raise ValueError(f'patience must be >= 0 (0 disables early stopping), got {cfg.patience}')
+    for field_name in ('global_batch', 'micro_batch', 'val_batch', 'legality_steps', 'legality_batch'):
+        val = int(getattr(cfg, field_name))
+        if val < 1:
+            raise ValueError(f'{field_name} must be >= 1, got {val}')
+    if not cfg.val_strata_t:
+        raise ValueError('val_strata_t must be non-empty')
+    _validate_train_config_phase559(cfg)
+
+
+def _validate_train_config_phase559(cfg: TrainConfig) -> None:
+    if cfg.lr_schedule not in lr_sched.SCHEDULES:
+        raise ValueError(f'lr_schedule must be one of {lr_sched.SCHEDULES}, got {cfg.lr_schedule!r}')
+    if not (0.0 < float(cfg.adam_beta2) < 1.0):
+        raise ValueError(f'adam_beta2 must be in (0, 1), got {cfg.adam_beta2}')
+    if cfg.best_metric not in BEST_METRICS:
+        raise ValueError(f'best_metric must be one of {BEST_METRICS}, got {cfg.best_metric!r}')
+    if cfg.global_attn_every_n_layers is not None and int(cfg.global_attn_every_n_layers) < 1:
+        raise ValueError(f'global_attn_every_n_layers must be >= 1 or None, got {cfg.global_attn_every_n_layers}')
+    _validate_mask_mix(cfg.mask_mix)
+    if cfg.loss_weighting not in LOSS_WEIGHTINGS:
+        raise ValueError(f'loss_weighting must be one of {LOSS_WEIGHTINGS}, got {cfg.loss_weighting!r}')
+    if int(cfg.constraint_probe_teams) < 0:
+        raise ValueError(f'constraint_probe_teams must be >= 0, got {cfg.constraint_probe_teams}')
 
 
 @dataclass(frozen=True)
@@ -182,19 +235,27 @@ class TrainConfig:
     out_dir: str = ''
     run_name: str = ''
     reader_name: str = ''
-    epochs: int = 80
+    epochs: int = DEFAULT_EPOCHS
     stop_after_epoch: int | None = None
     global_batch: int = 128
     micro_batch: int = 32
     val_batch: int = 32
     peak_lr: float = 3e-4
     min_lr: float = 3e-5
+    lr_schedule: str = 'gidd_cosine'
     warmup_steps: int = 1000
     weight_decay: float = 0.01
+    adam_beta2: float = 0.98
     grad_clip: float = 1.0
     ema_decay: float = 0.999
     patience: int = 3
     early_stopping_threshold: float = 0.0
+    best_metric: str = 'val_loss'
+    global_attn_every_n_layers: int | None = None
+    mask_mix: tuple[float, float, float] = DEFAULT_MASK_MIX
+    loss_weighting: str = 'inv_t'
+    init_from_checkpoint: str | None = None
+    constraint_probe_teams: int = 64
     control_curve_path: str | None = None
     worse_than_control_after_epoch: int = 5
     worse_than_control_patience: int = 3
@@ -229,34 +290,17 @@ class TrainConfig:
         return self.epochs if self.stop_after_epoch is None else min(self.epochs, int(self.stop_after_epoch))
 
     def __post_init__(self) -> None:
-        if not (1 <= self.epochs <= MAX_EPOCHS):
-            raise ValueError(f'epochs must be in 1..{MAX_EPOCHS} (locked 80-epoch cap), got {self.epochs}')
+        _validate_train_config(self)
         if self.stop_after_epoch is not None and not (1 <= int(self.stop_after_epoch) <= self.epochs):
             raise ValueError(f'stop_after_epoch must be in 1..{self.epochs}, got {self.stop_after_epoch}')
-        if self.legality_teams < 1:
-            raise ValueError(
-                'legality_teams must be >= 1: every text diffusion training run must log '
-                f'per-epoch rule-breaking shares (AGENTS.md), got {self.legality_teams}'
-            )
-        _validate_positive_fields(self)
-        if not self.val_strata_t:
-            raise ValueError('val_strata_t must be non-empty')
         if not (0.0 < float(self.target_vram_frac) <= MAX_TARGET_VRAM_FRAC):
             raise ValueError(
                 f'target_vram_frac must be in (0, {MAX_TARGET_VRAM_FRAC}], got {self.target_vram_frac}'
             )
-
-
-def _validate_positive_fields(cfg: TrainConfig) -> None:
-    for field_name in (
-        'global_batch', 'micro_batch', 'val_batch', 'patience',
-        'legality_steps', 'legality_batch', 'worse_than_control_patience',
-    ):
-        val = int(getattr(cfg, field_name))
-        if val < 1:
-            raise ValueError(f'{field_name} must be >= 1, got {val}')
-    if int(cfg.worse_than_control_after_epoch) < 0:
-        raise ValueError(f'worse_than_control_after_epoch must be >= 0, got {cfg.worse_than_control_after_epoch}')
+        if int(self.worse_than_control_patience) < 1:
+            raise ValueError(f'worse_than_control_patience must be >= 1, got {self.worse_than_control_patience}')
+        if int(self.worse_than_control_after_epoch) < 0:
+            raise ValueError(f'worse_than_control_after_epoch must be >= 0, got {self.worse_than_control_after_epoch}')
 
 
 def resolve_device(requested: str = 'auto') -> torch.device:
@@ -312,12 +356,62 @@ def load_ettin_tokenizer(scale: str = '17m') -> Any:
     return AutoTokenizer.from_pretrained(spec.repo, revision=spec.revision)
 
 
+def apply_attention_config(config: Any, global_attn_every_n_layers: int | None) -> list[str] | None:
+    """Override `global_attn_every_n_layers` and rebuild `layer_types`, asserting RoPE parity for `n=1` (#559)."""
+    if global_attn_every_n_layers is None:
+        return list(getattr(config, 'layer_types', ()) or ()) or None
+    n = int(global_attn_every_n_layers)
+    if n < 1:
+        raise ValueError(f'global_attn_every_n_layers must be >= 1, got {n}')
+    if n == 1:
+        local_theta = getattr(config, 'local_rope_theta', None)
+        global_theta = getattr(config, 'global_rope_theta', None)
+        if (
+            local_theta is None
+            or global_theta is None
+            or float(local_theta) != float(global_theta)
+            or float(global_theta) != EXPECTED_ETTIN_ROPE_THETA
+        ):
+            raise ValueError(
+                f'All-global attention requires local_rope_theta == global_rope_theta == '
+                f'{EXPECTED_ETTIN_ROPE_THETA}, got local={local_theta!r}, global={global_theta!r}'
+            )
+    config.global_attn_every_n_layers = n
+    num_layers = int(getattr(config, 'num_hidden_layers', 0))
+    layer_types = ['full_attention' if (i % n == 0) else 'sliding_attention' for i in range(num_layers)]
+    config.layer_types = layer_types
+    return layer_types
+
+
+def verify_attention_config(model: torch.nn.Module, global_attn_every_n_layers: int | None) -> None:
+    """Assert built ModernBERT layers match `global_attn_every_n_layers` and `layer_types`."""
+    if global_attn_every_n_layers is None:
+        return
+    n = int(global_attn_every_n_layers)
+    cfg = getattr(model, 'config', None)
+    if cfg is not None:
+        expected = ['full_attention' if (i % n == 0) else 'sliding_attention' for i in range(int(cfg.num_hidden_layers))]
+        if getattr(cfg, 'global_attn_every_n_layers', None) != n or list(getattr(cfg, 'layer_types', ()) or ()) != expected:
+            raise RuntimeError(
+                f'Attention config mismatch after build: global_attn_every_n_layers='
+                f'{getattr(cfg, "global_attn_every_n_layers", None)!r}, layer_types={getattr(cfg, "layer_types", None)!r}'
+            )
+    layers = getattr(getattr(model, 'model', None), 'layers', None)
+    if layers is None or n != 1:
+        return
+    for idx, layer in enumerate(layers):
+        attn = getattr(layer, 'attn', None)
+        if attn is not None and hasattr(attn, 'local_attention') and attn.local_attention != (-1, -1):
+            raise RuntimeError(f'Layer {idx} still has local_attention={attn.local_attention} != (-1, -1)')
+
+
 def build_ettin_model(
     scale: str = '17m',
     *,
     init_mode: str = 'pretrained',
     seed: int = 0,
     grad_checkpointing: bool = False,
+    global_attn_every_n_layers: int | None = None,
 ) -> torch.nn.Module:
     """Load pretrained Ettin (`from_pretrained`) or paired random-init Ettin (`from_config`)."""
     from transformers import AutoConfig, AutoModelForMaskedLM
@@ -326,6 +420,7 @@ def build_ettin_model(
     config = AutoConfig.from_pretrained(spec.repo, revision=spec.revision)
     config.reference_compile = False
     config._attn_implementation = 'sdpa'
+    apply_attention_config(config, global_attn_every_n_layers)
 
     if init_mode == 'pretrained':
         model = AutoModelForMaskedLM.from_pretrained(
@@ -341,6 +436,7 @@ def build_ettin_model(
     else:
         raise ValueError(f'init_mode must be "pretrained" or "random", got {init_mode!r}')
 
+    verify_attention_config(model, global_attn_every_n_layers)
     clear_embedding_padding_idx(model)
     if not verify_tied_embeddings(model):
         model.tie_weights()
@@ -400,6 +496,81 @@ def _bucket_stratum_sums(
     return out
 
 
+def _bucket_t_band_field_sums(
+    t: torch.Tensor,
+    masked_mask: torch.Tensor,
+    token_ce: torch.Tensor,
+    is_pad: torch.Tensor,
+    field_type_ids: torch.Tensor,
+) -> dict[str, tuple[float, int]]:
+    """Zero-cost `(t_band, field_type)` value-token CE breakdown (low_t < 0.5, mid_t, high_t >= 0.8125)."""
+    tok_t = t.unsqueeze(1).expand_as(masked_mask)[masked_mask]
+    tok_ft = field_type_ids.to(device=masked_mask.device).unsqueeze(0).expand_as(masked_mask)[masked_mask]
+    is_val = ~is_pad
+    bands = (
+        ('low_t', tok_t < 0.5),
+        ('mid_t', (tok_t >= 0.5) & (tok_t < HIGH_T_THRESHOLD)),
+        ('high_t', tok_t >= HIGH_T_THRESHOLD),
+    )
+    out: dict[str, tuple[float, int]] = {}
+    for band_name, band_mask in bands:
+        base = band_mask & is_val
+        if not bool(base.any()):
+            continue
+        for ft_id, ft_name in enumerate(edata.FIELD_TYPES):
+            sel = base & (tok_ft == ft_id)
+            if bool(sel.any()):
+                out[f'{band_name}:{ft_name}'] = (float(token_ce[sel].sum().item()), int(sel.sum().item()))
+    return out
+
+
+def _sample_mixed_u_mask(
+    batch_size: int,
+    seq_len: int,
+    *,
+    device: torch.device,
+    generator: torch.Generator | None,
+    mask_mix: tuple[float, float, float],
+    semantic_group_ids: torch.Tensor | None,
+    mon_group_ids: torch.Tensor | None,
+) -> torch.Tensor:
+    """Sample `[B, L]` masking uniforms for token-only or `(p_field, p_mon, p_token)` mixed masking (#559)."""
+    if tuple(float(x) for x in mask_mix) == DEFAULT_MASK_MIX:
+        return torch.rand((batch_size, seq_len), device=device, generator=generator, dtype=torch.float32)
+    p_field, p_mon, _ = mask_mix
+    mode_u = torch.rand((batch_size,), device=device, generator=generator, dtype=torch.float32)
+    u = torch.rand((batch_size, seq_len), device=device, generator=generator, dtype=torch.float32)
+    if p_field > 0.0:
+        if semantic_group_ids is None:
+            raise ValueError('semantic_group_ids is required when field-span masking probability > 0')
+        g_ids = semantic_group_ids.to(device=device, dtype=torch.long)
+        n_grp = int(g_ids.max().item()) + 1
+        u_f = torch.rand((batch_size, n_grp), device=device, generator=generator, dtype=torch.float32)[:, g_ids.clamp(min=0)]
+        u = torch.where((mode_u < p_field).unsqueeze(1), u_f, u)
+    if p_mon > 0.0:
+        if mon_group_ids is None:
+            raise ValueError('mon_group_ids is required when whole-Pokémon masking probability > 0')
+        m_ids = mon_group_ids.to(device=device, dtype=torch.long)
+        n_mon = int(m_ids.max().item()) + 1
+        u_m = torch.rand((batch_size, n_mon), device=device, generator=generator, dtype=torch.float32)[:, m_ids.clamp(min=0)]
+        is_mon = (mode_u >= p_field) & (mode_u < p_field + p_mon)
+        u = torch.where(is_mon.unsqueeze(1), u_m, u)
+    return u
+
+
+def _loss_weights_grid(
+    t: torch.Tensor,
+    batch_size: int,
+    seq_len: int,
+    loss_weighting: str,
+) -> torch.Tensor:
+    if loss_weighting == 'inv_t':
+        return (1.0 / (t + edata.WEIGHT_EPS)).unsqueeze(1).expand(batch_size, seq_len)
+    if loss_weighting == 'uniform':
+        return torch.full((batch_size, seq_len), 2.0, device=t.device, dtype=torch.float32)
+    raise ValueError(f'Unknown loss_weighting {loss_weighting!r}; choose from {LOSS_WEIGHTINGS}')
+
+
 def ettin_mdlm_loss(
     model: torch.nn.Module,
     batch: edata.EttinBatch,
@@ -410,19 +581,31 @@ def ettin_mdlm_loss(
     generator: torch.Generator | None = None,
     use_amp_bf16: bool = False,
     track_strata: bool = False,
+    mask_mix: tuple[float, float, float] = DEFAULT_MASK_MIX,
+    loss_weighting: str = 'inv_t',
+    semantic_group_ids: torch.Tensor | None = None,
+    mon_group_ids: torch.Tensor | None = None,
+    field_type_ids: torch.Tensor | None = None,
 ) -> EttinLossOutput:
-    """Pure token-level absorbing MDLM loss with sparse head and value-vs-`[PAD]` split."""
+    """Absorbing MDLM loss supporting token or 54-field/6-mon/token mix, `1/t` or uniform `w(t)=2.0` weighting."""
     device = batch.input_ids.device
     batch_size, seq_len = batch.input_ids.shape
     maskable = batch.labels != -100
     t = antithetic_t(batch_size, device, generator) if t_values is None else t_values.to(device=device, dtype=torch.float32)
     if u_mask is None:
-        u = torch.rand((batch_size, seq_len), device=device, generator=generator, dtype=torch.float32)
+        u = _sample_mixed_u_mask(
+            batch_size,
+            seq_len,
+            device=device,
+            generator=generator,
+            mask_mix=mask_mix,
+            semantic_group_ids=semantic_group_ids,
+            mon_group_ids=mon_group_ids,
+        )
     else:
         u = u_mask.to(device=device, dtype=torch.float32)
 
-    p_mask = t.unsqueeze(1).expand(batch_size, seq_len)
-    masked_mask = (u < p_mask) & maskable
+    masked_mask = (u < t.unsqueeze(1).expand(batch_size, seq_len)) & maskable
     noised_ids = torch.where(masked_mask, torch.full_like(batch.input_ids, int(mask_id)), batch.input_ids)
 
     eligible_count = int(maskable.sum().item())
@@ -439,16 +622,20 @@ def ettin_mdlm_loss(
     with amp_ctx:
         logits_masked = _sparse_masked_logits(model, noised_ids, batch.attention_mask, masked_mask)
 
-    targets_masked = batch.labels[masked_mask]
-    token_ce = F.cross_entropy(logits_masked.float(), targets_masked, reduction='none')
-    weights_grid = (1.0 / (t + edata.WEIGHT_EPS)).unsqueeze(1).expand(batch_size, seq_len)
-    token_w = weights_grid[masked_mask]
+    token_ce = F.cross_entropy(logits_masked.float(), batch.labels[masked_mask], reduction='none')
+    token_w = _loss_weights_grid(t, batch_size, seq_len, loss_weighting)[masked_mask]
     weighted_nll = token_ce * token_w
     loss = weighted_nll.sum() / float(max(eligible_count, 1))
 
     is_pad = batch.slot_pad_mask[masked_mask]
     is_val = ~is_pad
-    stratum_sums = _bucket_stratum_sums(t, masked_mask, token_ce.detach(), is_pad) if track_strata else None
+    ce_det = token_ce.detach()
+    stratum_sums = _bucket_stratum_sums(t, masked_mask, ce_det, is_pad) if track_strata else None
+    tb_field_sums = (
+        _bucket_t_band_field_sums(t, masked_mask, ce_det, is_pad, field_type_ids)
+        if field_type_ids is not None
+        else None
+    )
     return EttinLossOutput(
         loss=loss,
         weighted_nll_sum=float(weighted_nll.sum().item()),
@@ -462,6 +649,7 @@ def ettin_mdlm_loss(
         pad_masked_count=int(is_pad.sum().item()),
         pad_weighted_nll_sum=float(weighted_nll[is_pad].sum().item()),
         stratum_sums=stratum_sums,
+        t_band_field_sums=tb_field_sums,
     )
 
 
@@ -929,7 +1117,7 @@ def autotune_cuda_batch_sizes(
 
 
 class LossAccumulator:
-    """Typed running accumulator for total, value-token, `[PAD]`-token, and per-`t`-stratum MDLM losses."""
+    """Typed running accumulator for total, value-token, `[PAD]`-token, per-`t`-stratum, and `(t_band, field)` losses."""
 
     def __init__(self) -> None:
         self.weighted_nll_sum = 0.0
@@ -943,6 +1131,7 @@ class LossAccumulator:
         self.pad_masked_count = 0.0
         self.pad_weighted_nll_sum = 0.0
         self._strata: dict[str, list[float]] = {}
+        self._t_band_fields: dict[str, list[float]] = {}
 
     def add(self, out: EttinLossOutput) -> None:
         self.weighted_nll_sum += out.weighted_nll_sum
@@ -962,6 +1151,20 @@ class LossAccumulator:
                 slot[1] += float(v_n)
                 slot[2] += p_ce
                 slot[3] += float(p_n)
+        if out.t_band_field_sums:
+            for key, (ce_sum, count) in out.t_band_field_sums.items():
+                slot = self._t_band_fields.setdefault(key, [0.0, 0.0])
+                slot[0] += ce_sum
+                slot[1] += float(count)
+
+    def _finalize_t_band_fields(self) -> dict[str, dict[str, float]]:
+        nested: dict[str, dict[str, float]] = {}
+        for key, (ce_sum, count) in sorted(self._t_band_fields.items()):
+            if count <= 0.0:
+                continue
+            band, field = key.split(':', 1)
+            nested.setdefault(band, {})[field] = ce_sum / count
+        return nested
 
     def finalize(self) -> dict[str, Any]:
         elig = max(self.eligible_count, 1.0)
@@ -989,6 +1192,12 @@ class LossAccumulator:
                 }
                 for k, v in sorted(self._strata.items())
             }
+        if self._t_band_fields:
+            by_tb = self._finalize_t_band_fields()
+            result['by_t_band_field_value_ce'] = by_tb
+            high = by_tb.get('high_t') or {}
+            result['high_t_item_value_ce'] = high.get('item')
+            result['high_t_statPoints_value_ce'] = high.get('statPoints')
         return result
 
 
@@ -1018,6 +1227,7 @@ def evaluate_deterministic_val(
     total_acc = LossAccumulator()
     per_stratum: dict[str, dict[str, float]] = {}
     n_rows = len(val_x)
+    ft_ids_t = torch.from_numpy(batcher.slot_field_type_ids).to(device=device)
     eff_shuffle_moves = shuffle_slots if shuffle_moves is None else bool(shuffle_moves)
     eval_x = (
         edata.deterministic_shuffle_rows_84(
@@ -1047,6 +1257,7 @@ def evaluate_deterministic_val(
                 t_values=t_vec,
                 u_mask=u_mask,
                 use_amp_bf16=use_amp_bf16,
+                field_type_ids=ft_ids_t,
             )
             s_acc.add(out)
             total_acc.add(out)
@@ -1061,8 +1272,178 @@ def evaluate_deterministic_val(
     return summary
 
 
-def build_optimizer(model: torch.nn.Module, *, lr: float, weight_decay: float) -> torch.optim.AdamW:
-    """AdamW `(0.9, 0.98)`, `eps=1e-6`, excluding biases & LayerNorms from weight decay (Ettin recipe)."""
+def _batched_slot_logits(
+    model: torch.nn.Module,
+    input_ids: torch.Tensor,
+    slot_positions: torch.Tensor,
+    *,
+    device: torch.device,
+    batch_size: int,
+    use_amp_bf16: bool,
+) -> torch.Tensor:
+    amp_ctx = (
+        torch.amp.autocast('cuda', dtype=torch.bfloat16)
+        if (use_amp_bf16 and device.type == 'cuda')
+        else contextlib.nullcontext()
+    )
+    chunks: list[torch.Tensor] = []
+    n = len(input_ids)
+    for start in range(0, n, int(batch_size)):
+        x = input_ids[start:start + int(batch_size)].to(device)
+        attn = torch.ones_like(x, dtype=torch.long)
+        with amp_ctx:
+            logits = esample.slot_logits(model, x, attn, slot_positions)
+        chunks.append(logits.float())
+    return torch.cat(chunks, dim=0)
+
+
+def _stat_points_3masked_probe(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    clean_ids: torch.Tensor,
+    probe_x: np.ndarray,
+    *,
+    device: torch.device,
+    batch_size: int,
+    use_amp_bf16: bool,
+) -> dict[str, float | int]:
+    """Single-pass continuous legal probability mass on 3-masked Stat Points (`SpA, SpD, Spe`, `sum <= 66`)."""
+    masked_stats = ('SpA', 'SpD', 'Spe')
+    positions = [batcher._slot_lookup[f'team[{s}].statPoints.{st}'].first_token for s in range(6) for st in masked_stats]
+    pos_t = torch.tensor(positions, dtype=torch.long, device=device)
+    noised = clean_ids.clone()
+    noised[:, positions] = batcher.mask_id
+    logits = _batched_slot_logits(
+        model, noised, pos_t, device=device, batch_size=batch_size, use_amp_bf16=use_amp_bf16
+    )
+    probs = F.softmax(logits, dim=-1).view(len(probe_x), 6, 3, -1).cpu()
+    tok_tables = [torch.from_numpy(batcher._tables[f'statPoints.{st}'][1:34, 0]) for st in masked_stats]
+
+    legal_masses: list[float] = []
+    valid_masses: list[float] = []
+    cond_masses: list[float] = []
+    for i in range(len(probe_x)):
+        for s in range(6):
+            vis_sum = sum(int(probe_x[i, 48 + s * 6 + j]) - 1 for j in range(3))
+            budget = 66 - vis_sum
+            p0 = probs[i, s, 0, tok_tables[0]].numpy()
+            p1 = probs[i, s, 1, tok_tables[1]].numpy()
+            p2 = probs[i, s, 2, tok_tables[2]].numpy()
+            valid = float(p0.sum() * p1.sum() * p2.sum())
+            legal = 0.0 if budget < 0 else float(np.convolve(np.convolve(p0, p1), p2)[: budget + 1].sum())
+            legal_masses.append(legal)
+            valid_masses.append(valid)
+            cond_masses.append(legal / valid if valid > 1e-12 else 0.0)
+    return {
+        'stat_points_legal_mass': float(np.mean(legal_masses)),
+        'stat_points_valid_int_mass': float(np.mean(valid_masses)),
+        'stat_points_legal_given_valid': float(np.mean(cond_masses)),
+        'stat_points_n_mons': len(legal_masses),
+    }
+
+
+def _dup_item_3visible_probe(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    clean_ids: torch.Tensor,
+    probe_x: np.ndarray,
+    *,
+    device: torch.device,
+    batch_size: int,
+    use_amp_bf16: bool,
+) -> dict[str, float | int]:
+    """Single-pass forbidden duplicate-item mass on `team[3..5].item` with `team[0..2]` visible (#559)."""
+    noised = clean_ids.clone()
+    masked_half = torch.from_numpy(batcher.mon_group_ids >= 3)
+    noised[:, masked_half] = batcher.mask_id
+
+    item_len = int(batcher.slot_lens['item'])
+    item_positions = [
+        p
+        for s in (3, 4, 5)
+        for p in range(
+            batcher._slot_lookup[f'team[{s}].item'].first_token,
+            batcher._slot_lookup[f'team[{s}].item'].first_token + item_len,
+        )
+    ]
+    pos_t = torch.tensor(item_positions, dtype=torch.long, device=device)
+    logits = _batched_slot_logits(
+        model, noised, pos_t, device=device, batch_size=batch_size, use_amp_bf16=use_amp_bf16
+    )
+    log_probs = F.log_softmax(logits, dim=-1).view(len(probe_x), 3, item_len, -1)
+    item_table = torch.from_numpy(batcher._tables['item'][1:]).to(device=device, dtype=torch.long)
+    item_lp = torch.zeros((len(probe_x), 3, len(item_table)), device=device, dtype=torch.float32)
+    for off in range(item_len):
+        item_lp = item_lp + log_probs[:, :, off, item_table[:, off]]
+    item_p = item_lp.exp().cpu()
+
+    forb_masses: list[float] = []
+    valid_masses: list[float] = []
+    forb_shares: list[float] = []
+    for i in range(len(probe_x)):
+        forb_ids = sorted({int(probe_x[i, s * 8 + 2]) - 1 for s in (0, 1, 2) if int(probe_x[i, s * 8 + 2]) > 0})
+        valid_vec = item_p[i].sum(dim=-1)
+        forb_vec = item_p[i, :, forb_ids].sum(dim=-1) if forb_ids else torch.zeros(3)
+        share_vec = forb_vec / valid_vec.clamp(min=1e-12)
+        forb_masses.extend(forb_vec.tolist())
+        valid_masses.extend(valid_vec.tolist())
+        forb_shares.extend(share_vec.tolist())
+    return {
+        'dup_item_forbidden_mass': float(np.mean(forb_masses)),
+        'dup_item_valid_item_mass': float(np.mean(valid_masses)),
+        'dup_item_forbidden_valid_share': float(np.mean(forb_shares)),
+        'dup_item_n_slots': len(forb_masses),
+    }
+
+
+@torch.no_grad()
+def evaluate_constraint_mass_probes(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    *,
+    device: torch.device,
+    use_amp_bf16: bool = False,
+    max_teams: int = 64,
+    batch_size: int = 64,
+    seed: int = 20261203,
+) -> dict[str, Any]:
+    """Cheap per-epoch single-pass constraint-mass probes (`<0.5 s/epoch`, #559 Guardrail 4)."""
+    n_teams = min(int(max_teams), len(val_x))
+    if n_teams < 1:
+        return {}
+    t0 = time.perf_counter()
+    was_training = model.training
+    model.eval()
+    rng = np.random.default_rng(int(seed))
+    clean_batch, probe_x, _ = batcher.assemble(
+        val_x[:n_teams], val_w[:n_teams], shuffle_slots=True, rng=rng
+    )
+    sp_res = _stat_points_3masked_probe(
+        model, batcher, clean_batch.input_ids, probe_x, device=device, batch_size=batch_size, use_amp_bf16=use_amp_bf16
+    )
+    dup_res = _dup_item_3visible_probe(
+        model, batcher, clean_batch.input_ids, probe_x, device=device, batch_size=batch_size, use_amp_bf16=use_amp_bf16
+    )
+    if was_training:
+        model.train()
+    return {
+        'n_teams': int(n_teams),
+        **sp_res,
+        **dup_res,
+        'seconds': round(time.perf_counter() - t0, 4),
+    }
+
+
+def build_optimizer(
+    model: torch.nn.Module,
+    *,
+    lr: float,
+    weight_decay: float,
+    beta2: float = 0.98,
+) -> torch.optim.AdamW:
+    """AdamW `(0.9, beta2)`, `eps=1e-6`, excluding biases & LayerNorms from weight decay (Ettin/WSD recipe)."""
     decay_params: list[torch.nn.Parameter] = []
     no_decay_params: list[torch.nn.Parameter] = []
     for name, param in model.named_parameters():
@@ -1076,7 +1457,7 @@ def build_optimizer(model: torch.nn.Module, *, lr: float, weight_decay: float) -
         {'params': decay_params, 'weight_decay': float(weight_decay)},
         {'params': no_decay_params, 'weight_decay': 0.0},
     ]
-    return torch.optim.AdamW(groups, lr=float(lr), betas=(0.9, 0.98), eps=1e-6)
+    return torch.optim.AdamW(groups, lr=float(lr), betas=(0.9, float(beta2)), eps=1e-6)
 
 
 @torch.no_grad()
@@ -1124,8 +1505,12 @@ def _ema_checkpoint_payload(
     epoch: int,
     step: int,
     best_val_loss: float,
+    best_metric_value: float | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    mcfg = getattr(ema_model, 'config', None)
+    global_attn_n = getattr(mcfg, 'global_attn_every_n_layers', cfg.global_attn_every_n_layers)
+    layer_types = list(getattr(mcfg, 'layer_types', ()) or ()) or None
     return {
         'model_state_dict': {k: v.detach().cpu() for k, v in ema_model.state_dict().items()},
         'scale': cfg.scale,
@@ -1133,9 +1518,13 @@ def _ema_checkpoint_payload(
         'repo': spec.repo,
         'revision': spec.revision,
         'null_ask': edata.NULL_ASK,
+        'global_attn_every_n_layers': global_attn_n,
+        'layer_types': layer_types,
         'epoch': int(epoch),
         'step': int(step),
         'best_val_loss': float(best_val_loss),
+        'best_metric': cfg.best_metric,
+        'best_metric_value': float(best_val_loss if best_metric_value is None else best_metric_value),
         'config': asdict(cfg),
         **(extra or {}),
     }
@@ -1173,6 +1562,8 @@ def _train_one_epoch(
     acc = LossAccumulator()
     last_lr = float(lr_at(step))
     last_grad_norm = 0.0
+    sem_ids_t = torch.from_numpy(batcher.semantic_group_ids).to(device=device)
+    mon_ids_t = torch.from_numpy(batcher.mon_group_ids).to(device=device)
 
     for step_start in range(0, n_train, cfg.global_batch):
         step_idx = perm[step_start:step_start + cfg.global_batch]
@@ -1203,6 +1594,10 @@ def _train_one_epoch(
                 u_mask=step_u[micro_start:micro_end],
                 use_amp_bf16=use_amp_bf16,
                 track_strata=True,
+                mask_mix=cfg.mask_mix,
+                loss_weighting=cfg.loss_weighting,
+                semantic_group_ids=sem_ids_t,
+                mon_group_ids=mon_ids_t,
             )
             if not torch.isfinite(out.loss):
                 optimizer.zero_grad(set_to_none=True)
@@ -1228,6 +1623,27 @@ def _train_one_epoch(
     return acc.finalize(), step, last_lr, last_grad_norm
 
 
+def _attach_probe_fields(entry: dict[str, Any], val_metrics: dict[str, Any], probe: dict[str, Any] | None) -> None:
+    if 'by_t_band_field_value_ce' in val_metrics:
+        entry['val_by_t_band_field_value_ce'] = val_metrics['by_t_band_field_value_ce']
+        entry['high_t_item_value_ce'] = val_metrics.get('high_t_item_value_ce')
+        entry['high_t_statPoints_value_ce'] = val_metrics.get('high_t_statPoints_value_ce')
+    if probe:
+        entry['constraint_probe'] = probe
+        for key in (
+            'stat_points_legal_mass',
+            'stat_points_valid_int_mass',
+            'stat_points_legal_given_valid',
+            'dup_item_forbidden_mass',
+            'dup_item_valid_item_mass',
+            'dup_item_forbidden_valid_share',
+        ):
+            if key in probe:
+                entry[f'probe_{key}'] = float(probe[key])
+        if 'seconds' in probe:
+            entry['probe_seconds'] = float(probe['seconds'])
+
+
 def _cuda_epoch_vram_stats(device: torch.device) -> dict[str, Any]:
     if device.type != 'cuda':
         return {}
@@ -1250,6 +1666,7 @@ def _flatten_epoch_entry(
     *,
     train_metrics: dict[str, Any] | None = None,
     legality: dict[str, Any] | None = None,
+    probe: dict[str, Any] | None = None,
     epoch_seconds: float = 0.0,
     lr: float | None = None,
     step: int = 0,
@@ -1269,6 +1686,7 @@ def _flatten_epoch_entry(
         'val_by_stratum': val_metrics['by_stratum'],
         'epoch_seconds': round(float(epoch_seconds), 3),
     }
+    _attach_probe_fields(entry, val_metrics, probe)
     if cfg is not None:
         entry.update({
             'micro_batch': int(cfg.micro_batch),
@@ -1300,6 +1718,22 @@ def _wandb_stratum_scalars(entry: dict[str, Any]) -> dict[str, float]:
         for k, s_metrics in (entry.get(key) or {}).items():
             extra[f'{prefix}/{k}_value_ce'] = float(s_metrics['value_ce'])
             extra[f'{prefix}/{k}_pad_ce'] = float(s_metrics['pad_ce'])
+    return extra
+
+
+def _wandb_probe_scalars(entry: dict[str, Any]) -> dict[str, float]:
+    extra: dict[str, float] = {}
+    for band, fields in (entry.get('val_by_t_band_field_value_ce') or {}).items():
+        if not isinstance(fields, dict):
+            continue
+        for field, val in fields.items():
+            if val is not None and math.isfinite(float(val)):
+                extra[f'probe/{band}_{field}_value_ce'] = float(val)
+    probe = entry.get('constraint_probe')
+    if isinstance(probe, dict):
+        for key, val in probe.items():
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                extra[f'probe/{key}'] = float(val)
     return extra
 
 
@@ -1376,7 +1810,14 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
         'global_batch': int(cfg.global_batch),
         'peak_lr': float(cfg.peak_lr),
         'min_lr': float(cfg.min_lr),
+        'lr_schedule': cfg.lr_schedule,
         'warmup_steps': int(cfg.warmup_steps),
+        'adam_beta2': float(cfg.adam_beta2),
+        'best_metric': cfg.best_metric,
+        'global_attn_every_n_layers': cfg.global_attn_every_n_layers,
+        'mask_mix': [float(x) for x in cfg.mask_mix],
+        'loss_weighting': cfg.loss_weighting,
+        'init_from_checkpoint': Path(cfg.init_from_checkpoint).name if cfg.init_from_checkpoint else None,
         'seed': int(cfg.seed),
         'val_strata_t': [float(t) for t in cfg.val_strata_t],
         'shuffle_slots': bool(cfg.shuffle_slots),
@@ -1385,16 +1826,43 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
     }
 
 
+_LEGACY_PROVENANCE_DEFAULTS: dict[str, Any] = {
+    'lr_schedule': 'gidd_cosine',
+    'adam_beta2': 0.98,
+    'best_metric': 'val_loss',
+    'global_attn_every_n_layers': None,
+    'mask_mix': [0.0, 0.0, 1.0],
+    'loss_weighting': 'inv_t',
+    'init_from_checkpoint': None,
+}
+
+
+def _provenance_value_matches(
+    key: str,
+    saved: dict[str, Any],
+    current: dict[str, Any],
+    *,
+    is_wsd_constant: bool,
+) -> bool:
+    saved_val = saved[key] if key in saved else _LEGACY_PROVENANCE_DEFAULTS.get(key)
+    cur_val = current.get(key)
+    if key == 'epochs' and is_wsd_constant and saved_val is not None and cur_val is not None:
+        return int(cur_val) >= int(saved_val)
+    return saved_val == cur_val
+
+
 def _verify_resume_provenance(saved: dict[str, Any] | None, current: dict[str, Any], resume_path: Path) -> None:
     if not isinstance(saved, dict):
         raise ValueError(
             f'Resume checkpoint {resume_path} is missing provenance metadata; refusing to splice '
             'unknown state into the current experiment.'
         )
+    saved_sched = saved.get('lr_schedule', _LEGACY_PROVENANCE_DEFAULTS['lr_schedule'])
+    is_wsd_constant = saved_sched == 'wsd_constant' and current.get('lr_schedule') == 'wsd_constant'
     mismatches = [
-        f'{k}: saved={saved.get(k)!r} vs current={current.get(k)!r}'
+        f'{k}: saved={saved.get(k, _LEGACY_PROVENANCE_DEFAULTS.get(k))!r} vs current={current.get(k)!r}'
         for k in current
-        if saved.get(k) != current.get(k)
+        if not _provenance_value_matches(k, saved, current, is_wsd_constant=is_wsd_constant)
     ]
     if mismatches:
         raise ValueError(
@@ -1483,7 +1951,12 @@ def _log_entry(
 ) -> None:
     if tracker is None:
         return
-    merged = {**entry, **_wandb_stratum_scalars(entry), **_wandb_pad_diag_scalars(entry)}
+    merged = {
+        **entry,
+        **_wandb_stratum_scalars(entry),
+        **_wandb_pad_diag_scalars(entry),
+        **_wandb_probe_scalars(entry),
+    }
     tracker.log_epoch(merged, lr=lr, step=step, grad_norm=grad_norm, best_val_loss=best_val_loss)
 
 
@@ -1499,7 +1972,7 @@ def _run_eval_and_legality(
     use_amp_bf16: bool,
     known_train_keys: set[tuple[tuple[Any, ...], ...]] | None,
     train_name_lengths: dict[str, dict[str, float]] | None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     if validate_fn is None or cfg.legality_teams < 1:
         raise ValueError(
             'validate_fn and legality_teams >= 1 are required: every text diffusion training run '
@@ -1534,7 +2007,30 @@ def _run_eval_and_legality(
         train_name_lengths=train_name_lengths,
         keep_samples=3 if cfg.smoke else 0,
     )
-    return val_metrics, legality
+    probe = (
+        evaluate_constraint_mass_probes(
+            ema_model,
+            batcher,
+            val_x,
+            val_w,
+            device=device,
+            use_amp_bf16=use_amp_bf16,
+            max_teams=cfg.constraint_probe_teams,
+            batch_size=max(cfg.val_batch, 64),
+        )
+        if cfg.constraint_probe_teams > 0
+        else {}
+    )
+    return val_metrics, legality, probe
+
+
+def _best_val_loss_from_stopper(stopper: EarlyStopper, cfg: TrainConfig) -> float | None:
+    if not math.isfinite(stopper.best):
+        return None
+    if cfg.best_metric == 'val_loss':
+        return float(stopper.best)
+    vl = stopper.best_meta.get('val_loss')
+    return float(vl) if vl is not None else float(stopper.best)
 
 
 def _build_run_record(
@@ -1557,6 +2053,7 @@ def _build_run_record(
     vram_autotune: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     run_name = cfg.run_name or spec.arm_code(cfg.init_mode)
+    best_metric_val = None if not math.isfinite(stopper.best) else float(stopper.best)
     return {
         'run_name': run_name,
         'reader_name': reader_run_name(cfg.scale, cfg.init_mode, run_name, cfg.reader_name),
@@ -1573,7 +2070,9 @@ def _build_run_record(
         'device': device.type,
         'amp_dtype': 'bfloat16' if use_amp_bf16 else 'float32',
         'best_epoch': stopper.best_index,
-        'best_val_loss': None if not math.isfinite(stopper.best) else float(stopper.best),
+        'best_metric': cfg.best_metric,
+        'best_metric_value': best_metric_val,
+        'best_val_loss': _best_val_loss_from_stopper(stopper, cfg),
         'stopped_epoch': int(stopped_epoch),
         'stop_reason': stop_reason,
         'minutes': round(float(minutes), 3),
@@ -1606,17 +2105,27 @@ def _save_epoch_checkpoints(
     step: int,
     is_best: bool,
     best_val_loss: float,
+    best_metric_value: float | None = None,
 ) -> None:
     if is_best:
         _atomic_save_torch(
             out_dir / f'{run_name}.pt',
-            _ema_checkpoint_payload(ema_model, cfg, spec, epoch=epoch, step=step, best_val_loss=best_val_loss),
+            _ema_checkpoint_payload(
+                ema_model, cfg, spec, epoch=epoch, step=step,
+                best_val_loss=best_val_loss, best_metric_value=best_metric_value,
+            ),
         )
-    if epoch in cfg.matched_epochs:
+    save_matched = epoch in cfg.matched_epochs or (
+        cfg.lr_schedule == 'wsd_constant' and epoch > 80 and epoch % 10 == 0
+    )
+    if save_matched:
         ep_dir = out_dir / run_name
         _atomic_save_torch(
             ep_dir / f'{run_name}_ep{epoch:02d}.pt',
-            _ema_checkpoint_payload(ema_model, cfg, spec, epoch=epoch, step=step, best_val_loss=best_val_loss),
+            _ema_checkpoint_payload(
+                ema_model, cfg, spec, epoch=epoch, step=step,
+                best_val_loss=best_val_loss, best_metric_value=best_metric_value,
+            ),
         )
 
 
@@ -1697,11 +2206,16 @@ def _finalize_already_stopped(
     nats_excluded_from_val: int = 0,
 ) -> dict[str, Any]:
     """Repair missing final weights or stale run JSON when resuming after a terminal epoch."""
+    best_vl = _best_val_loss_from_stopper(stopper, cfg)
+    best_vl_num = float(stopper.best) if best_vl is None else best_vl
     final_ckpt_path = out_dir / f'{run_name}_final.pt'
     if _final_ckpt_needs_update(final_ckpt_path, start_epoch):
         _atomic_save_torch(
             final_ckpt_path,
-            _ema_checkpoint_payload(ema_net, cfg, spec, epoch=start_epoch, step=step, best_val_loss=stopper.best),
+            _ema_checkpoint_payload(
+                ema_net, cfg, spec, epoch=start_epoch, step=step,
+                best_val_loss=best_vl_num, best_metric_value=stopper.best,
+            ),
         )
     existing = json.loads(results_path.read_text()) if results_path.exists() else None
     stale_json = (
@@ -1724,6 +2238,89 @@ def _finalize_already_stopped(
     if tracker is not None:
         tracker.log_summary(final_record, stop_reason=stop_reason, checkpoint_name=f'{run_name}.pt')
     return final_record
+
+
+def _verify_init_checkpoint_attention(
+    net: torch.nn.Module,
+    ck: dict[str, Any],
+    *,
+    requested_attn_n: int | None,
+) -> None:
+    ck_attn = ck.get('global_attn_every_n_layers')
+    model_cfg = getattr(net, 'config', None)
+    model_attn = getattr(model_cfg, 'global_attn_every_n_layers', None)
+    if requested_attn_n is not None and ck_attn is not None and int(ck_attn) != int(requested_attn_n):
+        raise ValueError(
+            f'init_from_checkpoint global_attn_every_n_layers mismatch: {ck_attn!r} != {requested_attn_n!r}'
+        )
+    if ck_attn is not None and model_attn is not None and int(ck_attn) != int(model_attn):
+        raise ValueError(
+            f'init_from_checkpoint global_attn_every_n_layers mismatch against built model: '
+            f'checkpoint={ck_attn!r} vs model={model_attn!r}'
+        )
+    ck_lt = ck.get('layer_types')
+    model_lt = list(getattr(model_cfg, 'layer_types', ()) or ())
+    if ck_lt and model_lt and list(ck_lt) != model_lt:
+        raise ValueError(
+            f'init_from_checkpoint layer_types mismatch against built model: '
+            f'checkpoint={list(ck_lt)!r} vs model={model_lt!r}'
+        )
+
+
+def _build_or_load_model(cfg: TrainConfig, model: torch.nn.Module | None) -> tuple[torch.nn.Module, TrainConfig]:
+    ck = (
+        ckpt_io.load_checkpoint(Path(cfg.init_from_checkpoint), trusted_objects=True, map_location='cpu')
+        if cfg.init_from_checkpoint
+        else None
+    )
+    effective_cfg = cfg
+    if ck is not None:
+        if str(ck.get('scale', cfg.scale)) != cfg.scale:
+            raise ValueError(f'init_from_checkpoint scale mismatch: {ck.get("scale")!r} != {cfg.scale!r}')
+        ck_attn = ck.get('global_attn_every_n_layers')
+        if cfg.global_attn_every_n_layers is None and ck_attn is not None and model is None:
+            effective_cfg = replace(cfg, global_attn_every_n_layers=int(ck_attn))
+    net = (
+        build_ettin_model(
+            effective_cfg.scale,
+            init_mode=effective_cfg.init_mode,
+            seed=effective_cfg.seed,
+            grad_checkpointing=effective_cfg.grad_checkpointing,
+            global_attn_every_n_layers=effective_cfg.global_attn_every_n_layers,
+        )
+        if model is None
+        else model
+    )
+    if ck is not None:
+        _verify_init_checkpoint_attention(net, ck, requested_attn_n=effective_cfg.global_attn_every_n_layers)
+        net.load_state_dict(ck['model_state_dict'], strict=True)
+    clear_embedding_padding_idx(net)
+    if not verify_tied_embeddings(net):
+        net.tie_weights()
+    return net, effective_cfg
+
+
+def _format_epoch_log_line(display_name: str, epoch: int, end_epoch: int, step: int, entry: dict[str, Any]) -> str:
+    ctrl_note = ''
+    if 'control_val_loss' in entry:
+        ctrl_note = f' (ctrl {entry["control_val_loss"]:.4f}, streak {entry["worse_than_control_streak"]})'
+    probe_bits: list[str] = []
+    if entry.get('high_t_item_value_ce') is not None:
+        probe_bits.append(f'hiT_item={entry["high_t_item_value_ce"]:.3f}')
+    if entry.get('high_t_statPoints_value_ce') is not None:
+        probe_bits.append(f'hiT_sp={entry["high_t_statPoints_value_ce"]:.3f}')
+    if entry.get('probe_stat_points_legal_mass') is not None:
+        probe_bits.append(f'sp<=66={entry["probe_stat_points_legal_mass"]:.1%}')
+    if entry.get('probe_dup_item_forbidden_valid_share') is not None:
+        probe_bits.append(f'dupIt={entry["probe_dup_item_forbidden_valid_share"]:.1%}')
+    probe_str = (' | ' + ' '.join(probe_bits)) if probe_bits else ''
+    return (
+        f'[{display_name}] ep {epoch:02d}/{end_epoch} | step {step} | '
+        f'train {entry["train_loss"]:.4f} (value-token {entry["train_value_ce"]:.3f}, pad-token {entry["train_pad_ce"]:.3f}) | '
+        f'validation {entry["val_loss"]:.4f}{ctrl_note} (unw {entry["val_unweighted_ce"]:.4f}, '
+        f'value-token {entry["val_value_ce"]:.3f}, pad-token {entry["val_pad_ce"]:.3f}) | '
+        f'illegal {entry["illegal_share"]:.1%}{probe_str} | {entry["epoch_seconds"]:.1f}s'
+    )
 
 
 @dataclass(frozen=True)
@@ -1763,21 +2360,22 @@ def _run_epoch_zero(ctx: _RunContext, val_callable: Callable[[str], str | None],
     t0 = time.perf_counter()
     if ctx.device.type == 'cuda':
         torch.cuda.reset_peak_memory_stats(ctx.device)
-    val_m, leg_m = _run_eval_and_legality(
+    val_m, leg_m, probe_m = _run_eval_and_legality(
         ctx.ema_net, ctx.batcher, ctx.val_x, ctx.val_w, val_callable,
         cfg=ctx.cfg, device=ctx.device, use_amp_bf16=ctx.use_amp,
         known_train_keys=ctx.known_train_keys, train_name_lengths=ctx.train_name_lengths,
     )
     entry0 = _flatten_epoch_entry(
-        0, val_m, legality=leg_m, epoch_seconds=time.perf_counter() - t0, step=0,
+        0, val_m, legality=leg_m, probe=probe_m, epoch_seconds=time.perf_counter() - t0, step=0,
         cfg=ctx.cfg, vram_stats=_cuda_epoch_vram_stats(ctx.device),
     )
-    ctx.stopper.observe(0, entry0['val_loss'], meta={'step': 0})
+    ctx.stopper.observe(0, entry0[ctx.cfg.best_metric], meta={'step': 0, 'val_loss': entry0['val_loss']})
     curves.append(entry0)
-    _log_entry(ctx.tracker, entry0, lr=0.0, step=0, grad_norm=None, best_val_loss=ctx.stopper.best)
+    best_vl0 = _best_val_loss_from_stopper(ctx.stopper, ctx.cfg) or entry0['val_loss']
+    _log_entry(ctx.tracker, entry0, lr=0.0, step=0, grad_norm=None, best_val_loss=best_vl0)
     _save_epoch_checkpoints(
         ctx.ema_net, ctx.cfg, ctx.spec, ctx.out_dir, ctx.run_name,
-        epoch=0, step=0, is_best=True, best_val_loss=ctx.stopper.best,
+        epoch=0, step=0, is_best=True, best_val_loss=best_vl0, best_metric_value=ctx.stopper.best,
     )
     _atomic_write_json(
         ctx.results_path,
@@ -1846,30 +2444,33 @@ def _step_epoch(
             last_lr=last_lr, last_gn=None, curves=curves, log_to_wandb=False,
         )
 
-    val_m, leg_m = _run_eval_and_legality(
+    val_m, leg_m, probe_m = _run_eval_and_legality(
         ctx.ema_net, ctx.batcher, ctx.val_x, ctx.val_w, val_callable,
         cfg=ctx.cfg, device=ctx.device, use_amp_bf16=ctx.use_amp,
         known_train_keys=ctx.known_train_keys, train_name_lengths=ctx.train_name_lengths,
     )
     entry = _flatten_epoch_entry(
-        epoch, val_m, train_metrics=train_m, legality=leg_m,
+        epoch, val_m, train_metrics=train_m, legality=leg_m, probe=probe_m,
         epoch_seconds=time.perf_counter() - t_ep, lr=last_lr, step=step, grad_norm=last_gn,
         cfg=ctx.cfg, vram_stats=_cuda_epoch_vram_stats(ctx.device),
     )
-    if not math.isfinite(entry['val_loss']):
+    if not math.isfinite(entry['val_loss']) or not math.isfinite(entry[ctx.cfg.best_metric]):
         return _abort_non_finite_epoch(
             ctx, entry, epoch=epoch, end_epoch=end_epoch, step=step,
             last_lr=last_lr, last_gn=last_gn, curves=curves, log_to_wandb=True,
         )
 
-    is_best, plateau_stop = ctx.stopper.observe(epoch, entry['val_loss'], meta={'step': step})
+    is_best, plateau_stop = ctx.stopper.observe(
+        epoch, entry[ctx.cfg.best_metric], meta={'step': step, 'val_loss': entry['val_loss']}
+    )
     worse_stop = _apply_control_guard(entry, epoch, ctx.control_guard)
     early_reason = 'early_stopping' if plateau_stop else ('worse_than_control' if worse_stop else None)
     curves.append(entry)
-    _log_entry(ctx.tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=ctx.stopper.best)
+    best_vl = _best_val_loss_from_stopper(ctx.stopper, ctx.cfg) or entry['val_loss']
+    _log_entry(ctx.tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=best_vl)
     _save_epoch_checkpoints(
         ctx.ema_net, ctx.cfg, ctx.spec, ctx.out_dir, ctx.run_name,
-        epoch=epoch, step=step, is_best=is_best, best_val_loss=ctx.stopper.best,
+        epoch=epoch, step=step, is_best=is_best, best_val_loss=best_vl, best_metric_value=ctx.stopper.best,
     )
     _save_resume_state(
         ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.stopper,
@@ -1884,7 +2485,7 @@ def _step_epoch(
         nats_excluded_from_val=ctx.nats_excluded, vram_autotune=ctx.vram_autotune,
     )
     _atomic_write_json(ctx.results_path, record)
-    _print_epoch_line(ctx.display_name, epoch, end_epoch, step, entry)
+    print(_format_epoch_log_line(ctx.display_name, epoch, end_epoch, step, entry), flush=True)
     return step, early_reason
 
 
@@ -1907,16 +2508,11 @@ def _build_run_context(
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
     train_x, train_w, val_x, val_w = _slice_dataset(data, cfg)
-    net = (
-        build_ettin_model(cfg.scale, init_mode=cfg.init_mode, seed=cfg.seed, grad_checkpointing=cfg.grad_checkpointing)
-        if model is None
-        else model
-    )
-    clear_embedding_padding_idx(net)
-    net.to(device)
+    net, cfg = _build_or_load_model(cfg, model)
+    net = net.to(device)
     ema_net = copy.deepcopy(net).eval()
-    optimizer = build_optimizer(net, lr=cfg.peak_lr, weight_decay=cfg.weight_decay)
-    stopper = EarlyStopper(patience=cfg.patience, threshold=cfg.early_stopping_threshold)
+    optimizer = build_optimizer(net, lr=cfg.peak_lr, weight_decay=cfg.weight_decay, beta2=cfg.adam_beta2)
+    stopper = EarlyStopper(patience=cfg.patience or None, threshold=cfg.early_stopping_threshold)
     expected_val_ordering = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
     ctrl_losses = (
         load_control_val_losses(cfg.control_curve_path, expected_val_ordering=expected_val_ordering)
@@ -1930,7 +2526,7 @@ def _build_run_context(
     )
     steps_per_epoch = max(1, math.ceil(len(train_x) / cfg.global_batch))
     lr_at = lr_sched.make_lr_at(
-        'gidd_cosine',
+        cfg.lr_schedule,
         peak_lr=cfg.peak_lr,
         total_steps=max(1, steps_per_epoch * cfg.epochs),
         warmup_steps=cfg.warmup_steps,
@@ -1969,9 +2565,13 @@ def _build_run_context(
 
 
 def _finalize_run(ctx: _RunContext, *, stopped_epoch: int, step: int, stop_reason: str, curves: list[dict[str, Any]]) -> dict[str, Any]:
+    best_vl_final = _best_val_loss_from_stopper(ctx.stopper, ctx.cfg) or float(ctx.stopper.best)
     _atomic_save_torch(
         ctx.out_dir / f'{ctx.run_name}_final.pt',
-        _ema_checkpoint_payload(ctx.ema_net, ctx.cfg, ctx.spec, epoch=stopped_epoch, step=step, best_val_loss=ctx.stopper.best),
+        _ema_checkpoint_payload(
+            ctx.ema_net, ctx.cfg, ctx.spec, epoch=stopped_epoch, step=step,
+            best_val_loss=best_vl_final, best_metric_value=ctx.stopper.best,
+        ),
     )
     final_record = _build_run_record(
         ctx.cfg, ctx.spec, table_sha256=ctx.data['sha256'], n_train=len(ctx.train_x), n_val=len(ctx.val_x),
@@ -2147,6 +2747,7 @@ def train_ettin_mdlm(
     ctx = _build_run_context(
         cfg, model=model, tokenizer=tokenizer, dataset=dataset, tracker=tracker, t_start=time.perf_counter(),
     )
+    cfg = ctx.cfg
     _assert_runtime_ordering_contract(ctx)
     start_epoch, step, curves, saved_term_reason = (
         _maybe_resume_state(
@@ -2200,17 +2801,43 @@ def train_ettin_mdlm(
 def _positive_int(value: str) -> int:
     n = int(value)
     if n < 1:
-        raise argparse.ArgumentTypeError(
-            f'must be >= 1 (every text diffusion training run must log per-epoch rule-breaking shares), got {n}'
-        )
+        raise argparse.ArgumentTypeError(f'must be >= 1, got {n}')
     return n
 
 
-def _epoch_cap_int(value: str) -> int:
+def _nonneg_int(value: str) -> int:
     n = int(value)
-    if not (1 <= n <= MAX_EPOCHS):
-        raise argparse.ArgumentTypeError(f'must be in 1..{MAX_EPOCHS} (locked 80-epoch cap), got {n}')
+    if n < 0:
+        raise argparse.ArgumentTypeError(f'must be >= 0, got {n}')
     return n
+
+
+def _parse_mask_mix(value: str) -> tuple[float, float, float]:
+    parts = [p.strip() for p in value.split(',') if p.strip()]
+    if len(parts) != 3:
+        raise argparse.ArgumentTypeError(f'--mask-mix expects 3 comma-separated floats (field,mon,token), got {value!r}')
+    mix = (float(parts[0]), float(parts[1]), float(parts[2]))
+    try:
+        _validate_mask_mix(mix)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    return mix
+
+
+def _parse_matched_epochs(value: str) -> tuple[int, ...]:
+    if not value.strip():
+        return ()
+    return tuple(sorted({int(p.strip()) for p in value.split(',') if p.strip()}))
+
+
+def _resolve_min_lr(args: argparse.Namespace, peak_lr: float) -> float:
+    if args.min_lr is not None:
+        return float(args.min_lr)
+    if args.lr_schedule in ('wsd_sqrt', 'cosine'):
+        return 0.0
+    if args.lr_schedule == 'wsd_constant':
+        return peak_lr
+    return peak_lr * 0.1
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -2221,12 +2848,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--out-dir', required=True, help='Directory for checkpoints and authoritative run JSON')
     p.add_argument('--run-name', default='', help='Override run name (default: enc_mdlm_full_<scale> / enc_mdlm_rand_<scale>)')
     p.add_argument('--reader-name', default='', help='Descriptive reader-facing name for JSON and W&B')
-    p.add_argument('--epochs', type=_epoch_cap_int, default=MAX_EPOCHS, help=f'Schedule horizon in epochs (1..{MAX_EPOCHS})')
+    p.add_argument('--epochs', type=_positive_int, default=DEFAULT_EPOCHS, help='Schedule horizon in epochs (>= 1)')
     p.add_argument(
         '--stop-after-epoch',
-        type=_epoch_cap_int,
+        type=_positive_int,
         default=None,
-        help='Stop cleanly after this epoch while keeping the --epochs cosine schedule horizon',
+        help='Stop cleanly after this epoch while keeping the --epochs schedule horizon',
     )
     p.add_argument('--global-batch', type=int, default=128)
     p.add_argument('--micro-batch', type=int, default=0, help='0 uses scale default (32/16/8) or CUDA --auto-batch')
@@ -2250,12 +2877,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help='Optional cuda_preflight_<scale>.json receipt to record in run JSON vram_autotune when reusing tuned batches',
     )
     p.add_argument('--peak-lr', type=float, default=0.0, help='0 uses scale default (3e-4/2e-4/1e-4)')
-    p.add_argument('--min-lr', type=float, default=0.0, help='0 uses 10%% of peak-lr')
-    p.add_argument('--warmup-steps', type=int, default=1000)
+    p.add_argument('--min-lr', type=float, default=None, help='None defaults to 10%% of peak for gidd_cosine, 0.0 for wsd_sqrt/cosine')
+    p.add_argument('--lr-schedule', choices=lr_sched.SCHEDULES, default='gidd_cosine')
+    p.add_argument('--warmup-steps', type=_nonneg_int, default=1000)
     p.add_argument('--weight-decay', type=float, default=0.01)
+    p.add_argument('--adam-beta2', type=float, default=0.98)
     p.add_argument('--grad-clip', type=float, default=1.0)
     p.add_argument('--ema-decay', type=float, default=0.999)
-    p.add_argument('--patience', type=int, default=3)
+    p.add_argument('--patience', type=_nonneg_int, default=3, help='Early stopping patience (0 disables)')
+    p.add_argument('--best-metric', choices=BEST_METRICS, default='val_loss')
+    p.add_argument('--global-attn-every-n-layers', type=_positive_int, default=None)
+    p.add_argument('--mask-mix', type=_parse_mask_mix, default=DEFAULT_MASK_MIX, help='field,mon,token probabilities summing to 1')
+    p.add_argument('--loss-weighting', choices=LOSS_WEIGHTINGS, default='inv_t')
+    p.add_argument('--init-from-checkpoint', default=None, help='Initialize weights from an EMA checkpoint (for WSD cooldown)')
+    p.add_argument('--constraint-probe-teams', type=_nonneg_int, default=64)
+    p.add_argument('--matched-epochs', type=_parse_matched_epochs, default=edata.MATCHED_EPOCHS)
     p.add_argument('--control-curve-json', default=None, help='Control run JSON for worse-than-control early stop')
     p.add_argument('--worse-than-control-after-epoch', type=int, default=5)
     p.add_argument('--worse-than-control-patience', type=int, default=3)
@@ -2320,7 +2956,7 @@ def _resolve_auto_batch_plan(args: argparse.Namespace) -> tuple[bool, tuple[str,
 def config_from_args(args: argparse.Namespace) -> TrainConfig:
     spec = edata.ETTIN_SCALES[args.scale]
     peak_lr = float(args.peak_lr) if args.peak_lr > 0 else spec.peak_lr
-    min_lr = float(args.min_lr) if args.min_lr > 0 else (peak_lr * 0.1)
+    min_lr = _resolve_min_lr(args, peak_lr)
     micro_batch = int(args.micro_batch) if args.micro_batch > 0 else spec.default_micro_batch
     val_batch = int(args.val_batch) if args.val_batch > 0 else DEFAULT_VAL_BATCH
     legality_batch = int(args.legality_batch) if args.legality_batch > 0 else DEFAULT_LEGALITY_BATCH
@@ -2340,11 +2976,20 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
         val_batch=val_batch,
         peak_lr=peak_lr,
         min_lr=min_lr,
+        lr_schedule=str(args.lr_schedule),
         warmup_steps=int(args.warmup_steps),
         weight_decay=float(args.weight_decay),
+        adam_beta2=float(args.adam_beta2),
         grad_clip=float(args.grad_clip),
         ema_decay=float(args.ema_decay),
         patience=int(args.patience),
+        best_metric=str(args.best_metric),
+        global_attn_every_n_layers=args.global_attn_every_n_layers,
+        mask_mix=tuple(args.mask_mix),
+        loss_weighting=str(args.loss_weighting),
+        init_from_checkpoint=args.init_from_checkpoint,
+        constraint_probe_teams=int(args.constraint_probe_teams),
+        matched_epochs=tuple(args.matched_epochs),
         control_curve_path=args.control_curve_json,
         worse_than_control_after_epoch=int(args.worse_than_control_after_epoch),
         worse_than_control_patience=int(args.worse_than_control_patience),

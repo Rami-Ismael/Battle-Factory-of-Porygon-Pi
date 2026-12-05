@@ -58,5 +58,39 @@ class SharedRecipeTests(unittest.TestCase):
         self.assertEqual(LS.GIDD_LR_RECIPE, dict(lr=5e-4, warmup=1_000, min_lr=5e-5, lr_schedule="gidd_cosine"))
 
 
+class WsdScheduleTests(unittest.TestCase):
+    """Warmup-Stable-Decay constant trunk and 1 - sqrt(progress) cooldown (#559)."""
+
+    def test_wsd_constant_warms_up_then_stays_flat_forever(self):
+        lr_at = LS.make_lr_at("wsd_constant", peak_lr=3e-4, total_steps=10_000, warmup_steps=1_000, min_lr=0.0)
+        self.assertEqual(lr_at(0), 0.0)
+        self.assertAlmostEqual(lr_at(500), 1.5e-4, places=12)
+        self.assertAlmostEqual(lr_at(1_000), 3e-4, places=12)
+        self.assertAlmostEqual(lr_at(50_000), 3e-4, places=12)
+
+        no_warm = LS.make_lr_at("wsd_constant", peak_lr=3e-4, total_steps=100, warmup_steps=0)
+        self.assertAlmostEqual(no_warm(0), 3e-4, places=12)
+
+    def test_wsd_sqrt_decays_as_one_minus_sqrt_progress_to_zero(self):
+        # Cooldown with warmup_steps=0: 10,000 decay steps straight to 0.0
+        lr_at = LS.make_lr_at("wsd_sqrt", peak_lr=4e-4, total_steps=10_000, warmup_steps=0, min_lr=0.0)
+        self.assertAlmostEqual(lr_at(0), 4e-4, places=12)
+        self.assertAlmostEqual(lr_at(2_500), 2e-4, places=12)         # 1 - sqrt(0.25) = 0.5
+        self.assertAlmostEqual(lr_at(5_625), 1e-4, places=12)         # 1 - sqrt(0.5625) = 0.25
+        self.assertAlmostEqual(lr_at(10_000), 0.0, places=12)
+        self.assertAlmostEqual(lr_at(15_000), 0.0, places=12)
+
+    def test_wsd_sqrt_supports_optional_warmup_and_floor_and_rejects_bad_floor(self):
+        lr_at = LS.make_lr_at("wsd_sqrt", peak_lr=5e-4, total_steps=11_000, warmup_steps=1_000, min_lr=1e-4)
+        self.assertAlmostEqual(lr_at(500), 2.5e-4, places=12)
+        self.assertAlmostEqual(lr_at(1_000), 5e-4, places=12)
+        self.assertAlmostEqual(lr_at(3_500), 3e-4, places=12)         # 1e-4 + 4e-4 * (1 - sqrt(0.25))
+        self.assertAlmostEqual(lr_at(11_000), 1e-4, places=12)
+        with self.assertRaises(ValueError):
+            LS.make_lr_at("wsd_sqrt", peak_lr=3e-4, total_steps=100, warmup_steps=0, min_lr=-1e-5)
+        with self.assertRaises(ValueError):
+            LS.make_lr_at("wsd_sqrt", peak_lr=3e-4, total_steps=100, warmup_steps=0, min_lr=4e-4)
+
+
 if __name__ == "__main__":
     unittest.main()

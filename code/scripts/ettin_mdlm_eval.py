@@ -138,6 +138,15 @@ def paired_diff_bootstrap(
     return {'diff': float(d.mean()), 'lo': float(lo), 'hi': float(hi), 'n': len(d)}
 
 
+def _checkpoint_global_attn_every_n(ck: dict[str, Any]) -> int | None:
+    raw = ck.get('global_attn_every_n_layers')
+    if raw is None:
+        cfg = ck.get('config')
+        if isinstance(cfg, dict):
+            raw = cfg.get('global_attn_every_n_layers')
+    return None if raw is None else int(raw)
+
+
 def load_ettin_ema_checkpoint(
     ckpt_path: Path,
     *,
@@ -149,12 +158,23 @@ def load_ettin_ema_checkpoint(
     null_ask = str(ck.get('null_ask', edata.NULL_ASK))
     if null_ask != edata.NULL_ASK:
         raise ValueError(f'Checkpoint {ckpt_path} used null_ask={null_ask!r}, expected {edata.NULL_ASK!r}')
-    model = etrain.build_ettin_model(scale, init_mode='random', seed=0)
+    global_attn_n = _checkpoint_global_attn_every_n(ck)
+    model = etrain.build_ettin_model(
+        scale, init_mode='random', seed=0, global_attn_every_n_layers=global_attn_n
+    )
+    saved_layer_types = ck.get('layer_types')
+    if saved_layer_types:
+        actual_layer_types = list(getattr(getattr(model, 'config', None), 'layer_types', ()) or ())
+        if actual_layer_types != list(saved_layer_types):
+            raise ValueError(
+                f'Checkpoint {ckpt_path} layer_types mismatch: expected {saved_layer_types!r}, got {actual_layer_types!r}'
+            )
     model.load_state_dict(ck['model_state_dict'], strict=True)
     etrain.clear_embedding_padding_idx(model)
     if not etrain.verify_tied_embeddings(model):
         model.tie_weights()
     model.to(device).eval()
+    mcfg = getattr(model, 'config', None)
     ck_cfg = ck.get('config') if isinstance(ck.get('config'), dict) else {}
     meta = {
         'checkpoint_path': str(ckpt_path),
@@ -163,9 +183,13 @@ def load_ettin_ema_checkpoint(
         'init_mode': str(ck.get('init_mode', 'unknown')),
         'repo': str(ck.get('repo', edata.ETTIN_SCALES[scale].repo)),
         'revision': str(ck.get('revision', edata.ETTIN_SCALES[scale].revision)),
+        'global_attn_every_n_layers': getattr(mcfg, 'global_attn_every_n_layers', global_attn_n),
+        'layer_types': list(getattr(mcfg, 'layer_types', ()) or ()) or None,
         'epoch': int(ck.get('epoch', -1)),
         'step': int(ck.get('step', -1)),
         'best_val_loss': ck.get('best_val_loss'),
+        'best_metric': ck.get('best_metric', 'val_loss'),
+        'best_metric_value': ck.get('best_metric_value', ck.get('best_val_loss')),
         'null_ask': null_ask,
         'shuffle_moves': bool(ck_cfg['shuffle_moves']) if 'shuffle_moves' in ck_cfg else None,
         'val_shuffle_slots': bool(ck_cfg['val_shuffle_slots']) if 'val_shuffle_slots' in ck_cfg else None,

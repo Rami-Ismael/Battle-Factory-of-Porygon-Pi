@@ -48,6 +48,20 @@ VAL_STRATA_T: tuple[float, ...] = (0.0625, 0.1875, 0.3125, 0.4375, 0.5625, 0.687
 FOUL_PLAY_ASK_NUMERATORS: tuple[int, ...] = (2, 4, 6, 8, 10, 12, 14, 16)
 BC_ASK_NUMERATORS: tuple[int, ...] = tuple(range(1, 24))
 MATCHED_EPOCHS: tuple[int, ...] = (1, 5, 10, 20, 33, 40, 60, 80)
+FIELD_TYPES: tuple[str, ...] = ('species', 'item', 'ability', 'nature', 'moves', 'statPoints')
+FIELD_TYPE_TO_ID: dict[str, int] = {field: idx for idx, field in enumerate(FIELD_TYPES)}
+NUM_SEMANTIC_GROUPS = 54  # 6 Pokemon x 9 semantic groups (all 6 statPoints share 1 group per Pokemon)
+NUM_MON_GROUPS = 6
+_SEMANTIC_SUBGROUP_MAP: dict[str, int] = {
+    'species': 0,
+    'item': 1,
+    'ability': 2,
+    'nature': 3,
+    'moves[0]': 4,
+    'moves[1]': 5,
+    'moves[2]': 6,
+    'moves[3]': 7,
+}
 
 # Mapping from 84-field .npz column layout to JSON field names
 _NPZ_COL_MAP: tuple[tuple[str, int, str], ...] = (
@@ -322,6 +336,28 @@ class EttinFastBatcher:
 
         self._tables = self._build_all_tables()
         self._slot_lookup = {s.path: s for s in self.slots}
+        self.semantic_group_ids, self.mon_group_ids, self.slot_field_type_ids = self._build_group_maps()
+        self.num_semantic_groups = NUM_SEMANTIC_GROUPS
+        self.num_mon_groups = NUM_MON_GROUPS
+
+    def _build_group_maps(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Precompute 54-group semantic-field IDs, 6-group whole-Pokémon IDs, and 6-type field IDs (#559)."""
+        sem_ids = np.full(self.seq_len, -1, dtype=np.int64)
+        mon_ids = np.full(self.seq_len, -1, dtype=np.int64)
+        ft_ids = np.full(self.seq_len, -1, dtype=np.int64)
+        for slot in self.slots:
+            mon_idx = int(slot.path.split('[')[1].split(']')[0])
+            rest = slot.path.split('.', 1)[1]
+            sub_idx = 8 if rest.startswith('statPoints.') else _SEMANTIC_SUBGROUP_MAP[rest]
+            sl = slice(slot.first_token, slot.first_token + slot.length)
+            sem_ids[sl] = mon_idx * 9 + sub_idx
+            mon_ids[sl] = mon_idx
+            ft_ids[sl] = FIELD_TYPE_TO_ID[slot.field]
+        if len(set(sem_ids[self.slot_indices].tolist())) != NUM_SEMANTIC_GROUPS:
+            raise ValueError(f'Expected {NUM_SEMANTIC_GROUPS} semantic groups across slots')
+        if len(set(mon_ids[self.slot_indices].tolist())) != NUM_MON_GROUPS:
+            raise ValueError(f'Expected {NUM_MON_GROUPS} whole-Pokémon groups across slots')
+        return sem_ids, mon_ids, ft_ids
 
     def _build_all_tables(self) -> dict[str, np.ndarray]:
         tables: dict[str, np.ndarray] = {}

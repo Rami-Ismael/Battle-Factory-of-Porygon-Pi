@@ -459,5 +459,88 @@ class EttinEvalHarnessTests(unittest.TestCase):
             self.assertEqual([s.path for s in mslots], [s.path for s in built.slots])
 
 
+    def test_load_ettin_ema_checkpoint_restores_all_global_attention_and_layer_types(self) -> None:
+        import types
+        from unittest import mock
+
+        import torch
+        from test_ettin_mdlm import TinyModernBertForMaskedLM
+
+        seen_kwargs: list[dict] = []
+
+        def _fake_build(scale, *, init_mode='pretrained', seed=0, grad_checkpointing=False, global_attn_every_n_layers=None):
+            del grad_checkpointing
+            seen_kwargs.append({
+                'scale': scale,
+                'init_mode': init_mode,
+                'seed': seed,
+                'global_attn_every_n_layers': global_attn_every_n_layers,
+            })
+            m = TinyModernBertForMaskedLM(vocab_size=64, dim=16, pad_id=0)
+            n = 3 if global_attn_every_n_layers is None else int(global_attn_every_n_layers)
+            m.config = types.SimpleNamespace(
+                num_hidden_layers=7,
+                global_attn_every_n_layers=n,
+                layer_types=['full_attention' if i % n == 0 else 'sliding_attention' for i in range(7)],
+            )
+            return m
+
+        base = TinyModernBertForMaskedLM(vocab_size=64, dim=16, pad_id=0)
+        with tempfile.TemporaryDirectory() as td:
+            ckpt_path = Path(td) / 'all_global.pt'
+            torch.save({
+                'model_state_dict': base.state_dict(),
+                'scale': '17m',
+                'init_mode': 'pretrained',
+                'null_ask': 'n/a',
+                'global_attn_every_n_layers': 1,
+                'layer_types': ['full_attention'] * 7,
+                'epoch': 10,
+                'step': 16730,
+                'best_val_loss': 0.31,
+                'best_metric': 'val_unweighted_ce',
+                'best_metric_value': 0.45,
+            }, ckpt_path)
+            with mock.patch.object(eeval.etrain, 'build_ettin_model', side_effect=_fake_build):
+                model, meta = eeval.load_ettin_ema_checkpoint(ckpt_path, device=torch.device('cpu'))
+            self.assertEqual(seen_kwargs[-1]['global_attn_every_n_layers'], 1)
+            self.assertEqual(meta['global_attn_every_n_layers'], 1)
+            self.assertEqual(meta['layer_types'], ['full_attention'] * 7)
+            self.assertEqual(meta['best_metric'], 'val_unweighted_ce')
+            self.assertEqual(model.config.layer_types, ['full_attention'] * 7)
+
+            # Corrupt layer_types in checkpoint must raise loudly rather than silently fall back.
+            bad_path = Path(td) / 'bad_layer_types.pt'
+            torch.save({
+                'model_state_dict': base.state_dict(),
+                'scale': '17m',
+                'null_ask': 'n/a',
+                'global_attn_every_n_layers': 1,
+                'layer_types': ['sliding_attention'] * 7,
+            }, bad_path)
+            with mock.patch.object(eeval.etrain, 'build_ettin_model', side_effect=_fake_build):
+                with self.assertRaisesRegex(ValueError, 'layer_types mismatch'):
+                    eeval.load_ettin_ema_checkpoint(bad_path, device=torch.device('cpu'))
+
+    def test_324step_audit_helpers(self):
+        import ettin_324step_audit as audit
+
+        lo, hi = audit.wilson_ci(32, 32)
+        self.assertGreater(lo, 0.85)
+        self.assertEqual(hi, 1.0)
+        previews = [
+            {'legal': True, 'text': '{"species":"A"}{"species":"B"}{"species":"C"}{"species":"D"}{"species":"E"}{"species":"F"}'},
+            {'legal': False, 'text': '{"species":"A"}{"species":"B"}{"species":"C"}{"species":"D"}{"species":"E"}{"species":"F"}'},
+        ]
+        div = audit.diversity_stats(previews)
+        self.assertEqual(div['distinct_lineups_all'], 1)
+        self.assertEqual(div['effective_species_all'], 6.0)
+        self.assertEqual(div['distinct_lineups_legal'], 1)
+        parsed = audit.parse_checkpoint_args(['arm1=/tmp/a.pt', '/tmp/b.pt'])
+        self.assertEqual(parsed, [('arm1', Path('/tmp/a.pt')), ('b', Path('/tmp/b.pt'))])
+        modes = audit._mode_specs(['unguided', 'guided'], ask=0.53, guidance=2.0, steps=324, n_teams=32)
+        self.assertEqual(modes, [('unguided_324_n32', None, 1.0), ('guided_324_n32', 0.53, 2.0)])
+
+
 if __name__ == '__main__':
     unittest.main()
