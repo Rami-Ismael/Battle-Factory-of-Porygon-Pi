@@ -33,7 +33,7 @@ import stat_points as SP
 import team84 as T
 from checkpoints import load_checkpoint
 from encode import NSLOT, Vocab
-from epoch_legality import EpochLegality, team_keys
+from epoch_legality import EpochLegality, lineup_keys, team_keys
 from hps_generate import slot_to_text
 from label_noise import noisy_labels
 import lr_schedule84 as LS
@@ -569,8 +569,12 @@ class UniformModel84:
         )
         if lr_schedule != "cosine" or min_lr:
             info.update(lr_schedule=lr_schedule, min_lr=min_lr, warmup=warmup)   # only when not the old default
-        known = team_keys(x_table.cpu().numpy()) if legality_teams and legality_copies else None
-        legality = EpochLegality(legality_teams, guidance=legality_guidance, tables=False, known=known)
+        x_table_np = x_table.cpu().numpy() if legality_teams else None
+        known = team_keys(x_table_np) if legality_teams and legality_copies else None
+        known_lineups = lineup_keys(x_table_np) if legality_teams else None
+        legality = EpochLegality(
+            legality_teams, guidance=legality_guidance, tables=False, known=known, known_lineups=known_lineups
+        )
         return cls._fit(
             vocab,
             corpus,

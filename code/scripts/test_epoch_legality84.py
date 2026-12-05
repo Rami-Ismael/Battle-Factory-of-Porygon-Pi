@@ -215,6 +215,111 @@ class RuleBreaks(unittest.TestCase):
         self.assertEqual(shares["species used more than once"], 0.5)
         self.assertEqual(set(shares), set(E.RULES))
 
+    def test_lineup_keys_and_diversity_novelty_on_84_field_draws(self):
+        row0 = self.rows[0].copy()
+        other_order = M.shuffle_slots(torch.as_tensor(row0[None]), torch.tensor([[5, 4, 3, 2, 1, 0]]))[0].numpy()
+        self.assertEqual(E.lineup_key(row0), E.lineup_key(other_order))
+        self.assertEqual(E.lineup_keys(np.stack([row0, other_order])), {E.lineup_key(row0)})
+
+        # Find a second legal row with a different line-up
+        row1 = next(r for r in self.rows[1:] if E.lineup_key(r) != E.lineup_key(row0))
+        dup_row = self.edited(1, 0, row0[0])
+        batch = np.stack([row0, row1, row1, dup_row])
+        legal_mask = [True, True, True, False]
+        dup_mask = [False, False, False, True]
+        known_lu = {E.lineup_key(row0)}
+
+        stats = E.diversity_and_novelty(batch, legal_mask, dup_mask, known_lineups=known_lu)
+        import math
+        from collections import Counter
+        sp_counts = Counter(sp for r in batch for sp in E.lineup_key(r))
+        tot_sp = sum(sp_counts.values())
+        expected_eff_sp = math.exp(-sum((c / tot_sp) * math.log(c / tot_sp) for c in sp_counts.values()))
+        lu_counts = Counter(E.lineup_key(r) for r in batch)
+        tot_lu = sum(lu_counts.values())
+        expected_eff_lu = math.exp(-sum((c / tot_lu) * math.log(c / tot_lu) for c in lu_counts.values()))
+        self.assertEqual(stats["distinct_lineups"], 3)
+        self.assertEqual(stats["distinct_lineups_legal"], 2)
+        self.assertAlmostEqual(stats["effective_species"], expected_eff_sp, places=6)
+        self.assertAlmostEqual(stats["effective_lineups"], expected_eff_lu, places=6)
+        self.assertEqual(stats["valid_six_species_count"], 3)
+        self.assertEqual(stats["novel_lineup_count"], 2)
+        self.assertAlmostEqual(stats["novel_lineup_share"], 2 / 3)
+        self.assertEqual(stats["distinct_novel_lineups"], 1)
+        self.assertEqual(stats["novel_legal_lineup_count"], 2)
+        self.assertAlmostEqual(stats["novel_legal_lineup_share"], 2 / 3)
+        self.assertAlmostEqual(stats["novel_legal_team_share"], 2 / 4)
+        self.assertEqual(stats["distinct_novel_lineups_legal"], 1)
+
+        # Training via Model84.train_new automatically wires known_lineups and logs diversity + novelty every epoch
+        m = M.Model84.train_new(self.V, self.corpus, *self.args, val=self.val, legality_teams=4, **TINY)
+        expected_keys = (
+            "distinct_lineups", "distinct_species", "effective_species", "effective_lineups",
+            "top_species_share", "top_lineup_share", "distinct_lineups_legal", "effective_species_legal",
+            "valid_six_species_count", "novel_lineup_count", "distinct_novel_lineups",
+            "novel_legal_lineup_count", "novel_legal_team_share", "distinct_novel_lineups_legal",
+        )
+        for e in m.info["curves"]:
+            for key in expected_keys:
+                self.assertIn(key, e)
+
+        # fine_tuned wires known_lineups (and accepts base known_lineups so pre-training line-ups are not counted novel)
+        drawn_ep0 = m.sample(4, ask=E.ASK, guidance=E.GUIDANCE, seed=E.SEED, tables=True).cpu().numpy()
+        ft = m.fine_tuned(*self.args, epochs=1, val=self.val, batch=32, legality_teams=4, known_lineups=E.lineup_keys(drawn_ep0))
+        self.assertEqual([e["epoch"] for e in ft.info["curves"]], [0, 1])
+        for e in ft.info["curves"]:
+            for key in expected_keys:
+                self.assertIn(key, e)
+        self.assertEqual(ft.info["curves"][0]["novel_lineup_count"], 0)
+        self.assertEqual(ft.info["curves"][0]["distinct_novel_lineups_legal"], 0)
+
+    def test_diversity_and_novelty_edge_cases_and_known_key_derivation(self):
+        self.assertEqual(E.lineup_keys(np.empty((0, 84), dtype=np.int64)), set())
+
+        # Mode collapse: 4 identical legal rows
+        row0 = self.rows[0].copy()
+        collapsed = np.stack([row0, row0, row0, row0])
+        col_stats = E.diversity_and_novelty(collapsed, [True] * 4, [False] * 4, known_lineups={E.lineup_key(row0)})
+        self.assertEqual(col_stats["distinct_lineups"], 1)
+        self.assertAlmostEqual(col_stats["effective_species"], 6.0, places=5)
+        self.assertAlmostEqual(col_stats["effective_lineups"], 1.0, places=5)
+        self.assertAlmostEqual(col_stats["top_species_share"], 1.0)
+        self.assertAlmostEqual(col_stats["top_lineup_share"], 1.0)
+        self.assertEqual(col_stats["novel_lineup_count"], 0)
+        self.assertAlmostEqual(col_stats["novel_lineup_share"], 0.0)
+        self.assertEqual(col_stats["distinct_novel_lineups_legal"], 0)
+
+        # All-illegal batch with mask token (0) in one species slot
+        masked_row = row0.copy()
+        masked_row[0] = 0
+        all_ill = E.diversity_and_novelty(
+            np.stack([row0, masked_row]), [False, False], [False, False], known_lineups=set()
+        )
+        self.assertEqual(all_ill["valid_six_species_count"], 1)
+        self.assertEqual(all_ill["novel_lineup_count"], 1)
+        self.assertAlmostEqual(all_ill["novel_lineup_share"], 1.0)
+        self.assertIsNone(all_ill["novel_legal_lineup_share"])
+        self.assertEqual(all_ill["novel_legal_team_share"], 0.0)
+        self.assertEqual(all_ill["distinct_lineups_legal"], 0)
+        self.assertEqual(all_ill["effective_species_legal"], 0.0)
+
+        # known_lineups=None omits novelty fields
+        no_known = E.diversity_and_novelty(collapsed, [True] * 4, [False] * 4, known_lineups=None)
+        self.assertNotIn("novel_lineup_share", no_known)
+        self.assertEqual(no_known["distinct_lineups"], 1)
+
+        # EpochLegality derives known_lineups from known team keys automatically
+        drawn = self.model.sample(4, ask=E.ASK, guidance=E.GUIDANCE, seed=E.SEED, tables=False).cpu().numpy()
+        check = E.EpochLegality(4, tables=False, known=E.team_keys(drawn))
+        try:
+            res = check(self.model)
+        finally:
+            check.close()
+        self.assertEqual(res["copied_share"], 1.0)
+        self.assertEqual(res["novel_lineup_count"], 0)
+        self.assertEqual(res["distinct_novel_lineups"], 0)
+        self.assertEqual(res["distinct_novel_lineups_legal"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

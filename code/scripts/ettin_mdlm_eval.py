@@ -213,7 +213,7 @@ def _index_curves_by_epoch(curves: Sequence[dict[str, Any]]) -> dict[int, dict[s
 
 def _compact_epoch_row(row: dict[str, Any]) -> dict[str, Any]:
     rs = row.get('rule_shares') or {}
-    return {
+    out: dict[str, Any] = {
         'epoch': int(row['epoch']),
         'step': row.get('step'),
         'val_loss': row.get('val_loss'),
@@ -224,12 +224,36 @@ def _compact_epoch_row(row: dict[str, Any]) -> dict[str, Any]:
         'legal_share': (1.0 - float(row['illegal_share'])) if row.get('illegal_share') is not None else None,
         'unreadable_share': row.get('unreadable_share'),
         'copied_share': row.get('copied_share'),
+        'distinct_lineups': row.get('distinct_lineups'),
+        'effective_species': row.get('effective_species'),
+        'distinct_lineups_legal': row.get('distinct_lineups_legal'),
+        'effective_species_legal': row.get('effective_species_legal'),
+        'novel_lineup_share': row.get('novel_lineup_share'),
+        'novel_legal_lineup_share': row.get('novel_legal_lineup_share'),
+        'novel_legal_team_share': row.get('novel_legal_team_share'),
+        'distinct_novel_lineups': row.get('distinct_novel_lineups'),
+        'distinct_novel_lineups_legal': row.get('distinct_novel_lineups_legal'),
         'mid_slot_pad_rate': row.get('mid_slot_pad_rate'),
         'mean_pad_commit_rank_norm': row.get('mean_pad_commit_rank_norm'),
         'mean_content_commit_rank_norm': row.get('mean_content_commit_rank_norm'),
         'shared_rule_shares': {r: rs.get(r) for r in SHARED_RULES},
         'all_rule_shares': dict(rs),
     }
+    if isinstance(row.get('unguided_legality'), dict):
+        ung = row['unguided_legality']
+        out['unguided_legality'] = {
+            'illegal_share': ung.get('illegal_share'),
+            'legal_share': (1.0 - float(ung['illegal_share'])) if ung.get('illegal_share') is not None else None,
+            'distinct_lineups': ung.get('distinct_lineups'),
+            'effective_species': ung.get('effective_species'),
+            'distinct_lineups_legal': ung.get('distinct_lineups_legal'),
+            'effective_species_legal': ung.get('effective_species_legal'),
+            'novel_lineup_share': ung.get('novel_lineup_share'),
+            'novel_legal_lineup_share': ung.get('novel_legal_lineup_share'),
+            'novel_legal_team_share': ung.get('novel_legal_team_share'),
+            'distinct_novel_lineups_legal': ung.get('distinct_novel_lineups_legal'),
+        }
+    return out
 
 
 def _early_epoch_rule_mean(
@@ -355,6 +379,7 @@ def run_stage2_ettin(
     if data['sha256'] != edata.EXPECTED_TABLE_SHA256:
         raise ValueError(f'Training table SHA mismatch: {data["sha256"]} != {edata.EXPECTED_TABLE_SHA256}')
     known_train_keys = edata.canonical_team_keys_from_npz(data['train_x'], batcher.vocab)
+    known_train_lineups = edata.canonical_lineups_from_npz(data['train_x'], batcher.vocab)
     train_name_lengths = edata.training_name_length_reference(batcher, data['train_x'])
     val_keys = edata.canonical_team_keys_from_npz(data['val_x'], batcher.vocab)
     nats_keys = edata.canonical_team_keys_from_npz(nats_rows, batcher.vocab)
@@ -437,6 +462,7 @@ def run_stage2_ettin(
             batch_size=sample_batch,
             use_amp_bf16=use_amp,
             known_train_keys=known_train_keys,
+            known_train_lineups=known_train_lineups,
             train_name_lengths=train_name_lengths,
             keep_samples=3,
         )

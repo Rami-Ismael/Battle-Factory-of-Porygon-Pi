@@ -132,6 +132,48 @@ class WandbHelpers(unittest.TestCase):
         with_best = WT.epoch_metrics({"epoch": 4, "val_loss": 1.80}, best_val_loss=1.80)
         self.assertAlmostEqual(with_best["best_val_loss"], 1.80)
 
+    def test_epoch_and_summary_metrics_log_diversity_novelty_and_unguided(self):
+        entry = {
+            "epoch": 5,
+            "train_loss": 1.1,
+            "val_loss": 1.2,
+            "illegal_share": 0.2,
+            "distinct_lineups": 48,
+            "effective_species": 27.5,
+            "distinct_lineups_legal": 40,
+            "effective_species_legal": 25.0,
+            "novel_lineup_share": 0.9,
+            "novel_legal_lineup_share": 0.85,
+            "novel_legal_team_share": 0.68,
+            "distinct_novel_lineups": 42,
+            "distinct_novel_lineups_legal": 34,
+            "unguided_legality": {
+                "illegal_share": 0.4,
+                "effective_species": 32.0,
+                "distinct_novel_lineups_legal": 18,
+                "novel_legal_lineup_share": None,
+                "rule_shares": {"item used more than once": 0.125},
+            },
+        }
+        got = WT.epoch_metrics(entry)
+        self.assertEqual(got["distinct_lineups"], 48)
+        self.assertAlmostEqual(got["effective_species"], 27.5)
+        self.assertAlmostEqual(got["novel_legal_team_share"], 0.68)
+        self.assertEqual(got["distinct_novel_lineups_legal"], 34)
+        self.assertAlmostEqual(got["unguided/illegal_share"], 0.4)
+        self.assertAlmostEqual(got["unguided/legal_share"], 0.6)
+        self.assertAlmostEqual(got["unguided/effective_species"], 32.0)
+        self.assertEqual(got["unguided/distinct_novel_lineups_legal"], 18)
+        self.assertNotIn("unguided/novel_legal_lineup_share", got)
+        self.assertAlmostEqual(got["unguided/rule_shares/item used more than once"], 0.125)
+
+        summary = WT.summary_metrics({"best_epoch": 5, "stopped_epoch": 5, "best_val_loss": 1.2, "curves": [entry]})
+        self.assertAlmostEqual(summary["final_effective_species"], 27.5)
+        self.assertAlmostEqual(summary["final_novel_legal_team_share"], 0.68)
+        self.assertEqual(summary["final_distinct_novel_lineups_legal"], 34.0)
+        self.assertAlmostEqual(summary["final_unguided_effective_species"], 32.0)
+        self.assertEqual(summary["final_unguided_distinct_novel_lineups_legal"], 18.0)
+
     def test_clean_config_strips_large_keys_and_private_paths(self):
         raw = {
             "lr": np.float32(4e-4),

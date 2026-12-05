@@ -445,6 +445,119 @@ def summarize_pad_diagnostics(
     }
 
 
+def _effective_count(counts: Counter[Any]) -> float:
+    """exp(Shannon entropy) of positive counts; 0.0 when empty."""
+    total = sum(counts.values())
+    if total <= 0:
+        return 0.0
+    entropy = -sum((c / total) * math.log(c / total) for c in counts.values() if c > 0)
+    return float(math.exp(entropy))
+
+
+def _lineups_from_team_keys(
+    known_train_keys: set[tuple[tuple[Any, ...], ...]] | None,
+) -> set[tuple[str, ...]] | None:
+    """Derive canonical six-species line-up keys from canonical 84-field team keys when not passed separately."""
+    if known_train_keys is None:
+        return None
+    out: set[tuple[str, ...]] = set()
+    for key in known_train_keys:
+        if key and isinstance(key[0], tuple) and len(key[0]) >= 1:
+            out.add(tuple(sorted(str(mon[0]) for mon in key)))
+    return out
+
+
+def _verdict_lineup(verdict: dict[str, Any]) -> tuple[str, ...] | None:
+    existing = verdict.get('lineup')
+    if isinstance(existing, tuple) and existing:
+        return existing
+    team = verdict.get('team')
+    if team is None or len(team) != 6 or any(mon is None for mon in team):
+        return None
+    return edata.canonical_lineup_from_team(team)
+
+
+def summarize_diversity_and_novelty(
+    verdicts: Sequence[dict[str, Any]],
+    *,
+    known_train_lineups: set[tuple[str, ...]] | None = None,
+) -> dict[str, Any]:
+    """Summarize species/line-up diversity and novel line-ups against training line-ups on judged draws.
+
+    Diversity counts/entropies and `top_*_share` are computed over readable 6-Pokémon draws (`readable_teams`),
+    while `novel_legal_team_share` is unconditional over all `len(verdicts)` draws (`novel_legal / n`).
+    """
+    n = len(verdicts)
+    all_lineups: list[tuple[str, ...]] = []
+    legal_lineups: list[tuple[str, ...]] = []
+    valid_six_lineups: list[tuple[str, ...]] = []
+    species_all: Counter[str] = Counter()
+    species_legal: Counter[str] = Counter()
+    lineup_counts_all: Counter[tuple[str, ...]] = Counter()
+    lineup_counts_legal: Counter[tuple[str, ...]] = Counter()
+
+    for v in verdicts:
+        lu = _verdict_lineup(v)
+        if lu is None:
+            continue
+        all_lineups.append(lu)
+        lineup_counts_all[lu] += 1
+        species_all.update(lu)
+        is_legal = bool(v.get('legal'))
+        if is_legal:
+            legal_lineups.append(lu)
+            lineup_counts_legal[lu] += 1
+            species_legal.update(lu)
+        rules = v.get('rules') or {}
+        valid_six = (
+            len(lu) == 6
+            and len(set(lu)) == 6
+            and not rules.get('species used more than once')
+            and not rules.get('not a Reg M-B species')
+        )
+        if valid_six:
+            valid_six_lineups.append(lu)
+
+    n_read = len(all_lineups)
+    if n_read > 0 and species_all:
+        top_sp = species_all.most_common(1)[0][0]
+        top_species_share = sum(1 for lu in all_lineups if top_sp in lu) / n_read
+        top_lineup_share = lineup_counts_all.most_common(1)[0][1] / n_read
+    else:
+        top_species_share = 0.0
+        top_lineup_share = 0.0
+
+    out: dict[str, Any] = {
+        'readable_teams': n_read,
+        'distinct_lineups': len(lineup_counts_all),
+        'distinct_species': len(species_all),
+        'effective_species': _effective_count(species_all),
+        'effective_lineups': _effective_count(lineup_counts_all),
+        'top_species_share': float(top_species_share),
+        'top_lineup_share': float(top_lineup_share),
+        'distinct_lineups_legal': len(lineup_counts_legal),
+        'distinct_species_legal': len(species_legal),
+        'effective_species_legal': _effective_count(species_legal),
+        'effective_lineups_legal': _effective_count(lineup_counts_legal),
+    }
+    if known_train_lineups is not None:
+        novel_valid = [lu for lu in valid_six_lineups if lu not in known_train_lineups]
+        novel_legal = [lu for lu in legal_lineups if lu not in known_train_lineups]
+        n_valid = len(valid_six_lineups)
+        n_legal = len(legal_lineups)
+        out.update({
+            'valid_six_species_count': n_valid,
+            'novel_lineup_count': len(novel_valid),
+            'novel_lineup_share': (len(novel_valid) / n_valid) if n_valid > 0 else None,
+            'distinct_novel_lineups': len(set(novel_valid)),
+            'novel_legal_lineup_count': len(novel_legal),
+            'novel_legal_lineup_share': (len(novel_legal) / n_legal) if n_legal > 0 else None,
+            'novel_legal_team_share': (len(novel_legal) / n) if n > 0 else 0.0,
+            'distinct_novel_lineups_legal': len(set(novel_legal)),
+        })
+    return out
+
+
 def decode_and_judge_samples(
     filled_ids: Sequence[Sequence[int]] | np.ndarray,
     built: diffusion_text.InPlaceText,
@@ -454,10 +567,12 @@ def decode_and_judge_samples(
     *,
     regmb_names: dict[str, frozenset[str]] | None = None,
     known_train_keys: set[tuple[tuple[Any, ...], ...]] | None = None,
+    known_train_lineups: set[tuple[str, ...]] | None = None,
 ) -> list[dict[str, Any]]:
     """Decode filled blank-team sequences and judge every draw with `inplace_prompt_grid.judge`."""
     names = ipg.vocabulary() if regmb_names is None else regmb_names
     spans = [list(range(s.first_token, s.first_token + s.length)) for s in built.slots]
+    eff_lineups = _lineups_from_team_keys(known_train_keys) if known_train_lineups is None else known_train_lineups
     verdicts: list[dict[str, Any]] = []
     for row_ids in filled_ids:
         values, dropped = ipg.slot_values(tokenizer, row_ids, spans)
@@ -465,16 +580,29 @@ def decode_and_judge_samples(
         verdict['values'] = values
         verdict['special_dropped'] = dropped
         verdict['text'] = ipg.splice(built, values)
-        if known_train_keys is not None and verdict.get('team') is not None:
-            verdict['copied_train'] = edata.canonical_team_key_from_team(verdict['team']) in known_train_keys
+        team = verdict.get('team')
+        complete_team = team is not None and len(team) == 6 and all(mon is not None for mon in team)
+        if complete_team:
+            lineup = edata.canonical_lineup_from_team(team)
+            verdict['lineup'] = lineup
+            if known_train_keys is not None:
+                verdict['copied_train'] = edata.canonical_team_key_from_team(team) in known_train_keys
+            else:
+                verdict['copied_train'] = False
+            if eff_lineups is not None:
+                verdict['novel_lineup'] = lineup not in eff_lineups
         else:
             verdict['copied_train'] = False
         verdicts.append(verdict)
     return verdicts
 
 
-def aggregate_legality_verdicts(verdicts: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Aggregate judged draws into `illegal_share`, `rule_shares`, `rule_counts`, and reasons."""
+def aggregate_legality_verdicts(
+    verdicts: Sequence[dict[str, Any]],
+    *,
+    known_train_lineups: set[tuple[str, ...]] | None = None,
+) -> dict[str, Any]:
+    """Aggregate judged draws into `illegal_share`, `rule_shares`, diversity, novel line-ups, and reasons."""
     n = len(verdicts)
     legal_n = sum(1 for v in verdicts if v['legal'])
     unreadable_n = sum(1 for v in verdicts if not v['reads_as_team'])
@@ -495,6 +623,7 @@ def aggregate_legality_verdicts(verdicts: Sequence[dict[str, Any]]) -> dict[str,
             total_errors += 1
         for reason in v.get('reasons') or ():
             reason_counter[reason] += 1
+    div_nov = summarize_diversity_and_novelty(verdicts, known_train_lineups=known_train_lineups)
     return {
         'legality_teams': n,
         'legal_count': legal_n,
@@ -505,6 +634,7 @@ def aggregate_legality_verdicts(verdicts: Sequence[dict[str, Any]]) -> dict[str,
         'rule_shares': shares,
         'rule_counts': counts,
         'rejection_reasons': [[r, c] for r, c in reason_counter.most_common(8)],
+        **div_nov,
     }
 
 
@@ -535,10 +665,11 @@ def evaluate_epoch_legality(
     batch_size: int = 16,
     use_amp_bf16: bool = False,
     known_train_keys: set[tuple[tuple[Any, ...], ...]] | None = None,
+    known_train_lineups: set[tuple[str, ...]] | None = None,
     train_name_lengths: dict[str, dict[str, float]] | None = None,
     keep_samples: int = 0,
 ) -> dict[str, Any]:
-    """Run per-epoch unconstrained legality check in a forked RNG state (`AGENTS.md`)."""
+    """Run per-epoch unconstrained legality, diversity, and novel line-up check in a forked RNG state (`AGENTS.md`)."""
     if n_teams < 1:
         raise ValueError(f'n_teams must be >= 1 for per-epoch rule-breaking log, got {n_teams}')
     if steps < 1:
@@ -580,6 +711,7 @@ def evaluate_epoch_legality(
     if was_training:
         model.train()
 
+    eff_lineups = _lineups_from_team_keys(known_train_keys) if known_train_lineups is None else known_train_lineups
     filled_ids = torch.cat(all_ids, dim=0)
     commit_ranks = torch.cat(all_ranks, dim=0)
     verdicts = decode_and_judge_samples(
@@ -589,8 +721,9 @@ def evaluate_epoch_legality(
         batcher.tokenizer,
         validate,
         known_train_keys=known_train_keys,
+        known_train_lineups=eff_lineups,
     )
-    summary = aggregate_legality_verdicts(verdicts)
+    summary = aggregate_legality_verdicts(verdicts, known_train_lineups=eff_lineups)
     pad_diag = summarize_pad_diagnostics(
         filled_ids,
         commit_ranks,

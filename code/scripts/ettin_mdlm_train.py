@@ -198,6 +198,8 @@ def _validate_train_config(cfg: TrainConfig) -> None:
             'legality_teams must be >= 1: every text diffusion training run must log '
             f'per-epoch rule-breaking shares (AGENTS.md), got {cfg.legality_teams}'
         )
+    if int(cfg.unguided_legality_teams) < 0:
+        raise ValueError(f'unguided_legality_teams must be >= 0, got {cfg.unguided_legality_teams}')
     if int(cfg.patience) < 0:
         raise ValueError(f'patience must be >= 0 (0 disables early stopping), got {cfg.patience}')
     for field_name in ('global_batch', 'micro_batch', 'val_batch', 'legality_steps', 'legality_batch'):
@@ -274,6 +276,7 @@ class TrainConfig:
     legality_ask: float = esample.DEFAULT_LEGALITY_ASK
     legality_guidance: float = esample.DEFAULT_GUIDANCE
     legality_seed: int = esample.DEFAULT_LEGALITY_SEED
+    unguided_legality_teams: int = 0
     matched_epochs: tuple[int, ...] = edata.MATCHED_EPOCHS
     max_train_rows: int | None = None
     max_val_rows: int | None = None
@@ -1972,6 +1975,7 @@ def _run_eval_and_legality(
     use_amp_bf16: bool,
     known_train_keys: set[tuple[tuple[Any, ...], ...]] | None,
     train_name_lengths: dict[str, dict[str, float]] | None,
+    known_train_lineups: set[tuple[str, ...]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     if validate_fn is None or cfg.legality_teams < 1:
         raise ValueError(
@@ -2004,9 +2008,29 @@ def _run_eval_and_legality(
         batch_size=cfg.legality_batch,
         use_amp_bf16=use_amp_bf16,
         known_train_keys=known_train_keys,
+        known_train_lineups=known_train_lineups,
         train_name_lengths=train_name_lengths,
         keep_samples=3 if cfg.smoke else 0,
     )
+    if cfg.unguided_legality_teams > 0:
+        # Reuses cfg.legality_seed intentionally for a paired comparison (same per-row Gumbel seeds as the guided draw).
+        legality['unguided_legality'] = esample.evaluate_epoch_legality(
+            ema_model,
+            batcher,
+            validate_fn,
+            device=device,
+            n_teams=cfg.unguided_legality_teams,
+            ask=None,
+            guidance=1.0,
+            steps=cfg.legality_steps,
+            seed=cfg.legality_seed,
+            batch_size=min(cfg.legality_batch, cfg.unguided_legality_teams),
+            use_amp_bf16=use_amp_bf16,
+            known_train_keys=known_train_keys,
+            known_train_lineups=known_train_lineups,
+            train_name_lengths=train_name_lengths,
+            keep_samples=3 if cfg.smoke else 0,
+        )
     probe = (
         evaluate_constraint_mass_probes(
             ema_model,
@@ -2300,10 +2324,30 @@ def _build_or_load_model(cfg: TrainConfig, model: torch.nn.Module | None) -> tup
     return net, effective_cfg
 
 
+def _format_div_novelty_bits(stats: dict[str, Any]) -> str:
+    bits: list[str] = []
+    if stats.get('distinct_lineups') is not None:
+        bits.append(f'lu={int(stats["distinct_lineups"])}/{int(stats.get("legality_teams", 0))}')
+    if stats.get('effective_species') is not None:
+        bits.append(f'eff_sp={float(stats["effective_species"]):.1f}')
+    if stats.get('distinct_novel_lineups_legal') is not None:
+        bits.append(f'novel_lu={int(stats["distinct_novel_lineups_legal"])}')
+    elif stats.get('distinct_novel_lineups') is not None:
+        bits.append(f'novel_lu={int(stats["distinct_novel_lineups"])}')
+    return ' '.join(bits)
+
+
 def _format_epoch_log_line(display_name: str, epoch: int, end_epoch: int, step: int, entry: dict[str, Any]) -> str:
     ctrl_note = ''
     if 'control_val_loss' in entry:
         ctrl_note = f' (ctrl {entry["control_val_loss"]:.4f}, streak {entry["worse_than_control_streak"]})'
+    div_bits = _format_div_novelty_bits(entry)
+    div_str = f' ({div_bits})' if div_bits else ''
+    unguided_str = ''
+    ung = entry.get('unguided_legality')
+    if isinstance(ung, dict) and ung.get('illegal_share') is not None:
+        ung_div = _format_div_novelty_bits(ung)
+        unguided_str = f' | unguided illegal {ung["illegal_share"]:.1%}' + (f' ({ung_div})' if ung_div else '')
     probe_bits: list[str] = []
     if entry.get('high_t_item_value_ce') is not None:
         probe_bits.append(f'hiT_item={entry["high_t_item_value_ce"]:.3f}')
@@ -2319,7 +2363,7 @@ def _format_epoch_log_line(display_name: str, epoch: int, end_epoch: int, step: 
         f'train {entry["train_loss"]:.4f} (value-token {entry["train_value_ce"]:.3f}, pad-token {entry["train_pad_ce"]:.3f}) | '
         f'validation {entry["val_loss"]:.4f}{ctrl_note} (unw {entry["val_unweighted_ce"]:.4f}, '
         f'value-token {entry["val_value_ce"]:.3f}, pad-token {entry["val_pad_ce"]:.3f}) | '
-        f'illegal {entry["illegal_share"]:.1%}{probe_str} | {entry["epoch_seconds"]:.1f}s'
+        f'illegal {entry["illegal_share"]:.1%}{div_str}{unguided_str}{probe_str} | {entry["epoch_seconds"]:.1f}s'
     )
 
 
@@ -2341,6 +2385,7 @@ class _RunContext:
     val_x: np.ndarray
     val_w: np.ndarray
     known_train_keys: set[tuple[tuple[Any, ...], ...]]
+    known_train_lineups: set[tuple[str, ...]]
     train_name_lengths: dict[str, dict[str, float]]
     net: torch.nn.Module
     ema_net: torch.nn.Module
@@ -2363,7 +2408,8 @@ def _run_epoch_zero(ctx: _RunContext, val_callable: Callable[[str], str | None],
     val_m, leg_m, probe_m = _run_eval_and_legality(
         ctx.ema_net, ctx.batcher, ctx.val_x, ctx.val_w, val_callable,
         cfg=ctx.cfg, device=ctx.device, use_amp_bf16=ctx.use_amp,
-        known_train_keys=ctx.known_train_keys, train_name_lengths=ctx.train_name_lengths,
+        known_train_keys=ctx.known_train_keys, known_train_lineups=ctx.known_train_lineups,
+        train_name_lengths=ctx.train_name_lengths,
     )
     entry0 = _flatten_epoch_entry(
         0, val_m, legality=leg_m, probe=probe_m, epoch_seconds=time.perf_counter() - t0, step=0,
@@ -2447,7 +2493,8 @@ def _step_epoch(
     val_m, leg_m, probe_m = _run_eval_and_legality(
         ctx.ema_net, ctx.batcher, ctx.val_x, ctx.val_w, val_callable,
         cfg=ctx.cfg, device=ctx.device, use_amp_bf16=ctx.use_amp,
-        known_train_keys=ctx.known_train_keys, train_name_lengths=ctx.train_name_lengths,
+        known_train_keys=ctx.known_train_keys, known_train_lineups=ctx.known_train_lineups,
+        train_name_lengths=ctx.train_name_lengths,
     )
     entry = _flatten_epoch_entry(
         epoch, val_m, train_metrics=train_m, legality=leg_m, probe=probe_m,
@@ -2549,6 +2596,7 @@ def _build_run_context(
         val_x=val_x,
         val_w=val_w,
         known_train_keys=edata.canonical_team_keys_from_npz(train_x, batcher.vocab),
+        known_train_lineups=edata.canonical_lineups_from_npz(train_x, batcher.vocab),
         train_name_lengths=edata.training_name_length_reference(batcher, train_x),
         net=net,
         ema_net=ema_net,
@@ -2915,7 +2963,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         '--legality-teams',
         type=_positive_int,
         default=esample.DEFAULT_LEGALITY_TEAMS,
-        help='Fixed-seed teams sampled per epoch for rule-breaking log (must be >= 1)',
+        help='Fixed-seed teams sampled per epoch for rule-breaking, diversity, and novel line-up log (must be >= 1)',
     )
     p.add_argument('--legality-steps', type=int, default=esample.DEFAULT_STEPS)
     p.add_argument(
@@ -2923,6 +2971,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help=f'0 uses default ({DEFAULT_LEGALITY_BATCH}) or CUDA --auto-batch',
+    )
+    p.add_argument('--legality-ask', type=float, default=esample.DEFAULT_LEGALITY_ASK)
+    p.add_argument('--legality-guidance', type=float, default=esample.DEFAULT_GUIDANCE)
+    p.add_argument(
+        '--unguided-legality-teams',
+        type=_nonneg_int,
+        default=0,
+        help='Optional unguided (ask=n/a, g=1.0) paired-seed teams sampled per epoch alongside guided legality to monitor CFG mode collapse (0 disables)',
     )
     p.add_argument('--max-train-rows', type=int, default=None)
     p.add_argument('--max-val-rows', type=int, default=None)
@@ -3002,6 +3058,9 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
         legality_teams=int(args.legality_teams),
         legality_steps=int(args.legality_steps),
         legality_batch=legality_batch,
+        legality_ask=float(args.legality_ask),
+        legality_guidance=float(args.legality_guidance),
+        unguided_legality_teams=int(args.unguided_legality_teams),
         max_train_rows=args.max_train_rows,
         max_val_rows=args.max_val_rows,
         resume=bool(args.resume),
