@@ -108,6 +108,7 @@ OLDER_TABLE = X.RES / "lossdata84.npz"                  # labels pool listed-ord
 SHUFFLED_ONLY = X.RES / "lossdata84_shuffled_only.npz"   # labels from shuffled-slot battles only (issue #229)
 FOUL_PLAY_RIDGE = X.RES / "lossdata84_foul_play_ridge.npz"   # full scored corpus labelled by predictor_team_bc (PR #471 / issue #419)
 FOUL_PLAY_RIDGE_214K = X.RES / "lossdata84_foul_play_ridge_214k.npz"   # matched 214,055/4,368 rows of shuffled_only with ridge Foul Play labels
+FOUL_PLAY_SUBSET = X.RES / "lossdata84_foul_play_subset.npz"   # ~265k subset-size rows with opponent-difficulty Foul Play ridge + shrunk BC residual
 DATA = SHUFFLED_ONLY                                     # the default training table (owner, 2026-11-11)
 OLDER_TABLE_ARMS = ("same loop", "same records", "same mix", "all", "all_noise", "byepoch", "ddom_tau01", "ddom_tau03", "smoke")
 OLDER_TABLE_REFUSAL = ("{arm}: this arm reproduces a model trained on the older table (lossdata84.npz), whose labels include "
@@ -164,6 +165,18 @@ NAMES.update(
     foul_play_ridge_gidd_lr_no_table_loss="stat84_foul_play_ridge_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
     foul_play_ridge_214k_gidd_lr_no_table_loss="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
     foul_play_ridge_214k_edm2_diag="stat84_foul_play_ridge_214k_linear_lr5e4_min5e5_no_table_loss_edm2_diag_cap80",
+)
+# Opponent-prompt subset-size rerun with Foul Play labels and confirmed early-phase-change recipe (map #115, issue #118)
+FP_SUBSET_SEED = 6500
+FOUL_PLAY_SUBSET_ARMS = dict(
+    fp_subset_39=None,
+    fp_subset_10_39=(10, 39),
+    fp_subset_1_39=(1, 39),
+)
+NAMES.update(
+    fp_subset_39="stat84_fp_subset_39_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
+    fp_subset_10_39="stat84_fp_subset_10_39_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
+    fp_subset_1_39="stat84_fp_subset_1_39_linear_lr5e4_min5e5_no_table_loss_es3_cap80",
 )
 CONTROL_EPOCHS = 80                                       # the cap of the loop arms' control, shuffled_linear
 LOOP_BLOCK = dict(loop_start=1, loop_layers=2, loop_max=4)              # 6 needs 13 GB of GPU memory per step (docs/looped-84-fields.md)
@@ -249,6 +262,9 @@ def _resume_kwargs(arm, out, epochs):
     rj = Path(RESUME_JSON) if RESUME_JSON else (X.RES / f"{name(arm)}.json")
     if rj.exists():
         prior_log = json.loads(rj.read_text()).get("curves")
+    elif Path(RESUME_FROM).exists():
+        from checkpoints import load_checkpoint
+        prior_log = load_checkpoint(RESUME_FROM, map_location="cpu").get("info", {}).get("curves")
     if out.exists():
         backup = CK / f"{name(arm)}_pre_resume_ep{RESUME_EPOCH:02d}.pt"
         if not backup.exists():
@@ -403,6 +419,31 @@ def train_foul_play_ridge_arms(arm):
           **MASKING_RATE_ARMS["shuffled_linear"], **FOUL_PLAY_RIDGE_ARMS[arm])
 
 
+def train_foul_play_subset_arms(arm):
+    """Foul Play subset-size arms (map #115, issue #118 rerun) on the confirmed early-phase-change recipe:
+    linear masking, table-free loss, GIDD 5e-4 -> 5e-5 cosine LR, fixed 0.999 EMA, wrong-stone filtered."""
+    if arm not in FOUL_PLAY_SUBSET_ARMS: return
+    import lossdata84_foul_play_subset as FPS
+    d = training_table(FOUL_PLAY_SUBSET)
+    has = ~np.isnan(d["all_W"]); tr = ~d["all_val"] & has; va = d["all_val"] & has
+    bounds = FOUL_PLAY_SUBSET_ARMS[arm]
+    each = None
+    if bounds is not None:
+        lo, hi = bounds
+        sl = slice(None, 512) if SMOKE else slice(None)
+        pred_tr = d["all_W"][tr][sl]
+        bc_dev_tr = d["all_bc_dev"][tr][sl]
+        battled_tr = d["all_battled"][tr][sl]
+        opp_diff = d["opp_diff"]
+        beta = float(np.asarray(d["beta"]).item())
+        each = lambda epoch: FPS.subset_foul_play_labels(
+            pred_tr, bc_dev_tr, opp_diff, battled_tr, beta, np.random.default_rng(FP_SUBSET_SEED + epoch), lo, hi
+        )[1]
+    train(arm, d["all_X"][tr], d["all_W"][tr], (d["all_X"][va], d["all_W"][va]), epochs=80,
+          patience=3, early_stopping_threshold=0.0, label_noise=0.0, every_epoch=True,
+          labels_each_epoch=each, **MASKING_RATE_ARMS["shuffled_linear"], **NO_TABLE_LOSS, **LS.GIDD_LR_RECIPE)
+
+
 def train_loop_arms(arm):
     """The loop arm named by arm: shuffled_linear's rows and call with one network option added, and for the
     equal-compute arms a cap of equal_compute_cap epochs in place of 80."""
@@ -504,9 +545,11 @@ def _run_main(args):
     train_filtered_default_arms(arm)
     train_table_loss_arms(arm)
     train_foul_play_ridge_arms(arm)
+    train_foul_play_subset_arms(arm)
     train_loop_arms(arm)
     if arm not in ("same loop", "same records", "same mix", "all", "all_noise", "byepoch", "ddom_tau01", "ddom_tau03", "smoke",
-                   *POSITION_ARMS, *MASKING_RATE_ARMS, *FILTERED_DEFAULT_ARMS, *TABLE_LOSS_ARMS, *FOUL_PLAY_RIDGE_ARMS, *LOOP_ARMS):
+                   *POSITION_ARMS, *MASKING_RATE_ARMS, *FILTERED_DEFAULT_ARMS, *TABLE_LOSS_ARMS, *FOUL_PLAY_RIDGE_ARMS,
+                   *FOUL_PLAY_SUBSET_ARMS, *LOOP_ARMS):
         sys.exit(__doc__)
 
 

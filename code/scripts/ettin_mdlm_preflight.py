@@ -436,6 +436,8 @@ def check_16_team_blank_memorization(
         ema_decay=ema_decay,
         patience=epochs + 1,
         shuffle_slots=False,
+        shuffle_moves=False,
+        val_shuffle_slots=False,
         label_noise=0.0,
         ask_dropout=0.0,
         seed=seed,
@@ -570,6 +572,8 @@ def check_256_team_overfit_and_decode(
         ema_decay=ema_decay,
         patience=epochs + 1,
         shuffle_slots=False,
+        shuffle_moves=False,
+        val_shuffle_slots=False,
         label_noise=0.0,
         ask_dropout=0.0,
         seed=seed,
@@ -985,17 +989,55 @@ def run_phase_bundle_smoke(
     }
 
 
+def check_ordering_bias(
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    val_x: np.ndarray,
+    *,
+    n_rows: int = 4096,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Verify both stochastic training batches and deterministic validation rows have zero slot/move ordering bias."""
+    rng = np.random.default_rng(seed)
+    tr_n = min(int(n_rows), len(train_x))
+    tr_idx = rng.choice(len(train_x), size=tr_n, replace=False)
+    _, train_shuf, _ = batcher.assemble(
+        train_x[tr_idx], train_w[tr_idx], shuffle_slots=True, shuffle_moves=True, rng=rng
+    )
+    val_n = min(int(n_rows), len(val_x))
+    val_shuf = edata.deterministic_shuffle_rows_84(val_x[:val_n], empty_move_id=batcher.empty_move_id)
+    train_audit = edata.audit_ordering_bias(train_shuf, batcher.vocab)
+    val_audit = edata.audit_ordering_bias(val_shuf, batcher.vocab)
+    errors: list[str] = []
+    for label, rows in (('train', train_shuf), ('val', val_shuf)):
+        try:
+            edata.assert_no_ordering_bias(rows, batcher.vocab)
+        except AssertionError as exc:
+            errors.append(f'{label}: {exc}')
+    return {
+        'passed': not errors,
+        'error': '; '.join(errors) if errors else None,
+        'train_shuffled': train_audit,
+        'val_shuffled': val_audit,
+    }
+
+
 def run_cuda_preflight(
     table_path: Path,
     scale: str = '17m',
     *,
     showdown_dir: str | None = None,
     global_attn_every_n_layers: int | None = None,
+    global_batch: int = 128,
+    legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS,
+    target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
 ) -> dict[str, Any]:
-    """Colab CUDA preflight: SHA-256, held-out split, `amp_bf16` parity (<0.5), 128-pass benchmark, & 3 eye-read decodes."""
+    """Colab CUDA preflight: SHA-256, held-out split, ordering bias, `amp_bf16` parity (<0.5), VRAM batch autotune, 128-pass benchmark, & 3 eye-read decodes."""
     from showdown_validator import Validator
 
     device = torch.device('cuda')
+    spec = edata.ETTIN_SCALES[scale]
     tok = etrain.load_ettin_tokenizer(scale)
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(table_path)
@@ -1005,6 +1047,7 @@ def run_cuda_preflight(
     sep = check_dataset_separation_and_coverage(data, batcher, table_path=table_path)
     if not sep['passed']:
         raise RuntimeError(f'Dataset separation check failed on CUDA preflight: {sep}')
+    ordering_check = check_ordering_bias(batcher, data['train_x'], data['train_w'], data['val_x'])
 
     model = etrain.build_ettin_model(
         scale,
@@ -1014,8 +1057,39 @@ def run_cuda_preflight(
     ).to(device)
     batch, _, _ = batcher.assemble(data['train_x'][:8], data['train_w'][:8])
     bf16_parity = etrain.verify_cuda_bf16_parity(model, batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5)
+    recommended_batches = etrain.autotune_cuda_batch_sizes(
+        model,
+        batcher,
+        data['train_x'],
+        data['train_w'],
+        data['val_x'],
+        data['val_w'],
+        device=device,
+        global_batch=global_batch,
+        base_micro_batch=spec.default_micro_batch,
+        base_val_batch=32,
+        base_legality_batch=16,
+        legality_teams=legality_teams,
+        use_amp_bf16=True,
+        target_vram_frac=target_vram_frac,
+        include_ema_overhead=True,
+        include_optim_overhead=True,
+    )
+    print(
+        f'[cuda-preflight] VRAM autotune ({recommended_batches["gpu_name"]}, '
+        f'{recommended_batches["total_mem_mib"]:.0f} MiB, target {target_vram_frac:.0%}, '
+        f'passed={recommended_batches["passed"]}): '
+        f'micro_batch={recommended_batches["micro_batch"]} '
+        f'(alloc {recommended_batches["micro_batch_peak_alloc_mib"]:.0f} / res {recommended_batches["micro_batch_peak_reserved_mib"]:.0f} MiB, '
+        f'{recommended_batches["micro_batch_vram_pct"]:.1f}%), '
+        f'val_batch={recommended_batches["val_batch"]} ({recommended_batches["val_batch_vram_pct"]:.1f}%), '
+        f'legality_batch={recommended_batches["legality_batch"]} ({recommended_batches["legality_batch_vram_pct"]:.1f}%)',
+        flush=True,
+    )
+    rec_leg = int(recommended_batches['legality_batch'])
+    decode_batch_sizes = tuple(sorted({min(16, rec_leg), rec_leg}))
     bench = benchmark_decode_throughput(
-        model, batcher, device=device, batch_sizes=(16, 32), steps=128, guidance=2.0, use_amp_bf16=True
+        model, batcher, device=device, batch_sizes=decode_batch_sizes, steps=128, guidance=2.0, use_amp_bf16=True
     )
     probe_bench = etrain.evaluate_constraint_mass_probes(
         model, batcher, data['val_x'], data['val_w'], device=device, use_amp_bf16=True, max_teams=64
@@ -1040,17 +1114,23 @@ def run_cuda_preflight(
         (p.get('emitted_special_tokens', {}).get('slot_special_counts') or {}).get('mask', 1) == 0
         for p in previews
     )
+    bundle_manifest = etrain._read_bundle_manifest()
     return {
         'passed': bool(
-            sha_ok and sep['passed'] and bf16_parity.get('passed') and bench.get('passed')
+            sha_ok and sep['passed'] and ordering_check['passed'] and bf16_parity.get('passed')
+            and recommended_batches.get('passed') and bench.get('passed')
             and len(previews) == 3 and no_mask_in_slots
         ),
         'gpu_name': torch.cuda.get_device_name(0),
         'global_attn_every_n_layers': getattr(model.config, 'global_attn_every_n_layers', None),
         'layer_types': list(getattr(model.config, 'layer_types', ()) or ()) or None,
+        'git_commit': etrain._git_head_sha(),
+        'bundle_sha256': bundle_manifest.get('bundle_sha256') if bundle_manifest else None,
         'table_sha256': data['sha256'],
         'separation_and_coverage': sep,
+        'ordering_bias_check': ordering_check,
         'bf16_parity': bf16_parity,
+        'recommended_batches': recommended_batches,
         'decode_benchmark': bench,
         'constraint_probe_benchmark': probe_bench,
         'sample_previews': previews,
@@ -1074,6 +1154,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     p.add_argument('--overfit-epochs', type=int, default=50)
     p.add_argument('--smoke-epochs', type=int, default=2)
     p.add_argument('--global-attn-every-n-layers', type=int, default=None)
+    p.add_argument('--global-batch', type=int, default=128)
+    p.add_argument('--legality-teams', type=int, default=esample.DEFAULT_LEGALITY_TEAMS)
+    p.add_argument('--target-vram-frac', type=float, default=etrain.DEFAULT_TARGET_VRAM_FRAC)
     p.add_argument('--showdown-dir', default=None)
     args = p.parse_args(argv)
 
@@ -1082,14 +1165,27 @@ def main(argv: Sequence[str] | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.mode == 'cuda-preflight':
-        report = run_cuda_preflight(
-            table_path,
-            scale=args.scale,
-            showdown_dir=args.showdown_dir,
-            global_attn_every_n_layers=args.global_attn_every_n_layers,
-        )
         out_path = out_dir / f'cuda_preflight_{args.scale}.json'
-        out_path.write_text(json.dumps(report, indent=2) + '\n')
+        try:
+            report = run_cuda_preflight(
+                table_path,
+                scale=args.scale,
+                showdown_dir=args.showdown_dir,
+                global_attn_every_n_layers=args.global_attn_every_n_layers,
+                global_batch=int(args.global_batch),
+                legality_teams=int(args.legality_teams),
+                target_vram_frac=float(args.target_vram_frac),
+            )
+        except Exception as exc:
+            bundle_manifest = etrain._read_bundle_manifest()
+            report = {
+                'passed': False,
+                'scale': args.scale,
+                'git_commit': etrain._git_head_sha(),
+                'bundle_sha256': bundle_manifest.get('bundle_sha256') if bundle_manifest else None,
+                'error': f'{type(exc).__name__}: {exc}',
+            }
+        etrain._atomic_write_json(out_path, report)
         print(json.dumps({k: v for k, v in report.items() if k != 'sample_previews'}, indent=2), flush=True)
         if not report['passed']:
             raise SystemExit(1)
@@ -1128,9 +1224,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         flush=True,
     )
 
-    print('[2/7] Fast vs. slow batch assembly equivalence (256 rows + noise + dropout)...', flush=True)
+    print('[2/7] Fast vs. slow batch assembly equivalence & train/val ordering audit (4,096 rows)...', flush=True)
     equiv = check_fast_vs_slow_equivalence(batcher, data['train_x'], data['train_w'], n_rows=256)
-    print(f'      passed={equiv["passed"]} mismatches={equiv["mismatches"]} speedup={equiv["speedup_x"]}x', flush=True)
+    ordering = check_ordering_bias(batcher, data['train_x'], data['train_w'], data['val_x'], n_rows=4096)
+    print(f'      passed={equiv["passed"] and ordering["passed"]} mismatches={equiv["mismatches"]} speedup={equiv["speedup_x"]}x', flush=True)
 
     print('[3/7] 2-decimal ask rounding audit...', flush=True)
     rounding = edata.ask_rounding_audit()
@@ -1210,6 +1307,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     all_passed = bool(
         sep['passed']
         and equiv['passed']
+        and ordering['passed']
         and blank_mem['passed']
         and overfit['passed']
         and bench['passed']
@@ -1224,6 +1322,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         'preflight': {
             'separation_and_coverage': sep,
             'fast_vs_slow_equivalence': equiv,
+            'ordering_bias_check': ordering,
             'ask_rounding_audit': rounding,
             'overfit_16_blank_memorization': blank_mem,
             'overfit_256_and_decode': overfit,

@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
@@ -50,6 +53,7 @@ REPO_SCRIPT_FILES: tuple[str, ...] = (
     'ettin_mdlm_train.py',
     'ettin_mdlm_eval.py',
     'ettin_mdlm_preflight.py',
+    'ettin_mdlm_eval.py',
     'masked_diffusion_text.py',
     'masked_diffusion_sampler.py',
     'masked_diffusion_memory_bench.py',
@@ -64,6 +68,7 @@ REPO_SRC_FILES: tuple[str, ...] = (
     'checkpoints.py',
     'matchup_cache_metrics.py',
     'showdown_validator.py',
+    'matchup_cache_metrics.py',
 )
 REPO_DATA_FILES: tuple[str, ...] = (
     'regmb-vocabulary.json',
@@ -71,6 +76,7 @@ REPO_DATA_FILES: tuple[str, ...] = (
     'masked-lora-excluded-teams.json',
     'inplace-example-team.json',
     'nats_check_1024.npz',
+    'ettin_17m_control_curve.json',
 )
 VALIDATOR_ENTRIES: tuple[str, ...] = (
     'dist',
@@ -110,6 +116,37 @@ def bundle_items(
     return items
 
 
+def _repo_git_commit(code_dir: Path = CODE_DIR) -> str | None:
+    try:
+        out = subprocess.check_output(
+            ['git', 'rev-parse', '--short=12', 'HEAD'],
+            cwd=str(code_dir),
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def build_bundle_manifest(
+    items: Sequence[tuple[Path, str]],
+    *,
+    code_dir: Path = CODE_DIR,
+) -> dict[str, Any]:
+    """Compute a deterministic content manifest (`bundle_sha256` + `git_commit`) for bundled repo files."""
+    file_hashes: dict[str, str] = {}
+    for src, arcname in sorted(items, key=lambda pair: pair[1]):
+        if arcname.startswith('repo/code/') and src.is_file():
+            file_hashes[arcname] = hashlib.sha256(src.read_bytes()).hexdigest()
+    digest_blob = json.dumps(file_hashes, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return {
+        'git_commit': _repo_git_commit(code_dir),
+        'bundle_sha256': hashlib.sha256(digest_blob).hexdigest(),
+        'files': file_hashes,
+    }
+
+
 def build_bundle(
     out_path: Path = DEFAULT_BUNDLE_OUT,
     *,
@@ -118,7 +155,7 @@ def build_bundle(
     table_path: Path = DEFAULT_TABLE,
     verify_table_sha: bool = True,
 ) -> Path:
-    """Create the self-contained `.tar.gz` bundle atomically."""
+    """Create the self-contained `.tar.gz` bundle atomically with a `repo/bundle_manifest.json` stamp."""
     items = bundle_items(code_dir=code_dir, validator_dir=validator_dir, table_path=table_path)
     missing = [str(src) for src, _ in items if not src.exists()]
     if missing:
@@ -128,11 +165,17 @@ def build_bundle(
         if sha != edata.EXPECTED_TABLE_SHA256:
             raise ValueError(f'Table SHA-256 mismatch: {sha} != {edata.EXPECTED_TABLE_SHA256}')
 
+    manifest = build_bundle_manifest(items, code_dir=code_dir)
+    manifest_bytes = (json.dumps(manifest, indent=2) + '\n').encode('utf-8')
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_path.with_suffix('.tar.gz.tmp')
     with tarfile.open(tmp, 'w:gz', compresslevel=6) as tf:
         for src, arcname in items:
             tf.add(src, arcname=arcname, filter=_tar_filter)
+        info = tarfile.TarInfo(name='repo/bundle_manifest.json')
+        info.size = len(manifest_bytes)
+        tf.addfile(info, io.BytesIO(manifest_bytes))
     tmp.replace(out_path)
     return out_path
 
@@ -170,7 +213,7 @@ def _train_arm_cell(
         else f'Random-init Ettin {scale.upper()} masked diffusion ({arm})'
     )
     return _code_cell(f"""# Cell {cell_num}: Train {label}, up to 80 epochs, auto-resumable on Google Drive
-import json, os, subprocess, sys
+import json, os, subprocess, sys, torch
 from pathlib import Path
 
 WORK = Path('/content/ettin_work')
@@ -179,17 +222,56 @@ TABLE = WORK / 'results/lossdata84_foul_play_ridge_214k.npz'
 VALIDATOR_DIR = WORK / 'runtime/validator-913da36'
 PREFLIGHT_JSON = OUT_DRIVE / 'cuda_preflight_{scale}.json'
 ARM = '{arm}'
+TARGET_VRAM_FRAC = 0.85
 
 assert PREFLIGHT_JSON.exists(), f'Missing CUDA preflight receipt {{PREFLIGHT_JSON}}; run Cell 3 first!'
 pf_receipt = json.loads(PREFLIGHT_JSON.read_text())
 assert pf_receipt.get('passed') is True, 'CUDA preflight receipt did not pass — STOP before training!'
+assert (pf_receipt.get('ordering_bias_check') or {{}}).get('passed') is True, (
+    'CUDA preflight receipt is missing a passing ordering_bias_check — rerun Cell 3 with a fresh bundle!'
+)
+manifest_path = WORK / 'repo/bundle_manifest.json'
+if manifest_path.exists():
+    bundle_sha = json.loads(manifest_path.read_text()).get('bundle_sha256')
+    assert pf_receipt.get('bundle_sha256') == bundle_sha, (
+        f'Stale CUDA preflight receipt ({{pf_receipt.get("bundle_sha256")}} != {{bundle_sha}}); rerun Cell 3!'
+    )
 assert globals().get('CONFIRM_CUDA_EYE_READ', False) is True, (
     'Inspect the 3 raw eye-read smoke decodes printed by Cell 3 and set CONFIRM_CUDA_EYE_READ = True in Cell 3b before launching paid training.'
 )
 
+live_gpu = torch.cuda.get_device_name(0)
+rec = pf_receipt.get('recommended_batches') or {{}}
+use_preflight_batches = bool(rec and pf_receipt.get('gpu_name') == live_gpu)
+if use_preflight_batches:
+    batch_flags = [
+        '--micro-batch', str(rec['micro_batch']),
+        '--val-batch', str(rec['val_batch']),
+        '--legality-batch', str(rec['legality_batch']),
+        '--vram-receipt', str(PREFLIGHT_JSON),
+        '--no-auto-batch',
+    ]
+    print(
+        f'Using preflight-tuned batches for {{live_gpu}}: '
+        f'micro={{rec["micro_batch"]}} ({{rec.get("micro_batch_vram_pct")}}%), '
+        f'val={{rec["val_batch"]}} ({{rec.get("val_batch_vram_pct")}}%), '
+        f'legality={{rec["legality_batch"]}} ({{rec.get("legality_batch_vram_pct")}}%)'
+    )
+else:
+    batch_flags = [
+        '--auto-batch',
+        '--target-vram-frac', str(TARGET_VRAM_FRAC),
+    ]
+    print(f'GPU changed or preflight batch tuning absent ({{live_gpu}}); enabling live --auto-batch (target {{TARGET_VRAM_FRAC:.0%}}).')
+
 wandb_dir = OUT_DRIVE / 'wandb'
 wandb_dir.mkdir(parents=True, exist_ok=True)
-env = dict(os.environ, PYTHONUNBUFFERED='1', WANDB_DIR=str(wandb_dir))
+env = dict(
+    os.environ,
+    PYTHONUNBUFFERED='1',
+    WANDB_DIR=str(wandb_dir),
+    PYTORCH_CUDA_ALLOC_CONF=os.environ.get('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True'),
+)
 cmd = [
     sys.executable, '-u',
     str(WORK / 'repo/code/scripts/ettin_mdlm_train.py'),
@@ -200,18 +282,18 @@ cmd = [
     '--out-dir', str(OUT_DRIVE / ARM),
     '--epochs', '80',
     '--global-batch', '128',
-    '--micro-batch', '{spec.default_micro_batch}',
-    '--val-batch', '32',
+    *batch_flags,
     '--peak-lr', '{spec.peak_lr}',
     '--min-lr', '{spec.min_lr}',
     '--warmup-steps', '1000',
     '--patience', '3',
+    '--shuffle-moves',
+    '--val-shuffle-slots',
     '--seed', '0',
     '--device', 'cuda',
     '--amp-bf16',
     '--legality-teams', '64',
     '--legality-steps', '128',
-    '--legality-batch', '16',
     '--showdown-dir', str(VALIDATOR_DIR),
     '--wandb-group', 'ettin-{scale}-mdlm',
     '--resume',
@@ -243,7 +325,7 @@ Trains both paired arms from the locked pre-registration (`code/docs/ettin-encod
 1. **Pretrained Ettin {scale.upper()} masked diffusion** (`{arm_pre}`): `from_pretrained` (`{spec.repo}@{spec.revision[:8]}`)
 2. **Random-init Ettin {scale.upper()} masked diffusion** (`{arm_rnd}`): `from_config` (identical tokenizer, data, seed, schedule)
 
-Shared contract: `lossdata84_foul_play_ridge_214k.npz` (`214,055` train / `3,344` validation rows after excluding all `1,024` shared `nats_check` held-out teams), 644-token fixed-width JSON template with fixed-width `n/a` null ask, pure token-level absorbing Masked Diffusion Language Modeling (MDLM), global batch `128`, Generalized Interpolating Discrete Diffusion (GIDD) cosine learning rate `{spec.peak_lr:g} -> {spec.min_lr:g}` (`1,000`-step warmup), **80-epoch cap** with deterministic 8-stratum fixed-`t` validation early stopping (`patience = 3`), and per-epoch 64-team table-free Classifier-Free Guidance (CFG) rule-breaking (`rule_shares`) + `[PAD]` commit-rank logging into authoritative run JSON and Weights & Biases (`rule_shares/<rule>`, stored on Google Drive when offline).
+Shared contract: `lossdata84_foul_play_ridge_214k.npz` (`214,055` train / `3,344` validation rows after excluding all `1,024` shared `nats_check` held-out teams), 644-token fixed-width JSON template with fixed-width `n/a` null ask, pure token-level absorbing Masked Diffusion Language Modeling (MDLM), global batch `128`, Generalized Interpolating Discrete Diffusion (GIDD) cosine learning rate `{spec.peak_lr:g} -> {spec.min_lr:g}` (`1,000`-step warmup), **80-epoch cap** with deterministic 8-stratum fixed-`t` validation early stopping (`patience = 3`), and per-epoch 64-team table-free Classifier-Free Guidance (CFG) rule-breaking (`rule_shares`) + `[PAD]` commit-rank logging into authoritative run JSON and Weights & Biases (`rule_shares/<rule>`, stored on Google Drive when offline). Cell 3 auto-tunes `--micro-batch` (exact divisor of `128`), `--val-batch`, and `--legality-batch` for the assigned GPU with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` to target ~80% VRAM utilization (`85%` ceiling) instead of underusing the GPU.
 
 ### Before running
 1. In Colab: **Runtime -> Change runtime type -> L4 GPU** (or **A100 GPU**; avoid T4, which lacks native `bf16`).
@@ -300,6 +382,7 @@ OUT_DRIVE.mkdir(parents=True, exist_ok=True)
 (OUT_DRIVE / 'logs').mkdir(parents=True, exist_ok=True)
 (OUT_DRIVE / 'wandb').mkdir(parents=True, exist_ok=True)
 os.environ['WANDB_DIR'] = str(OUT_DRIVE / 'wandb')
+os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')
 
 # Keep Colab's preinstalled CUDA PyTorch; pin transformers==4.57.3 to match audited ModernBERT version
 subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'transformers==4.57.3', 'wandb'])
@@ -317,8 +400,8 @@ except Exception:
 print('Workspace ready:', WORK)
 print('Drive outputs:  ', OUT_DRIVE)
 """),
-        _code_cell(f"""# Cell 3: Mandatory CUDA preflight (SHA-256, amp_bf16 parity < 0.5, 128-pass benchmark, 3 raw eye-read smoke decodes)
-import json, subprocess, sys
+        _code_cell(f"""# Cell 3: Mandatory CUDA preflight (SHA-256, amp_bf16 parity < 0.5, VRAM batch autotune, 128-pass benchmark, 3 raw eye-read smoke decodes)
+import json, os, subprocess, sys
 from pathlib import Path
 
 WORK = Path('/content/ettin_work')
@@ -327,6 +410,11 @@ TABLE = WORK / 'results/lossdata84_foul_play_ridge_214k.npz'
 VALIDATOR_DIR = WORK / 'runtime/validator-913da36'
 PREFLIGHT_JSON = OUT_DRIVE / 'cuda_preflight_{scale}.json'
 
+env = dict(
+    os.environ,
+    PYTHONUNBUFFERED='1',
+    PYTORCH_CUDA_ALLOC_CONF=os.environ.get('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True'),
+)
 cmd = [
     sys.executable, '-u',
     str(WORK / 'repo/code/scripts/ettin_mdlm_preflight.py'),
@@ -334,13 +422,22 @@ cmd = [
     '--scale', '{scale}',
     '--table', str(TABLE),
     '--out-dir', str(OUT_DRIVE),
+    '--target-vram-frac', '0.85',
     '--showdown-dir', str(VALIDATOR_DIR),
 ]
-rc = subprocess.call(cmd, cwd=str(WORK / 'repo/code'))
+rc = subprocess.call(cmd, env=env, cwd=str(WORK / 'repo/code'))
 assert rc == 0, f'CUDA preflight failed with exit code {{rc}} — STOP before training!'
 receipt = json.loads(PREFLIGHT_JSON.read_text())
 assert receipt.get('passed') is True, 'CUDA preflight JSON reported passed=False — STOP before training!'
+rec = receipt.get('recommended_batches') or {{}}
 print('CUDA preflight receipt verified:', PREFLIGHT_JSON)
+if rec:
+    print(
+        f'Tuned Colab batches ({{rec.get("gpu_name")}}): '
+        f'micro={{rec.get("micro_batch")}} ({{rec.get("micro_batch_vram_pct")}}%), '
+        f'val={{rec.get("val_batch")}} ({{rec.get("val_batch_vram_pct")}}%), '
+        f'legality={{rec.get("legality_batch")}} ({{rec.get("legality_batch_vram_pct")}}%)'
+    )
 """),
         _code_cell("""# Cell 3b: Manual eye-read confirmation gate (AGENTS.md)
 # Read the 3 raw decoded sequences and special/end-token counts printed above by Cell 3.

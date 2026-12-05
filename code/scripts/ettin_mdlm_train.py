@@ -21,13 +21,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import gc
 import json
 import math
 import os
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -69,18 +70,113 @@ class EttinLossOutput:
 
 
 DEFAULT_EPOCHS = 80
+MAX_EPOCHS = 80
 LOSS_WEIGHTINGS: tuple[str, ...] = ('inv_t', 'uniform')
 BEST_METRICS: tuple[str, ...] = ('val_loss', 'val_unweighted_ce')
 EXPECTED_ETTIN_ROPE_THETA = 160000.0
 DEFAULT_MASK_MIX: tuple[float, float, float] = (0.0, 0.0, 1.0)
 PHASE_BUNDLE_MASK_MIX: tuple[float, float, float] = (0.5, 0.2, 0.3)
 HIGH_T_THRESHOLD = 0.8125
+PERMANENT_STOP_REASONS = frozenset({'early_stopping', 'non_finite_loss', 'worse_than_control'})
+DEFAULT_TARGET_VRAM_FRAC = 0.85
+MAX_TARGET_VRAM_FRAC = 0.95
+DEFAULT_VAL_BATCH = 32
+DEFAULT_LEGALITY_BATCH = 16
+DEFAULT_VAL_BATCH_CAP = 256
+_EVAL_BATCH_LADDER: tuple[int, ...] = (1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256)
+_ALL_AUTOBATCH_FIELDS: tuple[str, ...] = ('micro_batch', 'val_batch', 'legality_batch')
 
 
-def reader_run_name(scale: str, init_mode: str, run_name: str, *, explicit: str = '') -> str:
+def _train_probe_t(batch_size: int, global_batch: int | None = None) -> float:
+    """High-quantile upper bound on mean `t` for a micro-batch sliced from a global-step antithetic draw."""
+    mb = max(1, int(batch_size))
+    gb = mb if global_batch is None else max(mb, int(global_batch))
+    if mb >= gb:
+        return min(1.0, 0.5 + 0.5 / mb + 0.01)
+    # Finite-population std of a size-mb slice drawn without replacement from Uniform(0, 1) is sqrt((1 - mb/gb) / (12 * mb)).
+    return min(1.0, 0.5 + 5.0 * math.sqrt((1.0 - mb / gb) / (12.0 * mb)) + 0.01)
+
+
+def load_control_val_losses(
+    path: str | Path,
+    *,
+    expected_val_ordering: tuple[bool, bool] | None = None,
+) -> dict[int, float]:
+    """Load `{epoch: val_loss}` from a control run JSON (`curves` list), verifying validation ordering parity."""
+    raw = json.loads(Path(path).read_text())
+    if expected_val_ordering is not None:
+        ctrl_cfg = raw.get('config') if isinstance(raw, dict) else None
+        if not isinstance(ctrl_cfg, dict):
+            raise ValueError(
+                f'Control curve JSON {path} is missing config metadata; cannot verify validation ordering parity '
+                f'(expected val_slots={expected_val_ordering[0]}, val_moves={expected_val_ordering[1]}).'
+            )
+        ctrl_ordering = edata.resolve_val_shuffle_flags(
+            bool(ctrl_cfg.get('val_shuffle_slots', False)),
+            bool(ctrl_cfg.get('shuffle_moves', False)),
+        )
+        if ctrl_ordering != expected_val_ordering:
+            raise ValueError(
+                f'Control curve JSON {path} validation ordering mismatch: '
+                f'control=(val_slots={ctrl_ordering[0]}, val_moves={ctrl_ordering[1]}) vs '
+                f'run=(val_slots={expected_val_ordering[0]}, val_moves={expected_val_ordering[1]}). '
+                'Refusing to compare incompatible validation losses.'
+            )
+    curves = raw.get('curves') if isinstance(raw, dict) else None
+    out = (
+        {
+            int(row['epoch']): float(row['val_loss'])
+            for row in curves
+            if row.get('epoch') is not None and row.get('val_loss') is not None
+        }
+        if isinstance(curves, list)
+        else {}
+    )
+    if not out:
+        raise ValueError(f'Control curve JSON {path} contained no epoch val_loss entries')
+    return out
+
+
+class ControlCurveGuard:
+    """Stop an arm if validation loss stays strictly above a control curve for `patience` epochs after `after_epoch`."""
+
+    def __init__(
+        self,
+        control_val_losses: dict[int, float] | None = None,
+        *,
+        after_epoch: int = 5,
+        patience: int = 3,
+    ) -> None:
+        self.control_val_losses: dict[int, float] = dict(control_val_losses or {})
+        self.after_epoch: int = int(after_epoch)
+        self.patience: int = int(patience)
+        self.consecutive_worse: int = 0
+
+    def observe(self, epoch: int, val_loss: float) -> tuple[float | None, bool]:
+        ctrl = self.control_val_losses.get(int(epoch))
+        if ctrl is None:
+            return None, False
+        if int(epoch) > self.after_epoch:
+            self.consecutive_worse = (self.consecutive_worse + 1) if float(val_loss) > ctrl else 0
+        return ctrl, self.should_stop()
+
+    def should_stop(self) -> bool:
+        return bool(self.control_val_losses and self.patience > 0 and self.consecutive_worse >= self.patience)
+
+    def state_dict(self) -> dict[str, int]:
+        return {'consecutive_worse': self.consecutive_worse}
+
+    def load_state_dict(self, state: dict[str, Any] | None) -> None:
+        if not isinstance(state, dict):
+            return
+        self.consecutive_worse = int(state.get('consecutive_worse', 0))
+
+
+def reader_run_name(scale: str, init_mode: str, run_name: str, custom_name: str = '', *, explicit: str = '') -> str:
     """Descriptive reader-facing label with the code identifier in parentheses (`AGENTS.md`)."""
-    if explicit:
-        return explicit
+    chosen = (explicit or custom_name).strip()
+    if chosen:
+        return chosen
     prefix = 'Pretrained' if init_mode == 'pretrained' else 'Random-init'
     return f'{prefix} Ettin {scale.upper()} masked diffusion ({run_name})'
 
@@ -140,6 +236,7 @@ class TrainConfig:
     run_name: str = ''
     reader_name: str = ''
     epochs: int = DEFAULT_EPOCHS
+    stop_after_epoch: int | None = None
     global_batch: int = 128
     micro_batch: int = 32
     val_batch: int = 32
@@ -159,7 +256,12 @@ class TrainConfig:
     loss_weighting: str = 'inv_t'
     init_from_checkpoint: str | None = None
     constraint_probe_teams: int = 64
+    control_curve_path: str | None = None
+    worse_than_control_after_epoch: int = 5
+    worse_than_control_patience: int = 3
     shuffle_slots: bool = True
+    shuffle_moves: bool = True
+    val_shuffle_slots: bool = True
     label_noise: float = edata.LABEL_NOISE_DEFAULT
     ask_dropout: float = edata.ASK_DROPOUT_DEFAULT
     seed: int = 0
@@ -179,9 +281,26 @@ class TrainConfig:
     resume: bool = False
     smoke: bool = False
     showdown_dir: str | None = None
+    auto_batch: bool = False
+    auto_batch_fields: tuple[str, ...] = _ALL_AUTOBATCH_FIELDS
+    target_vram_frac: float = DEFAULT_TARGET_VRAM_FRAC
+    vram_receipt_path: str | None = None
+
+    def effective_end_epoch(self) -> int:
+        return self.epochs if self.stop_after_epoch is None else min(self.epochs, int(self.stop_after_epoch))
 
     def __post_init__(self) -> None:
         _validate_train_config(self)
+        if self.stop_after_epoch is not None and not (1 <= int(self.stop_after_epoch) <= self.epochs):
+            raise ValueError(f'stop_after_epoch must be in 1..{self.epochs}, got {self.stop_after_epoch}')
+        if not (0.0 < float(self.target_vram_frac) <= MAX_TARGET_VRAM_FRAC):
+            raise ValueError(
+                f'target_vram_frac must be in (0, {MAX_TARGET_VRAM_FRAC}], got {self.target_vram_frac}'
+            )
+        if int(self.worse_than_control_patience) < 1:
+            raise ValueError(f'worse_than_control_patience must be >= 1, got {self.worse_than_control_patience}')
+        if int(self.worse_than_control_after_epoch) < 0:
+            raise ValueError(f'worse_than_control_after_epoch must be >= 0, got {self.worse_than_control_after_epoch}')
 
 
 def resolve_device(requested: str = 'auto') -> torch.device:
@@ -416,7 +535,7 @@ def _sample_mixed_u_mask(
     mon_group_ids: torch.Tensor | None,
 ) -> torch.Tensor:
     """Sample `[B, L]` masking uniforms for token-only or `(p_field, p_mon, p_token)` mixed masking (#559)."""
-    if mask_mix == DEFAULT_MASK_MIX:
+    if tuple(float(x) for x in mask_mix) == DEFAULT_MASK_MIX:
         return torch.rand((batch_size, seq_len), device=device, generator=generator, dtype=torch.float32)
     p_field, p_mon, _ = mask_mix
     mode_u = torch.rand((batch_size,), device=device, generator=generator, dtype=torch.float32)
@@ -564,6 +683,439 @@ def verify_cuda_bf16_parity(
     return {'skipped': False, 'passed': passed, 'max_logit_diff': max_diff, 'mean_logit_diff': mean_diff}
 
 
+def _micro_batch_candidates(global_batch: int) -> list[int]:
+    """Return sorted exact divisors of `global_batch` so gradient accumulation stays mathematically exact."""
+    gb = max(1, int(global_batch))
+    return [d for d in range(1, gb + 1) if gb % d == 0]
+
+
+def _eval_batch_candidates(base: int, cap: int) -> list[int]:
+    """Return sorted candidate batch sizes up to `cap`, including 1.5x steps (12/24/48/96/192)."""
+    limit = max(1, int(cap))
+    vals = {b for b in _EVAL_BATCH_LADDER if b <= limit}
+    vals.add(max(1, min(int(base), limit)))
+    vals.add(limit)
+    return sorted(vals)
+
+
+def _is_cuda_oom(exc: BaseException) -> bool:
+    oom_cls = getattr(torch.cuda, 'OutOfMemoryError', ())
+    return bool((oom_cls and isinstance(exc, oom_cls)) or 'out of memory' in str(exc).lower())
+
+
+def _normalize_probe_result(res: int | tuple[int, int] | None) -> tuple[int, int] | None:
+    if res is None:
+        return None
+    if isinstance(res, tuple):
+        return int(res[0]), int(res[1])
+    val = int(res)
+    return val, val
+
+
+def _probe_row(
+    bsz: int,
+    mem_pair: tuple[int, int] | None,
+    *,
+    target_bytes: int,
+    total_bytes: int,
+) -> dict[str, Any]:
+    if mem_pair is None:
+        return {
+            'batch_size': int(bsz),
+            'peak_alloc_mib': None,
+            'peak_reserved_mib': None,
+            'peak_mem_mib': None,
+            'vram_pct': None,
+            'oom': True,
+            'fits_target': False,
+        }
+    alloc_b, reserved_b = mem_pair
+    peak_b = max(alloc_b, reserved_b)
+    pct = 100.0 * peak_b / max(total_bytes, 1)
+    return {
+        'batch_size': int(bsz),
+        'peak_alloc_mib': round(alloc_b / (1024 ** 2), 1),
+        'peak_reserved_mib': round(reserved_b / (1024 ** 2), 1),
+        'peak_mem_mib': round(peak_b / (1024 ** 2), 1),
+        'vram_pct': round(pct, 1),
+        'oom': False,
+        'fits_target': peak_b <= target_bytes,
+    }
+
+
+def _probe_ascending(
+    candidates: Sequence[int],
+    probe_fn: Callable[[int], int | tuple[int, int] | None],
+    *,
+    target_bytes: int,
+    total_bytes: int,
+) -> tuple[int | None, tuple[int, int], int | None, tuple[int, int], list[dict[str, Any]]]:
+    rows: list[dict[str, Any]] = []
+    best_b: int | None = None
+    best_pair = (0, 0)
+    fallback_b: int | None = None
+    fallback_pair = (0, 0)
+    for bsz in candidates:
+        pair = _normalize_probe_result(probe_fn(bsz))
+        rows.append(_probe_row(bsz, pair, target_bytes=target_bytes, total_bytes=total_bytes))
+        if pair is None:
+            break
+        if fallback_b is None:
+            fallback_b, fallback_pair = bsz, pair
+        if max(pair) <= target_bytes:
+            best_b, best_pair = bsz, pair
+        else:
+            break
+    return best_b, best_pair, fallback_b, fallback_pair, rows
+
+
+def _probe_descending(
+    candidates: Sequence[int],
+    probe_fn: Callable[[int], int | tuple[int, int] | None],
+    *,
+    target_bytes: int,
+    total_bytes: int,
+    fallback_b: int | None,
+    fallback_pair: tuple[int, int],
+) -> tuple[int | None, tuple[int, int], int | None, tuple[int, int], list[dict[str, Any]]]:
+    rows: list[dict[str, Any]] = []
+    best_b: int | None = None
+    best_pair = (0, 0)
+    for bsz in reversed(candidates):
+        pair = _normalize_probe_result(probe_fn(bsz))
+        rows.append(_probe_row(bsz, pair, target_bytes=target_bytes, total_bytes=total_bytes))
+        if pair is None:
+            continue
+        fallback_b, fallback_pair = bsz, pair
+        if max(pair) <= target_bytes:
+            best_b, best_pair = bsz, pair
+            break
+    return best_b, best_pair, fallback_b, fallback_pair, rows
+
+
+def _select_batch_for_vram_target(
+    candidates: Sequence[int],
+    base: int,
+    probe_fn: Callable[[int], int | tuple[int, int] | None],
+    *,
+    target_bytes: int,
+    total_bytes: int,
+    label: str = 'batch',
+) -> tuple[int, tuple[int, int], bool, list[dict[str, Any]]]:
+    """Pick the largest candidate batch whose measured peak VRAM stays within `target_bytes`."""
+    ordered = sorted({max(1, int(c)) for c in candidates})
+    start_idx = max((i for i, val in enumerate(ordered) if val <= int(base)), default=0)
+
+    best_b, best_pair, fb_b, fb_pair, rows = _probe_ascending(
+        ordered[start_idx:], probe_fn, target_bytes=target_bytes, total_bytes=total_bytes
+    )
+    if best_b is None and start_idx > 0:
+        best_b, best_pair, fb_b, fb_pair, down_rows = _probe_descending(
+            ordered[:start_idx], probe_fn, target_bytes=target_bytes, total_bytes=total_bytes,
+            fallback_b=fb_b, fallback_pair=fb_pair,
+        )
+        rows.extend(down_rows)
+
+    if best_b is not None:
+        return best_b, best_pair, True, rows
+    if fb_b is not None:
+        return fb_b, fb_pair, False, rows
+    raise RuntimeError(
+        f'CUDA VRAM autotune failed for {label}: every candidate batch {ordered} ran out of memory'
+    )
+
+
+def _estimate_unallocated_training_overhead_bytes(
+    model: torch.nn.Module,
+    *,
+    optimizer: torch.optim.Optimizer | None = None,
+    include_ema: bool = False,
+    include_optim: bool = False,
+    include_grad: bool = False,
+) -> int:
+    """Estimate GPU bytes for EMA weights, AdamW moments, and accumulated gradients not yet allocated."""
+    total_param_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+    trainable_bytes = sum(p.numel() * p.element_size() for p in model.parameters() if p.requires_grad)
+    overhead = total_param_bytes if include_ema else 0
+    if include_optim and (optimizer is None or len(optimizer.state) == 0):
+        overhead += 2 * trainable_bytes
+    if include_grad:
+        has_grad = any(p.grad is not None for p in model.parameters() if p.requires_grad)
+        if not has_grad:
+            overhead += trainable_bytes
+    return int(overhead)
+
+
+def _tile_rows(rows_x: np.ndarray, rows_w: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
+    if len(rows_x) >= count:
+        return rows_x[:count], rows_w[:count]
+    reps = math.ceil(count / max(len(rows_x), 1))
+    return np.tile(rows_x, (reps, 1))[:count], np.tile(rows_w, reps)[:count]
+
+
+def _cuda_peak_bytes_after(device: torch.device, overhead_bytes: int) -> tuple[int, int]:
+    torch.cuda.synchronize(device)
+    alloc = int(torch.cuda.max_memory_allocated(device)) + int(overhead_bytes)
+    reserved = int(torch.cuda.max_memory_reserved(device)) + int(overhead_bytes)
+    return alloc, reserved
+
+
+def _reset_cuda_probe_memory(device: torch.device, model: torch.nn.Module) -> None:
+    model.zero_grad(set_to_none=True)
+    gc.collect()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats(device)
+
+
+def _make_cuda_batch_probes(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    *,
+    device: torch.device,
+    global_batch: int = 128,
+    use_amp_bf16: bool,
+    val_strata_t: Sequence[float],
+    legality_ask: float,
+    legality_guidance: float,
+    eval_overhead_bytes: int,
+    train_overhead_bytes: int,
+) -> dict[str, Callable[[int], tuple[int, int] | None]]:
+    """Build non-mutating CUDA peak-memory probes for training, validation, and CFG legality sampling."""
+    max_val_t = float(max(val_strata_t))
+    dev_idx = 0 if device.index is None else int(device.index)
+    cond_row = torch.from_numpy(batcher.blank_canvas_ids(legality_ask)).to(device)
+    uncond_row = (
+        torch.from_numpy(batcher.blank_canvas_ids(None)).to(device)
+        if float(legality_guidance) != 1.0
+        else None
+    )
+
+    def probe_train(bsz: int) -> tuple[int, int] | None:
+        was_training = model.training
+        model.train()
+        try:
+            _reset_cuda_probe_memory(device, model)
+            with torch.random.fork_rng(devices=[dev_idx], device_type='cuda'):
+                sx, sw = _tile_rows(train_x, train_w, bsz)
+                batch, _, _ = batcher.assemble(sx, sw)
+                t_vec = torch.full((bsz,), _train_probe_t(bsz, global_batch), device=device, dtype=torch.float32)
+                out = ettin_mdlm_loss(
+                    model, batch.to(device), mask_id=batcher.mask_id, t_values=t_vec, use_amp_bf16=use_amp_bf16
+                )
+                out.loss.backward()
+                del out, batch, t_vec
+            return _cuda_peak_bytes_after(device, train_overhead_bytes)
+        except RuntimeError as exc:
+            if not _is_cuda_oom(exc):
+                raise
+            return None
+        finally:
+            model.zero_grad(set_to_none=True)
+            model.train(was_training)
+            gc.collect()
+            torch.cuda.empty_cache()
+
+    def probe_val(bsz: int) -> tuple[int, int] | None:
+        was_training = model.training
+        model.eval()
+        try:
+            _reset_cuda_probe_memory(device, model)
+            with torch.no_grad(), torch.random.fork_rng(devices=[dev_idx], device_type='cuda'):
+                sx, sw = _tile_rows(val_x, val_w, bsz)
+                batch, _, _ = batcher.assemble(sx, sw)
+                t_vec = torch.full((bsz,), max_val_t, device=device, dtype=torch.float32)
+                out = ettin_mdlm_loss(
+                    model, batch.to(device), mask_id=batcher.mask_id, t_values=t_vec, use_amp_bf16=use_amp_bf16
+                )
+                del out, batch, t_vec
+            return _cuda_peak_bytes_after(device, eval_overhead_bytes)
+        except RuntimeError as exc:
+            if not _is_cuda_oom(exc):
+                raise
+            return None
+        finally:
+            model.train(was_training)
+            gc.collect()
+            torch.cuda.empty_cache()
+
+    def probe_legality(bsz: int) -> tuple[int, int] | None:
+        was_training = model.training
+        model.eval()
+        try:
+            _reset_cuda_probe_memory(device, model)
+            with torch.no_grad(), torch.random.fork_rng(devices=[dev_idx], device_type='cuda'):
+                res = esample.sample_ettin_mdlm(
+                    model,
+                    cond_row.unsqueeze(0).expand(bsz, -1),
+                    batcher.slot_indices,
+                    mask_id=batcher.mask_id,
+                    canvas_uncond=None if uncond_row is None else uncond_row.unsqueeze(0).expand(bsz, -1),
+                    guidance=legality_guidance,
+                    temperature=1.0,
+                    steps=2,
+                    row_seeds=list(range(2026, 2026 + bsz)),
+                    use_amp_bf16=use_amp_bf16,
+                )
+                del res
+            return _cuda_peak_bytes_after(device, eval_overhead_bytes)
+        except RuntimeError as exc:
+            if not _is_cuda_oom(exc):
+                raise
+            return None
+        finally:
+            model.train(was_training)
+            gc.collect()
+            torch.cuda.empty_cache()
+
+    return {'micro_batch': probe_train, 'val_batch': probe_val, 'legality_batch': probe_legality}
+
+
+def _tune_or_pin(
+    field_name: str,
+    tune_set: set[str],
+    candidates: Sequence[int],
+    base: int,
+    probe_fn: Callable[[int], int | tuple[int, int] | None],
+    *,
+    target_bytes: int,
+    total_bytes: int,
+) -> tuple[int, tuple[int, int], bool, list[dict[str, Any]]]:
+    if field_name not in tune_set:
+        return int(base), (0, 0), True, []
+    return _select_batch_for_vram_target(
+        candidates, base, probe_fn, target_bytes=target_bytes, total_bytes=total_bytes, label=field_name
+    )
+
+
+def autotune_cuda_batch_sizes(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    *,
+    device: torch.device,
+    global_batch: int = 128,
+    base_micro_batch: int = 32,
+    base_val_batch: int = DEFAULT_VAL_BATCH,
+    base_legality_batch: int = DEFAULT_LEGALITY_BATCH,
+    legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS,
+    val_strata_t: Sequence[float] = edata.VAL_STRATA_T,
+    legality_ask: float = esample.DEFAULT_LEGALITY_ASK,
+    legality_guidance: float = esample.DEFAULT_GUIDANCE,
+    use_amp_bf16: bool = True,
+    target_vram_frac: float = DEFAULT_TARGET_VRAM_FRAC,
+    tune_fields: Sequence[str] = _ALL_AUTOBATCH_FIELDS,
+    optimizer: torch.optim.Optimizer | None = None,
+    include_ema_overhead: bool = False,
+    include_optim_overhead: bool = True,
+    _total_bytes: int | None = None,
+    _gpu_name: str | None = None,
+    _probes: dict[str, Callable[[int], int | tuple[int, int] | None]] | None = None,
+) -> dict[str, Any]:
+    """Tune `micro_batch`, `val_batch`, and `legality_batch` to target `target_vram_frac` on CUDA without altering `global_batch`."""
+    if not (0.0 < float(target_vram_frac) <= MAX_TARGET_VRAM_FRAC):
+        raise ValueError(f'target_vram_frac must be in (0, {MAX_TARGET_VRAM_FRAC}], got {target_vram_frac}')
+    if _probes is None and device.type != 'cuda':
+        raise ValueError(f'autotune_cuda_batch_sizes requires a CUDA device, got {device}')
+
+    total_bytes = int(
+        _total_bytes if _total_bytes is not None else torch.cuda.get_device_properties(device).total_memory
+    )
+    gpu_name = str(_gpu_name if _gpu_name is not None else torch.cuda.get_device_name(device))
+    target_bytes = int(total_bytes * float(target_vram_frac))
+    tune_set = set(tune_fields)
+
+    if _probes is None:
+        eval_overhead = _estimate_unallocated_training_overhead_bytes(
+            model, optimizer=optimizer, include_ema=include_ema_overhead,
+            include_optim=include_optim_overhead, include_grad=False,
+        )
+        train_overhead = _estimate_unallocated_training_overhead_bytes(
+            model, optimizer=optimizer, include_ema=include_ema_overhead,
+            include_optim=include_optim_overhead, include_grad=True,
+        )
+        probes = _make_cuda_batch_probes(
+            model, batcher, train_x, train_w, val_x, val_w,
+            device=device, global_batch=global_batch, use_amp_bf16=use_amp_bf16, val_strata_t=val_strata_t,
+            legality_ask=legality_ask, legality_guidance=legality_guidance,
+            eval_overhead_bytes=eval_overhead, train_overhead_bytes=train_overhead,
+        )
+    else:
+        probes = _probes
+
+    micro_b, micro_pair, micro_ok, micro_rows = _tune_or_pin(
+        'micro_batch', tune_set, _micro_batch_candidates(global_batch), base_micro_batch,
+        probes['micro_batch'], target_bytes=target_bytes, total_bytes=total_bytes,
+    )
+    val_cap = min(DEFAULT_VAL_BATCH_CAP, max(1, len(val_x)))
+    val_b, val_pair, val_ok, val_rows = _tune_or_pin(
+        'val_batch', tune_set, _eval_batch_candidates(base_val_batch, val_cap), base_val_batch,
+        probes['val_batch'], target_bytes=target_bytes, total_bytes=total_bytes,
+    )
+    leg_cap = max(1, int(legality_teams))
+    leg_b, leg_pair, leg_ok, leg_rows = _tune_or_pin(
+        'legality_batch', tune_set, _eval_batch_candidates(base_legality_batch, leg_cap), base_legality_batch,
+        probes['legality_batch'], target_bytes=target_bytes, total_bytes=total_bytes,
+    )
+
+    if _probes is None and device.type == 'cuda':
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    def _mib(n: int) -> float:
+        return round(n / (1024 ** 2), 1)
+
+    def _pct(n: int) -> float:
+        return round(100.0 * n / max(total_bytes, 1), 1)
+
+    micro_peak, val_peak, leg_peak = max(micro_pair), max(val_pair), max(leg_pair)
+    overall_alloc = max(micro_pair[0], val_pair[0], leg_pair[0])
+    overall_res = max(micro_pair[1], val_pair[1], leg_pair[1])
+    overall_peak = max(overall_alloc, overall_res)
+    return {
+        'passed': bool(micro_ok and val_ok and leg_ok),
+        'gpu_name': gpu_name,
+        'total_mem_mib': _mib(total_bytes),
+        'target_vram_frac': float(target_vram_frac),
+        'target_mem_mib': _mib(target_bytes),
+        'tuned_fields': sorted(tune_set),
+        'global_batch': int(global_batch),
+        'micro_batch': int(micro_b),
+        'val_batch': int(val_b),
+        'legality_batch': int(leg_b),
+        'micro_batch_fits_target': bool(micro_ok),
+        'val_batch_fits_target': bool(val_ok),
+        'legality_batch_fits_target': bool(leg_ok),
+        'micro_batch_peak_alloc_mib': _mib(micro_pair[0]),
+        'micro_batch_peak_reserved_mib': _mib(micro_pair[1]),
+        'micro_batch_peak_mib': _mib(micro_peak),
+        'micro_batch_vram_pct': _pct(micro_peak),
+        'val_batch_peak_alloc_mib': _mib(val_pair[0]),
+        'val_batch_peak_reserved_mib': _mib(val_pair[1]),
+        'val_batch_peak_mib': _mib(val_peak),
+        'val_batch_vram_pct': _pct(val_peak),
+        'legality_batch_peak_alloc_mib': _mib(leg_pair[0]),
+        'legality_batch_peak_reserved_mib': _mib(leg_pair[1]),
+        'legality_batch_peak_mib': _mib(leg_peak),
+        'legality_batch_vram_pct': _pct(leg_peak),
+        'peak_alloc_mib': _mib(overall_alloc),
+        'peak_reserved_mib': _mib(overall_res),
+        'peak_mem_mib': _mib(overall_peak),
+        'peak_vram_pct': _pct(overall_peak),
+        'probes': {
+            'micro_batch': micro_rows,
+            'val_batch': val_rows,
+            'legality_batch': leg_rows,
+        },
+    }
+
+
 class LossAccumulator:
     """Typed running accumulator for total, value-token, `[PAD]`-token, per-`t`-stratum, and `(t_band, field)` losses."""
 
@@ -661,21 +1213,40 @@ def evaluate_deterministic_val(
     strata_t: Sequence[float] = edata.VAL_STRATA_T,
     use_amp_bf16: bool = False,
     base_seed: int = 20261130,
+    shuffle_slots: bool = True,
+    shuffle_moves: bool | None = None,
 ) -> dict[str, Any]:
-    """Evaluate exact noise-free validation rows across fixed `t` strata with per-(row, stratum) masks."""
+    """Evaluate exact noise-free validation rows across fixed `t` strata with per-(row, stratum) masks.
+
+    When `shuffle_slots=True` (default), each row receives a fixed per-`(base_seed, row_idx)` permutation
+    of its 6 Pokémon slots (and non-empty moves when `shuffle_moves` is True, defaulting to `shuffle_slots`),
+    decoupling validation from on-disk alphabetical ordering while staying strictly invariant to `batch_size`.
+    """
     was_training = model.training
     model.eval()
     total_acc = LossAccumulator()
     per_stratum: dict[str, dict[str, float]] = {}
     n_rows = len(val_x)
     ft_ids_t = torch.from_numpy(batcher.slot_field_type_ids).to(device=device)
+    eff_shuffle_moves = shuffle_slots if shuffle_moves is None else bool(shuffle_moves)
+    eval_x = (
+        edata.deterministic_shuffle_rows_84(
+            val_x,
+            empty_move_id=batcher.empty_move_id,
+            base_seed=base_seed,
+            shuffle_slots=shuffle_slots,
+            shuffle_moves=eff_shuffle_moves,
+        )
+        if (shuffle_slots or eff_shuffle_moves)
+        else val_x
+    )
 
     for s_idx, t_val in enumerate(strata_t):
         s_acc = LossAccumulator()
         for start in range(0, n_rows, int(batch_size)):
             end = min(start + int(batch_size), n_rows)
             row_ids = list(range(start, end))
-            batch, _, _ = batcher.assemble(val_x[start:end], val_w[start:end])
+            batch, _, _ = batcher.assemble(eval_x[start:end], val_w[start:end])
             batch = batch.to(device)
             u_mask = edata.deterministic_stratum_u_mask(row_ids, s_idx, batcher.seq_len, base_seed=base_seed)
             t_vec = torch.full((end - start,), float(t_val), device=device, dtype=torch.float32)
@@ -695,6 +1266,8 @@ def evaluate_deterministic_val(
     if was_training:
         model.train()
     summary = total_acc.finalize()
+    summary['shuffle_slots'] = bool(shuffle_slots)
+    summary['shuffle_moves'] = bool(eff_shuffle_moves)
     summary['by_stratum'] = per_stratum
     return summary
 
@@ -898,10 +1471,22 @@ def update_ema(ema_model: torch.nn.Module, model: torch.nn.Module, *, step: int,
         ema_p.data.mul_(d).add_(p.data, alpha=1.0 - d)
 
 
+def _sanitize_json(obj: Any) -> Any:
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json(v) for v in obj]
+    if isinstance(obj, tuple):
+        return [_sanitize_json(v) for v in obj]
+    return obj
+
+
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.json.tmp')
-    tmp.write_text(json.dumps(payload, indent=2) + '\n')
+    tmp.write_text(json.dumps(_sanitize_json(payload), indent=2, allow_nan=False) + '\n')
     os.replace(tmp, path)
 
 
@@ -945,6 +1530,15 @@ def _ema_checkpoint_payload(
     }
 
 
+def _slice_ettin_batch(batch: edata.EttinBatch, start: int, end: int) -> edata.EttinBatch:
+    return edata.EttinBatch(
+        batch.input_ids[start:end],
+        batch.labels[start:end],
+        batch.attention_mask[start:end],
+        batch.slot_pad_mask[start:end],
+    )
+
+
 def _train_one_epoch(
     model: torch.nn.Module,
     ema_model: torch.nn.Module,
@@ -961,7 +1555,7 @@ def _train_one_epoch(
     epoch_rng: np.random.Generator,
     mask_gen: torch.Generator,
 ) -> tuple[dict[str, float], int, float, float]:
-    """Run one epoch with gradient accumulation and return `(train_metrics, new_step, last_lr, last_grad_norm)`."""
+    """Run one epoch with micro-batch-invariant global-step draws & gradient accumulation."""
     model.train()
     n_train = len(train_x)
     perm = epoch_rng.permutation(n_train)
@@ -973,23 +1567,31 @@ def _train_one_epoch(
 
     for step_start in range(0, n_train, cfg.global_batch):
         step_idx = perm[step_start:step_start + cfg.global_batch]
-        chunks = [step_idx[i:i + cfg.micro_batch] for i in range(0, len(step_idx), cfg.micro_batch)]
+        step_n = len(step_idx)
+        step_batch, _, _ = batcher.assemble(
+            train_x[step_idx],
+            train_w[step_idx],
+            shuffle_slots=cfg.shuffle_slots,
+            shuffle_moves=cfg.shuffle_moves,
+            label_noise=cfg.label_noise,
+            ask_dropout=cfg.ask_dropout,
+            rng=epoch_rng,
+        )
+        step_t = antithetic_t(step_n, device, mask_gen)
+        step_u = torch.rand(
+            (step_n, step_batch.input_ids.shape[1]), device=device, generator=mask_gen, dtype=torch.float32
+        )
         optimizer.zero_grad(set_to_none=True)
-        step_rows = float(len(step_idx))
-        for chunk in chunks:
-            batch, _, _ = batcher.assemble(
-                train_x[chunk],
-                train_w[chunk],
-                shuffle_slots=cfg.shuffle_slots,
-                label_noise=cfg.label_noise,
-                ask_dropout=cfg.ask_dropout,
-                rng=epoch_rng,
-            )
+        step_rows = float(step_n)
+        for micro_start in range(0, step_n, cfg.micro_batch):
+            micro_end = min(micro_start + cfg.micro_batch, step_n)
+            chunk_batch = _slice_ettin_batch(step_batch, micro_start, micro_end).to(device)
             out = ettin_mdlm_loss(
                 model,
-                batch.to(device),
+                chunk_batch,
                 mask_id=batcher.mask_id,
-                generator=mask_gen,
+                t_values=step_t[micro_start:micro_end],
+                u_mask=step_u[micro_start:micro_end],
                 use_amp_bf16=use_amp_bf16,
                 track_strata=True,
                 mask_mix=cfg.mask_mix,
@@ -997,7 +1599,16 @@ def _train_one_epoch(
                 semantic_group_ids=sem_ids_t,
                 mon_group_ids=mon_ids_t,
             )
-            (out.loss * (float(len(chunk)) / step_rows)).backward()
+            if not torch.isfinite(out.loss):
+                optimizer.zero_grad(set_to_none=True)
+                return {
+                    'loss': float('nan'),
+                    'unweighted_ce': float('nan'),
+                    'value_ce': float('nan'),
+                    'pad_ce': float('nan'),
+                    'non_finite': True,
+                }, step, last_lr, float('nan')
+            (out.loss * (float(micro_end - micro_start) / step_rows)).backward()
             acc.add(out)
 
         last_lr = float(lr_at(step))
@@ -1005,6 +1616,7 @@ def _train_one_epoch(
             group['lr'] = last_lr
         last_grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip).item())
         optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
         step += 1
         update_ema(ema_model, model, step=step, decay=cfg.ema_decay)
 
@@ -1032,6 +1644,22 @@ def _attach_probe_fields(entry: dict[str, Any], val_metrics: dict[str, Any], pro
             entry['probe_seconds'] = float(probe['seconds'])
 
 
+def _cuda_epoch_vram_stats(device: torch.device) -> dict[str, Any]:
+    if device.type != 'cuda':
+        return {}
+    total_mib = torch.cuda.get_device_properties(device).total_memory / (1024 ** 2)
+    alloc_mib = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
+    res_mib = torch.cuda.max_memory_reserved(device) / (1024 ** 2)
+    return {
+        'gpu_name': torch.cuda.get_device_name(device),
+        'cuda_total_mem_mib': round(total_mib, 1),
+        'cuda_max_mem_allocated_mib': round(alloc_mib, 1),
+        'cuda_max_mem_reserved_mib': round(res_mib, 1),
+        'cuda_max_mem_allocated_pct': round(100.0 * alloc_mib / max(total_mib, 1e-6), 1),
+        'cuda_max_mem_reserved_pct': round(100.0 * res_mib / max(total_mib, 1e-6), 1),
+    }
+
+
 def _flatten_epoch_entry(
     epoch: int,
     val_metrics: dict[str, Any],
@@ -1043,6 +1671,8 @@ def _flatten_epoch_entry(
     lr: float | None = None,
     step: int = 0,
     grad_norm: float | None = None,
+    cfg: TrainConfig | None = None,
+    vram_stats: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         'epoch': int(epoch),
@@ -1057,6 +1687,14 @@ def _flatten_epoch_entry(
         'epoch_seconds': round(float(epoch_seconds), 3),
     }
     _attach_probe_fields(entry, val_metrics, probe)
+    if cfg is not None:
+        entry.update({
+            'micro_batch': int(cfg.micro_batch),
+            'val_batch': int(cfg.val_batch),
+            'legality_batch': int(cfg.legality_batch),
+        })
+    if vram_stats:
+        entry.update(vram_stats)
     if train_metrics is not None:
         entry.update({
             'train_loss': float(train_metrics['loss']),
@@ -1131,6 +1769,17 @@ def _wandb_pad_diag_scalars(entry: dict[str, Any]) -> dict[str, float]:
     return extra
 
 
+def _read_bundle_manifest() -> dict[str, Any] | None:
+    manifest = Path(__file__).resolve().parents[2] / 'bundle_manifest.json'
+    if not manifest.exists():
+        return None
+    try:
+        raw = json.loads(manifest.read_text())
+        return raw if isinstance(raw, dict) else None
+    except Exception:
+        return None
+
+
 def _git_head_sha() -> str | None:
     import subprocess
 
@@ -1141,9 +1790,13 @@ def _git_head_sha() -> str | None:
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
-        return out or None
+        if out:
+            return out
     except Exception:
-        return None
+        pass
+    manifest = _read_bundle_manifest()
+    commit = manifest.get('git_commit') if manifest else None
+    return str(commit) if commit else None
 
 
 def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha256: str) -> dict[str, Any]:
@@ -1167,7 +1820,35 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
         'init_from_checkpoint': Path(cfg.init_from_checkpoint).name if cfg.init_from_checkpoint else None,
         'seed': int(cfg.seed),
         'val_strata_t': [float(t) for t in cfg.val_strata_t],
+        'shuffle_slots': bool(cfg.shuffle_slots),
+        'shuffle_moves': bool(cfg.shuffle_moves),
+        'val_shuffle_slots': bool(cfg.val_shuffle_slots),
     }
+
+
+_LEGACY_PROVENANCE_DEFAULTS: dict[str, Any] = {
+    'lr_schedule': 'gidd_cosine',
+    'adam_beta2': 0.98,
+    'best_metric': 'val_loss',
+    'global_attn_every_n_layers': None,
+    'mask_mix': [0.0, 0.0, 1.0],
+    'loss_weighting': 'inv_t',
+    'init_from_checkpoint': None,
+}
+
+
+def _provenance_value_matches(
+    key: str,
+    saved: dict[str, Any],
+    current: dict[str, Any],
+    *,
+    is_wsd_constant: bool,
+) -> bool:
+    saved_val = saved[key] if key in saved else _LEGACY_PROVENANCE_DEFAULTS.get(key)
+    cur_val = current.get(key)
+    if key == 'epochs' and is_wsd_constant and saved_val is not None and cur_val is not None:
+        return int(cur_val) >= int(saved_val)
+    return saved_val == cur_val
 
 
 def _verify_resume_provenance(saved: dict[str, Any] | None, current: dict[str, Any], resume_path: Path) -> None:
@@ -1176,10 +1857,12 @@ def _verify_resume_provenance(saved: dict[str, Any] | None, current: dict[str, A
             f'Resume checkpoint {resume_path} is missing provenance metadata; refusing to splice '
             'unknown state into the current experiment.'
         )
+    saved_sched = saved.get('lr_schedule', _LEGACY_PROVENANCE_DEFAULTS['lr_schedule'])
+    is_wsd_constant = saved_sched == 'wsd_constant' and current.get('lr_schedule') == 'wsd_constant'
     mismatches = [
-        f'{k}: saved={saved.get(k)!r} vs current={current.get(k)!r}'
+        f'{k}: saved={saved.get(k, _LEGACY_PROVENANCE_DEFAULTS.get(k))!r} vs current={current.get(k)!r}'
         for k in current
-        if saved.get(k) != current.get(k)
+        if not _provenance_value_matches(k, saved, current, is_wsd_constant=is_wsd_constant)
     ]
     if mismatches:
         raise ValueError(
@@ -1206,9 +1889,10 @@ def _maybe_resume_state(
     *,
     device: torch.device,
     expected_provenance: dict[str, Any],
-) -> tuple[int, int, list[dict[str, Any]]]:
+    control_guard: ControlCurveGuard | None = None,
+) -> tuple[int, int, list[dict[str, Any]], str | None]:
     if not resume_path.exists():
-        return 0, 0, []
+        return 0, 0, [], None
     ck = ckpt_io.load_checkpoint(resume_path, trusted_objects=True, map_location='cpu')
     _verify_resume_provenance(ck.get('provenance'), expected_provenance, resume_path)
     model.load_state_dict(ck['model_state_dict'])
@@ -1217,7 +1901,10 @@ def _maybe_resume_state(
     ema_model.to(device)
     optimizer.load_state_dict(ck['optimizer_state_dict'])
     stopper.load_state_dict(ck['stopper_state'])
-    return int(ck['epoch']), int(ck['step']), list(ck.get('curves', ()))
+    if control_guard is not None:
+        control_guard.load_state_dict(ck.get('control_guard_state'))
+    term_reason = ck.get('terminal_stop_reason')
+    return int(ck['epoch']), int(ck['step']), list(ck.get('curves', ())), (str(term_reason) if term_reason else None)
 
 
 def _save_resume_state(
@@ -1232,6 +1919,8 @@ def _save_resume_state(
     curves: list[dict[str, Any]],
     provenance: dict[str, Any],
     wandb_run_id: str | None = None,
+    control_guard: ControlCurveGuard | None = None,
+    terminal_stop_reason: str | None = None,
 ) -> None:
     _atomic_save_torch(
         resume_path,
@@ -1244,6 +1933,8 @@ def _save_resume_state(
             'ema_state_dict': {k: v.detach().cpu() for k, v in ema_model.state_dict().items()},
             'optimizer_state_dict': optimizer.state_dict(),
             'stopper_state': stopper.state_dict(),
+            'control_guard_state': control_guard.state_dict() if control_guard is not None else None,
+            'terminal_stop_reason': terminal_stop_reason,
             'curves': curves,
         },
     )
@@ -1287,6 +1978,7 @@ def _run_eval_and_legality(
             'validate_fn and legality_teams >= 1 are required: every text diffusion training run '
             'must log per-epoch rule-breaking shares (AGENTS.md)'
         )
+    val_slots, val_moves = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
     val_metrics = evaluate_deterministic_val(
         ema_model,
         batcher,
@@ -1296,6 +1988,8 @@ def _run_eval_and_legality(
         batch_size=cfg.val_batch,
         strata_t=cfg.val_strata_t,
         use_amp_bf16=use_amp_bf16,
+        shuffle_slots=val_slots,
+        shuffle_moves=val_moves,
     )
     legality = esample.evaluate_epoch_legality(
         ema_model,
@@ -1356,12 +2050,13 @@ def _build_run_record(
     train_name_lengths: dict[str, dict[str, float]] | None,
     tracker: wandb_track.WandbTracker | None = None,
     nats_excluded_from_val: int = 0,
+    vram_autotune: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     run_name = cfg.run_name or spec.arm_code(cfg.init_mode)
     best_metric_val = None if not math.isfinite(stopper.best) else float(stopper.best)
     return {
         'run_name': run_name,
-        'reader_name': reader_run_name(cfg.scale, cfg.init_mode, run_name, explicit=cfg.reader_name),
+        'reader_name': reader_run_name(cfg.scale, cfg.init_mode, run_name, cfg.reader_name),
         'arm_code': spec.arm_code(cfg.init_mode),
         'scale': cfg.scale,
         'init_mode': cfg.init_mode,
@@ -1382,6 +2077,7 @@ def _build_run_record(
         'stop_reason': stop_reason,
         'minutes': round(float(minutes), 3),
         'wandb': tracker.metadata() if tracker is not None else None,
+        'vram_autotune': vram_autotune,
         'config': asdict(cfg),
         'train_name_lengths': train_name_lengths,
         'curves': curves,
@@ -1419,7 +2115,10 @@ def _save_epoch_checkpoints(
                 best_val_loss=best_val_loss, best_metric_value=best_metric_value,
             ),
         )
-    if epoch in cfg.matched_epochs:
+    save_matched = epoch in cfg.matched_epochs or (
+        cfg.lr_schedule == 'wsd_constant' and epoch > 80 and epoch % 10 == 0
+    )
+    if save_matched:
         ep_dir = out_dir / run_name
         _atomic_save_torch(
             ep_dir / f'{run_name}_ep{epoch:02d}.pt',
@@ -1428,6 +2127,60 @@ def _save_epoch_checkpoints(
                 best_val_loss=best_val_loss, best_metric_value=best_metric_value,
             ),
         )
+
+
+def _determine_resume_stop_reason(
+    cfg: TrainConfig,
+    stopper: EarlyStopper,
+    control_guard: ControlCurveGuard,
+    start_epoch: int,
+    saved_term_reason: str | None,
+) -> str | None:
+    if start_epoch <= 0:
+        return None
+    if saved_term_reason in PERMANENT_STOP_REASONS:
+        return saved_term_reason
+    if stopper.should_stop(start_epoch):
+        return 'early_stopping'
+    if control_guard.should_stop():
+        return 'worse_than_control'
+    end_epoch = cfg.effective_end_epoch()
+    if start_epoch >= end_epoch:
+        return 'scheduled_stop' if end_epoch < cfg.epochs else 'epoch_cap'
+    return None
+
+
+def _final_ckpt_needs_update(final_ckpt_path: Path, expected_epoch: int) -> bool:
+    if not final_ckpt_path.exists():
+        return True
+    try:
+        ck = ckpt_io.load_checkpoint(final_ckpt_path, trusted_objects=True, map_location='cpu')
+        return int(ck.get('epoch', -1)) < int(expected_epoch)
+    except Exception:
+        return True
+
+
+def _apply_control_guard(entry: dict[str, Any], epoch: int, control_guard: ControlCurveGuard) -> bool:
+    ctrl_val, worse_stop = control_guard.observe(epoch, entry['val_loss'])
+    if ctrl_val is not None:
+        entry['control_val_loss'] = float(ctrl_val)
+        entry['val_loss_delta_vs_control'] = float(entry['val_loss']) - float(ctrl_val)
+        entry['worse_than_control_streak'] = int(control_guard.consecutive_worse)
+    return worse_stop
+
+
+def _print_epoch_line(display_name: str, epoch: int, end_epoch: int, step: int, entry: dict[str, Any]) -> None:
+    ctrl_note = ''
+    if 'control_val_loss' in entry:
+        ctrl_note = f' (ctrl {entry["control_val_loss"]:.4f}, streak {entry["worse_than_control_streak"]})'
+    print(
+        f'[{display_name}] ep {epoch:02d}/{end_epoch} | step {step} | '
+        f'train {entry["train_loss"]:.4f} (value-token {entry["train_value_ce"]:.3f}, pad-token {entry["train_pad_ce"]:.3f}) | '
+        f'validation {entry["val_loss"]:.4f}{ctrl_note} '
+        f'(value-token {entry["val_value_ce"]:.3f}, pad-token {entry["val_pad_ce"]:.3f}) | '
+        f'illegal {entry["illegal_share"]:.1%} | {entry["epoch_seconds"]:.1f}s',
+        flush=True,
+    )
 
 
 def _finalize_already_stopped(
@@ -1449,13 +2202,14 @@ def _finalize_already_stopped(
     curves: list[dict[str, Any]],
     train_name_lengths: dict[str, dict[str, float]] | None,
     tracker: wandb_track.WandbTracker | None,
+    stop_reason: str,
+    nats_excluded_from_val: int = 0,
 ) -> dict[str, Any]:
     """Repair missing final weights or stale run JSON when resuming after a terminal epoch."""
-    reason = 'early_stopping' if stopper.should_stop(start_epoch) else 'epoch_cap'
     best_vl = _best_val_loss_from_stopper(stopper, cfg)
     best_vl_num = float(stopper.best) if best_vl is None else best_vl
     final_ckpt_path = out_dir / f'{run_name}_final.pt'
-    if not final_ckpt_path.exists():
+    if _final_ckpt_needs_update(final_ckpt_path, start_epoch):
         _atomic_save_torch(
             final_ckpt_path,
             _ema_checkpoint_payload(
@@ -1472,47 +2226,84 @@ def _finalize_already_stopped(
     )
     if not stale_json:
         return existing
+    vram_autotune = (existing or {}).get('vram_autotune') or _load_vram_receipt(cfg.vram_receipt_path, strict=False)
     final_record = _build_run_record(
         cfg, spec, table_sha256=table_sha256, n_train=n_train, n_val=n_val,
         device=device, use_amp_bf16=use_amp_bf16, stopper=stopper, stopped_epoch=start_epoch,
-        stop_reason=reason, minutes=float((existing or {}).get('minutes', 0.0)),
+        stop_reason=stop_reason, minutes=float((existing or {}).get('minutes', 0.0)),
         curves=curves, train_name_lengths=train_name_lengths, tracker=tracker,
+        nats_excluded_from_val=nats_excluded_from_val, vram_autotune=vram_autotune,
     )
     _atomic_write_json(results_path, final_record)
     if tracker is not None:
-        tracker.log_summary(final_record, stop_reason=reason, checkpoint_name=f'{run_name}.pt')
+        tracker.log_summary(final_record, stop_reason=stop_reason, checkpoint_name=f'{run_name}.pt')
     return final_record
 
 
-def _build_or_load_model(cfg: TrainConfig, model: torch.nn.Module | None) -> torch.nn.Module:
+def _verify_init_checkpoint_attention(
+    net: torch.nn.Module,
+    ck: dict[str, Any],
+    *,
+    requested_attn_n: int | None,
+) -> None:
+    ck_attn = ck.get('global_attn_every_n_layers')
+    model_cfg = getattr(net, 'config', None)
+    model_attn = getattr(model_cfg, 'global_attn_every_n_layers', None)
+    if requested_attn_n is not None and ck_attn is not None and int(ck_attn) != int(requested_attn_n):
+        raise ValueError(
+            f'init_from_checkpoint global_attn_every_n_layers mismatch: {ck_attn!r} != {requested_attn_n!r}'
+        )
+    if ck_attn is not None and model_attn is not None and int(ck_attn) != int(model_attn):
+        raise ValueError(
+            f'init_from_checkpoint global_attn_every_n_layers mismatch against built model: '
+            f'checkpoint={ck_attn!r} vs model={model_attn!r}'
+        )
+    ck_lt = ck.get('layer_types')
+    model_lt = list(getattr(model_cfg, 'layer_types', ()) or ())
+    if ck_lt and model_lt and list(ck_lt) != model_lt:
+        raise ValueError(
+            f'init_from_checkpoint layer_types mismatch against built model: '
+            f'checkpoint={list(ck_lt)!r} vs model={model_lt!r}'
+        )
+
+
+def _build_or_load_model(cfg: TrainConfig, model: torch.nn.Module | None) -> tuple[torch.nn.Module, TrainConfig]:
+    ck = (
+        ckpt_io.load_checkpoint(Path(cfg.init_from_checkpoint), trusted_objects=True, map_location='cpu')
+        if cfg.init_from_checkpoint
+        else None
+    )
+    effective_cfg = cfg
+    if ck is not None:
+        if str(ck.get('scale', cfg.scale)) != cfg.scale:
+            raise ValueError(f'init_from_checkpoint scale mismatch: {ck.get("scale")!r} != {cfg.scale!r}')
+        ck_attn = ck.get('global_attn_every_n_layers')
+        if cfg.global_attn_every_n_layers is None and ck_attn is not None and model is None:
+            effective_cfg = replace(cfg, global_attn_every_n_layers=int(ck_attn))
     net = (
         build_ettin_model(
-            cfg.scale,
-            init_mode=cfg.init_mode,
-            seed=cfg.seed,
-            grad_checkpointing=cfg.grad_checkpointing,
-            global_attn_every_n_layers=cfg.global_attn_every_n_layers,
+            effective_cfg.scale,
+            init_mode=effective_cfg.init_mode,
+            seed=effective_cfg.seed,
+            grad_checkpointing=effective_cfg.grad_checkpointing,
+            global_attn_every_n_layers=effective_cfg.global_attn_every_n_layers,
         )
         if model is None
         else model
     )
-    if cfg.init_from_checkpoint:
-        ck = ckpt_io.load_checkpoint(Path(cfg.init_from_checkpoint), trusted_objects=True, map_location='cpu')
-        if str(ck.get('scale', cfg.scale)) != cfg.scale:
-            raise ValueError(f'init_from_checkpoint scale mismatch: {ck.get("scale")!r} != {cfg.scale!r}')
-        ck_attn = ck.get('global_attn_every_n_layers')
-        if cfg.global_attn_every_n_layers is not None and ck_attn is not None and int(ck_attn) != int(cfg.global_attn_every_n_layers):
-            raise ValueError(
-                f'init_from_checkpoint global_attn_every_n_layers mismatch: {ck_attn!r} != {cfg.global_attn_every_n_layers!r}'
-            )
+    if ck is not None:
+        _verify_init_checkpoint_attention(net, ck, requested_attn_n=effective_cfg.global_attn_every_n_layers)
         net.load_state_dict(ck['model_state_dict'], strict=True)
     clear_embedding_padding_idx(net)
     if not verify_tied_embeddings(net):
         net.tie_weights()
-    return net
+    return net, effective_cfg
 
 
-def _format_epoch_log_line(display_name: str, epoch: int, cfg: TrainConfig, step: int, entry: dict[str, Any]) -> str:
+def _format_epoch_log_line(display_name: str, epoch: int, end_epoch: int, step: int, entry: dict[str, Any]) -> str:
+    ctrl_note = ''
+    if 'control_val_loss' in entry:
+        ctrl_note = f' (ctrl {entry["control_val_loss"]:.4f}, streak {entry["worse_than_control_streak"]})'
     probe_bits: list[str] = []
     if entry.get('high_t_item_value_ce') is not None:
         probe_bits.append(f'hiT_item={entry["high_t_item_value_ce"]:.3f}')
@@ -1524,11 +2315,423 @@ def _format_epoch_log_line(display_name: str, epoch: int, cfg: TrainConfig, step
         probe_bits.append(f'dupIt={entry["probe_dup_item_forbidden_valid_share"]:.1%}')
     probe_str = (' | ' + ' '.join(probe_bits)) if probe_bits else ''
     return (
-        f'[{display_name}] ep {epoch:02d}/{cfg.epochs} | step {step} | '
+        f'[{display_name}] ep {epoch:02d}/{end_epoch} | step {step} | '
         f'train {entry["train_loss"]:.4f} (value-token {entry["train_value_ce"]:.3f}, pad-token {entry["train_pad_ce"]:.3f}) | '
-        f'validation {entry["val_loss"]:.4f} (unw {entry["val_unweighted_ce"]:.4f}, value-token {entry["val_value_ce"]:.3f}, pad-token {entry["val_pad_ce"]:.3f}) | '
+        f'validation {entry["val_loss"]:.4f}{ctrl_note} (unw {entry["val_unweighted_ce"]:.4f}, '
+        f'value-token {entry["val_value_ce"]:.3f}, pad-token {entry["val_pad_ce"]:.3f}) | '
         f'illegal {entry["illegal_share"]:.1%}{probe_str} | {entry["epoch_seconds"]:.1f}s'
     )
+
+
+@dataclass(frozen=True)
+class _RunContext:
+    cfg: TrainConfig
+    spec: edata.EttinScaleSpec
+    run_name: str
+    display_name: str
+    out_dir: Path
+    results_path: Path
+    resume_path: Path
+    device: torch.device
+    use_amp: bool
+    batcher: edata.EttinFastBatcher
+    data: dict[str, Any]
+    train_x: np.ndarray
+    train_w: np.ndarray
+    val_x: np.ndarray
+    val_w: np.ndarray
+    known_train_keys: set[tuple[tuple[Any, ...], ...]]
+    train_name_lengths: dict[str, dict[str, float]]
+    net: torch.nn.Module
+    ema_net: torch.nn.Module
+    optimizer: torch.optim.Optimizer
+    stopper: EarlyStopper
+    control_guard: ControlCurveGuard
+    lr_at: Callable[[int], float]
+    provenance: dict[str, Any]
+    nats_excluded: int
+    tracker: wandb_track.WandbTracker | None
+    wandb_run_id: str | None
+    t_start: float
+    vram_autotune: dict[str, Any] | None = None
+
+
+def _run_epoch_zero(ctx: _RunContext, val_callable: Callable[[str], str | None], curves: list[dict[str, Any]]) -> None:
+    t0 = time.perf_counter()
+    if ctx.device.type == 'cuda':
+        torch.cuda.reset_peak_memory_stats(ctx.device)
+    val_m, leg_m, probe_m = _run_eval_and_legality(
+        ctx.ema_net, ctx.batcher, ctx.val_x, ctx.val_w, val_callable,
+        cfg=ctx.cfg, device=ctx.device, use_amp_bf16=ctx.use_amp,
+        known_train_keys=ctx.known_train_keys, train_name_lengths=ctx.train_name_lengths,
+    )
+    entry0 = _flatten_epoch_entry(
+        0, val_m, legality=leg_m, probe=probe_m, epoch_seconds=time.perf_counter() - t0, step=0,
+        cfg=ctx.cfg, vram_stats=_cuda_epoch_vram_stats(ctx.device),
+    )
+    ctx.stopper.observe(0, entry0[ctx.cfg.best_metric], meta={'step': 0, 'val_loss': entry0['val_loss']})
+    curves.append(entry0)
+    best_vl0 = _best_val_loss_from_stopper(ctx.stopper, ctx.cfg) or entry0['val_loss']
+    _log_entry(ctx.tracker, entry0, lr=0.0, step=0, grad_norm=None, best_val_loss=best_vl0)
+    _save_epoch_checkpoints(
+        ctx.ema_net, ctx.cfg, ctx.spec, ctx.out_dir, ctx.run_name,
+        epoch=0, step=0, is_best=True, best_val_loss=best_vl0, best_metric_value=ctx.stopper.best,
+    )
+    _atomic_write_json(
+        ctx.results_path,
+        _build_run_record(
+            ctx.cfg, ctx.spec, table_sha256=ctx.data['sha256'], n_train=len(ctx.train_x), n_val=len(ctx.val_x),
+            device=ctx.device, use_amp_bf16=ctx.use_amp, stopper=ctx.stopper, stopped_epoch=0,
+            stop_reason='running', minutes=(time.perf_counter() - ctx.t_start) / 60.0,
+            curves=curves, train_name_lengths=ctx.train_name_lengths,
+            tracker=ctx.tracker, nats_excluded_from_val=ctx.nats_excluded,
+            vram_autotune=ctx.vram_autotune,
+        ),
+    )
+
+
+def _abort_non_finite_epoch(
+    ctx: _RunContext,
+    entry: dict[str, Any],
+    *,
+    epoch: int,
+    end_epoch: int,
+    step: int,
+    last_lr: float,
+    last_gn: float | None,
+    curves: list[dict[str, Any]],
+    log_to_wandb: bool,
+) -> tuple[int, str]:
+    entry['non_finite'] = True
+    curves.append(entry)
+    if log_to_wandb:
+        _log_entry(ctx.tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=ctx.stopper.best)
+    _save_resume_state(
+        ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.stopper,
+        epoch=epoch, step=step, curves=curves, provenance=ctx.provenance,
+        wandb_run_id=ctx.wandb_run_id, control_guard=ctx.control_guard, terminal_stop_reason='non_finite_loss',
+    )
+    print(f'[{ctx.display_name}] ep {epoch:02d}/{end_epoch} | NON-FINITE LOSS — stopping cleanly.', flush=True)
+    return step, 'non_finite_loss'
+
+
+def _step_epoch(
+    ctx: _RunContext,
+    epoch: int,
+    end_epoch: int,
+    *,
+    val_callable: Callable[[str], str | None],
+    step: int,
+    curves: list[dict[str, Any]],
+) -> tuple[int, str | None]:
+    t_ep = time.perf_counter()
+    if ctx.device.type == 'cuda':
+        torch.cuda.reset_peak_memory_stats(ctx.device)
+    ep_rng = np.random.default_rng(ctx.cfg.seed * 100_003 + epoch)
+    mask_gen = torch.Generator(device=ctx.device).manual_seed(ctx.cfg.seed * 1_000_003 + epoch)
+    train_m, step, last_lr, last_gn = _train_one_epoch(
+        ctx.net, ctx.ema_net, ctx.optimizer, ctx.batcher, ctx.train_x, ctx.train_w,
+        cfg=ctx.cfg, device=ctx.device, use_amp_bf16=ctx.use_amp, lr_at=ctx.lr_at,
+        step=step, epoch_rng=ep_rng, mask_gen=mask_gen,
+    )
+    if train_m.get('non_finite') or not math.isfinite(float(train_m['loss'])):
+        entry = {
+            'epoch': int(epoch), 'step': int(step), 'train_loss': None, 'val_loss': None,
+            'learning_rate': float(last_lr), 'epoch_seconds': round(time.perf_counter() - t_ep, 3),
+        }
+        return _abort_non_finite_epoch(
+            ctx, entry, epoch=epoch, end_epoch=end_epoch, step=step,
+            last_lr=last_lr, last_gn=None, curves=curves, log_to_wandb=False,
+        )
+
+    val_m, leg_m, probe_m = _run_eval_and_legality(
+        ctx.ema_net, ctx.batcher, ctx.val_x, ctx.val_w, val_callable,
+        cfg=ctx.cfg, device=ctx.device, use_amp_bf16=ctx.use_amp,
+        known_train_keys=ctx.known_train_keys, train_name_lengths=ctx.train_name_lengths,
+    )
+    entry = _flatten_epoch_entry(
+        epoch, val_m, train_metrics=train_m, legality=leg_m, probe=probe_m,
+        epoch_seconds=time.perf_counter() - t_ep, lr=last_lr, step=step, grad_norm=last_gn,
+        cfg=ctx.cfg, vram_stats=_cuda_epoch_vram_stats(ctx.device),
+    )
+    if not math.isfinite(entry['val_loss']) or not math.isfinite(entry[ctx.cfg.best_metric]):
+        return _abort_non_finite_epoch(
+            ctx, entry, epoch=epoch, end_epoch=end_epoch, step=step,
+            last_lr=last_lr, last_gn=last_gn, curves=curves, log_to_wandb=True,
+        )
+
+    is_best, plateau_stop = ctx.stopper.observe(
+        epoch, entry[ctx.cfg.best_metric], meta={'step': step, 'val_loss': entry['val_loss']}
+    )
+    worse_stop = _apply_control_guard(entry, epoch, ctx.control_guard)
+    early_reason = 'early_stopping' if plateau_stop else ('worse_than_control' if worse_stop else None)
+    curves.append(entry)
+    best_vl = _best_val_loss_from_stopper(ctx.stopper, ctx.cfg) or entry['val_loss']
+    _log_entry(ctx.tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=best_vl)
+    _save_epoch_checkpoints(
+        ctx.ema_net, ctx.cfg, ctx.spec, ctx.out_dir, ctx.run_name,
+        epoch=epoch, step=step, is_best=is_best, best_val_loss=best_vl, best_metric_value=ctx.stopper.best,
+    )
+    _save_resume_state(
+        ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.stopper,
+        epoch=epoch, step=step, curves=curves, provenance=ctx.provenance,
+        wandb_run_id=ctx.wandb_run_id, control_guard=ctx.control_guard, terminal_stop_reason=early_reason,
+    )
+    record = _build_run_record(
+        ctx.cfg, ctx.spec, table_sha256=ctx.provenance['table_sha256'], n_train=len(ctx.train_x), n_val=len(ctx.val_x),
+        device=ctx.device, use_amp_bf16=ctx.use_amp, stopper=ctx.stopper, stopped_epoch=epoch,
+        stop_reason=early_reason or 'running', minutes=(time.perf_counter() - ctx.t_start) / 60.0,
+        curves=curves, train_name_lengths=ctx.train_name_lengths, tracker=ctx.tracker,
+        nats_excluded_from_val=ctx.nats_excluded, vram_autotune=ctx.vram_autotune,
+    )
+    _atomic_write_json(ctx.results_path, record)
+    print(_format_epoch_log_line(ctx.display_name, epoch, end_epoch, step, entry), flush=True)
+    return step, early_reason
+
+
+def _build_run_context(
+    cfg: TrainConfig,
+    *,
+    model: torch.nn.Module | None,
+    tokenizer: Any,
+    dataset: dict[str, Any] | None,
+    tracker: wandb_track.WandbTracker | None,
+    t_start: float,
+) -> _RunContext:
+    spec = edata.ETTIN_SCALES[cfg.scale]
+    run_name = cfg.run_name or spec.arm_code(cfg.init_mode)
+    out_dir = Path(cfg.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    device = resolve_device(cfg.device)
+    use_amp = resolve_amp_bf16(cfg.amp_bf16, device)
+    tok = load_ettin_tokenizer(cfg.scale) if tokenizer is None else tokenizer
+    batcher = edata.EttinFastBatcher(tok)
+    data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
+    train_x, train_w, val_x, val_w = _slice_dataset(data, cfg)
+    net, cfg = _build_or_load_model(cfg, model)
+    net = net.to(device)
+    ema_net = copy.deepcopy(net).eval()
+    optimizer = build_optimizer(net, lr=cfg.peak_lr, weight_decay=cfg.weight_decay, beta2=cfg.adam_beta2)
+    stopper = EarlyStopper(patience=cfg.patience or None, threshold=cfg.early_stopping_threshold)
+    expected_val_ordering = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
+    ctrl_losses = (
+        load_control_val_losses(cfg.control_curve_path, expected_val_ordering=expected_val_ordering)
+        if cfg.control_curve_path
+        else None
+    )
+    control_guard = ControlCurveGuard(
+        ctrl_losses,
+        after_epoch=cfg.worse_than_control_after_epoch,
+        patience=cfg.worse_than_control_patience,
+    )
+    steps_per_epoch = max(1, math.ceil(len(train_x) / cfg.global_batch))
+    lr_at = lr_sched.make_lr_at(
+        cfg.lr_schedule,
+        peak_lr=cfg.peak_lr,
+        total_steps=max(1, steps_per_epoch * cfg.epochs),
+        warmup_steps=cfg.warmup_steps,
+        min_lr=cfg.min_lr,
+    )
+    return _RunContext(
+        cfg=cfg,
+        spec=spec,
+        run_name=run_name,
+        display_name=reader_run_name(cfg.scale, cfg.init_mode, run_name, cfg.reader_name),
+        out_dir=out_dir,
+        results_path=out_dir / f'{run_name}.json',
+        resume_path=out_dir / f'{run_name}_resume.pt',
+        device=device,
+        use_amp=use_amp,
+        batcher=batcher,
+        data=data,
+        train_x=train_x,
+        train_w=train_w,
+        val_x=val_x,
+        val_w=val_w,
+        known_train_keys=edata.canonical_team_keys_from_npz(train_x, batcher.vocab),
+        train_name_lengths=edata.training_name_length_reference(batcher, train_x),
+        net=net,
+        ema_net=ema_net,
+        optimizer=optimizer,
+        stopper=stopper,
+        control_guard=control_guard,
+        lr_at=lr_at,
+        provenance=_resume_provenance(cfg, spec, data['sha256']),
+        nats_excluded=int(data.get('n_val_nats_excluded', 0)),
+        tracker=tracker,
+        wandb_run_id=getattr(getattr(tracker, 'run', None), 'id', None) if tracker is not None else None,
+        t_start=t_start,
+    )
+
+
+def _finalize_run(ctx: _RunContext, *, stopped_epoch: int, step: int, stop_reason: str, curves: list[dict[str, Any]]) -> dict[str, Any]:
+    best_vl_final = _best_val_loss_from_stopper(ctx.stopper, ctx.cfg) or float(ctx.stopper.best)
+    _atomic_save_torch(
+        ctx.out_dir / f'{ctx.run_name}_final.pt',
+        _ema_checkpoint_payload(
+            ctx.ema_net, ctx.cfg, ctx.spec, epoch=stopped_epoch, step=step,
+            best_val_loss=best_vl_final, best_metric_value=ctx.stopper.best,
+        ),
+    )
+    final_record = _build_run_record(
+        ctx.cfg, ctx.spec, table_sha256=ctx.data['sha256'], n_train=len(ctx.train_x), n_val=len(ctx.val_x),
+        device=ctx.device, use_amp_bf16=ctx.use_amp, stopper=ctx.stopper, stopped_epoch=stopped_epoch,
+        stop_reason=stop_reason, minutes=(time.perf_counter() - ctx.t_start) / 60.0, curves=curves,
+        train_name_lengths=ctx.train_name_lengths, tracker=ctx.tracker, nats_excluded_from_val=ctx.nats_excluded,
+        vram_autotune=ctx.vram_autotune,
+    )
+    _atomic_write_json(ctx.results_path, final_record)
+    if ctx.tracker is not None:
+        ctx.tracker.log_summary(final_record, stop_reason=stop_reason, checkpoint_name=f'{ctx.run_name}.pt')
+    return final_record
+
+
+def _load_vram_receipt(
+    receipt_path: str | None,
+    *,
+    cfg: TrainConfig | None = None,
+    strict: bool = True,
+) -> dict[str, Any] | None:
+    if not receipt_path:
+        return None
+    path = Path(receipt_path)
+    if not path.exists():
+        if strict:
+            raise FileNotFoundError(f'VRAM receipt not found: {path}')
+        return None
+    raw = json.loads(path.read_text())
+    rec = raw.get('recommended_batches') if isinstance(raw, dict) else None
+    if not isinstance(rec, dict):
+        rec = raw if (isinstance(raw, dict) and 'micro_batch' in raw) else None
+    if rec is None:
+        if strict:
+            raise ValueError(f'VRAM receipt {path} is missing recommended_batches')
+        return None
+    if strict and cfg is not None:
+        mismatches = [
+            f'{k}: receipt={rec.get(k)!r} vs active={getattr(cfg, k)!r}'
+            for k in ('micro_batch', 'val_batch', 'legality_batch')
+            if k in rec and int(rec[k]) != int(getattr(cfg, k))
+        ]
+        if mismatches:
+            raise ValueError(f'VRAM receipt {path} does not match active batch sizes: ' + '; '.join(mismatches))
+    return {**rec, 'source': 'preflight_receipt', 'receipt_path': path.name}
+
+
+def _sync_autotune_wandb_config(
+    tracker: wandb_track.WandbTracker | None,
+    cfg: TrainConfig,
+    tuned: dict[str, Any] | None,
+) -> None:
+    if tracker is None or tuned is None:
+        return
+    tracker.start(
+        config={
+            'micro_batch': cfg.micro_batch,
+            'val_batch': cfg.val_batch,
+            'legality_batch': cfg.legality_batch,
+            'vram_autotune_peak_pct': tuned.get('peak_vram_pct'),
+            'vram_autotune_source': tuned.get('source', 'live_autotune'),
+        }
+    )
+
+
+def _maybe_autotune_cuda_batches(
+    cfg: TrainConfig,
+    model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    *,
+    device: torch.device,
+    use_amp_bf16: bool,
+    display_name: str,
+    tracker: wandb_track.WandbTracker | None,
+) -> tuple[TrainConfig, dict[str, Any] | None]:
+    if not (cfg.auto_batch and device.type == 'cuda' and cfg.auto_batch_fields):
+        receipt = _load_vram_receipt(cfg.vram_receipt_path, cfg=cfg, strict=True)
+        _sync_autotune_wandb_config(tracker, cfg, receipt)
+        return cfg, receipt
+    tuned = autotune_cuda_batch_sizes(
+        model,
+        batcher,
+        train_x,
+        train_w,
+        val_x,
+        val_w,
+        device=device,
+        global_batch=cfg.global_batch,
+        base_micro_batch=cfg.micro_batch,
+        base_val_batch=cfg.val_batch,
+        base_legality_batch=cfg.legality_batch,
+        legality_teams=cfg.legality_teams,
+        val_strata_t=cfg.val_strata_t,
+        legality_ask=cfg.legality_ask,
+        legality_guidance=cfg.legality_guidance,
+        use_amp_bf16=use_amp_bf16,
+        target_vram_frac=cfg.target_vram_frac,
+        tune_fields=cfg.auto_batch_fields,
+        optimizer=optimizer,
+        include_ema_overhead=False,
+        include_optim_overhead=True,
+    )
+    tuned['source'] = 'live_autotune'
+    updated = replace(
+        cfg,
+        micro_batch=int(tuned['micro_batch']),
+        val_batch=int(tuned['val_batch']),
+        legality_batch=int(tuned['legality_batch']),
+    )
+    print(
+        f'[{display_name}] CUDA VRAM autotune ({tuned["gpu_name"]}, '
+        f'{tuned["total_mem_mib"]:.0f} MiB, target {cfg.target_vram_frac:.0%}): '
+        f'micro_batch={updated.micro_batch} (alloc {tuned["micro_batch_peak_alloc_mib"]:.0f} / res {tuned["micro_batch_peak_reserved_mib"]:.0f} MiB, {tuned["micro_batch_vram_pct"]:.1f}%), '
+        f'val_batch={updated.val_batch} ({tuned["val_batch_vram_pct"]:.1f}%), '
+        f'legality_batch={updated.legality_batch} ({tuned["legality_batch_vram_pct"]:.1f}%)',
+        flush=True,
+    )
+    if not tuned.get('passed', True):
+        print(
+            f'[{display_name}] WARNING: smallest candidate batch exceeded target VRAM ceiling '
+            f'({cfg.target_vram_frac:.0%}); peak={tuned["peak_vram_pct"]:.1f}% '
+            f'(fits: micro={tuned["micro_batch_fits_target"]}, val={tuned["val_batch_fits_target"]}, '
+            f'legality={tuned["legality_batch_fits_target"]})',
+            file=sys.stderr,
+            flush=True,
+        )
+    _sync_autotune_wandb_config(tracker, updated, tuned)
+    return updated, tuned
+
+
+def _assert_runtime_ordering_contract(ctx: _RunContext, *, min_rows: int = 256, sample_rows: int = 4096) -> None:
+    """Verify assembled training and deterministic validation rows have no alphabetical bias when shuffling is on."""
+    cfg = ctx.cfg
+    val_slots, val_moves = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
+    if not (cfg.shuffle_slots and cfg.shuffle_moves and val_slots and val_moves):
+        print(
+            f'[{ctx.display_name}] ordering notice: shuffle_slots={cfg.shuffle_slots}, '
+            f'shuffle_moves={cfg.shuffle_moves}, val_shuffle_slots={val_slots}, val_shuffle_moves={val_moves}',
+            flush=True,
+        )
+    if cfg.shuffle_slots and cfg.shuffle_moves and len(ctx.train_x) >= min_rows:
+        n_tr = min(int(sample_rows), len(ctx.train_x))
+        guard_rng = np.random.default_rng(cfg.seed * 7919 + 17)
+        idx = guard_rng.choice(len(ctx.train_x), size=n_tr, replace=False)
+        _, shuf_tr, _ = ctx.batcher.assemble(
+            ctx.train_x[idx], ctx.train_w[idx],
+            shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves, rng=guard_rng,
+        )
+        edata.assert_no_ordering_bias(shuf_tr, ctx.batcher.vocab)
+    if val_slots and val_moves and len(ctx.val_x) >= min_rows:
+        n_val = min(int(sample_rows), len(ctx.val_x))
+        shuf_val = edata.deterministic_shuffle_rows_84(
+            ctx.val_x[:n_val], empty_move_id=ctx.batcher.empty_move_id,
+            shuffle_slots=val_slots, shuffle_moves=val_moves,
+        )
+        edata.assert_no_ordering_bias(shuf_val, ctx.batcher.vocab)
 
 
 def train_ettin_mdlm(
@@ -1541,162 +2744,55 @@ def train_ettin_mdlm(
     tracker: wandb_track.WandbTracker | None = None,
 ) -> dict[str, Any]:
     """Train one Ettin MDLM arm (`pretrained` or `random`) with deterministic validation & `rule_shares`."""
-    t_start = time.perf_counter()
-    spec = edata.ETTIN_SCALES[cfg.scale]
-    run_name = cfg.run_name or spec.arm_code(cfg.init_mode)
-    out_dir = Path(cfg.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    device = resolve_device(cfg.device)
-    use_amp = resolve_amp_bf16(cfg.amp_bf16, device)
-
-    tok = load_ettin_tokenizer(cfg.scale) if tokenizer is None else tokenizer
-    batcher = edata.EttinFastBatcher(tok)
-    data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
-    train_x, train_w, val_x, val_w = _slice_dataset(data, cfg)
-
-    known_train_keys = edata.canonical_team_keys_from_npz(train_x, batcher.vocab)
-    train_name_lengths = edata.training_name_length_reference(batcher, train_x)
-
-    net = _build_or_load_model(cfg, model).to(device)
-    ema_net = copy.deepcopy(net).eval()
-    optimizer = build_optimizer(net, lr=cfg.peak_lr, weight_decay=cfg.weight_decay, beta2=cfg.adam_beta2)
-    stopper = EarlyStopper(patience=cfg.patience or None, threshold=cfg.early_stopping_threshold)
-
-    steps_per_epoch = max(1, math.ceil(len(train_x) / cfg.global_batch))
-    total_steps = max(1, steps_per_epoch * cfg.epochs)
-    lr_at = lr_sched.make_lr_at(
-        cfg.lr_schedule,
-        peak_lr=cfg.peak_lr,
-        total_steps=total_steps,
-        warmup_steps=cfg.warmup_steps,
-        min_lr=cfg.min_lr,
+    ctx = _build_run_context(
+        cfg, model=model, tokenizer=tokenizer, dataset=dataset, tracker=tracker, t_start=time.perf_counter(),
     )
-
-    resume_path = out_dir / f'{run_name}_resume.pt'
-    provenance = _resume_provenance(cfg, spec, data['sha256'])
-    nats_excluded = int(data.get('n_val_nats_excluded', 0))
-    display_name = reader_run_name(cfg.scale, cfg.init_mode, run_name, explicit=cfg.reader_name)
-    wandb_run_id = getattr(getattr(tracker, 'run', None), 'id', None) if tracker is not None else None
-    start_epoch, step, curves = (
+    cfg = ctx.cfg
+    _assert_runtime_ordering_contract(ctx)
+    start_epoch, step, curves, saved_term_reason = (
         _maybe_resume_state(
-            resume_path, net, ema_net, optimizer, stopper, device=device, expected_provenance=provenance
+            ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.stopper,
+            device=ctx.device, expected_provenance=ctx.provenance, control_guard=ctx.control_guard,
         )
         if cfg.resume
-        else (0, 0, [])
+        else (0, 0, [], None)
     )
-
-    results_path = out_dir / f'{run_name}.json'
-    already_stopped = start_epoch > 0 and (stopper.should_stop(start_epoch) or start_epoch >= cfg.epochs)
-    if already_stopped:
+    resume_stop = _determine_resume_stop_reason(cfg, ctx.stopper, ctx.control_guard, start_epoch, saved_term_reason)
+    if resume_stop is not None:
         return _finalize_already_stopped(
-            cfg, spec, out_dir=out_dir, results_path=results_path, run_name=run_name,
-            ema_net=ema_net, table_sha256=data['sha256'], n_train=len(train_x), n_val=len(val_x),
-            device=device, use_amp_bf16=use_amp, stopper=stopper, start_epoch=start_epoch,
-            step=step, curves=curves, train_name_lengths=train_name_lengths, tracker=tracker,
+            cfg, ctx.spec, out_dir=ctx.out_dir, results_path=ctx.results_path, run_name=ctx.run_name,
+            ema_net=ctx.ema_net, table_sha256=ctx.data['sha256'], n_train=len(ctx.train_x), n_val=len(ctx.val_x),
+            device=ctx.device, use_amp_bf16=ctx.use_amp, stopper=ctx.stopper, start_epoch=start_epoch,
+            step=step, curves=curves, train_name_lengths=ctx.train_name_lengths, tracker=tracker,
+            stop_reason=resume_stop, nats_excluded_from_val=ctx.nats_excluded,
         )
 
+    cfg, vram_autotune = _maybe_autotune_cuda_batches(
+        ctx.cfg, ctx.net, ctx.optimizer, ctx.batcher, ctx.train_x, ctx.train_w, ctx.val_x, ctx.val_w,
+        device=ctx.device, use_amp_bf16=ctx.use_amp, display_name=ctx.display_name, tracker=ctx.tracker,
+    )
+    ctx = replace(ctx, cfg=cfg, vram_autotune=vram_autotune)
+    end_epoch = cfg.effective_end_epoch()
     val_callable, owned_validator = _open_validator(cfg, validate_fn)
-    stop_reason = 'epoch_cap'
+    stop_reason = 'scheduled_stop' if end_epoch < cfg.epochs else 'epoch_cap'
     stopped_epoch = start_epoch
 
     try:
         if start_epoch == 0 and not curves:
-            t0 = time.perf_counter()
-            val_m, leg_m, probe_m = _run_eval_and_legality(
-                ema_net, batcher, val_x, val_w, val_callable,
-                cfg=cfg, device=device, use_amp_bf16=use_amp,
-                known_train_keys=known_train_keys, train_name_lengths=train_name_lengths,
-            )
-            entry0 = _flatten_epoch_entry(
-                0, val_m, legality=leg_m, probe=probe_m, epoch_seconds=time.perf_counter() - t0, step=0
-            )
-            stopper.observe(0, entry0[cfg.best_metric], meta={'step': 0, 'val_loss': entry0['val_loss']})
-            curves.append(entry0)
-            best_vl0 = _best_val_loss_from_stopper(stopper, cfg) or entry0['val_loss']
-            _log_entry(tracker, entry0, lr=0.0, step=0, grad_norm=None, best_val_loss=best_vl0)
-            _save_epoch_checkpoints(
-                ema_net, cfg, spec, out_dir, run_name,
-                epoch=0, step=0, is_best=True, best_val_loss=best_vl0, best_metric_value=stopper.best,
-            )
-            _atomic_write_json(
-                results_path,
-                _build_run_record(
-                    cfg, spec, table_sha256=data['sha256'], n_train=len(train_x), n_val=len(val_x),
-                    device=device, use_amp_bf16=use_amp, stopper=stopper, stopped_epoch=0,
-                    stop_reason='running', minutes=(time.perf_counter() - t_start) / 60.0,
-                    curves=curves, train_name_lengths=train_name_lengths,
-                    tracker=tracker, nats_excluded_from_val=nats_excluded,
-                ),
-            )
+            _run_epoch_zero(ctx, val_callable, curves)
 
-        for epoch in range(start_epoch + 1, cfg.epochs + 1):
-            t_ep = time.perf_counter()
-            ep_rng = np.random.default_rng(cfg.seed * 100_003 + epoch)
-            mask_gen = torch.Generator(device=device).manual_seed(cfg.seed * 1_000_003 + epoch)
-            train_m, step, last_lr, last_gn = _train_one_epoch(
-                net, ema_net, optimizer, batcher, train_x, train_w,
-                cfg=cfg, device=device, use_amp_bf16=use_amp, lr_at=lr_at,
-                step=step, epoch_rng=ep_rng, mask_gen=mask_gen,
+        for epoch in range(start_epoch + 1, end_epoch + 1):
+            step, early_reason = _step_epoch(
+                ctx, epoch, end_epoch, val_callable=val_callable, step=step, curves=curves,
             )
-            val_m, leg_m, probe_m = _run_eval_and_legality(
-                ema_net, batcher, val_x, val_w, val_callable,
-                cfg=cfg, device=device, use_amp_bf16=use_amp,
-                known_train_keys=known_train_keys, train_name_lengths=train_name_lengths,
-            )
-            entry = _flatten_epoch_entry(
-                epoch, val_m, train_metrics=train_m, legality=leg_m, probe=probe_m,
-                epoch_seconds=time.perf_counter() - t_ep, lr=last_lr, step=step, grad_norm=last_gn,
-            )
-            is_best, should_stop = stopper.observe(
-                epoch, entry[cfg.best_metric], meta={'step': step, 'val_loss': entry['val_loss']}
-            )
-            curves.append(entry)
             stopped_epoch = epoch
-            best_vl = _best_val_loss_from_stopper(stopper, cfg) or entry['val_loss']
-            _log_entry(tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=best_vl)
-            _save_epoch_checkpoints(
-                ema_net, cfg, spec, out_dir, run_name,
-                epoch=epoch, step=step, is_best=is_best, best_val_loss=best_vl, best_metric_value=stopper.best,
-            )
-            _save_resume_state(
-                resume_path, net, ema_net, optimizer, stopper,
-                epoch=epoch, step=step, curves=curves, provenance=provenance, wandb_run_id=wandb_run_id,
-            )
-            record = _build_run_record(
-                cfg, spec, table_sha256=data['sha256'], n_train=len(train_x), n_val=len(val_x),
-                device=device, use_amp_bf16=use_amp, stopper=stopper, stopped_epoch=stopped_epoch,
-                stop_reason='early_stopping' if should_stop else 'running',
-                minutes=(time.perf_counter() - t_start) / 60.0,
-                curves=curves, train_name_lengths=train_name_lengths,
-                tracker=tracker, nats_excluded_from_val=nats_excluded,
-            )
-            _atomic_write_json(results_path, record)
-            print(_format_epoch_log_line(display_name, epoch, cfg, step, entry), flush=True)
-            if should_stop:
-                stop_reason = 'early_stopping'
+            if early_reason is not None:
+                stop_reason = early_reason
                 break
-            if device.type == 'mps':
+            if ctx.device.type == 'mps':
                 torch.mps.empty_cache()
 
-        best_vl_final = _best_val_loss_from_stopper(stopper, cfg) or float(stopper.best)
-        _atomic_save_torch(
-            out_dir / f'{run_name}_final.pt',
-            _ema_checkpoint_payload(
-                ema_net, cfg, spec, epoch=stopped_epoch, step=step,
-                best_val_loss=best_vl_final, best_metric_value=stopper.best,
-            ),
-        )
-        final_record = _build_run_record(
-            cfg, spec, table_sha256=data['sha256'], n_train=len(train_x), n_val=len(val_x),
-            device=device, use_amp_bf16=use_amp, stopper=stopper, stopped_epoch=stopped_epoch,
-            stop_reason=stop_reason, minutes=(time.perf_counter() - t_start) / 60.0,
-            curves=curves, train_name_lengths=train_name_lengths,
-            tracker=tracker, nats_excluded_from_val=nats_excluded,
-        )
-        _atomic_write_json(results_path, final_record)
-        if tracker is not None:
-            tracker.log_summary(final_record, stop_reason=stop_reason, checkpoint_name=f'{run_name}.pt')
-        return final_record
+        return _finalize_run(ctx, stopped_epoch=stopped_epoch, step=step, stop_reason=stop_reason, curves=curves)
     finally:
         if owned_validator is not None:
             owned_validator.close()
@@ -1751,11 +2847,35 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--table', required=True, help='Path to lossdata84_foul_play_ridge_214k.npz')
     p.add_argument('--out-dir', required=True, help='Directory for checkpoints and authoritative run JSON')
     p.add_argument('--run-name', default='', help='Override run name (default: enc_mdlm_full_<scale> / enc_mdlm_rand_<scale>)')
-    p.add_argument('--reader-name', default='', help='Explicit reader-facing run label for logs and W&B')
-    p.add_argument('--epochs', type=_positive_int, default=DEFAULT_EPOCHS, help='Epochs to train (>= 1)')
+    p.add_argument('--reader-name', default='', help='Descriptive reader-facing name for JSON and W&B')
+    p.add_argument('--epochs', type=_positive_int, default=DEFAULT_EPOCHS, help='Schedule horizon in epochs (>= 1)')
+    p.add_argument(
+        '--stop-after-epoch',
+        type=_positive_int,
+        default=None,
+        help='Stop cleanly after this epoch while keeping the --epochs schedule horizon',
+    )
     p.add_argument('--global-batch', type=int, default=128)
-    p.add_argument('--micro-batch', type=int, default=0, help='0 uses scale default (32/16/8)')
-    p.add_argument('--val-batch', type=int, default=32)
+    p.add_argument('--micro-batch', type=int, default=0, help='0 uses scale default (32/16/8) or CUDA --auto-batch')
+    p.add_argument('--val-batch', type=int, default=0, help=f'0 uses default ({DEFAULT_VAL_BATCH}) or CUDA --auto-batch')
+    p.add_argument(
+        '--auto-batch',
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help='Auto-tune unspecified batch sizes on CUDA to target --target-vram-frac '
+             '(defaults to True on CUDA for omitted batch flags when not --smoke)',
+    )
+    p.add_argument(
+        '--target-vram-frac',
+        type=float,
+        default=DEFAULT_TARGET_VRAM_FRAC,
+        help=f'Target CUDA VRAM ceiling fraction for --auto-batch (default: {DEFAULT_TARGET_VRAM_FRAC})',
+    )
+    p.add_argument(
+        '--vram-receipt',
+        default=None,
+        help='Optional cuda_preflight_<scale>.json receipt to record in run JSON vram_autotune when reusing tuned batches',
+    )
     p.add_argument('--peak-lr', type=float, default=0.0, help='0 uses scale default (3e-4/2e-4/1e-4)')
     p.add_argument('--min-lr', type=float, default=None, help='None defaults to 10%% of peak for gidd_cosine, 0.0 for wsd_sqrt/cosine')
     p.add_argument('--lr-schedule', choices=lr_sched.SCHEDULES, default='gidd_cosine')
@@ -1772,6 +2892,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--init-from-checkpoint', default=None, help='Initialize weights from an EMA checkpoint (for WSD cooldown)')
     p.add_argument('--constraint-probe-teams', type=_nonneg_int, default=64)
     p.add_argument('--matched-epochs', type=_parse_matched_epochs, default=edata.MATCHED_EPOCHS)
+    p.add_argument('--control-curve-json', default=None, help='Control run JSON for worse-than-control early stop')
+    p.add_argument('--worse-than-control-after-epoch', type=int, default=5)
+    p.add_argument('--worse-than-control-patience', type=int, default=3)
+    p.add_argument(
+        '--shuffle-moves',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Uniformly permute non-empty moves per Pokémon during training while keeping empty move slots at the tail',
+    )
+    p.add_argument(
+        '--val-shuffle-slots',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help='Apply a fixed per-row deterministic permutation to validation Pokémon slots (and moves when enabled)',
+    )
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--device', default='auto')
     p.add_argument('--amp-bf16', action='store_true', help='Enable CUDA amp_bf16 (forbidden on MPS)')
@@ -1783,7 +2918,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help='Fixed-seed teams sampled per epoch for rule-breaking log (must be >= 1)',
     )
     p.add_argument('--legality-steps', type=int, default=esample.DEFAULT_STEPS)
-    p.add_argument('--legality-batch', type=int, default=16)
+    p.add_argument(
+        '--legality-batch',
+        type=int,
+        default=0,
+        help=f'0 uses default ({DEFAULT_LEGALITY_BATCH}) or CUDA --auto-batch',
+    )
     p.add_argument('--max-train-rows', type=int, default=None)
     p.add_argument('--max-val-rows', type=int, default=None)
     p.add_argument('--resume', action='store_true')
@@ -1793,12 +2933,35 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _resolve_auto_batch_plan(args: argparse.Namespace) -> tuple[bool, tuple[str, ...]]:
+    omitted = tuple(
+        name
+        for name, raw in (
+            ('micro_batch', int(args.micro_batch)),
+            ('val_batch', int(args.val_batch)),
+            ('legality_batch', int(args.legality_batch)),
+        )
+        if raw == 0
+    )
+    if args.auto_batch is False:
+        return False, ()
+    if args.auto_batch is True:
+        return True, (omitted if omitted else _ALL_AUTOBATCH_FIELDS)
+    resolved_dev = resolve_device(str(args.device))
+    if resolved_dev.type == 'cuda' and not args.smoke and omitted:
+        return True, omitted
+    return False, ()
+
+
 def config_from_args(args: argparse.Namespace) -> TrainConfig:
     spec = edata.ETTIN_SCALES[args.scale]
     peak_lr = float(args.peak_lr) if args.peak_lr > 0 else spec.peak_lr
     min_lr = _resolve_min_lr(args, peak_lr)
     micro_batch = int(args.micro_batch) if args.micro_batch > 0 else spec.default_micro_batch
+    val_batch = int(args.val_batch) if args.val_batch > 0 else DEFAULT_VAL_BATCH
+    legality_batch = int(args.legality_batch) if args.legality_batch > 0 else DEFAULT_LEGALITY_BATCH
     run_name = args.run_name or spec.arm_code(args.init_mode)
+    auto_batch, auto_batch_fields = _resolve_auto_batch_plan(args)
     return TrainConfig(
         scale=args.scale,
         init_mode=args.init_mode,
@@ -1807,9 +2970,10 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
         run_name=run_name,
         reader_name=str(args.reader_name),
         epochs=int(args.epochs),
+        stop_after_epoch=args.stop_after_epoch,
         global_batch=int(args.global_batch),
         micro_batch=micro_batch,
-        val_batch=int(args.val_batch),
+        val_batch=val_batch,
         peak_lr=peak_lr,
         min_lr=min_lr,
         lr_schedule=str(args.lr_schedule),
@@ -1826,18 +2990,27 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
         init_from_checkpoint=args.init_from_checkpoint,
         constraint_probe_teams=int(args.constraint_probe_teams),
         matched_epochs=tuple(args.matched_epochs),
+        control_curve_path=args.control_curve_json,
+        worse_than_control_after_epoch=int(args.worse_than_control_after_epoch),
+        worse_than_control_patience=int(args.worse_than_control_patience),
+        shuffle_moves=bool(args.shuffle_moves),
+        val_shuffle_slots=bool(args.val_shuffle_slots),
         seed=int(args.seed),
         device=str(args.device),
         amp_bf16=bool(args.amp_bf16),
         grad_checkpointing=bool(args.grad_checkpointing),
         legality_teams=int(args.legality_teams),
         legality_steps=int(args.legality_steps),
-        legality_batch=int(args.legality_batch),
+        legality_batch=legality_batch,
         max_train_rows=args.max_train_rows,
         max_val_rows=args.max_val_rows,
         resume=bool(args.resume),
         smoke=bool(args.smoke),
         showdown_dir=args.showdown_dir,
+        auto_batch=auto_batch,
+        auto_batch_fields=auto_batch_fields,
+        target_vram_frac=float(args.target_vram_frac),
+        vram_receipt_path=args.vram_receipt,
     )
 
 
@@ -1849,7 +3022,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     wandb_id_file = out_dir / f'{cfg.run_name}_wandb_id.txt'
     saved_run_id = wandb_id_file.read_text().strip() if (cfg.resume and wandb_id_file.exists()) else None
     wandb_dir = os.environ.get('WANDB_DIR') or str(out_dir / 'wandb')
-    display_name = reader_run_name(cfg.scale, cfg.init_mode, cfg.run_name, explicit=cfg.reader_name)
+    display_name = reader_run_name(cfg.scale, cfg.init_mode, cfg.run_name, cfg.reader_name)
     with wandb_track.from_cli_args(
         args,
         name=display_name,

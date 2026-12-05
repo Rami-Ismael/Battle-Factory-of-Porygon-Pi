@@ -166,6 +166,15 @@ def display_name(vocab: RegMBVocab, field: str, token_id: int) -> str:
     return vocab.names.get(raw, raw)
 
 
+def empty_move_token_id(vocab: RegMBVocab) -> int:
+    """Return the `.npz` token ID for an empty `""` move slot (`1` in Regulation M-B, `0` if absent)."""
+    moves = vocab.itos.get('move', ())
+    try:
+        return int(moves.index(''))
+    except ValueError:
+        return 0
+
+
 def decode_team_84(row: Sequence[int] | np.ndarray, vocab: RegMBVocab) -> mask_paste.Team:
     """Decode one 84-field row from an `.npz` table into a Mask Lab Team."""
     vals = [int(v) for v in row]
@@ -299,6 +308,7 @@ class EttinFastBatcher:
     ) -> None:
         self.tokenizer = tokenizer
         self.vocab = load_regmb_vocab(VOCAB_FILE) if vocab is None else vocab
+        self.empty_move_id = empty_move_token_id(self.vocab)
         self.null_ask = null_ask
         self.pad_token, self.pad_id = resolve_pad_token(tokenizer)
         self.mask_id = int(tokenizer.mask_token_id)
@@ -407,22 +417,6 @@ class EttinFastBatcher:
             out[keep_idx, :self.prefix_end] = self.ask_prefixes[ask_keys]
         return asks
 
-    def _shuffle_rows_84(self, rows_x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        """Permute the 6 Pokémon slots and each Pokémon's 4 non-empty move slots independently."""
-        b = len(rows_x)
-        perms = np.argsort(rng.random((b, 6)), axis=1)
-        row_idx = np.arange(b)[:, None]
-        fields = rows_x[:, :48].reshape(b, 6, 8)[row_idx, perms]
-        moves = fields[:, :, 3:7]
-        # Keep any empty (0) move slots at the tail while uniformly permuting all populated move slots.
-        move_keys = rng.random((b, 6, 4)) + (moves == 0).astype(np.float64) * 2.0
-        move_perms = np.argsort(move_keys, axis=2)
-        b_idx = np.arange(b)[:, None, None]
-        s_idx = np.arange(6)[None, :, None]
-        fields[:, :, 3:7] = moves[b_idx, s_idx, move_perms]
-        stats = rows_x[:, 48:].reshape(b, 6, 6)[row_idx, perms].reshape(b, 36)
-        return np.concatenate([fields.reshape(b, 48), stats], axis=1)
-
     def _fill_team_slots(self, out: np.ndarray, rows_x: np.ndarray) -> None:
         """Fill all 84 fields (324 slot tokens) for a batch of `[B, 84]` rows."""
         for s in range(6):
@@ -456,16 +450,24 @@ class EttinFastBatcher:
         win_rates: np.ndarray,
         *,
         shuffle_slots: bool = False,
+        shuffle_moves: bool | None = None,
         label_noise: float = 0.0,
         ask_dropout: float = 0.0,
         rng: np.random.Generator | None = None,
     ) -> tuple[EttinBatch, np.ndarray, np.ndarray]:
         """Assemble a minibatch into `(EttinBatch, shuffled_rows_x, effective_asks)`."""
         rows_np = np.asarray(rows_x, dtype=np.int64)
-        if shuffle_slots:
+        eff_shuffle_moves = shuffle_slots if shuffle_moves is None else bool(shuffle_moves)
+        if shuffle_slots or eff_shuffle_moves:
             if rng is None:
-                raise ValueError('shuffle_slots=True requires an explicit rng')
-            rows_np = self._shuffle_rows_84(rows_np, rng)
+                raise ValueError('shuffle_slots=True or shuffle_moves=True requires an explicit rng')
+            rows_np = shuffle_rows_84(
+                rows_np,
+                rng,
+                empty_move_id=self.empty_move_id,
+                shuffle_slots=shuffle_slots,
+                shuffle_moves=eff_shuffle_moves,
+            )
         batch_size = len(rows_np)
         ids = np.broadcast_to(self.blank_ids[None, :], (batch_size, self.seq_len)).copy()
         asks = self._fill_headers(ids, np.asarray(win_rates, dtype=np.float64), rng, label_noise, ask_dropout)
@@ -478,6 +480,103 @@ class EttinFastBatcher:
         attention_mask = torch.ones((batch_size, self.seq_len), dtype=torch.long)
         slot_pad_mask = (labels != -100) & (input_ids == self.pad_id)
         return EttinBatch(input_ids, labels, attention_mask, slot_pad_mask), rows_np, asks
+
+
+def _empty_move_mask(moves: np.ndarray, empty_move_id: int) -> np.ndarray:
+    """Boolean mask identifying empty move slots (`0` or `""` `empty_move_id`)."""
+    return (moves == 0) | (moves == int(empty_move_id))
+
+
+def resolve_val_shuffle_flags(val_shuffle_slots: bool, shuffle_moves: bool) -> tuple[bool, bool]:
+    """Resolve effective `(val_slots, val_moves)` shuffling flags for validation and Stage 2."""
+    slots = bool(val_shuffle_slots)
+    return slots, bool(slots and shuffle_moves)
+
+
+def _apply_row_permutations_84(
+    rows_x: np.ndarray,
+    slot_keys: np.ndarray | None,
+    move_rand: np.ndarray | None,
+    *,
+    empty_move_id: int,
+) -> np.ndarray:
+    """Apply Pokémon-slot and/or non-empty move-slot permutations to `[B, 84]` rows."""
+    rows_np = np.asarray(rows_x)
+    b = len(rows_np)
+    if b == 0:
+        return rows_np.copy()
+    if slot_keys is not None:
+        perms = np.argsort(slot_keys, axis=1)
+        row_idx = np.arange(b)[:, None]
+        fields = rows_np[:, :48].reshape(b, 6, 8)[row_idx, perms]
+        stats = rows_np[:, 48:].reshape(b, 6, 6)[row_idx, perms].reshape(b, 36)
+    else:
+        fields = rows_np[:, :48].reshape(b, 6, 8).copy()
+        stats = rows_np[:, 48:].copy()
+    if move_rand is not None:
+        moves = fields[:, :, 3:7]
+        # Keep empty move slots at the tail while uniformly permuting populated moves.
+        move_keys = move_rand + _empty_move_mask(moves, empty_move_id).astype(np.float64) * 2.0
+        move_perms = np.argsort(move_keys, axis=2)
+        b_idx = np.arange(b)[:, None, None]
+        s_idx = np.arange(6)[None, :, None]
+        fields[:, :, 3:7] = moves[b_idx, s_idx, move_perms]
+    return np.concatenate([fields.reshape(b, 48), stats], axis=1)
+
+
+def shuffle_rows_84(
+    rows_x: np.ndarray,
+    rng: np.random.Generator,
+    *,
+    empty_move_id: int,
+    shuffle_slots: bool = True,
+    shuffle_moves: bool = True,
+) -> np.ndarray:
+    """Uniformly permute the 6 Pokémon slots and/or each Pokémon's non-empty move slots independently."""
+    b = len(rows_x)
+    return _apply_row_permutations_84(
+        rows_x,
+        rng.random((b, 6)) if shuffle_slots else None,
+        rng.random((b, 6, 4)) if shuffle_moves else None,
+        empty_move_id=empty_move_id,
+    )
+
+
+def deterministic_shuffle_rows_84(
+    rows_x: np.ndarray,
+    row_indices: Sequence[int] | np.ndarray | None = None,
+    *,
+    empty_move_id: int,
+    base_seed: int = 20261130,
+    shuffle_slots: bool = True,
+    shuffle_moves: bool = True,
+) -> np.ndarray:
+    """Deterministic per-row permutation of Pokémon slots and/or non-empty moves keyed by `(base_seed, row_idx)`.
+
+    Independent of minibatch size or slicing so deterministic validation loss is invariant to batching.
+    """
+    rows_np = np.asarray(rows_x)
+    b = len(rows_np)
+    if b == 0 or (not shuffle_slots and not shuffle_moves):
+        return rows_np.copy()
+    indices = list(range(b)) if row_indices is None else [int(i) for i in row_indices]
+    if len(indices) != b:
+        raise ValueError(f'row_indices length {len(indices)} != len(rows_x) {b}')
+    slot_keys = np.empty((b, 6), dtype=np.float64)
+    move_rand = np.empty((b, 6, 4), dtype=np.float64)
+    for pos, row_idx in enumerate(indices):
+        seed = int.from_bytes(
+            hashlib.sha256(f'{base_seed}:perm:{row_idx}'.encode()).digest()[:8], 'big'
+        )
+        row_rng = np.random.default_rng(seed)
+        slot_keys[pos] = row_rng.random(6)
+        move_rand[pos] = row_rng.random((6, 4))
+    return _apply_row_permutations_84(
+        rows_np,
+        slot_keys if shuffle_slots else None,
+        move_rand if shuffle_moves else None,
+        empty_move_id=empty_move_id,
+    )
 
 
 def deterministic_stratum_u_mask(
@@ -645,8 +744,18 @@ def length_summary(values: Sequence[int] | np.ndarray) -> dict[str, float]:
     }
 
 
+def _min_slot_share_bounds(indices: np.ndarray, n_slots: int) -> tuple[float, float]:
+    """Return `(min_share, max_share)` across `0..n_slots-1` for where the minimum item lands."""
+    if len(indices) == 0:
+        uniform = 1.0 / float(n_slots)
+        return uniform, uniform
+    counts = np.bincount(indices.ravel(), minlength=n_slots).astype(np.float64)
+    shares = counts / float(counts.sum())
+    return float(shares.min()), float(shares.max())
+
+
 def audit_ordering_bias(rows_x: np.ndarray, vocab: RegMBVocab) -> dict[str, float]:
-    """Measure alphabetical and token-ID ordering bias across 6 Pokémon slots and 4 move slots per Pokémon."""
+    """Measure alphabetical, token-ID, and per-position ordering bias across 6 Pokémon slots and 4 move slots."""
     rows_np = np.asarray(rows_x, dtype=np.int64)
     fields = rows_np[:, :48].reshape(-1, 6, 8)
     sp_ids = fields[:, :, 0]
@@ -659,11 +768,17 @@ def audit_ordering_bias(rows_x: np.ndarray, vocab: RegMBVocab) -> dict[str, floa
     sp_sorted = float(np.all(sp_names[:, :-1] <= sp_names[:, 1:], axis=1).mean())
     sp_pair_asc = float((sp_names[:, :-1] < sp_names[:, 1:]).mean())
     sp_id_asc = float((sp_ids[:, :-1] < sp_ids[:, 1:]).mean())
+    sp_min_lo, sp_min_hi = _min_slot_share_bounds(np.argmin(sp_ids, axis=1), 6)
 
-    # Ignore empty (0) trailing move slots if a dataset ever contains Pokémon with <4 moves.
-    non_empty_pair = (mv_ids[:, :, :-1] > 0) & (mv_ids[:, :, 1:] > 0)
+    # Ignore empty (`0` or `""` empty_move_id) move slots when measuring move-order bias, and verify tail placement.
+    is_empty = _empty_move_mask(mv_ids, empty_move_token_id(vocab))
+    empty_not_at_tail = int((is_empty[:, :, :-1] & (~is_empty[:, :, 1:])).sum())
+    non_empty_pair = (~is_empty[:, :, :-1]) & (~is_empty[:, :, 1:])
     mv_non_empty_sorted = np.where(non_empty_pair, mv_names[:, :, :-1] <= mv_names[:, :, 1:], True)
     mv_sorted = float(np.all(mv_non_empty_sorted, axis=2).mean())
+    full4_mask = ~is_empty.any(axis=2)
+    full4_mv = mv_ids[full4_mask]
+    mv_min_lo, mv_min_hi = _min_slot_share_bounds(np.argmin(full4_mv, axis=1), 4) if len(full4_mv) > 0 else (0.25, 0.25)
     if bool(non_empty_pair.any()):
         mv_pair_asc = float((mv_names[:, :, :-1] < mv_names[:, :, 1:])[non_empty_pair].mean())
         mv_id_asc = float((mv_ids[:, :, :-1] < mv_ids[:, :, 1:])[non_empty_pair].mean())
@@ -675,10 +790,51 @@ def audit_ordering_bias(rows_x: np.ndarray, vocab: RegMBVocab) -> dict[str, floa
         'species_all_sorted_share': sp_sorted,
         'species_pair_asc_share': sp_pair_asc,
         'species_id_asc_share': sp_id_asc,
+        'species_min_slot_min_share': sp_min_lo,
+        'species_min_slot_max_share': sp_min_hi,
         'moves_all_sorted_share': mv_sorted,
         'moves_pair_asc_share': mv_pair_asc,
         'moves_id_asc_share': mv_id_asc,
+        'moves_min_slot_min_share': mv_min_lo,
+        'moves_min_slot_max_share': mv_min_hi,
+        'empty_move_not_at_tail_count': float(empty_not_at_tail),
     }
+
+
+def _check_ordering_bounds(
+    stats: dict[str, float],
+    *,
+    max_species_sorted: float,
+    max_moves_sorted: float,
+    pair_band: tuple[float, float],
+    species_min_slot_band: tuple[float, float],
+    moves_min_slot_band: tuple[float, float],
+) -> list[str]:
+    lo, hi = pair_band
+    sp_lo, sp_hi = species_min_slot_band
+    mv_lo, mv_hi = moves_min_slot_band
+    failures: list[str] = []
+    if stats['empty_move_not_at_tail_count'] > 0:
+        failures.append(f"empty_move_not_at_tail_count={int(stats['empty_move_not_at_tail_count'])} > 0")
+    if stats['species_all_sorted_share'] > max_species_sorted:
+        failures.append(f"species_all_sorted_share={stats['species_all_sorted_share']:.3f} > {max_species_sorted}")
+    if stats['moves_all_sorted_share'] > max_moves_sorted:
+        failures.append(f"moves_all_sorted_share={stats['moves_all_sorted_share']:.3f} > {max_moves_sorted}")
+    checks = (
+        ('species_pair_asc_share', lo, hi),
+        ('species_id_asc_share', lo, hi),
+        ('moves_pair_asc_share', lo, hi),
+        ('moves_id_asc_share', lo, hi),
+        ('species_min_slot_min_share', sp_lo, sp_hi),
+        ('species_min_slot_max_share', sp_lo, sp_hi),
+        ('moves_min_slot_min_share', mv_lo, mv_hi),
+        ('moves_min_slot_max_share', mv_lo, mv_hi),
+    )
+    for key, bound_lo, bound_hi in checks:
+        val = stats[key]
+        if not (bound_lo <= val <= bound_hi):
+            failures.append(f'{key}={val:.3f} outside [{bound_lo}, {bound_hi}]')
+    return failures
 
 
 def assert_no_ordering_bias(
@@ -688,19 +844,19 @@ def assert_no_ordering_bias(
     max_species_sorted: float = 0.03,
     max_moves_sorted: float = 0.12,
     pair_band: tuple[float, float] = (0.40, 0.60),
+    species_min_slot_band: tuple[float, float] = (0.04, 0.30),
+    moves_min_slot_band: tuple[float, float] = (0.15, 0.35),
 ) -> dict[str, float]:
-    """Fail if training batches exhibit clear alphabetical or token-ID ordering across species or moves."""
+    """Fail if batches exhibit alphabetical, token-ID, or per-position ordering bias across species or moves."""
     stats = audit_ordering_bias(rows_x, vocab)
-    lo, hi = pair_band
-    failures: list[str] = []
-    if stats['species_all_sorted_share'] > max_species_sorted:
-        failures.append(f"species_all_sorted_share={stats['species_all_sorted_share']:.3f} > {max_species_sorted}")
-    if stats['moves_all_sorted_share'] > max_moves_sorted:
-        failures.append(f"moves_all_sorted_share={stats['moves_all_sorted_share']:.3f} > {max_moves_sorted}")
-    for key in ('species_pair_asc_share', 'species_id_asc_share', 'moves_pair_asc_share', 'moves_id_asc_share'):
-        val = stats[key]
-        if not (lo <= val <= hi):
-            failures.append(f'{key}={val:.3f} outside [{lo}, {hi}]')
+    failures = _check_ordering_bounds(
+        stats,
+        max_species_sorted=max_species_sorted,
+        max_moves_sorted=max_moves_sorted,
+        pair_band=pair_band,
+        species_min_slot_band=species_min_slot_band,
+        moves_min_slot_band=moves_min_slot_band,
+    )
     if failures:
         raise AssertionError('Dataset batch shows ordering bias: ' + '; '.join(failures))
     return stats

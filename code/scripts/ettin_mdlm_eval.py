@@ -175,6 +175,7 @@ def load_ettin_ema_checkpoint(
         model.tie_weights()
     model.to(device).eval()
     mcfg = getattr(model, 'config', None)
+    ck_cfg = ck.get('config') if isinstance(ck.get('config'), dict) else {}
     meta = {
         'checkpoint_path': str(ckpt_path),
         'checkpoint_sha256': hashlib.sha256(ckpt_path.read_bytes()).hexdigest(),
@@ -190,6 +191,8 @@ def load_ettin_ema_checkpoint(
         'best_metric': ck.get('best_metric', 'val_loss'),
         'best_metric_value': ck.get('best_metric_value', ck.get('best_val_loss')),
         'null_ask': null_ask,
+        'shuffle_moves': bool(ck_cfg['shuffle_moves']) if 'shuffle_moves' in ck_cfg else None,
+        'val_shuffle_slots': bool(ck_cfg['val_shuffle_slots']) if 'val_shuffle_slots' in ck_cfg else None,
     }
     return model, meta
 
@@ -297,6 +300,23 @@ def summarize_stage1(
 # Stage 2: Within-model held-out diffusion bound & 256-candidate legality
 # ---------------------------------------------------------------------------
 
+def _resolve_stage2_shuffle_flags(
+    ckpt_meta: dict[str, Any],
+    shuffle_heldout_order: bool | None,
+) -> tuple[bool, bool]:
+    if shuffle_heldout_order is not None:
+        flag = bool(shuffle_heldout_order)
+        return flag, flag
+    raw_slots = ckpt_meta.get('val_shuffle_slots')
+    raw_moves = ckpt_meta.get('shuffle_moves')
+    if raw_slots is None or raw_moves is None:
+        raise ValueError(
+            'Checkpoint metadata does not record val_shuffle_slots/shuffle_moves (legacy or pre-decision run); '
+            'pass --shuffle-heldout-order or --no-shuffle-heldout-order explicitly.'
+        )
+    return edata.resolve_val_shuffle_flags(bool(raw_slots), bool(raw_moves))
+
+
 def run_stage2_ettin(
     ckpt_path: Path,
     *,
@@ -311,6 +331,10 @@ def run_stage2_ettin(
     seed: int = STAGE2_LEGALITY_SEED,
     val_batch: int = 32,
     sample_batch: int = 16,
+    auto_batch: bool = False,
+    target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
+    tune_fields: Sequence[str] = ('val_batch', 'legality_batch'),
+    shuffle_heldout_order: bool | None = None,
     showdown_dir: str | None = None,
     validate_fn: Callable[[str], str | None] | None = None,
     model_and_meta: tuple[torch.nn.Module, dict[str, Any]] | None = None,
@@ -341,8 +365,42 @@ def run_stage2_ettin(
             f'Held-out contamination detected: nats_check overlap train={train_overlap}, val={val_overlap}'
         )
 
-    t0 = time.perf_counter()
     uncond_w = np.full(len(nats_rows), np.nan, dtype=np.float32)
+    vram_autotune: dict[str, Any] | None = None
+    if auto_batch and device.type == 'cuda' and tune_fields:
+        vram_autotune = etrain.autotune_cuda_batch_sizes(
+            model,
+            batcher,
+            nats_rows,
+            uncond_w,
+            nats_rows,
+            uncond_w,
+            device=device,
+            base_val_batch=val_batch,
+            base_legality_batch=sample_batch,
+            legality_teams=n_teams,
+            legality_ask=ask,
+            legality_guidance=guidance,
+            use_amp_bf16=use_amp,
+            target_vram_frac=target_vram_frac,
+            tune_fields=tune_fields,
+            include_ema_overhead=False,
+            include_optim_overhead=False,
+        )
+        val_batch = int(vram_autotune['val_batch'])
+        sample_batch = int(vram_autotune['legality_batch'])
+        if not vram_autotune.get('passed', True):
+            print(
+                f'[stage2] WARNING: smallest candidate batch exceeded target VRAM ceiling '
+                f'({target_vram_frac:.0%}); peak={vram_autotune["peak_vram_pct"]:.1f}% '
+                f'(fits: val={vram_autotune["val_batch_fits_target"]}, '
+                f'sample={vram_autotune["legality_batch_fits_target"]})',
+                file=sys.stderr,
+                flush=True,
+            )
+
+    eff_shuffle_slots, eff_shuffle_moves = _resolve_stage2_shuffle_flags(ckpt_meta, shuffle_heldout_order)
+    t0 = time.perf_counter()
     diffusion_bound = etrain.evaluate_deterministic_val(
         model,
         batcher,
@@ -353,6 +411,8 @@ def run_stage2_ettin(
         strata_t=edata.VAL_STRATA_T,
         use_amp_bf16=use_amp,
         base_seed=20261114,
+        shuffle_slots=eff_shuffle_slots,
+        shuffle_moves=eff_shuffle_moves,
     )
     bound_seconds = round(time.perf_counter() - t0, 3)
 
@@ -394,12 +454,17 @@ def run_stage2_ettin(
         'checkpoint': ckpt_meta,
         'device': device.type,
         'amp_dtype': 'bfloat16' if use_amp else 'float32',
+        'val_batch': int(val_batch),
+        'sample_batch': int(sample_batch),
+        'vram_autotune': vram_autotune,
         'nats_check_1024': {
             'sha256': nats_sha,
             'n_teams': len(nats_rows),
             'train_overlap': int(train_overlap),
             'val_overlap': int(val_overlap),
             'ask_mode': 'unconditional_n/a',
+            'shuffle_slots': bool(eff_shuffle_slots),
+            'shuffle_moves': bool(eff_shuffle_moves),
             'cross_model_nats_comparable': False,
             'note': 'Within-model Ettin diffusion bound only; never compare against Net84 exact field nats.',
             'seconds': bound_seconds,
@@ -587,7 +652,7 @@ def sort_task_moves_alphabetically(task: dict[str, Any]) -> dict[str, Any]:
     new_masked: list[str] = [p for p in (out.get('masked_paths') or ()) if '.moves[' not in p]
     for p_idx, mon in enumerate(out['original']):
         orig_moves = list(mon['moves'])
-        order = sorted(range(len(orig_moves)), key=lambda j: orig_moves[j].lower())
+        order = sorted(range(len(orig_moves)), key=lambda j: (orig_moves[j] == '', orig_moves[j].lower()))
         mon['moves'] = [orig_moves[j] for j in order]
         inv = {old_j: new_j for new_j, old_j in enumerate(order)}
         if out['masked_team'][p_idx] is not None:
@@ -1436,14 +1501,30 @@ def _cmd_stage1(args: argparse.Namespace) -> None:
 
 def _cmd_stage2(args: argparse.Namespace) -> None:
     device = etrain.resolve_device(args.device)
+    omitted = tuple(
+        name
+        for name, raw in (('val_batch', int(args.val_batch)), ('legality_batch', int(args.sample_batch)))
+        if raw == 0
+    )
+    if args.auto_batch is False:
+        auto_batch, tune_fields = False, ()
+    elif args.auto_batch is True:
+        auto_batch, tune_fields = True, (omitted if omitted else ('val_batch', 'legality_batch'))
+    else:
+        auto_batch = bool(device.type == 'cuda' and omitted)
+        tune_fields = omitted if auto_batch else ()
     res = run_stage2_ettin(
         Path(args.checkpoint),
         table_path=Path(args.table),
         device=device,
         use_amp_bf16=bool(args.amp_bf16),
         n_teams=int(args.n_teams),
-        val_batch=int(args.val_batch),
-        sample_batch=int(args.sample_batch),
+        val_batch=int(args.val_batch) if int(args.val_batch) > 0 else etrain.DEFAULT_VAL_BATCH,
+        sample_batch=int(args.sample_batch) if int(args.sample_batch) > 0 else etrain.DEFAULT_LEGALITY_BATCH,
+        auto_batch=auto_batch,
+        target_vram_frac=float(args.target_vram_frac),
+        tune_fields=tune_fields,
+        shuffle_heldout_order=args.shuffle_heldout_order,
         showdown_dir=args.showdown_dir,
     )
     atomic_write_json(Path(args.out), res)
@@ -1567,8 +1648,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
     s2.add_argument('--device', default='auto')
     s2.add_argument('--amp-bf16', action='store_true')
     s2.add_argument('--n-teams', type=int, default=STAGE2_LEGALITY_TEAMS)
-    s2.add_argument('--val-batch', type=int, default=32)
-    s2.add_argument('--sample-batch', type=int, default=16)
+    s2.add_argument('--val-batch', type=int, default=0, help='0 uses default (32) or CUDA --auto-batch')
+    s2.add_argument('--sample-batch', type=int, default=0, help='0 uses default (16) or CUDA --auto-batch')
+    s2.add_argument('--auto-batch', action=argparse.BooleanOptionalAction, default=None)
+    s2.add_argument('--target-vram-frac', type=float, default=etrain.DEFAULT_TARGET_VRAM_FRAC)
+    s2.add_argument(
+        '--shuffle-heldout-order',
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help='Deterministically permute held-out Pokémon slots and non-empty moves before scoring '
+             '(defaults to matching the checkpoint training config).',
+    )
     s2.add_argument('--showdown-dir', default=None)
     s2.set_defaults(func=_cmd_stage2)
 
