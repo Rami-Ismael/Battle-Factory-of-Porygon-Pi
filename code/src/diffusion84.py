@@ -33,7 +33,7 @@ from lookahead import lookahead as lookahead_rule
 import lr_schedule84 as LS
 import stat_points as SP
 from label_noise import noisy_labels
-from epoch_legality import EpochLegality, team_keys
+from epoch_legality import EpochLegality, lineup_keys, team_keys
 import team84 as T
 from encode import NF, NSLOT
 from hps_generate import slot_to_text
@@ -487,25 +487,29 @@ class Model84:
         if not table_loss: info.update(table_loss=False)          # written only when off, so stored run infos keep their keys
         if lr_schedule != "cosine" or min_lr: info.update(lr_schedule=lr_schedule, min_lr=min_lr, warmup=warmup)   # likewise, only when not the old default
         if legality_teams and not legality_tables: info.update(legality_tables=False)
-        known = team_keys(x.cpu().numpy()) if legality_teams and legality_copies else None
+        x_np = x.cpu().numpy() if legality_teams else None
+        known = team_keys(x_np) if legality_teams and legality_copies else None
+        known_lineups = lineup_keys(x_np) if legality_teams else None
         relabel = None if labels_each_epoch is None else \
             (lambda e: torch.as_tensor(np.asarray(labels_each_epoch(e), np.float32)[keep], device=DEV))
         return cls._fit(V, corpus, tables, net, x, w, rw, info, epochs=epochs, seed=seed, batch=batch, lr=lr, wd=wd, warmup=warmup,
                         ema=ema, sched=sched, log=log, val=val, patience=patience, threshold=early_stopping_threshold, on_best=on_best,
                         label_noise=label_noise, stop_after=stop_after, on_epoch=on_epoch, net_kw=net_kw, relabel=relabel,
-                        legality=EpochLegality(legality_teams, tables=legality_tables, known=known), table_loss=table_loss, tracker=tracker, use_amp=use_amp,
+                        legality=EpochLegality(legality_teams, tables=legality_tables, known=known, known_lineups=known_lineups), table_loss=table_loss, tracker=tracker, use_amp=use_amp,
                         lr_schedule=lr_schedule, min_lr=min_lr, resume_epoch=int(resume_epoch), resume_warmup=int(resume_warmup), resume_log=resume_log,
                         phema_stds=phema_stds, phema_dir=phema_dir, phema_every=phema_every, diagnostics=diagnostics)
 
     def fine_tuned(self, rows, labels, epochs, val, patience=3, early_stopping_threshold=0.001, lr=1e-4, label_noise=0.0, seed=0, batch=256, wd=0.01,
-                   warmup=500, ema=0.999, sched=SCHED, watch=None, log=None, legality_teams=0, tracker=None, amp=None):
+                   warmup=500, ema=0.999, sched=SCHED, watch=None, log=None, legality_teams=0, tracker=None, amp=None, known_lineups=None):
         """A new model: this one-member model's weights trained further on 84-field rows; self is unchanged.
         The recipe is train_new's (AdamW, warm-up and cosine decay sized to the cap of `epochs`, EMA, ask dropout,
         label noise on training labels only). Validation loss on val=(rows, labels) is measured before the first epoch
         too, so epoch 0 is the starting weights: if no epoch beats them, early stopping returns them unchanged.
         early_stopping_threshold: the smallest validation-loss gain that resets the patience count, as in train_new.
         watch={name: (rows, labels)}: more validation sets, logged every epoch and never used to stop.
-        legality_teams=K: first-try legality every epoch, epoch 0 included, as in train_new.
+        legality_teams=K: first-try legality, diversity and novel line-ups every epoch, epoch 0 included, as in train_new.
+        known_lineups: optional reference set of canonical six-species line-up keys (e.g. base training line-ups);
+        unioned with the fine-tune rows' line-ups when provided. When omitted, novelty is measured against the fine-tune rows alone.
         tracker: optional WandbTracker mirroring hyperparameters, per-epoch curves and summary to Weights & Biases."""
         net_kw = self.nets[0][1]
         start = copy.deepcopy(self.net).to(DEV)
@@ -515,10 +519,14 @@ class Model84:
         info = dict(base=self.info, fine_tune=True, n_train=len(x), dropped_by_tables=int((~keep).sum()), cap=epochs,
                     patience=patience, early_stopping_threshold=early_stopping_threshold, lr=lr, batch=batch, seed=seed, sched=sched, net_kw=net_kw, label_noise=label_noise, stop_after=None,
                     legality_teams=legality_teams, amp_dtype="bfloat16" if use_amp else "float32")
+        ref_lineups = None
+        if legality_teams:
+            ft_lineups = lineup_keys(x.cpu().numpy())
+            ref_lineups = ft_lineups if known_lineups is None else (set(known_lineups) | ft_lineups)
         return type(self)._fit(self.V, None, self.tables, start, x, w, rw, info, epochs=epochs, seed=seed, batch=batch, lr=lr, wd=wd,
                                warmup=warmup, ema=ema, sched=sched, log=log, val=val, patience=patience, threshold=early_stopping_threshold,
                                on_best=None, label_noise=label_noise, stop_after=None, on_epoch=None, net_kw=net_kw, watch=watch, epoch0=True,
-                               like=self, legality=EpochLegality(legality_teams), tracker=tracker, use_amp=use_amp)
+                               like=self, legality=EpochLegality(legality_teams, known_lineups=ref_lineups), tracker=tracker, use_amp=use_amp)
 
     @classmethod
     def _fit(cls, V, corpus, tables, net, x, w, rw, info, *, epochs, seed, batch, lr, wd, warmup, ema, sched, log, val,  # noqa: C901

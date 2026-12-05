@@ -95,6 +95,7 @@ def _audit_one_checkpoint(
     *,
     batcher: edata.EttinFastBatcher | None,
     known_keys: set[tuple[tuple[Any, ...], ...]] | None,
+    known_lineups: set[tuple[str, ...]] | None = None,
     train_x: np.ndarray | None,
     validator: Any,
     device: torch.device,
@@ -105,7 +106,12 @@ def _audit_one_checkpoint(
     temperature: float,
     seed: int,
     use_amp_bf16: bool,
-) -> tuple[dict[str, Any], edata.EttinFastBatcher, set[tuple[tuple[Any, ...], ...]] | None]:
+) -> tuple[
+    dict[str, Any],
+    edata.EttinFastBatcher,
+    set[tuple[tuple[Any, ...], ...]] | None,
+    set[tuple[str, ...]] | None,
+]:
     model, meta = eeval.load_ettin_ema_checkpoint(ckpt_path, device=device)
     if batcher is None:
         from transformers import AutoTokenizer
@@ -114,6 +120,8 @@ def _audit_one_checkpoint(
         batcher = edata.EttinFastBatcher(tok)
         if train_x is not None and known_keys is None:
             known_keys = edata.canonical_team_keys_from_npz(train_x, batcher.vocab)
+        if train_x is not None and known_lineups is None:
+            known_lineups = edata.canonical_lineups_from_npz(train_x, batcher.vocab)
     record: dict[str, Any] = {'checkpoint': meta}
     for mode_name, ask_val, guidance_val in modes:
         t0 = time.perf_counter()
@@ -131,6 +139,7 @@ def _audit_one_checkpoint(
             seed=seed,
             use_amp_bf16=use_amp_bf16,
             known_train_keys=known_keys,
+            known_train_lineups=known_lineups,
             keep_samples=n_teams,
         )
         dt = round(time.perf_counter() - t0, 1)
@@ -147,6 +156,11 @@ def _audit_one_checkpoint(
             'legal_rate': lc / max(lt, 1),
             'ci95': wilson_ci(lc, lt),
             'copied_share': res.get('copied_share'),
+            'novel_lineup_share': res.get('novel_lineup_share'),
+            'novel_legal_lineup_share': res.get('novel_legal_lineup_share'),
+            'novel_legal_team_share': res.get('novel_legal_team_share'),
+            'distinct_novel_lineups': res.get('distinct_novel_lineups'),
+            'distinct_novel_lineups_legal': res.get('distinct_novel_lineups_legal'),
             'seconds': dt,
             'diversity': div,
             'rule_shares': res.get('rule_shares'),
@@ -154,10 +168,11 @@ def _audit_one_checkpoint(
         print(
             f'[{ckpt_path.name} | {mode_name}] legal={lc}/{lt} ({lc / max(lt, 1):.1%}) '
             f'copied={res.get("copied_share")} eff_sp={div["effective_species_all"]} '
-            f'lineups={div["distinct_lineups_all"]}/{lt} ({dt:.1f}s)',
+            f'lineups={div["distinct_lineups_all"]}/{lt} '
+            f'novel_lu={res.get("distinct_novel_lineups_legal")} ({dt:.1f}s)',
             flush=True,
         )
-    return record, batcher, known_keys
+    return record, batcher, known_keys, known_lineups
 
 
 def parse_checkpoint_args(items: Sequence[str]) -> list[tuple[str, Path]]:
@@ -224,11 +239,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         batcher: edata.EttinFastBatcher | None = None
         known_keys: set[tuple[tuple[Any, ...], ...]] | None = None
+        known_lineups: set[tuple[str, ...]] | None = None
         for label, ck_path in ckpts:
-            rec, batcher, known_keys = _audit_one_checkpoint(
+            rec, batcher, known_keys, known_lineups = _audit_one_checkpoint(
                 ck_path,
                 batcher=batcher,
                 known_keys=known_keys,
+                known_lineups=known_lineups,
                 train_x=train_x,
                 validator=val,
                 device=device,

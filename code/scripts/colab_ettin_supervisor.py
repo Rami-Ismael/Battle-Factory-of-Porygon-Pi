@@ -201,6 +201,7 @@ def build_train_cmd(
     seed: int = 0,
     legality_teams: int = 64,
     legality_steps: int = 128,
+    unguided_legality_teams: int = 0,
     wandb_group: str | None = None,
     target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
     preflight_receipt: dict[str, Any] | None = None,
@@ -211,6 +212,8 @@ def build_train_cmd(
     python_bin: str = '/usr/bin/python3',
 ) -> list[str]:
     """Build the remote `ettin_mdlm_train.py` command using preflight batches or live `--auto-batch`."""
+    if int(unguided_legality_teams) < 0:
+        raise ValueError(f'unguided_legality_teams must be >= 0, got {unguided_legality_teams}')
     spec = edata.ETTIN_SCALES[scale]
     eff_peak_lr = spec.peak_lr if peak_lr is None else float(peak_lr)
     eff_min_lr = eff_peak_lr * 0.1 if min_lr is None else float(min_lr)
@@ -234,6 +237,11 @@ def build_train_cmd(
         '--amp-bf16',
         '--legality-teams', str(int(legality_teams)),
         '--legality-steps', str(int(legality_steps)),
+        *(
+            ['--unguided-legality-teams', str(int(unguided_legality_teams))]
+            if int(unguided_legality_teams) > 0
+            else []
+        ),
         '--showdown-dir', '/content/ettin_work/runtime/validator-913da36',
         '--wandb-group', wandb_group or f'ettin-{scale}-mdlm',
         '--resume',
@@ -823,6 +831,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--legality-teams', type=int, default=64)
     p.add_argument('--legality-steps', type=int, default=128)
+    p.add_argument('--unguided-legality-teams', type=etrain._nonneg_int, default=0)
     p.add_argument('--matched-epochs', default=','.join(str(e) for e in edata.MATCHED_EPOCHS))
     p.add_argument('--wandb-group', default=None)
     p.add_argument('--target-vram-frac', type=float, default=etrain.DEFAULT_TARGET_VRAM_FRAC)
@@ -965,6 +974,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     peak_lr=args.peak_lr, min_lr=args.min_lr, warmup_steps=args.warmup_steps,
                     patience=args.patience, seed=args.seed,
                     legality_teams=args.legality_teams, legality_steps=args.legality_steps,
+                    unguided_legality_teams=args.unguided_legality_teams,
                     wandb_group=args.wandb_group, target_vram_frac=args.target_vram_frac,
                     preflight_receipt=receipt, live_gpu_name=gpu_name,
                     remote_receipt_path=remote_receipt,

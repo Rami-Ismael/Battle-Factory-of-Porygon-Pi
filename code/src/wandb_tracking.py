@@ -21,7 +21,25 @@ DEFAULT_PROJECT = "battle-factory-of-porygon-pi"
 VALID_MODES = ("online", "offline", "disabled")
 _SKIP_CONFIG_KEYS = frozenset({"curves", "base", "members", "wandb"})
 _SUMMARY_KEYS = ("best_epoch", "stopped_epoch", "best_val_loss", "minutes", "n_train", "dropped_by_tables", "val_rows")
-_FINAL_CURVE_KEYS = ("train_loss", "val_loss", "illegal_share", "errors_per_team", "copied_share")
+_FINAL_CURVE_KEYS = (
+    "train_loss",
+    "val_loss",
+    "illegal_share",
+    "errors_per_team",
+    "copied_share",
+    "distinct_lineups",
+    "effective_species",
+    "effective_lineups",
+    "top_species_share",
+    "top_lineup_share",
+    "distinct_lineups_legal",
+    "effective_species_legal",
+    "novel_lineup_share",
+    "novel_legal_lineup_share",
+    "novel_legal_team_share",
+    "distinct_novel_lineups",
+    "distinct_novel_lineups_legal",
+)
 
 
 def _is_finite_number(value):
@@ -113,16 +131,32 @@ def _add_diagnostics_metrics(metrics, diag):
                 metrics[f"diagnostics/t_loss_std/{tag}"] = float(row["loss_std"])
 
 
+def _add_rule_shares(metrics, shares, prefix="rule_shares"):
+    for rule, share in shares.items():
+        if _is_finite_number(share):
+            metrics[f"{prefix}/{rule}"] = float(share)
+
+
+def _add_unguided_metrics(metrics, unguided):
+    for key, value in unguided.items():
+        if key == "rule_shares" and isinstance(value, dict):
+            _add_rule_shares(metrics, value, prefix="unguided/rule_shares")
+        elif _is_finite_number(value):
+            metrics[f"unguided/{key}"] = _to_number(value)
+    if "unguided/illegal_share" in metrics:
+        metrics["unguided/legal_share"] = 1.0 - float(metrics["unguided/illegal_share"])
+
+
 def epoch_metrics(entry, *, lr=None, step=None, grad_norm=None, best_val_loss=None):
     """Convert one learning-curve entry from Model84._fit into flat finite scalar metrics for wandb.log."""
     metrics = {}
     for key, value in entry.items():
         if key == "rule_shares" and isinstance(value, dict):
-            for rule, share in value.items():
-                if _is_finite_number(share):
-                    metrics[f"rule_shares/{rule}"] = float(share)
+            _add_rule_shares(metrics, value)
         elif key == "diagnostics" and isinstance(value, dict):
             _add_diagnostics_metrics(metrics, value)
+        elif key == "unguided_legality" and isinstance(value, dict):
+            _add_unguided_metrics(metrics, value)
         elif _is_finite_number(value):
             metrics[key] = _to_number(value)
     if "illegal_share" in metrics:
@@ -132,6 +166,12 @@ def epoch_metrics(entry, *, lr=None, step=None, grad_norm=None, best_val_loss=No
         if _is_finite_number(value):
             metrics[key] = _to_number(value)
     return metrics
+
+
+def _add_final_curve_scalars(out, row, *, prefix="final"):
+    for key in _FINAL_CURVE_KEYS:
+        if _is_finite_number(row.get(key)):
+            out[f"{prefix}_{key}"] = float(row[key])
 
 
 def summary_metrics(info, *, stop_reason=None, checkpoint_name=None):
@@ -144,9 +184,9 @@ def summary_metrics(info, *, stop_reason=None, checkpoint_name=None):
     curves = info.get("curves") or []
     if curves and isinstance(curves[-1], dict):
         last = curves[-1]
-        for key in _FINAL_CURVE_KEYS:
-            if _is_finite_number(last.get(key)):
-                out[f"final_{key}"] = float(last[key])
+        _add_final_curve_scalars(out, last, prefix="final")
+        if isinstance(last.get("unguided_legality"), dict):
+            _add_final_curve_scalars(out, last["unguided_legality"], prefix="final_unguided")
     if stop_reason:
         out["stop_reason"] = str(stop_reason)
     if checkpoint_name:

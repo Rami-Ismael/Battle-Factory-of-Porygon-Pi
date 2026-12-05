@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import copy
 import io
 import json
 import math
@@ -19,6 +20,7 @@ import tempfile
 import time
 import types
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -2727,6 +2729,412 @@ class LrSweepControlsTest(unittest.TestCase):
             # Epoch 0 AND non-finite Epoch 1 (with rule_shares) must both be logged to W&B
             self.assertEqual([e['epoch'] for e in logged_entries], [0, 1])
             self.assertIn('rule_shares', logged_entries[1])
+
+
+class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
+    def _make_verdict(self, species, *, legal, dup_species=False, bad_species=False):
+        team = [{'species': sp} for sp in species] if species is not None else None
+        rules = {r: False for r in esample.ipg.RULES}
+        rules['does not parse as a team'] = team is None
+        rules['species used more than once'] = dup_species
+        rules['not a Reg M-B species'] = bad_species
+        return {
+            'reads_as_team': team is not None,
+            'legal': legal,
+            'team': team,
+            'rules': rules,
+            'showdown_errors': [] if legal else ['err'],
+            'reasons': [] if legal else ['err'],
+            'copied_train': False,
+        }
+
+    def test_canonical_lineup_helpers_ignore_slot_order_and_match_team_keys(self):
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(6)], axis=0)
+        lineups_npz = edata.canonical_lineups_from_npz(rows, vocab)
+        team_keys = edata.canonical_team_keys_from_npz(rows, vocab)
+        derived = esample._lineups_from_team_keys(team_keys)
+        self.assertEqual(lineups_npz, derived)
+        row0 = rows[0]
+        team0 = edata.decode_team_84(row0, vocab)
+        lu0 = edata.canonical_lineup_from_team(team0)
+        lu0_rev = edata.canonical_lineup_from_team(list(reversed(team0)))
+        self.assertEqual(lu0, lu0_rev)
+        self.assertIn(lu0, lineups_npz)
+        self.assertEqual(edata.canonical_lineups_from_npz(rows[:0], vocab), set())
+
+    def test_summarize_diversity_and_novelty_excludes_invalid_and_duplicate_species_from_novelty(self):
+        train_lu = ('a', 'b', 'c', 'd', 'e', 'f')
+        verdicts = [
+            # 1: legal, copied training line-up
+            self._make_verdict(['a', 'b', 'c', 'd', 'e', 'f'], legal=True),
+            # 2: legal, novel line-up 1
+            self._make_verdict(['g', 'h', 'i', 'j', 'k', 'l'], legal=True),
+            # 3: legal, duplicate of novel line-up 1 (tests distinct vs count)
+            self._make_verdict(['l', 'k', 'j', 'i', 'h', 'g'], legal=True),
+            # 4: illegal (e.g. bad item) but 6 distinct valid species, novel line-up 2
+            self._make_verdict(['m', 'n', 'o', 'p', 'q', 'r'], legal=False),
+            # 5: illegal with repeated species -> MUST NOT count as novel line-up
+            self._make_verdict(['a', 'a', 'c', 'd', 'e', 'f'], legal=False, dup_species=True),
+            # 6: illegal with unknown species -> MUST NOT count as novel line-up
+            self._make_verdict(['fake1', 'b', 'c', 'd', 'e', 'f'], legal=False, bad_species=True),
+            # 7: unreadable (team=None) -> excluded from readable diversity and novelty
+            self._make_verdict(None, legal=False),
+        ]
+        agg = esample.aggregate_legality_verdicts(verdicts, known_train_lineups={train_lu})
+        self.assertEqual(agg['legality_teams'], 7)
+        self.assertEqual(agg['legal_count'], 3)
+        self.assertEqual(agg['distinct_lineups'], 5)
+        self.assertEqual(agg['distinct_lineups_legal'], 2)
+        self.assertEqual(agg['distinct_species_legal'], 12)
+        self.assertGreater(agg['effective_species'], 6.0)
+        self.assertGreater(agg['effective_species_legal'], 6.0)
+        self.assertEqual(agg['valid_six_species_count'], 4)
+        self.assertEqual(agg['novel_lineup_count'], 3)
+        self.assertAlmostEqual(agg['novel_lineup_share'], 3 / 4)
+        self.assertEqual(agg['distinct_novel_lineups'], 2)
+        self.assertEqual(agg['novel_legal_lineup_count'], 2)
+        self.assertAlmostEqual(agg['novel_legal_lineup_share'], 2 / 3)
+        self.assertAlmostEqual(agg['novel_legal_team_share'], 2 / 7)
+        self.assertEqual(agg['distinct_novel_lineups_legal'], 1)
+
+        # Pure mode collapse: all 4 teams identical legal training line-up
+        collapsed = [self._make_verdict(['a', 'b', 'c', 'd', 'e', 'f'], legal=True) for _ in range(4)]
+        col_agg = esample.aggregate_legality_verdicts(collapsed, known_train_lineups={train_lu})
+        self.assertEqual(col_agg['distinct_lineups'], 1)
+        self.assertAlmostEqual(col_agg['effective_species'], 6.0, places=5)
+        self.assertAlmostEqual(col_agg['effective_lineups'], 1.0, places=5)
+        self.assertAlmostEqual(col_agg['top_species_share'], 1.0)
+        self.assertAlmostEqual(col_agg['top_lineup_share'], 1.0)
+        self.assertEqual(col_agg['novel_legal_lineup_count'], 0)
+        self.assertAlmostEqual(col_agg['novel_legal_lineup_share'], 0.0)
+        self.assertEqual(col_agg['distinct_novel_lineups_legal'], 0)
+
+    def test_train_logs_diversity_novelty_and_optional_unguided_pass_end_to_end(self):
+        import colab_ettin_supervisor as colab_sup
+        import wandb_tracking as wandb_track
+
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(8)], axis=0)
+        ws = np.linspace(0.35, 0.65, 8, dtype=np.float32)
+        dataset = {
+            'sha256': 'div_test_sha',
+            'train_x': rows[:6],
+            'train_w': ws[:6],
+            'val_x': rows[6:],
+            'val_w': ws[6:],
+            'n_val_nats_excluded': 0,
+        }
+        logged_metrics = []
+        logged_summary = {}
+
+        class _FakeTracker:
+            run = types.SimpleNamespace(id='div_run_1')
+
+            def metadata(self):
+                return {'run_id': 'div_run_1', 'mode': 'offline'}
+
+            def log_epoch(self, entry, **kw):
+                logged_metrics.append(wandb_track.epoch_metrics(entry, **kw))
+
+            def log_summary(self, info, **kw):
+                logged_summary.update(wandb_track.summary_metrics(info, **kw))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp,
+                run_name='div_unguided_arm', epochs=1, global_batch=4, micro_batch=4,
+                val_batch=2, peak_lr=3e-4, min_lr=3e-5, warmup_steps=1, patience=3, seed=0, device='cpu',
+                legality_teams=2, legality_steps=4, legality_batch=2, unguided_legality_teams=2,
+                val_strata_t=(0.5,), matched_epochs=(1,),
+            )
+            m = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+            rec = etrain.train_ettin_mdlm(
+                cfg, model=m, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None, tracker=_FakeTracker(),
+            )
+            # Verify on-disk authoritative JSON parses cleanly (strict JSON, null for 0-denominator shares)
+            on_disk = json.loads((Path(tmp) / 'div_unguided_arm.json').read_text())
+            self.assertEqual(len(rec['curves']), 2)
+            self.assertEqual(len(on_disk['curves']), 2)
+            for ep_entry in on_disk['curves']:
+                for key in (
+                    'readable_teams', 'distinct_lineups', 'distinct_species', 'effective_species', 'effective_lineups',
+                    'top_species_share', 'top_lineup_share', 'distinct_lineups_legal', 'effective_species_legal',
+                    'valid_six_species_count', 'novel_lineup_count', 'distinct_novel_lineups',
+                    'novel_legal_lineup_count', 'novel_legal_team_share', 'distinct_novel_lineups_legal',
+                    'unguided_legality',
+                ):
+                    self.assertIn(key, ep_entry)
+                self.assertEqual(ep_entry['legality_teams'], 2)
+                self.assertLessEqual(ep_entry['distinct_lineups'], ep_entry['legality_teams'])
+                if ep_entry['legal_count'] == 0:
+                    self.assertIsNone(ep_entry['novel_legal_lineup_share'])
+                    self.assertEqual(ep_entry['novel_legal_team_share'], 0.0)
+                    self.assertEqual(ep_entry['distinct_novel_lineups_legal'], 0)
+                ung = ep_entry['unguided_legality']
+                self.assertEqual(ung['legality_teams'], 2)
+                self.assertIn('effective_species', ung)
+                self.assertIn('distinct_novel_lineups_legal', ung)
+                if ung['legal_count'] == 0:
+                    self.assertIsNone(ung['novel_legal_lineup_share'])
+                    self.assertEqual(ung['novel_legal_team_share'], 0.0)
+
+            # W&B metrics & summary must receive both guided and unguided diversity/novelty scalars
+            self.assertEqual(len(logged_metrics), 2)
+            for m_row in logged_metrics:
+                self.assertIn('effective_species', m_row)
+                self.assertIn('distinct_novel_lineups_legal', m_row)
+                self.assertIn('unguided/illegal_share', m_row)
+                self.assertIn('unguided/legal_share', m_row)
+                self.assertIn('unguided/effective_species', m_row)
+                self.assertIn('unguided/distinct_novel_lineups_legal', m_row)
+            self.assertIn('final_effective_species', logged_summary)
+            self.assertIn('final_unguided_effective_species', logged_summary)
+
+        # CLI & supervisor wiring
+        parser = etrain.build_arg_parser()
+        parsed = etrain.config_from_args(parser.parse_args([
+            '--table', 't.npz', '--out-dir', 'o',
+            '--legality-ask', '0.60', '--legality-guidance', '1.5', '--unguided-legality-teams', '32',
+        ]))
+        self.assertAlmostEqual(parsed.legality_ask, 0.60)
+        self.assertAlmostEqual(parsed.legality_guidance, 1.5)
+        self.assertEqual(parsed.unguided_legality_teams, 32)
+        with self.assertRaises(ValueError):
+            etrain.TrainConfig(unguided_legality_teams=-1)
+
+        cmd_with = colab_sup.build_train_cmd(scale='17m', init_mode='pretrained', arm='a', unguided_legality_teams=32)
+        self.assertIn('--unguided-legality-teams', cmd_with)
+        self.assertEqual(cmd_with[cmd_with.index('--unguided-legality-teams') + 1], '32')
+        cmd_without = colab_sup.build_train_cmd(scale='17m', init_mode='pretrained', arm='a', unguided_legality_teams=0)
+        self.assertNotIn('--unguided-legality-teams', cmd_without)
+        with self.assertRaises(ValueError):
+            colab_sup.build_train_cmd(scale='17m', init_mode='pretrained', arm='a', unguided_legality_teams=-4)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            colab_sup.build_arg_parser().parse_args([
+                '--session', 's', '--bundle', 'b.tar.gz', '--runs-root', '/tmp/r',
+                '--unguided-legality-teams', '-2',
+            ])
+
+    def test_run_eval_and_legality_passes_exact_guided_and_unguided_arguments(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(4)], axis=0)
+        ws = np.linspace(0.3, 0.7, 4, dtype=np.float32)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id).eval()
+        cfg = etrain.TrainConfig(
+            scale='17m', init_mode='random', table_path='in_memory', out_dir='/tmp',
+            val_batch=2, legality_teams=8, legality_steps=12, legality_batch=4,
+            legality_ask=0.61, legality_guidance=2.5, legality_seed=54321,
+            unguided_legality_teams=3, constraint_probe_teams=0, val_strata_t=(0.5,), device='cpu',
+        )
+        known_lu = {('a', 'b', 'c', 'd', 'e', 'f')}
+        calls: list[dict[str, Any]] = []
+
+        def _spy_legality(*_a, **kw):
+            calls.append(dict(kw))
+            return {'illegal_share': 1.0, 'legal_count': 0, 'legality_teams': kw['n_teams'], 'rule_shares': {}}
+
+        with (
+            mock.patch.object(etrain, 'evaluate_deterministic_val', return_value={'loss': 1.0, 'unweighted_ce': 1.0, 'value_ce': 1.0, 'pad_ce': 0.1, 'value_weighted_loss': 0.9, 'pad_weighted_loss': 0.1, 'by_stratum': {}}),
+            mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_spy_legality),
+        ):
+            _, leg, _ = etrain._run_eval_and_legality(
+                model, batcher, rows, ws, lambda _p: None,
+                cfg=cfg, device=torch.device('cpu'), use_amp_bf16=False,
+                known_train_keys=set(), known_train_lineups=known_lu, train_name_lengths={},
+            )
+
+        self.assertEqual(len(calls), 2)
+        guided_kw, unguided_kw = calls
+        self.assertEqual(guided_kw['n_teams'], 8)
+        self.assertAlmostEqual(guided_kw['ask'], 0.61)
+        self.assertAlmostEqual(guided_kw['guidance'], 2.5)
+        self.assertEqual(guided_kw['steps'], 12)
+        self.assertEqual(guided_kw['seed'], 54321)
+        self.assertEqual(guided_kw['batch_size'], 4)
+        self.assertEqual(guided_kw['known_train_lineups'], known_lu)
+
+        self.assertEqual(unguided_kw['n_teams'], 3)
+        self.assertIsNone(unguided_kw['ask'])
+        self.assertAlmostEqual(unguided_kw['guidance'], 1.0)
+        self.assertEqual(unguided_kw['steps'], 12)
+        self.assertEqual(unguided_kw['seed'], 54321)
+        self.assertEqual(unguided_kw['batch_size'], 3)
+        self.assertEqual(unguided_kw['known_train_lineups'], known_lu)
+        self.assertIn('unguided_legality', leg)
+
+    def test_decode_and_judge_samples_guards_incomplete_team_without_raising(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        blank_task = edata.make_blank_all6_task()
+        built = diffusion_text.in_place_text(blank_task, 0.53, tok, edata.TEXT_LIMIT, null_ask=batcher.null_ask)
+        fake_verdict = {
+            'reads_as_team': True,
+            'legal': False,
+            'team': [{'species': 'Incineroar'}, None, None, None, None, None],
+            'rules': {},
+            'showdown_errors': ['incomplete'],
+            'reasons': ['incomplete'],
+        }
+        with mock.patch.object(esample.ipg, 'judge', return_value=fake_verdict):
+            verdicts = esample.decode_and_judge_samples(
+                [batcher.blank_canvas_ids(0.53).tolist()],
+                built, blank_task, tok, lambda _p: None,
+                known_train_keys=set(), known_train_lineups=set(),
+            )
+        self.assertEqual(len(verdicts), 1)
+        self.assertNotIn('lineup', verdicts[0])
+        self.assertFalse(verdicts[0]['copied_train'])
+
+    def test_summarize_diversity_and_novelty_edge_cases(self):
+        # 1. Empty verdicts
+        empty = esample.summarize_diversity_and_novelty([], known_train_lineups={('a', 'b', 'c', 'd', 'e', 'f')})
+        self.assertEqual(empty['distinct_lineups'], 0)
+        self.assertEqual(empty['effective_species'], 0.0)
+        self.assertEqual(empty['top_species_share'], 0.0)
+        self.assertEqual(empty['top_lineup_share'], 0.0)
+        self.assertIsNone(empty['novel_lineup_share'])
+        self.assertIsNone(empty['novel_legal_lineup_share'])
+        self.assertEqual(empty['novel_legal_team_share'], 0.0)
+        self.assertEqual(empty['distinct_novel_lineups_legal'], 0)
+
+        # 2. All unreadable verdicts
+        unreadable = [self._make_verdict(None, legal=False) for _ in range(3)]
+        unr = esample.summarize_diversity_and_novelty(unreadable, known_train_lineups=set())
+        self.assertEqual(unr['distinct_lineups'], 0)
+        self.assertEqual(unr['valid_six_species_count'], 0)
+        self.assertIsNone(unr['novel_lineup_share'])
+        self.assertIsNone(unr['novel_legal_lineup_share'])
+        self.assertEqual(unr['novel_legal_team_share'], 0.0)
+
+        # 3. Zero legal teams, some valid 6-distinct-species teams
+        zero_legal = [
+            self._make_verdict(['a', 'b', 'c', 'd', 'e', 'f'], legal=False),
+            self._make_verdict(['g', 'h', 'i', 'j', 'k', 'l'], legal=False),
+        ]
+        zl = esample.summarize_diversity_and_novelty(zero_legal, known_train_lineups={('a', 'b', 'c', 'd', 'e', 'f')})
+        self.assertEqual(zl['distinct_lineups'], 2)
+        self.assertEqual(zl['distinct_lineups_legal'], 0)
+        self.assertEqual(zl['effective_species_legal'], 0.0)
+        self.assertEqual(zl['valid_six_species_count'], 2)
+        self.assertAlmostEqual(zl['novel_lineup_share'], 0.5)
+        self.assertIsNone(zl['novel_legal_lineup_share'])
+        self.assertEqual(zl['novel_legal_team_share'], 0.0)
+        self.assertEqual(zl['distinct_novel_lineups'], 1)
+        self.assertEqual(zl['distinct_novel_lineups_legal'], 0)
+
+        # 4. known_train_lineups=None omits novelty keys while keeping diversity
+        no_known = esample.summarize_diversity_and_novelty(zero_legal, known_train_lineups=None)
+        self.assertEqual(no_known['distinct_lineups'], 2)
+        self.assertNotIn('novel_lineup_share', no_known)
+        self.assertNotIn('distinct_novel_lineups_legal', no_known)
+
+    def test_forme_normalization_and_fallback_lineup_derivation(self):
+        team_raw = [
+            {'species': 'Urshifu-Rapid-Strike'},
+            {'species': 'Flutter Mane'},
+            {'species': 'Zamazenta-Crowned'},
+            {'species': 'Rillaboom'},
+            {'species': 'Incineroar'},
+            {'species': 'Amoonguss'},
+        ]
+        team_norm = [{'species': s} for s in ('amoonguss', 'fluttermane', 'incineroar', 'rillaboom', 'urshifurapidstrike', 'zamazentacrowned')]
+        self.assertEqual(edata.canonical_lineup_from_team(team_raw), edata.canonical_lineup_from_team(team_norm))
+
+        # evaluate_epoch_legality derives known_train_lineups from known_train_keys when omitted
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(4)], axis=0)
+        team_keys = edata.canonical_team_keys_from_npz(rows, vocab)
+        lineups = edata.canonical_lineups_from_npz(rows, vocab)
+        torch.manual_seed(7)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id).eval()
+        res_derived = esample.evaluate_epoch_legality(
+            model, batcher, lambda _p: None,
+            device=torch.device('cpu'), n_teams=3, steps=4, batch_size=2, seed=77,
+            known_train_keys=team_keys,
+        )
+        res_explicit = esample.evaluate_epoch_legality(
+            model, batcher, lambda _p: None,
+            device=torch.device('cpu'), n_teams=3, steps=4, batch_size=2, seed=77,
+            known_train_keys=team_keys, known_train_lineups=lineups,
+        )
+        for key in (
+            'distinct_lineups', 'effective_species', 'valid_six_species_count',
+            'novel_lineup_count', 'novel_lineup_share', 'distinct_novel_lineups',
+            'novel_legal_lineup_count', 'novel_legal_team_share', 'distinct_novel_lineups_legal',
+        ):
+            self.assertEqual(res_derived[key], res_explicit[key])
+
+    def test_unguided_validation_does_not_alter_training_weights_and_resumes_cleanly(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(6)], axis=0)
+        ws = np.linspace(0.3, 0.7, 6, dtype=np.float32)
+        dataset = {
+            'sha256': 'rng_iso_sha',
+            'train_x': rows[:4], 'train_w': ws[:4],
+            'val_x': rows[4:], 'val_w': ws[4:],
+            'n_val_nats_excluded': 0,
+        }
+        torch.manual_seed(123)
+        base_model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+
+        with tempfile.TemporaryDirectory() as tmp1, tempfile.TemporaryDirectory() as tmp2:
+            m_off = copy.deepcopy(base_model)
+            m_on = copy.deepcopy(base_model)
+            cfg_off = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp1,
+                run_name='iso_off', epochs=2, stop_after_epoch=1, global_batch=4, micro_batch=4,
+                val_batch=2, peak_lr=3e-4, min_lr=3e-5, warmup_steps=1, patience=5, seed=0, device='cpu',
+                legality_teams=2, legality_steps=4, legality_batch=2, unguided_legality_teams=0,
+                val_strata_t=(0.5,), matched_epochs=(1,),
+            )
+            cfg_on = replace(cfg_off, out_dir=tmp2, run_name='iso_on', unguided_legality_teams=2)
+            rec_off = etrain.train_ettin_mdlm(cfg_off, model=m_off, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            rec_on = etrain.train_ettin_mdlm(cfg_on, model=m_on, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            for a, b in zip(rec_off['curves'], rec_on['curves'], strict=True):
+                if 'train_loss' in a:
+                    self.assertAlmostEqual(a['train_loss'], b['train_loss'], places=6)
+                self.assertAlmostEqual(a['val_loss'], b['val_loss'], places=6)
+            for k, v in m_off.state_dict().items():
+                self.assertTrue(torch.allclose(v, m_on.state_dict()[k], atol=1e-6), k)
+
+            # Resume tmp1 (originally unguided_legality_teams=0) with unguided_legality_teams=2 for epoch 2
+            cfg_res = replace(cfg_off, stop_after_epoch=2, resume=True, unguided_legality_teams=2)
+            m_res = copy.deepcopy(base_model)
+            rec_res = etrain.train_ettin_mdlm(cfg_res, model=m_res, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            self.assertEqual([c['epoch'] for c in rec_res['curves']], [0, 1, 2])
+            self.assertNotIn('unguided_legality', rec_res['curves'][1])
+            self.assertIn('unguided_legality', rec_res['curves'][2])
+
+    def test_format_epoch_log_line_handles_diversity_unguided_and_legacy_entries(self):
+        base = {
+            'train_loss': 1.2, 'train_value_ce': 1.1, 'train_pad_ce': 0.1,
+            'val_loss': 1.0, 'val_unweighted_ce': 1.05, 'val_value_ce': 0.9, 'val_pad_ce': 0.1,
+            'illegal_share': 0.25, 'epoch_seconds': 3.5,
+        }
+        legacy_line = etrain._format_epoch_log_line('Arm', 1, 10, 100, base)
+        self.assertIn('illegal 25.0%', legacy_line)
+        self.assertNotIn('unguided', legacy_line)
+
+        rich = {
+            **base,
+            'legality_teams': 64, 'distinct_lineups': 42, 'effective_species': 26.4,
+            'distinct_novel_lineups_legal': 31,
+            'unguided_legality': {
+                'legality_teams': 32, 'illegal_share': 0.5,
+                'distinct_lineups': 29, 'effective_species': 33.2, 'distinct_novel_lineups_legal': 15,
+            },
+        }
+        rich_line = etrain._format_epoch_log_line('Arm', 1, 10, 100, rich)
+        self.assertIn('lu=42/64 eff_sp=26.4 novel_lu=31', rich_line)
+        self.assertIn('unguided illegal 50.0% (lu=29/32 eff_sp=33.2 novel_lu=15)', rich_line)
 
 
 if __name__ == '__main__':

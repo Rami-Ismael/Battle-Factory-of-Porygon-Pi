@@ -697,6 +697,16 @@ def _norm_nature(text: str) -> str:
     return 'serious' if n in _NEUTRAL_NATURES else n
 
 
+def canonical_lineup_from_team(team: mask_paste.Team) -> tuple[str, ...]:
+    """Canonical six-species line-up key ignoring slot order (sorted normalized species IDs)."""
+    species = []
+    for mon in team:
+        if mon is None:
+            raise ValueError('cannot compute canonical line-up on an incomplete team')
+        species.append(_norm_id(mon['species']))
+    return tuple(sorted(species))
+
+
 def canonical_team_keys_from_npz(rows_x: np.ndarray, vocab: RegMBVocab) -> set[tuple[tuple[Any, ...], ...]]:
     """Build exact canonical team-key set matching `canonical_team_key_from_team` for fast copy detection."""
     itos_sp = [_norm_id(v) for v in vocab.itos['species']]
@@ -722,6 +732,16 @@ def canonical_team_keys_from_npz(rows_x: np.ndarray, vocab: RegMBVocab) -> set[t
             ))
         keys.add(tuple(sorted(mons)))
     return keys
+
+
+def canonical_lineups_from_npz(rows_x: np.ndarray, vocab: RegMBVocab) -> set[tuple[str, ...]]:
+    """Build exact canonical six-species line-up set matching `canonical_lineup_from_team` for novelty checks."""
+    arr = np.asarray(rows_x, dtype=np.int64)
+    if len(arr) == 0:
+        return set()
+    itos_sp = [_norm_id(v) for v in vocab.itos['species']]
+    unique_sp = np.unique(np.sort(arr[:, 0:48:8], axis=1), axis=0)
+    return {tuple(sorted(itos_sp[int(i)] for i in row)) for row in unique_sp}
 
 
 def training_name_length_reference(batcher: EttinFastBatcher, rows_x: np.ndarray) -> dict[str, dict[str, float]]:

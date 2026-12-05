@@ -27,6 +27,7 @@ and move order ignored. An exact copy is always legal, so a falling illegal shar
     entry.update(check(model))             # illegal_share, errors_per_team, legality_teams, rejection_reasons, rule_shares, legality_seconds
     check.close()
 """
+import math
 import re
 import time
 from collections import Counter
@@ -110,6 +111,76 @@ def team_keys(rows):
     return {team_key(r) for r in np.asarray(rows)}
 
 
+def lineup_key(row):
+    """A team's six-species line-up with slot order ignored: the sorted tuple of its six species token IDs."""
+    return tuple(sorted(int(row[s * FIELDS]) for s in range(SLOTS)))
+
+
+def lineup_keys(rows):
+    arr = np.asarray(rows)
+    if len(arr) == 0:
+        return set()
+    sp = np.sort(arr[:, 0:STAT0:FIELDS], axis=1)
+    return {tuple(int(v) for v in r) for r in np.unique(sp, axis=0)}
+
+
+def _effective_count(counts):
+    total = sum(counts.values())
+    if total <= 0:
+        return 0.0
+    entropy = -sum((c / total) * math.log(c / total) for c in counts.values() if c > 0)
+    return float(math.exp(entropy))
+
+
+def diversity_and_novelty(rows, legal_mask, dup_species_mask, known_lineups=None):
+    """Species/line-up diversity and novel line-up counts/shares on a batch of 84-field drawn rows."""
+    n = len(rows)
+    all_lineups = [lineup_key(r) for r in rows]
+    lineup_counts_all = Counter(all_lineups)
+    species_all = Counter(sp for lu in all_lineups for sp in lu)
+    legal_lineups = [lu for lu, ok in zip(all_lineups, legal_mask, strict=True) if ok]
+    lineup_counts_legal = Counter(legal_lineups)
+    species_legal = Counter(sp for lu in legal_lineups for sp in lu)
+    if n > 0 and species_all:
+        top_sp = species_all.most_common(1)[0][0]
+        top_species_share = sum(1 for lu in all_lineups if top_sp in lu) / n
+        top_lineup_share = lineup_counts_all.most_common(1)[0][1] / n
+    else:
+        top_species_share = 0.0
+        top_lineup_share = 0.0
+    out = dict(
+        distinct_lineups=len(lineup_counts_all),
+        distinct_species=len(species_all),
+        effective_species=_effective_count(species_all),
+        effective_lineups=_effective_count(lineup_counts_all),
+        top_species_share=float(top_species_share),
+        top_lineup_share=float(top_lineup_share),
+        distinct_lineups_legal=len(lineup_counts_legal),
+        distinct_species_legal=len(species_legal),
+        effective_species_legal=_effective_count(species_legal),
+        effective_lineups_legal=_effective_count(lineup_counts_legal),
+    )
+    if known_lineups is not None:
+        valid_six = [
+            lu for lu, dup in zip(all_lineups, dup_species_mask, strict=True)
+            if (not bool(dup)) and (0 not in lu) and (len(set(lu)) == SLOTS)
+        ]
+        novel_valid = [lu for lu in valid_six if lu not in known_lineups]
+        novel_legal = [lu for lu in legal_lineups if lu not in known_lineups]
+        n_valid, n_legal = len(valid_six), len(legal_lineups)
+        out.update(
+            valid_six_species_count=n_valid,
+            novel_lineup_count=len(novel_valid),
+            novel_lineup_share=(len(novel_valid) / n_valid) if n_valid > 0 else None,
+            distinct_novel_lineups=len(set(novel_valid)),
+            novel_legal_lineup_count=len(novel_legal),
+            novel_legal_lineup_share=(len(novel_legal) / n_legal) if n_legal > 0 else None,
+            novel_legal_team_share=(len(novel_legal) / n) if n > 0 else 0.0,
+            distinct_novel_lineups_legal=len(set(novel_legal)),
+        )
+    return out
+
+
 def errors(err):
     """The validator's separate errors in one rejection (it joins them with "; ")."""
     return [e.strip() for e in str(err).split("\n")[0].split("; ") if e.strip()]
@@ -132,27 +203,36 @@ def reason(err):
 class EpochLegality:
     """Checks one model per call. The validator process starts at the first call and stays up until close()."""
 
-    def __init__(self, teams=TEAMS, ask=ASK, guidance=GUIDANCE, temperature=TEMPERATURE, seed=SEED, tables=True, known=None):
+    def __init__(self, teams=TEAMS, ask=ASK, guidance=GUIDANCE, temperature=TEMPERATURE, seed=SEED, tables=True, known=None, known_lineups=None):
         self.teams, self.ask, self.guidance, self.temperature, self.seed = teams, ask, guidance, temperature, seed
         self.tables, self.known = tables, known
+        if known_lineups is None and known is not None:
+            known_lineups = {tuple(sorted(int(mon[0]) for mon in key)) for key in known if key}
+        self.known_lineups = known_lineups
         self.validator = None
 
     def __call__(self, model):
-        """The legality fields for model (a Model84); {} when teams is 0."""
+        """The legality, diversity, and novel line-up fields for model (a Model84); {} when teams is 0."""
         if not self.teams: return {}
         t0 = time.perf_counter()
         if self.validator is None: self.validator = Validator()
         rows = self._draw(model)
-        reasons, rejected, count = Counter(), 0, 0
+        reasons, rejected, count, legal_mask = Counter(), 0, 0, []
         for row in rows:
             err = self.validator(model.to_paste(row, repair=True)[0])
-            if err is None: continue
+            if err is None:
+                legal_mask.append(True)
+                continue
+            legal_mask.append(False)
             found = errors(err); rejected += 1; count += len(found)
             reasons.update({kind(e) for e in found})
         copies = {} if self.known is None else dict(copied_share=sum(team_key(r) in self.known for r in rows) / len(rows))
+        rb = rule_breaks(model, rows)
+        r_shares = {k: float(v.mean()) for k, v in rb.items()}
+        div_nov = diversity_and_novelty(rows, legal_mask, rb["species used more than once"], known_lineups=self.known_lineups)
         return dict(illegal_share=rejected / len(rows), errors_per_team=count / len(rows), **copies, legality_teams=len(rows),
-                    rejection_reasons=[[r, n] for r, n in reasons.most_common(TOP_REASONS)], rule_shares=rule_shares(model, rows),
-                    legality_seconds=round(time.perf_counter() - t0, 3))
+                    rejection_reasons=[[r, n] for r, n in reasons.most_common(TOP_REASONS)], rule_shares=r_shares,
+                    **div_nov, legality_seconds=round(time.perf_counter() - t0, 3))
 
     def _draw(self, model):
         device = next(model.nets[0][0].parameters()).device.type

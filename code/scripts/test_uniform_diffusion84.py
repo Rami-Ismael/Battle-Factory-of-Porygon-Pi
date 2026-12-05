@@ -325,6 +325,13 @@ class TrainingSmokeAndWiringTests(unittest.TestCase):
             self.assertIn("illegal_share", entry)
             self.assertIn("rule_shares", entry)
             self.assertIn("copied_share", entry)
+            for key in (
+                "distinct_lineups", "distinct_species", "effective_species", "effective_lineups",
+                "top_species_share", "top_lineup_share", "distinct_lineups_legal", "effective_species_legal",
+                "valid_six_species_count", "novel_lineup_count", "distinct_novel_lineups",
+                "novel_legal_lineup_count", "novel_legal_team_share", "distinct_novel_lineups_legal",
+            ):
+                self.assertIn(key, entry)
 
         rows = model.sample(4, ask=0.5, guidance=2.0, passes=12, seed=9)
         with tempfile.TemporaryDirectory() as tmp:

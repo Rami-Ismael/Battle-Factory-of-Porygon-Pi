@@ -392,8 +392,9 @@ class EttinEvalHarnessTests(unittest.TestCase):
             with (
                 mock.patch.object(edata, 'load_214k_npz', return_value=fake_data),
                 mock.patch.object(edata, 'canonical_team_keys_from_npz', return_value=set()),
+                mock.patch.object(edata, 'canonical_lineups_from_npz', return_value={('a', 'b', 'c', 'd', 'e', 'f')}),
                 mock.patch.object(etrain, 'evaluate_deterministic_val', side_effect=_spy_det_val),
-                mock.patch.object(eeval.esample, 'evaluate_epoch_legality', return_value=fake_legality),
+                mock.patch.object(eeval.esample, 'evaluate_epoch_legality', return_value=fake_legality) as spy_leg,
             ):
                 res = eeval.run_stage2_ettin(
                     new_ckpt, table_path=Path('dummy.npz'), device=torch.device('cpu'),
@@ -401,6 +402,7 @@ class EttinEvalHarnessTests(unittest.TestCase):
                     model_and_meta=(model, new_meta), tokenizer=tok,
                 )
                 self.assertEqual(seen_calls, [(True, True)])
+                self.assertEqual(spy_leg.call_args.kwargs['known_train_lineups'], {('a', 'b', 'c', 'd', 'e', 'f')})
                 self.assertTrue(res['nats_check_1024']['shuffle_slots'])
                 self.assertTrue(res['nats_check_1024']['shuffle_moves'])
 
@@ -540,6 +542,95 @@ class EttinEvalHarnessTests(unittest.TestCase):
         self.assertEqual(parsed, [('arm1', Path('/tmp/a.pt')), ('b', Path('/tmp/b.pt'))])
         modes = audit._mode_specs(['unguided', 'guided'], ask=0.53, guidance=2.0, steps=324, n_teams=32)
         self.assertEqual(modes, [('unguided_324_n32', None, 1.0), ('guided_324_n32', 0.53, 2.0)])
+
+    def test_stage1_compact_epoch_row_preserves_diversity_novelty_and_unguided(self):
+        row = {
+            'epoch': 5,
+            'step': 500,
+            'val_loss': 0.45,
+            'illegal_share': 0.25,
+            'distinct_lineups': 40,
+            'effective_species': 24.5,
+            'distinct_lineups_legal': 32,
+            'effective_species_legal': 21.0,
+            'novel_lineup_share': 0.85,
+            'novel_legal_lineup_share': 0.80,
+            'novel_legal_team_share': 0.60,
+            'distinct_novel_lineups': 34,
+            'distinct_novel_lineups_legal': 26,
+            'rule_shares': {},
+            'unguided_legality': {
+                'illegal_share': 0.50,
+                'distinct_lineups': 28,
+                'effective_species': 30.1,
+                'distinct_lineups_legal': 15,
+                'effective_species_legal': 18.2,
+                'novel_lineup_share': 0.90,
+                'novel_legal_lineup_share': 0.88,
+                'novel_legal_team_share': 0.44,
+                'distinct_novel_lineups_legal': 14,
+            },
+        }
+        compact = eeval._compact_epoch_row(row)
+        self.assertEqual(compact['distinct_lineups'], 40)
+        self.assertAlmostEqual(compact['effective_species'], 24.5)
+        self.assertEqual(compact['distinct_novel_lineups_legal'], 26)
+        self.assertAlmostEqual(compact['novel_legal_team_share'], 0.60)
+        self.assertAlmostEqual(compact['unguided_legality']['legal_share'], 0.50)
+        self.assertEqual(compact['unguided_legality']['distinct_novel_lineups_legal'], 14)
+
+    def test_324step_audit_records_novel_lineup_fields(self):
+        from unittest import mock
+
+        import torch
+        import ettin_324step_audit as audit
+
+        fake_meta = {'repo': 'fake', 'revision': 'rev', 'scale': '17m'}
+        fake_batcher = mock.MagicMock()
+        fake_res = {
+            'legal_count': 2,
+            'legality_teams': 4,
+            'copied_share': 0.0,
+            'novel_lineup_share': 0.75,
+            'novel_legal_lineup_share': 1.0,
+            'novel_legal_team_share': 0.5,
+            'distinct_novel_lineups': 3,
+            'distinct_novel_lineups_legal': 2,
+            'rule_shares': {},
+            'sample_previews': [
+                {'legal': True, 'text': '{"species":"A"}{"species":"B"}{"species":"C"}{"species":"D"}{"species":"E"}{"species":"F"}'},
+                {'legal': True, 'text': '{"species":"G"}{"species":"H"}{"species":"I"}{"species":"J"}{"species":"K"}{"species":"L"}'},
+            ],
+        }
+        known_lu = {('x', 'y', 'z', 'u', 'v', 'w')}
+        with (
+            mock.patch.object(audit.eeval, 'load_ettin_ema_checkpoint', return_value=(mock.MagicMock(), fake_meta)),
+            mock.patch.object(audit.esample, 'evaluate_epoch_legality', return_value=fake_res) as spy_eval,
+        ):
+            rec, _, _, out_lu = audit._audit_one_checkpoint(
+                Path('/tmp/ckpt.pt'),
+                batcher=fake_batcher,
+                known_keys=set(),
+                known_lineups=known_lu,
+                train_x=None,
+                validator=lambda _p: None,
+                device=torch.device('cpu'),
+                modes=[('unguided_324_n4', None, 1.0)],
+                steps=324,
+                n_teams=4,
+                batch_size=2,
+                temperature=1.0,
+                seed=12345,
+                use_amp_bf16=False,
+            )
+        self.assertEqual(out_lu, known_lu)
+        self.assertEqual(spy_eval.call_args.kwargs['known_train_lineups'], known_lu)
+        mode_rec = rec['unguided_324_n4']
+        self.assertAlmostEqual(mode_rec['novel_lineup_share'], 0.75)
+        self.assertAlmostEqual(mode_rec['novel_legal_lineup_share'], 1.0)
+        self.assertAlmostEqual(mode_rec['novel_legal_team_share'], 0.5)
+        self.assertEqual(mode_rec['distinct_novel_lineups'], 3)
+        self.assertEqual(mode_rec['distinct_novel_lineups_legal'], 2)
 
 
 if __name__ == '__main__':
