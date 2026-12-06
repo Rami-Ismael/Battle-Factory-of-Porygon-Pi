@@ -2,7 +2,7 @@
 // sampled battle built from one side's view is compared with the real battle (BattleStream.battle),
 // field by field. Hidden information (the foe's Stat Points, which unrevealed Pokémon they brought)
 // is left out; everything a player can see must match.
-//   node foul_play_doubles_audit.cjs teams.json battles [seed]   -> one JSON summary line
+//   node foul_play_doubles_audit.cjs teams.json battles [seed] [--format gen9vgc2024regf]  -> one JSON summary line
 // teams.json is a list of Showdown pastes; battles pair them round robin with random play.
 'use strict';
 const path = require('path');
@@ -42,6 +42,10 @@ function compare(view, real, built, out) {
         {name: rName, real: rp.boosts, built: bp.boosts});
       check(`${mine ? 'own' : 'foe'} species`, rp.species.name === bp.species.name, {real: rp.species.name, built: bp.species.name});
       check(`${mine ? 'own' : 'foe'} item`, !!rp.item === !!bp.item, {name: rName, real: rp.item, built: bp.item});
+      check(`${mine ? 'own' : 'foe'} terastallized`, (rp.terastallized || '') === (bp.terastallized || ''),
+        {name: rName, real: rp.terastallized || '', built: bp.terastallized || ''});
+      check(`${mine ? 'own' : 'foe'} canTerastallize`, !!rp.canTerastallize === !!bp.canTerastallize,
+        {name: rName, real: !!rp.canTerastallize, built: !!bp.canTerastallize});
       for (const v of VOLATILES) {
         check(`volatile ${v}`, !!rp.volatiles[v] === !!bp.volatiles[v], {name: rName, real: !!rp.volatiles[v], built: !!bp.volatiles[v]});
       }
@@ -70,12 +74,12 @@ function compare(view, real, built, out) {
   check('request', kind(rr) === kind(br), {real: kind(rr), built: kind(br)});
 }
 
-async function battle(a, b, seed, spreads, out) {
+async function battle(a, b, seed, spreads, out, format) {
   const stream = new BattleStream(), streams = getPlayerStreams(stream);
-  const agents = {p1: new Agent({side: 'p1', paste: a, policy: 'random', seed: seed * 2, spreads}),
-    p2: new Agent({side: 'p2', paste: b, policy: 'random', seed: seed * 2 + 1, spreads})};
+  const agents = {p1: new Agent({side: 'p1', paste: a, policy: 'random', seed: seed * 2, spreads, format}),
+    p2: new Agent({side: 'p2', paste: b, policy: 'random', seed: seed * 2 + 1, spreads, format})};
   const rng = mulberry(seed);
-  const sp = new Spreads(spreads);
+  const sp = new Spreads(spreads, format);
   for (const a of Object.values(agents)) { a.view.keepLines = true; a.view.lines = []; }
   const play = Object.entries(agents).map(async ([side, agent]) => {
     for await (const chunk of streams[side]) {
@@ -90,7 +94,7 @@ async function battle(a, b, seed, spreads, out) {
       if (req && !req.wait && !req.teamPreview && !agent.view.ended && stream.battle) {
         out.decisions++;
         let built = null;
-        try { built = determinize(agent.view, sp, null, rng); } catch (e) { out.errors.push(String(e.stack).slice(0, 400)); }
+        try { built = determinize(agent.view, sp, null, rng, format); } catch (e) { out.errors.push(String(e.stack).slice(0, 400)); }
         if (built) compare(agent.view, stream.battle, built, out);
         else out.unbuilt++;
       }
@@ -100,7 +104,7 @@ async function battle(a, b, seed, spreads, out) {
     }
   });
   const pack = p => Teams.pack(Teams.import(p));
-  await streams.omniscient.write(`>start ${JSON.stringify({formatid: FORMAT, seed: [seed, 1, 2, 3]})}\n` +
+  await streams.omniscient.write(`>start ${JSON.stringify({formatid: format, seed: [seed, 1, 2, 3]})}\n` +
     `>player p1 ${JSON.stringify({name: 'A', team: pack(a)})}\n>player p2 ${JSON.stringify({name: 'B', team: pack(b)})}`);
   await streams.omniscient.write('>show-openteamsheets');
   (async () => { for await (const chunk of streams.omniscient) { if (chunk.includes('|turn|200')) await streams.omniscient.write('>forcetie'); } })();
@@ -109,14 +113,20 @@ async function battle(a, b, seed, spreads, out) {
 }
 
 async function main() {
-  const teams = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-  const n = Number(process.argv[3] || 20), seed = Number(process.argv[4] || 1);
-  const spreads = process.env.FOUL_PLAY_SPREADS ? require(process.env.FOUL_PLAY_SPREADS) : {};
-  const out = {battles: n, decisions: 0, unbuilt: 0, checks: {}, mismatches: {}, examples: [], errors: [], rejected: []};
+  const pos = [];
+  let format = FORMAT;
+  for (let i = 2; i < process.argv.length; i++) {
+    if (process.argv[i] === '--format' && process.argv[i + 1]) format = process.argv[++i];
+    else pos.push(process.argv[i]);
+  }
+  const teams = JSON.parse(fs.readFileSync(pos[0], 'utf8'));
+  const n = Number(pos[1] || 20), seed = Number(pos[2] || 1);
+  const spreads = process.env.FOUL_PLAY_SPREADS ? require(path.resolve(process.env.FOUL_PLAY_SPREADS)) : {};
+  const out = {format, battles: n, decisions: 0, unbuilt: 0, checks: {}, mismatches: {}, examples: [], errors: [], rejected: []};
   process.on('beforeExit', () => { if (!out.done) process.stderr.write(`stalled in battle ${out.current}: ${JSON.stringify(out.stall || {})}\n`); });
   for (let i = 0; i < n; i++) {
     out.current = i;
-    await battle(teams[i % teams.length], teams[(i + 1 + Math.floor(i / teams.length)) % teams.length], seed + i, spreads, out);
+    await battle(teams[i % teams.length], teams[(i + 1 + Math.floor(i / teams.length)) % teams.length], seed + i, spreads, out, format);
   }
   out.done = true;
   process.stdout.write(JSON.stringify(out) + '\n');

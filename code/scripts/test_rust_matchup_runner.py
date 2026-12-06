@@ -180,6 +180,39 @@ class RustRunner(unittest.TestCase):
         self.assertEqual(len(rows), 6)
         self.assertEqual(json.loads((Path(self.d.name) / "ev" / "summary.json").read_text())["battles"], 6)
 
+    def test_regf_database_is_isolated_from_regmb_and_never_mixes(self):
+        regf_path = Path(self.d.name) / "matchup_regf.sqlite"
+        con_f = M.connect(regf_path, format_id=R.REGF_FORMAT)
+        self.addCleanup(con_f.close)
+        self.assertEqual(M.db_format(con_f), R.REGF_FORMAT)
+        # Re-opening a Reg F DB as Reg M-B must fail loudly
+        with self.assertRaises(ValueError):
+            M.connect(regf_path, format_id=R.REGMB_FORMAT)
+        # Registering a Reg F runner against the Reg M-B DB must fail loudly
+        rf_runner = R.RustMatchupRunner(format_id=R.REGF_FORMAT, play=FakePlay(), prov=PROV,
+                                        evidence=Path(self.d.name) / "ev_rf")
+        with self.assertRaises(ValueError):
+            rf_runner.register(self.con)
+        # Registering a Reg M-B runner against the Reg F DB must fail loudly
+        mb_runner = self.runner(FakePlay())
+        with self.assertRaises(ValueError):
+            mb_runner.register(con_f)
+        # Reg F runner registers and plays cleanly on the Reg F DB with format tagged on every game
+        with con_f:
+            rf_ids = [con_f.execute(
+                "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, grid_hash, legal) "
+                "VALUES (?, ?, ?, ?, ?, 'vgc-bench', ?, 1)",
+                (R.REGF_FORMAT, n, paste(n), n, n, f"grid-{n}")).lastrowid for n in "abcd"]
+        play = FakePlay()
+        rf_runner = R.RustMatchupRunner(format_id=R.REGF_FORMAT, play=play, prov=PROV,
+                                        evidence=Path(self.d.name) / "ev_rf2")
+        pid = rf_runner.register(con_f)
+        self.assertEqual(M.ensure(con_f, pid, rf_ids[:2], rf_ids[2:], 2, seed=523, runner=rf_runner), 8)
+        self.assertTrue(all(g.get("format") == R.REGF_FORMAT for g in play.games))
+        self.assertEqual(con_f.execute("SELECT format_id FROM policy WHERE policy_id=?", (pid,)).fetchone()[0], R.REGF_FORMAT)
+        # Reg M-B DB remained untouched
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM cell").fetchone()[0], 0)
+
 
 FAKE_WORKER = r"""
 import json, os, sys, time

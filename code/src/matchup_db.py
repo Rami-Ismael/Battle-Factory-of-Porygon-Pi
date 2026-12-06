@@ -102,29 +102,51 @@ def _corpus():
 def _norm(s):
     return "".join(ch for ch in (s or "").lower() if ch.isalnum())
 
+def _parse_ivs_line(block):
+    ivs = {}
+    for line in block.splitlines():
+        s = line.strip()
+        if s.startswith("IVs:"):
+            for part in s[4:].split("/"):
+                bits = part.strip().split()
+                if len(bits) == 2 and bits[0].isdigit() and bits[1] in STATS:
+                    v = int(bits[0])
+                    if v != 31:
+                        ivs[bits[1]] = v
+    return ivs
+
 def canonical_slots(paste):
     """Parse a Showdown paste into canonical slots. Order of slots and of moves, nicknames,
     gender, level and neutral-nature spelling do not change the team; everything a player
-    chooses (species, ability, item, moves, Stat Points, alignment) does."""
-    slots, parsed = [], []
+    chooses (species, ability, item, moves, Stat Points/EVs, alignment, Tera Type, non-31 IVs) does."""
+    slots = []
     for block in paste.strip().split("\n\n"):        # one block per Pokemon: corpus.parse_team_text merges an
-        parsed += _corpus().parse_team_text(block)    # item-less slot into the slot before it (MB77, MB502, MB661)
-    for s in parsed:
-        nat = s.get("nature") or "Serious"
-        if _norm(nat) in NEUTRAL: nat = "Serious"
-        evs = {k: int(s["evs"].get(k, 0)) for k in STATS}
-        slots.append({"species": s["species"].strip(), "item": (s.get("item") or "").strip(),
-                      "ability": s["ability"].strip(), "nature": nat.strip(),
-                      "evs": evs, "moves": sorted(m.strip() for m in s["moves"])})
+        parsed = _corpus().parse_team_text(block)    # item-less slot into the slot before it (MB77, MB502, MB661)
+        ivs = _parse_ivs_line(block)
+        for s in parsed:
+            nat = s.get("nature") or "Serious"
+            if _norm(nat) in NEUTRAL: nat = "Serious"
+            evs = {k: int(s["evs"].get(k, 0)) for k in STATS}
+            slot = {"species": s["species"].strip(), "item": (s.get("item") or "").strip(),
+                    "ability": s["ability"].strip(), "nature": nat.strip(),
+                    "evs": evs, "moves": sorted(m.strip() for m in s["moves"])}
+            tera = (s.get("tera") or "").strip()
+            if tera: slot["tera"] = tera
+            if ivs: slot["ivs"] = dict(ivs)
+            slots.append(slot)
     key = lambda x: (_norm(x["species"]), _norm(x["item"]), _norm(x["ability"]))
     return sorted(slots, key=key)
 
 def slot_text(s):
     head = s["species"] + (f" @ {s['item']}" if s["item"] else "")
     lines = [head, f"Ability: {s['ability']}", "Level: 50"]
+    if s.get("tera"): lines.append(f"Tera Type: {s['tera']}")
     ev = " / ".join(f"{s['evs'][k]} {k}" for k in STATS if s["evs"].get(k))
     if ev: lines.append(f"EVs: {ev}")
     lines.append(f"{s['nature']} Nature")
+    if s.get("ivs"):
+        iv = " / ".join(f"{s['ivs'][k]} {k}" for k in STATS if k in s["ivs"] and s["ivs"][k] != 31)
+        if iv: lines.append(f"IVs: {iv}")
     lines += [f"- {m}" for m in s["moves"]]
     return "\n".join(lines)
 
@@ -139,19 +161,32 @@ def species_keys(canon):
     for s in canonical_slots(canon):
         full.append(_norm(s["species"]))
         e = c.dex_entry(s["species"])
-        base.append(_norm(e.get("baseSpecies", s["species"])) if e else _norm(s["species"]))
+        base.append(_norm((e.get("baseSpecies") or s["species"]) if e else s["species"]))
     return ",".join(sorted(full)), ",".join(sorted(base))
 
 # ---------------------------------------------------------------- database
-def connect(path=DEFAULT_DB):
+def db_format(con):
+    r = con.execute("SELECT value FROM meta WHERE key='format_id'").fetchone()
+    return r[0] if r else FORMAT
+
+def heldout_ids(con):
+    return H.team_ids(con) if db_format(con) == FORMAT else frozenset()
+
+def connect(path=DEFAULT_DB, format_id=None):
     path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(path, timeout=60)
     con.execute("PRAGMA journal_mode = WAL"); con.execute("PRAGMA synchronous = NORMAL")
     con.executescript(SCHEMA)
-    con.execute("INSERT OR IGNORE INTO meta VALUES ('format_id', ?)", (FORMAT,))
+    fmt = format_id or FORMAT
+    con.execute("INSERT OR IGNORE INTO meta VALUES ('format_id', ?)", (fmt,))
     con.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', '1')")
     con.commit()
-    H.fill_grid_hash(con)         # databases written before the column existed; also teams a stale writer added                  # never leave a write transaction open: it blocks other writers and backup
+    actual = db_format(con)
+    if format_id is not None and actual != format_id:
+        con.close()
+        raise ValueError(f"database {path} has format_id={actual!r}, not {format_id!r}; never mix regulations in one SQLite DB")
+    if actual == FORMAT:
+        H.fill_grid_hash(con)         # databases written before the column existed; also teams a stale writer added
     return con
 
 def sha256_file(p, n=16):
@@ -160,10 +195,13 @@ def sha256_file(p, n=16):
         for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
     return h.hexdigest()[:n]
 
-def get_policy(con, row_policy=None, col_policy=None, simulator=None, note=None):
+def get_policy(con, row_policy=None, col_policy=None, simulator=None, note=None, format_id=None):
     """The fixed battle configuration. Default: behaviour-cloning policy on both sides,
     identified by checkpoint hash, on the local Showdown revision. Shuffled-slot battles
     (the default, src/slot_order.py) carry POLICY_TAG, so they get their own policy_id."""
+    fmt = format_id or db_format(con)
+    if fmt != db_format(con):
+        raise ValueError(f"policy format {fmt!r} does not match database format {db_format(con)!r}")
     if row_policy is None:
         row_policy = f"bc_100.zip:{sha256_file(POLICY_FILE)}{POLICY_TAG}"
     col_policy = col_policy or row_policy
@@ -176,23 +214,27 @@ def get_policy(con, row_policy=None, col_policy=None, simulator=None, note=None)
         simulator = f"showdown:{rev or 'unknown'}"
     with con:
         con.execute("INSERT OR IGNORE INTO policy (format_id,row_policy,col_policy,simulator,note) VALUES (?,?,?,?,?)",
-                    (FORMAT, row_policy, col_policy, simulator, note))
+                    (fmt, row_policy, col_policy, simulator, note))
     return con.execute("SELECT policy_id FROM policy WHERE format_id=? AND row_policy=? AND col_policy=? AND simulator=?",
-                       (FORMAT, row_policy, col_policy, simulator)).fetchone()[0]
+                       (fmt, row_policy, col_policy, simulator)).fetchone()[0]
 
-def add_team(con, paste, origin, validator=None):
+def add_team(con, paste, origin, validator=None, format_id=None):
     """Insert a team by its canonical form; returns (team_id, created)."""
+    fmt = format_id or db_format(con)
+    if fmt != db_format(con):
+        raise ValueError(f"team format {fmt!r} does not match database format {db_format(con)!r}")
     canon = canonical_paste(paste); h = canon_hash(canon)
-    row = con.execute("SELECT team_id FROM team WHERE format_id=? AND canon_hash=?", (FORMAT, h)).fetchone()
+    row = con.execute("SELECT team_id FROM team WHERE format_id=? AND canon_hash=?", (fmt, h)).fetchone()
     if row: return row[0], False
     full, base = species_keys(canon)
     grid = H.grid_key_text(canon)
     legal = err = None
     if validator is not None:
-        err = validator(canon); legal = int(err is None)
+        err = validator(canon) if fmt == FORMAT else validator(canon, fmt)
+        legal = int(err is None)
     with con:
         cur = con.execute("INSERT INTO team (format_id,canon_hash,paste,species_key,base_key,legal,legal_error,origin,grid_hash) "
-                          "VALUES (?,?,?,?,?,?,?,?,?)", (FORMAT, h, canon, full, base, legal, err, origin, grid))
+                          "VALUES (?,?,?,?,?,?,?,?,?)", (fmt, h, canon, full, base, legal, err, origin, grid))
     return cur.lastrowid, True
 
 def paste_file(con, team_id):
@@ -386,7 +428,7 @@ def ensure(con, policy_id, rows, cols, per_cell, seed=None, runner=None, note=No
     passes evaluation=True. A runner with streams=True records its own batches as battles finish
     (through the sink below), so a killed run keeps what it finished."""
     if not evaluation:
-        bad = H.team_ids(con) & (set(rows) | set(cols))
+        bad = heldout_ids(con) & (set(rows) | set(cols))
         if bad: raise H.HeldoutLeak(f"{len(bad)} held-out team(s) in a battle request: {sorted(bad)[:5]}")
     need = plan(con, policy_id, rows, cols, per_cell)
     if not need: return 0
@@ -417,7 +459,7 @@ def score_pastes(con, pastes, per_cell=8, set_name="top50", seed=None, origin="s
     finally:
         val.close()
     _no_heldout_set(set_name, False)
-    held = H.team_ids(con)                                   # a candidate that is a held-out team is not a candidate
+    held = heldout_ids(con)                                   # a candidate that is a held-out team is not a candidate
     legal = {t for (t,) in con.execute(f"SELECT team_id FROM team WHERE legal=1 AND team_id IN ({','.join('?' * len(ids))})", ids)} - held
     ensure(con, policy_id, sorted(legal), set_members(con, set_name), per_cell, seed=seed, runner=runner,
            note=f"score_pastes:{origin}")
@@ -448,7 +490,7 @@ def score(con, policy_id, team, set_name="top50", evaluation=False, held=None):
     scoring a held-out team or the held-out set raises (evaluation=True is evaluate_final's)."""
     _no_heldout_set(set_name, evaluation)
     if not evaluation:
-        held = H.team_ids(con) if held is None else held
+        held = heldout_ids(con) if held is None else held
         if team in held: raise H.HeldoutLeak(f"team {team} is a held-out team; it has no search fitness")
     members = con.execute("SELECT team_id, weight FROM team_set WHERE set_name=?", (set_name,)).fetchall()
     cols = {c: w for c, w in members if c != team and (evaluation or c not in held)}
@@ -465,7 +507,7 @@ def labels(con, policy_id, set_name="top50", min_coverage=None):
     """Team-level surrogate labels: every team with at least one cell against the set.
     Held-out teams (ranks 51-100) are never labelled: they are not training data."""
     _no_heldout_set(set_name, False)
-    held = H.team_ids(con)
+    held = heldout_ids(con)
     members = [m for m in set_members(con, set_name) if m not in held]
     min_coverage = len(members) - 1 if min_coverage is None else min_coverage
     rows = [r[0] for r in con.execute(
@@ -609,6 +651,7 @@ def cost_report(rate, n_seed, n_top=50, per_cell=(8, 24, 96), log10_legal=None):
 def main(argv=None):  # noqa: C901
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--db", default=str(DEFAULT_DB))
+    ap.add_argument("--format", default=None, help="VGC format_id (inferred from existing DB, or default Reg M-B for a new DB)")
     ap.add_argument("--labeler", default="bc", choices=("bc", "rust_foulplay_det", "rust_uct_rollout"),
                     help="battle policy whose cells to read and write: behaviour cloning, or Rust search (#418)")
     ap.add_argument("--iterations", type=int, default=30000, help="Rust search iterations per decision")
@@ -638,13 +681,13 @@ def main(argv=None):  # noqa: C901
     c.add_argument("--rate", type=float, default=55.0, help="measured battles/sec across all servers")
     bk = sub.add_parser("backup", help="consistent snapshot (SQLite backup API)"); bk.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    con = connect(a.db)
+    con = connect(a.db, format_id=a.format)
     ids = lambda spec: set_members(con, spec) if not spec[0].isdigit() else [int(x) for x in spec.split(",")]
     runner = None
     if a.labeler != "bc":
         import rust_matchup_runner as R
         runner = R.RustMatchupRunner(a.labeler, samples=a.samples, iterations=a.iterations,
-                                     workers=a.workers, concurrency=a.concurrency)
+                                     workers=a.workers, concurrency=a.concurrency, format_id=db_format(con))
     get_policy_for = lambda con: runner.register(con) if runner else get_policy(con)
     if a.cmd == "seed":
         print(json.dumps(seed(con, validate=not a.no_validate), indent=1))

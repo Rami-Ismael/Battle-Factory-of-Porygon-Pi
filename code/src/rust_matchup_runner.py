@@ -33,13 +33,24 @@ from slot_order import MODE as SLOT_ORDER, POLICY_TAG, shuffle_paste
 
 POLICIES = ("rust_foulplay_det", "rust_uct_rollout")
 DEFAULT_POLICY = "rust_foulplay_det"            # #417: the labeler
+REGMB_FORMAT = "gen9championsvgc2026regmb"
+REGF_FORMAT = "gen9vgc2024regf"
 BIN = Path(os.environ.get("RUST_ENGINE_BIN", CODE / "rust/poke-engine-doubles/target/release/poke-engine-doubles"))
 DEX = Path(os.environ.get("REGMB_DEX", CODE / "data/regmb-dex.json"))
+REGF_DEX = Path(os.environ.get("REGF_DEX", CODE / "data/regf-dex.json"))
 SPREADS = CODE / "data/foul-play-doubles-spreads.json"
+REGF_SPREADS = CODE / "data/foul-play-doubles-regf-spreads.json"
+REGF_DB = Path(os.environ.get("MATCHUP_REGF_DB", Path.home() / "vgc-data" / "matchup_regf.sqlite"))
 RUNNER_JS = HERE / "foul_play_doubles_runner.cjs"
 AGENT_JS = (HERE / "foul_play_doubles.cjs", RUNNER_JS, HERE / "rust_engine_client.cjs")
 RUNTIME = Path(os.environ.get("SHOWDOWN_RUNTIME", Path.home() / "vgc-data/battle-evaluations/runtime"))
 EVIDENCE = Path(os.environ.get("RUST_MATCHUP_EVIDENCE", Path.home() / "vgc-data/rust-matchup"))
+
+
+def format_defaults(format_id):
+    if format_id == REGF_FORMAT:
+        return {"dex": REGF_DEX, "spreads": REGF_SPREADS, "db": REGF_DB, "check_spreads": False}
+    return {"dex": DEX, "spreads": SPREADS, "db": Path.home() / "vgc-data" / "matchup_regmb.sqlite", "check_spreads": True}
 
 
 class RustRunnerError(RuntimeError):
@@ -72,10 +83,16 @@ def runtime_hash(runtime=None):
     return sha256_files([runtime / "package.json", *dist], root=runtime)
 
 
-def provenance(bin=None, dex=None, spreads=None, runtime=None):
-    bin, dex, spreads, runtime = bin or BIN, dex or DEX, spreads or SPREADS, runtime or RUNTIME
+def provenance(bin=None, dex=None, spreads=None, runtime=None, format_id=None):
+    defs = format_defaults(format_id or REGMB_FORMAT)
+    bin = bin or BIN
+    dex = dex or defs["dex"]
+    spreads = spreads or defs["spreads"]
+    runtime = runtime or RUNTIME
     for p, what in ((bin, "Rust engine binary (cargo build --release in code/rust/poke-engine-doubles)"),
-                    (dex, "regmb-dex.json"), (spreads, "Stat Points dataset"), (runtime, "Showdown runtime")):
+                    (dex, f"regulation dex JSON ({Path(dex).name})"),
+                    (spreads, f"spreads dataset ({Path(spreads).name})"),
+                    (runtime, "Showdown runtime")):
         if not Path(p).exists(): raise FileNotFoundError(f"{what} not found: {p}")
     return {"engine": sha256_file(bin), "dex": sha256_file(dex), "spreads": sha256_file(spreads),
             "agent": sha256_files(AGENT_JS), "runtime": runtime_hash(runtime)}
@@ -87,7 +104,7 @@ def policy_strings(policy_name, iterations, samples, prov):
     return row, f"showdown-runtime:{prov['runtime']}"
 
 
-def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=30000, samples=1, slot_order=SLOT_ORDER, prov=None):
+def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=30000, samples=1, slot_order=SLOT_ORDER, prov=None, format_id=None):
     """The policy_id of one Rust search configuration, registered on first use. Distinct from every
     behaviour-cloning row: row_policy names the search and hashes its inputs. Raises on a slot order
     other than shuffled, the only order matchup cells take (src/slot_order.py)."""
@@ -96,11 +113,18 @@ def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=30000, samples=1
         raise ValueError(f"Rust policies are battled with shuffled slots only, not {slot_order!r}")
     if iterations <= 0 or samples <= 0: raise ValueError("iterations and samples must be positive")
     import matchup_db as M
-    prov = prov or provenance()
+    db_fmt = M.db_format(con)
+    fmt = format_id or db_fmt
+    if fmt != db_fmt:
+        raise ValueError(f"Rust policy format {fmt!r} does not match database format {db_fmt!r}; refusing to mix regulations")
+    prov = prov or provenance(format_id=fmt)
     row, sim = policy_strings(policy_name, iterations, samples, prov)
-    note = json.dumps({"labeler": policy_name, "iterations": iterations, "samples": samples, "sha256": prov,
-                       "issue": 418})
-    pid = M.get_policy(con, row, row, sim, note)
+    meta = {"labeler": policy_name, "iterations": iterations, "samples": samples, "sha256": prov,
+            "issue": 418 if fmt == REGMB_FORMAT else 523}
+    if fmt != REGMB_FORMAT:
+        meta["format"] = fmt
+    note = json.dumps(meta)
+    pid = M.get_policy(con, row, row, sim, note, format_id=fmt)
     got = con.execute("SELECT row_policy, col_policy FROM policy WHERE policy_id=?", (pid,)).fetchone()
     if got != (row, row): raise RuntimeError(f"policy {pid} is {got}, not the Rust policy {row}")
     return pid
@@ -212,6 +236,8 @@ async def play_node(games, spec, on_done, workers=8, concurrency=1, timeout=1800
 
     async def send_and_wait(k, game, f):
         msg = {"kind": "start", "id": game["id"], "a": game["a"], "b": game["b"], "seed": game["seed"], "p1": spec, "p2": spec}
+        if "format" in game:
+            msg["format"] = game["format"]
         procs[k].stdin.write((json.dumps(msg) + "\n").encode()); await procs[k].stdin.drain()
         return await f
 
@@ -268,14 +294,24 @@ class RustMatchupRunner:
 
     def __init__(self, policy=DEFAULT_POLICY, samples=1, iterations=30000, workers=8, concurrency=1,
                  ms=1000, preview_ms=1000, flush_every=100, timeout=1800, evidence=None, allow_errors=False,
-                 check_spreads=True, play=None, prov=None):
+                 check_spreads=None, play=None, prov=None, format_id=REGMB_FORMAT, dex=None, spreads=None):
         if policy not in POLICIES: raise ValueError(f"policy must be one of {POLICIES}, not {policy!r}")
+        self.format_id = format_id or REGMB_FORMAT
+        defs = format_defaults(self.format_id)
+        self.dex = Path(dex) if dex is not None else None
+        self.spreads = Path(spreads) if spreads is not None else None
         self.policy, self.samples, self.iterations = policy, samples, iterations
         self.workers, self.concurrency, self.ms, self.preview_ms = workers, concurrency, ms, preview_ms
         self.flush_every, self.timeout, self.allow_errors = flush_every, timeout, allow_errors
-        self.evidence, self.check_spreads, self._play = evidence, check_spreads, play
+        self.evidence = evidence
+        self.check_spreads = defs["check_spreads"] if check_spreads is None else check_spreads
+        self._play = play
         self._prov = prov                    # tests pass fixed hashes; otherwise hashed afresh on every call
         self._spreads_checked = set()
+
+    def _resolved_paths(self):
+        defs = format_defaults(self.format_id)
+        return (BIN, self.dex or defs["dex"], self.spreads or defs["spreads"])
 
     def spec(self):
         return {"policy": self.policy, "samples": self.samples, "ms": self.ms, "previewMs": self.preview_ms,
@@ -284,42 +320,56 @@ class RustMatchupRunner:
     def register(self, con, inputs=None):
         """This runner's policy_id for the inputs as they are now (created on first use). inputs: the
         snapshot {bin, dex, spreads} a call battles with; default the live files."""
-        return get_rust_policy(con, self.policy, self.iterations, self.samples, self.slot_order, self.preflight(inputs))
+        return get_rust_policy(con, self.policy, self.iterations, self.samples, self.slot_order,
+                               self.preflight(inputs), format_id=self.format_id)
 
     def preflight(self, inputs=None):
         """Hash the inputs and fail before the first battle: engine, dex, runtime and node present; the
         spreads leave out the evaluation teams (checked once per spreads content)."""
         if self._prov is not None: return self._prov
-        prov = provenance(**(inputs or {}))
+        bin_p, dex_p, spreads_p = self._resolved_paths()
+        merged = {"bin": bin_p, "dex": dex_p, "spreads": spreads_p, **(inputs or {})}
+        prov = provenance(**merged, format_id=self.format_id)
         if self._play is None and shutil.which("node") is None: raise FileNotFoundError("node is not on PATH")
         if self.check_spreads and self._play is None and prov["spreads"] not in self._spreads_checked:
-            import foul_play_doubles_battles as F
-            F.check_spreads((inputs or {}).get("spreads") or SPREADS)
+            if self.format_id == REGMB_FORMAT:
+                import foul_play_doubles_battles as F
+                F.check_spreads(merged["spreads"])
             self._spreads_checked.add(prov["spreads"])
         return prov
 
     def snapshot(self, folder):
         """Copies of the engine, dex and spreads in the run folder: the workers run the files that were hashed."""
         d = Path(folder) / "inputs"; d.mkdir(parents=True, exist_ok=True)
+        bin_p, dex_p, spreads_p = self._resolved_paths()
         out = {}
-        for key, src in (("bin", BIN), ("dex", DEX), ("spreads", SPREADS)):
-            if not Path(src).exists(): provenance()        # raises the named FileNotFoundError
+        for key, src in (("bin", bin_p), ("dex", dex_p), ("spreads", spreads_p)):
+            if not Path(src).exists():
+                provenance(bin=bin_p, dex=dex_p, spreads=spreads_p, format_id=self.format_id)
             out[key] = d / Path(src).name; shutil.copy2(src, out[key])
         return out
 
     def __call__(self, con, jobs, seed=None, policy_id=None, sink=None):  # noqa: C901
+        import matchup_db as M
+        db_fmt = M.db_format(con)
+        if db_fmt != self.format_id:
+            raise ValueError(f"RustMatchupRunner format {self.format_id!r} does not match database format {db_fmt!r}; refusing to mix regulations")
         folder = Path(self.evidence or EVIDENCE / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{uuid.uuid4().hex[:6]}")
         folder.mkdir(parents=True, exist_ok=True)
         inputs = None if self._play else self.snapshot(folder)
         prov = self.preflight(inputs)
-        own = get_rust_policy(con, self.policy, self.iterations, self.samples, self.slot_order, prov)
+        own = get_rust_policy(con, self.policy, self.iterations, self.samples, self.slot_order, prov, format_id=self.format_id)
         if policy_id is not None and policy_id != own:
             raise ValueError(f"this runner battles policy {own} ({self.policy}) with its current inputs; "
                              f"it cannot add battles to policy {policy_id}")
         ids = sorted({j["row"] for j in jobs} | {c for j in jobs for c in j["schedule"]})
         pastes = dict(con.execute(f"SELECT team_id, paste FROM team WHERE team_id IN ({','.join('?' * len(ids))})", ids))
         games = make_games(jobs, pastes, claim_games(con, own, cell_counts(jobs)), seed or 0)   # seed None plays as 0
-        (folder / "config.json").write_text(json.dumps({**self.spec(), "workers": self.workers, "concurrency": self.concurrency,
+        if self.format_id != REGMB_FORMAT:
+            for g in games:
+                g["format"] = self.format_id
+        (folder / "config.json").write_text(json.dumps({**self.spec(), "format": self.format_id,
+                                                        "workers": self.workers, "concurrency": self.concurrency,
                                                         "policy_id": own, "seed": seed, "games": len(games),
                                                         "sha256": prov}, indent=1) + "\n")
         out = (folder / "battles.jsonl").open("a")
@@ -352,8 +402,10 @@ class RustMatchupRunner:
             out.flush()
             if len(part) + window["unattributed"] >= self.flush_every: flush()
 
-        env = {**os.environ, "SHOWDOWN_RUNTIME": str(RUNTIME)}
-        if inputs: env.update(FOUL_PLAY_SPREADS=str(inputs["spreads"]), RUST_ENGINE_BIN=str(inputs["bin"]), REGMB_DEX=str(inputs["dex"]))
+        env = {**os.environ, "SHOWDOWN_RUNTIME": str(RUNTIME), "VGC_FORMAT": self.format_id}
+        if inputs:
+            env.update(FOUL_PLAY_SPREADS=str(inputs["spreads"]), RUST_ENGINE_BIN=str(inputs["bin"]),
+                       VGC_DEX=str(inputs["dex"]), REGMB_DEX=str(inputs["dex"]))
         try:
             if self._play: self._play(games, self.spec(), on_done)
             else:

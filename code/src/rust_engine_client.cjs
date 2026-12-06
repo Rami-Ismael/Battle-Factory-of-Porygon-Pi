@@ -1,5 +1,5 @@
-// Persistent JSON-lines client for the Rust VGC Regulation M-B doubles search engine
-// (code/rust/poke-engine-doubles). Keeps regmb-dex.json resident in RAM (<0.2 ms IPC per search).
+// Persistent JSON-lines client for the Rust VGC doubles search engine
+// (code/rust/poke-engine-doubles). Keeps the regulation dex JSON resident in RAM (<0.2 ms IPC per search).
 'use strict';
 const path = require('path');
 const {spawn} = require('child_process');
@@ -8,7 +8,18 @@ const readline = require('readline');
 const CODE_DIR = path.resolve(__dirname, '..');
 const BIN = process.env.RUST_ENGINE_BIN ||
   path.join(CODE_DIR, 'rust/poke-engine-doubles/target/release/poke-engine-doubles');
-const DEX = process.env.REGMB_DEX || path.join(CODE_DIR, 'data/regmb-dex.json');
+const DEX = process.env.VGC_DEX || process.env.REGMB_DEX || path.join(CODE_DIR, 'data/regmb-dex.json');
+
+function serializeVolatiles(p) {
+  const out = Object.keys(p.volatiles || {});
+  if (p.volatiles && p.volatiles.protosynthesis && p.volatiles.protosynthesis.bestStat) {
+    out.push('protosynthesis' + p.volatiles.protosynthesis.bestStat);
+  }
+  if (p.volatiles && p.volatiles.quarkdrive && p.volatiles.quarkdrive.bestStat) {
+    out.push('quarkdrive' + p.volatiles.quarkdrive.bestStat);
+  }
+  return out;
+}
 
 function serializeBattle(b) {
   return {
@@ -39,19 +50,25 @@ function serializeBattle(b) {
         moves: p.moveSlots.map(m => m.id),
         pp: p.moveSlots.map(m => m.pp),
         disabled: p.moveSlots.map(m => !!m.disabled),
-        volatiles: Object.keys(p.volatiles || {}),
+        volatiles: serializeVolatiles(p),
         stall_counter: p.volatiles && p.volatiles.stall
           ? Math.max(0, Math.round(Math.log(p.volatiles.stall.counter || 1) / Math.log(3)))
           : 0,
         active_move_actions: p.activeMoveActions || 0,
         last_move_idx: p.lastMove ? p.moveSlots.findIndex(m => m.id === p.lastMove.id) : -1,
         can_mega: !!p.canMegaEvo,
+        tera_type: p.teraType || '',
+        terastallized: !!p.terastallized,
+        can_tera: !!p.canTerastallize,
+        base_types: Array.isArray(p.baseTypes) && p.baseTypes.length ? [...p.baseTypes] : [...p.species.types],
+        stellar_boosted_types: Array.isArray(p.stellarBoostedTypes) ? [...p.stellarBoostedTypes] : [],
         fainted: !!p.fainted || p.hp <= 0,
         trapped: !!p.trapped,
       })),
       active: sd.active.map(p => (p && !p.fainted && p.hp > 0 ? sd.pokemon.indexOf(p) : -1)),
       mega_used: !sd.pokemon.some(p => p.canMegaEvo) &&
         sd.pokemon.some(p => p.species.forme && p.species.forme.startsWith('Mega')),
+      tera_used: sd.pokemon.some(p => !!p.terastallized),
       force_switch: sd.activeRequest && sd.activeRequest.forceSwitch
         ? sd.activeRequest.forceSwitch.map(Boolean)
         : [false, false],
@@ -122,16 +139,17 @@ class RustEngineClient {
   }
 }
 
-let shared = null;
-function getRustClient() {
-  if (!shared) shared = new RustEngineClient();
-  return shared;
+const sharedClients = new Map();
+function getRustClient(dex = DEX, bin = BIN) {
+  const d = dex || DEX;
+  const b = bin || BIN;
+  const key = `${b}::${d}`;
+  if (!sharedClients.has(key)) sharedClients.set(key, new RustEngineClient(b, d));
+  return sharedClients.get(key);
 }
 function closeRustClient() {
-  if (shared) {
-    shared.close();
-    shared = null;
-  }
+  for (const client of sharedClients.values()) client.close();
+  sharedClients.clear();
 }
 
 module.exports = {RustEngineClient, getRustClient, closeRustClient, serializeBattle, BIN, DEX};

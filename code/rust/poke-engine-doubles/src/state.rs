@@ -76,6 +76,11 @@ pub struct Mon {
     pub stats: [u16; 6],  // 0:hp, 1:atk, 2:def, 3:spa, 4:spd, 5:spe
     pub boosts: [i8; 6],  // 0:atk, 1:def, 2:spa, 3:spd, 4:spe, 5:acc
     pub types: [u8; 2],
+    pub base_types: [u8; 2],
+    pub tera_type: u8,
+    pub terastallized: bool,
+    pub can_tera: bool,
+    pub stellar_boosted_mask: u32,
     pub ability: Ability,
     pub item: Item,
     pub status: u8,
@@ -111,6 +116,11 @@ impl Default for Mon {
             stats: [100; 6],
             boosts: [0; 6],
             types: [0, TYPE_NONE],
+            base_types: [0, TYPE_NONE],
+            tera_type: TYPE_NONE,
+            terastallized: false,
+            can_tera: false,
+            stellar_boosted_mask: 0,
             ability: Ability::Other,
             item: Item::None,
             status: STATUS_NONE,
@@ -150,6 +160,11 @@ impl Mon {
     }
 
     #[inline]
+    pub fn has_base_type(&self, t: u8) -> bool {
+        self.base_types[0] == t || self.base_types[1] == t
+    }
+
+    #[inline]
     pub fn is_grounded(&self, gravity: bool) -> bool {
         if gravity || self.item == Item::IronBall {
             return true;
@@ -185,6 +200,7 @@ pub struct Side {
     pub mon_count: u8,
     pub active: [i8; 2], // index in 0..4, or -1 if fainted/empty
     pub mega_used: bool,
+    pub tera_used: bool,
     pub force_switch: [bool; 2],
     pub reflect: u8,
     pub light_screen: u8,
@@ -284,6 +300,12 @@ impl BattleState {
         h = (h << 3) | (self.weather as u64);
         h = (h << 3) | (self.terrain as u64);
         h = (h << 1) | ((self.trick_room > 0) as u64);
+        if self.sides[0].tera_used {
+            h ^= 1u64 << 60;
+        }
+        if self.sides[1].tera_used {
+            h ^= 1u64 << 61;
+        }
         h
     }
 }
