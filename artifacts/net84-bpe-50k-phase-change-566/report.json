@@ -1,0 +1,108 @@
+{
+  "arms": {
+    "net84_atomic_sorted_moves": {
+      "reader_name": "Atomic 84-field, 6 typed heads, sorted moves (reference)",
+      "epochs_logged": 80,
+      "best_val_loss": 1.184047254450592,
+      "final_val_loss": 1.184047254450592,
+      "final_copied_share": 0.0,
+      "final_effective_species": null,
+      "final_unreadable_share": 0.0,
+      "final_legal_given_parseable": 0.8125,
+      "guided_phase_transition": {
+        "detected": true,
+        "max_jump": 0.7188,
+        "max_1ep_jump": 0.25,
+        "max_1ep_val_drop_after_ep10": 0.3038,
+        "start_epoch": 31,
+        "end_epoch": 39,
+        "peak_legal": 0.8594,
+        "peak_epoch": 57,
+        "final_legal": 0.8125,
+        "final_epoch": 80
+      },
+      "unguided_phase_transition": {
+        "detected": false,
+        "max_jump": 0.0,
+        "max_1ep_jump": 0.0,
+        "max_1ep_val_drop_after_ep10": 0.0,
+        "start_epoch": null,
+        "end_epoch": null,
+        "peak_legal": 0.0,
+        "peak_epoch": null,
+        "final_legal": 0.0,
+        "final_epoch": null
+      }
+    },
+    "net84_atomic_shuffled_moves": {
+      "reader_name": "Atomic 84-field, 6 typed heads, shuffled moves",
+      "epochs_logged": 80,
+      "best_val_loss": 1.4076614718851128,
+      "final_val_loss": 1.4076614718851128,
+      "final_copied_share": 0.0,
+      "final_effective_species": 6.0810270763294945,
+      "final_unreadable_share": 0.0,
+      "final_legal_given_parseable": 1.0,
+      "guided_phase_transition": {
+        "detected": true,
+        "max_jump": 1.0,
+        "max_1ep_jump": 0.7969,
+        "max_1ep_val_drop_after_ep10": 0.3042,
+        "start_epoch": 35,
+        "end_epoch": 43,
+        "peak_legal": 1.0,
+        "peak_epoch": 43,
+        "final_legal": 1.0,
+        "final_epoch": 80
+      },
+      "unguided_phase_transition": {
+        "detected": true,
+        "max_jump": 1.0,
+        "max_1ep_jump": 0.4531,
+        "max_1ep_val_drop_after_ep10": 0.3042,
+        "start_epoch": 35,
+        "end_epoch": 43,
+        "peak_legal": 1.0,
+        "peak_epoch": 43,
+        "final_legal": 1.0,
+        "final_epoch": 80
+      }
+    },
+    "net84_bpe50k_endpad_shuffled": {
+      "reader_name": "BPE 50,280-vocab, 1 tied head, end-padded [EOS]",
+      "epochs_logged": 80,
+      "best_val_loss": 0.4299619269855855,
+      "final_val_loss": 0.4299619269855855,
+      "final_copied_share": 0.0,
+      "final_effective_species": 6.60619665007558,
+      "final_unreadable_share": 0.4375,
+      "final_legal_given_parseable": 0.8333,
+      "guided_phase_transition": {
+        "detected": false,
+        "max_jump": 0.0,
+        "max_1ep_jump": 0.2188,
+        "max_1ep_val_drop_after_ep10": 0.0055,
+        "start_epoch": null,
+        "end_epoch": null,
+        "peak_legal": 0.6406,
+        "peak_epoch": 19,
+        "final_legal": 0.4688,
+        "final_epoch": 80
+      },
+      "unguided_phase_transition": {
+        "detected": false,
+        "max_jump": 0.2969,
+        "max_1ep_jump": 0.2031,
+        "max_1ep_val_drop_after_ep10": 0.0055,
+        "start_epoch": 38,
+        "end_epoch": 42,
+        "peak_legal": 0.3438,
+        "peak_epoch": 24,
+        "final_legal": 0.0469,
+        "final_epoch": 80
+      }
+    }
+  },
+  "verdict": "tokenization_destroys_phase_change",
+  "headline": "BPE 50,280-token vocabulary eliminates the Net84 legality phase change"
+}

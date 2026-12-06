@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Validation loss drops in a sharp cliff on atomic Net84, smoothly on BPE 50k</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:470px}
+</style>
+</head>
+<body>
+<main>
+<h1>Validation loss drops in a sharp cliff on atomic Net84, smoothly on BPE 50k</h1>
+<p class="sub">Deterministic 8-stratum fixed-t validation ELBO (not cross-tokenizer comparable in magnitude; compare curve shape).</p>
+<div id="chart"></div>
+<p class="note">Max 1-epoch drop after ep 10: Atomic sorted -0.304 (ep 32), Atomic shuffled -0.304 (ep 38), BPE 50k -0.0055 (ep 11).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"grid": {"left": 68, "right": 68, "top": 112, "bottom": 72}, "legend": {"top": 0, "type": "plain", "itemGap": 14, "textStyle": {"fontSize": 11.5}, "data": ["Atomic 84-field, 6 typed heads, sorted moves (reference)", "Atomic 84-field, 6 typed heads, shuffled moves", "BPE 50,280-vocab, 1 tied head, end-padded [EOS] (right axis)"]}, "tooltip": {"trigger": "axis", "valueFormatter": "js:v => v == null ? '' : Number(v).toFixed(4)"}, "dataZoom": [{"type": "inside"}, {"type": "slider", "bottom": 8, "height": 18}], "xAxis": {"type": "value", "min": 1, "max": 80, "name": "Epoch", "nameLocation": "middle", "nameGap": 30}, "yAxis": [{"type": "value", "name": "Atomic 84-field val loss (ELBO)", "nameLocation": "middle", "nameGap": 48, "min": 1.1, "max": 2.7}, {"type": "value", "name": "BPE 50,280-vocab val loss (ELBO)", "nameLocation": "middle", "nameGap": 50, "min": 0.35, "max": 1.75, "splitLine": {"show": false}}], "series": [{"type": "line", "name": "Atomic 84-field, 6 typed heads, sorted moves (reference)", "yAxisIndex": 0, "color": "#6f6e69", "symbolSize": 3, "lineStyle": {"width": 1.8}, "emphasis": {"focus": "series"}, "data": [[1, 2.4295], [2, 2.2772], [3, 2.2208], [4, 2.1873], [5, 2.1629], [6, 2.1438], [7, 2.1289], [8, 2.1151], [9, 2.1031], [10, 2.0924], [11, 2.0832], [12, 2.0742], [13, 2.0672], [14, 2.0598], [15, 2.0538], [16, 2.0477], [17, 2.0423], [18, 2.0373], [19, 2.0326], [20, 2.0283], [21, 2.0244], [22, 2.0211], [23, 2.0171], [24, 2.0136], [25, 2.0108], [26, 2.0071], [27, 2.0036], [28, 1.9864], [29, 1.9253], [30, 1.8547], [31, 1.8222], [32, 1.5184], [33, 1.3801], [34, 1.3361], [35, 1.3115], [36, 1.2939], [37, 1.2808], [38, 1.2701], [39, 1.2614], [40, 1.2541], [41, 1.2511], [42, 1.2469], [43, 1.2423], [44, 1.2377], [45, 1.2336], [46, 1.2299], [47, 1.2264], [48, 1.2232], [49, 1.2205], [50, 1.2176], [51, 1.2152], [52, 1.2129], [53, 1.2108], [54, 1.2088], [55, 1.207], [56, 1.2052], [57, 1.2035], [58, 1.202], [59, 1.2007], [60, 1.1996], [61, 1.1983], [62, 1.1971], [63, 1.1957], [64, 1.1945], [65, 1.1935], [66, 1.1927], [67, 1.1919], [68, 1.1913], [69, 1.1905], [70, 1.1896], [71, 1.1888], [72, 1.1882], [73, 1.1875], [74, 1.1869], [75, 1.1863], [76, 1.1857], [77, 1.1853], [78, 1.1849], [79, 1.1845], [80, 1.184]]}, {"type": "line", "name": "Atomic 84-field, 6 typed heads, shuffled moves", "yAxisIndex": 0, "color": "#2a78d6", "symbolSize": 3, "lineStyle": {"width": 2.6}, "emphasis": {"focus": "series"}, "data": [[1, 2.6382], [2, 2.5135], [3, 2.4597], [4, 2.4287], [5, 2.4044], [6, 2.3862], [7, 2.3707], [8, 2.3591], [9, 2.3481], [10, 2.3383], [11, 2.3302], [12, 2.323], [13, 2.3156], [14, 2.3093], [15, 2.3033], [16, 2.2982], [17, 2.293], [18, 2.2883], [19, 2.2841], [20, 2.2798], [21, 2.2765], [22, 2.2722], [23, 2.2688], [24, 2.2659], [25, 2.2626], [26, 2.2597], [27, 2.2568], [28, 2.2541], [29, 2.2511], [30, 2.2485], [31, 2.2462], [32, 2.2431], [33, 2.234], [34, 2.1823], [35, 2.1074], [36, 2.0611], [37, 1.9573], [38, 1.6531], [39, 1.5651], [40, 1.5337], [41, 1.5147], [42, 1.5011], [43, 1.4906], [44, 1.4817], [45, 1.4744], [46, 1.4683], [47, 1.4628], [48, 1.4582], [49, 1.454], [50, 1.4503], [51, 1.4469], [52, 1.4434], [53, 1.4404], [54, 1.4376], [55, 1.4352], [56, 1.4328], [57, 1.4309], [58, 1.429], [59, 1.4272], [60, 1.4257], [61, 1.4243], [62, 1.4227], [63, 1.4213], [64, 1.4202], [65, 1.4189], [66, 1.4178], [67, 1.4168], [68, 1.4158], [69, 1.4148], [70, 1.4139], [71, 1.4131], [72, 1.4124], [73, 1.4118], [74, 1.411], [75, 1.4104], [76, 1.4097], [77, 1.4092], [78, 1.4087], [79, 1.4082], [80, 1.4077]]}, {"type": "line", "name": "BPE 50,280-vocab, 1 tied head, end-padded [EOS] (right axis)", "yAxisIndex": 1, "color": "#e0702a", "symbolSize": 3, "lineStyle": {"width": 2.6}, "emphasis": {"focus": "series"}, "data": [[1, 1.6607], [2, 0.6973], [3, 0.6129], [4, 0.5765], [5, 0.5512], [6, 0.5328], [7, 0.5189], [8, 0.508], [9, 0.4997], [10, 0.4933], [11, 0.4878], [12, 0.4831], [13, 0.4792], [14, 0.4758], [15, 0.4727], [16, 0.4701], [17, 0.4678], [18, 0.4655], [19, 0.4635], [20, 0.4617], [21, 0.4602], [22, 0.4587], [23, 0.4571], [24, 0.4559], [25, 0.4549], [26, 0.4538], [27, 0.4528], [28, 0.4517], [29, 0.4507], [30, 0.4497], [31, 0.4489], [32, 0.4482], [33, 0.4473], [34, 0.4465], [35, 0.4458], [36, 0.4452], [37, 0.4445], [38, 0.4439], [39, 0.4434], [40, 0.4427], [41, 0.4421], [42, 0.4415], [43, 0.441], [44, 0.4404], [45, 0.4399], [46, 0.4394], [47, 0.4388], [48, 0.4384], [49, 0.438], [50, 0.4375], [51, 0.4371], [52, 0.4366], [53, 0.4362], [54, 0.4359], [55, 0.4355], [56, 0.4351], [57, 0.4347], [58, 0.4344], [59, 0.434], [60, 0.4337], [61, 0.4334], [62, 0.4333], [63, 0.433], [64, 0.4328], [65, 0.4325], [66, 0.4322], [67, 0.432], [68, 0.4319], [69, 0.4317], [70, 0.4315], [71, 0.4314], [72, 0.4312], [73, 0.431], [74, 0.4308], [75, 0.4306], [76, 0.4306], [77, 0.4303], [78, 0.4302], [79, 0.4301], [80, 0.43]]}], "animation": false}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
