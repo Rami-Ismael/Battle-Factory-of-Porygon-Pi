@@ -359,6 +359,33 @@ impl Ability {
             _ => Self::Other,
         }
     }
+
+    pub fn from_id_for_format(id: &str, is_champions: bool) -> Self {
+        let ab = Self::from_id(id);
+        if is_champions
+            && matches!(
+                ab,
+                Self::DragonsMaw
+                    | Self::Stamina
+                    | Self::Download
+                    | Self::ToxicDebris
+                    | Self::EmbodyAspectTeal
+                    | Self::EmbodyAspectHearthflame
+                    | Self::EmbodyAspectWellspring
+                    | Self::EmbodyAspectCornerstone
+                    | Self::Transistor
+                    | Self::RockyPayload
+                    | Self::Steelworker
+                    | Self::WaterBubble
+                    | Self::SupremeOverlord
+                    | Self::MirrorArmor
+            )
+        {
+            Self::Other
+        } else {
+            ab
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -486,6 +513,25 @@ impl Item {
 
     pub fn is_choice(&self) -> bool {
         matches!(self, Self::ChoiceBand | Self::ChoiceSpecs | Self::ChoiceScarf)
+    }
+
+    pub fn from_id_for_format(id: &str, is_mega_stone: bool, is_champions: bool) -> Self {
+        let it = Self::from_id(id, is_mega_stone);
+        if is_champions
+            && matches!(
+                it,
+                Self::OgerponMask
+                    | Self::FlameOrb
+                    | Self::ToxicOrb
+                    | Self::ThroatSpray
+                    | Self::TerrainSeed(_)
+                    | Self::PowerHerb
+            )
+        {
+            Self::Other
+        } else {
+            it
+        }
     }
 }
 
@@ -660,6 +706,7 @@ pub const VOL_ENDURE: u8 = 11;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FormatConfig {
+    pub is_champions: bool,
     pub allow_mega: bool,
     pub allow_tera: bool,
     pub max_sleep_turns: u8,
@@ -673,6 +720,7 @@ impl FormatConfig {
         let is_champions = fid.is_empty() || fid.contains("champions");
         let default = if is_champions {
             Self {
+                is_champions: true,
                 allow_mega: true,
                 allow_tera: false,
                 max_sleep_turns: 2,
@@ -681,6 +729,7 @@ impl FormatConfig {
             }
         } else if fid.starts_with("gen9") {
             Self {
+                is_champions: false,
                 allow_mega: false,
                 allow_tera: true,
                 max_sleep_turns: 3,
@@ -689,6 +738,7 @@ impl FormatConfig {
             }
         } else {
             Self {
+                is_champions: false,
                 allow_mega: fid.starts_with("gen6") || fid.starts_with("gen7") || fid.contains("nationaldex"),
                 allow_tera: false,
                 max_sleep_turns: 3,
@@ -698,6 +748,7 @@ impl FormatConfig {
         };
         if let Some(r) = raw_rules {
             Self {
+                is_champions: r.is_champions.unwrap_or(default.is_champions),
                 allow_mega: r.allow_mega.unwrap_or(default.allow_mega),
                 allow_tera: r.allow_tera.unwrap_or(default.allow_tera),
                 max_sleep_turns: r.max_sleep_turns.unwrap_or(default.max_sleep_turns).max(1),
@@ -723,6 +774,8 @@ pub struct Dex {
 
 #[derive(Deserialize)]
 pub struct RawRules {
+    #[serde(rename = "isChampions")]
+    is_champions: Option<bool>,
     #[serde(rename = "allowMega")]
     allow_mega: Option<bool>,
     #[serde(rename = "allowTera")]
@@ -877,6 +930,13 @@ impl Dex {
         let text = fs::read_to_string(path).map_err(|e| format!("read dex: {e}"))?;
         let raw: RawDex = serde_json::from_str(&text).map_err(|e| format!("parse dex: {e}"))?;
 
+        let format_id = if raw.format.is_empty() {
+            "gen9championsvgc2026regmb".to_string()
+        } else {
+            raw.format.clone()
+        };
+        let format = FormatConfig::from_format(&format_id, raw.rules.as_ref());
+
         let mut species = Vec::with_capacity(raw.species.len() + 1);
         let mut species_by_id = HashMap::with_capacity(raw.species.len());
         // index 0 = placeholder
@@ -897,7 +957,7 @@ impl Dex {
                 .abilities
                 .as_ref()
                 .and_then(|v| v.first())
-                .map(|a| Ability::from_id(a))
+                .map(|a| Ability::from_id_for_format(a, format.is_champions))
                 .unwrap_or(Ability::Other);
             let idx = species.len() as u16;
             species.push(SpeciesData {
@@ -1179,13 +1239,6 @@ impl Dex {
             });
             move_by_id.insert(k, idx);
         }
-
-        let format_id = if raw.format.is_empty() {
-            "gen9championsvgc2026regmb".to_string()
-        } else {
-            raw.format.clone()
-        };
-        let format = FormatConfig::from_format(&format_id, raw.rules.as_ref());
 
         let mut mega_stones = HashMap::new();
         for (id, it) in &raw.items {

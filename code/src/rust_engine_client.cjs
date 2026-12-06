@@ -9,14 +9,27 @@ const CODE_DIR = path.resolve(__dirname, '..');
 const BIN = process.env.RUST_ENGINE_BIN ||
   path.join(CODE_DIR, 'rust/poke-engine-doubles/target/release/poke-engine-doubles');
 const DEX = process.env.VGC_DEX || process.env.REGMB_DEX || path.join(CODE_DIR, 'data/regmb-dex.json');
+const FORMAT_DEX_DEFAULTS = {
+  gen9championsvgc2026regmb: path.join(CODE_DIR, 'data/regmb-dex.json'),
+  gen9vgc2024regf: path.join(CODE_DIR, 'data/regf-dex.json'),
+};
+
+function defaultDexForFormat(format) {
+  if (process.env.VGC_DEX) return path.resolve(process.env.VGC_DEX);
+  const id = String(format || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (FORMAT_DEX_DEFAULTS[id]) return FORMAT_DEX_DEFAULTS[id];
+  return DEX;
+}
 
 function serializeVolatiles(p) {
   const out = Object.keys(p.volatiles || {});
-  if (p.volatiles && p.volatiles.protosynthesis && p.volatiles.protosynthesis.bestStat) {
-    out.push('protosynthesis' + p.volatiles.protosynthesis.bestStat);
+  if (p.volatiles && p.volatiles.protosynthesis) {
+    if (p.volatiles.protosynthesis.bestStat) out.push('protosynthesis' + p.volatiles.protosynthesis.bestStat);
+    if (p.volatiles.protosynthesis.fromBooster) out.push('protosynthesis_booster');
   }
-  if (p.volatiles && p.volatiles.quarkdrive && p.volatiles.quarkdrive.bestStat) {
-    out.push('quarkdrive' + p.volatiles.quarkdrive.bestStat);
+  if (p.volatiles && p.volatiles.quarkdrive) {
+    if (p.volatiles.quarkdrive.bestStat) out.push('quarkdrive' + p.volatiles.quarkdrive.bestStat);
+    if (p.volatiles.quarkdrive.fromBooster) out.push('quarkdrive_booster');
   }
   return out;
 }
@@ -152,4 +165,6 @@ function closeRustClient() {
   sharedClients.clear();
 }
 
-module.exports = {RustEngineClient, getRustClient, closeRustClient, serializeBattle, BIN, DEX};
+module.exports = {
+  RustEngineClient, getRustClient, closeRustClient, serializeBattle, defaultDexForFormat, BIN, DEX,
+};

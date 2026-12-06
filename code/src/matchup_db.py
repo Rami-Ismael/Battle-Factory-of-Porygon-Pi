@@ -169,6 +169,11 @@ def db_format(con):
     r = con.execute("SELECT value FROM meta WHERE key='format_id'").fetchone()
     return r[0] if r else FORMAT
 
+def _require_regmb(con, action):
+    actual = db_format(con)
+    if actual != FORMAT:
+        raise ValueError(f"{action} is only valid for Champions Regulation M-B ({FORMAT!r}), not {actual!r}")
+
 def heldout_ids(con):
     return H.team_ids(con) if db_format(con) == FORMAT else frozenset()
 
@@ -203,6 +208,7 @@ def get_policy(con, row_policy=None, col_policy=None, simulator=None, note=None,
     if fmt != db_format(con):
         raise ValueError(f"policy format {fmt!r} does not match database format {db_format(con)!r}")
     if row_policy is None:
+        _require_regmb(con, "default behaviour-cloning policy (bc_100.zip)")
         row_policy = f"bc_100.zip:{sha256_file(POLICY_FILE)}{POLICY_TAG}"
     col_policy = col_policy or row_policy
     if simulator is None:
@@ -433,7 +439,12 @@ def ensure(con, policy_id, rows, cols, per_cell, seed=None, runner=None, note=No
     need = plan(con, policy_id, rows, cols, per_cell)
     if not need: return 0
     jobs = jobs_for(con, need)
-    runner = runner or default_runner()
+    if runner is None:
+        _require_regmb(con, "default behaviour-cloning battle runner")
+        runner = default_runner()
+    runner_fmt = getattr(runner, "format_id", None)
+    if runner_fmt is not None and runner_fmt != db_format(con):
+        raise ValueError(f"runner format {runner_fmt!r} does not match database format {db_format(con)!r}")
     check_slot_order(con, policy_id, runner)
     check_policy_runner(con, policy_id, runner)
     if getattr(runner, "streams", False):
@@ -526,6 +537,7 @@ def purge_heldout(con, dry_run=False):
     held-out set. Teams and their pastes stay: they are how candidates are recognised and the columns
     evaluate_final uses. Batches left with no contribution are removed. One transaction.
     Returns what was (or, with dry_run, would be) deleted."""
+    _require_regmb(con, "purge_heldout (Reg M-B ranks 51-100)")
     held = sorted(H.team_ids(con))
     if not held: return {"teams": 0, "cells": 0, "battles": 0, "contributions": 0, "set_rows": 0, "batches": 0}
     q = ",".join("?" * len(held))
@@ -554,6 +566,7 @@ def purge_heldout(con, dry_run=False):
 
 def seed_heldout(con, validator=None):
     """Build the 'heldout51_100' column set: the 50 teams of ranks 51-100. Idempotent. Returns team ids."""
+    _require_regmb(con, "seed_heldout (Reg M-B ranks 51-100)")
     with con:
         got = [add_team(con, Path(f).read_text(), "vgcpastes", validator)[0] for f in H.files()]
         con.execute("DELETE FROM team_set WHERE set_name=?", (H.SET_NAME,))
@@ -566,6 +579,7 @@ def evaluate_final(con, policy_id, teams, per_cell=8, seed=None, runner=None, no
     """The only place ranks 51-100 are battled or read: score the FINAL selected team(s) against
     the 50 held-out teams, after selection. teams: team ids. Returns one score dict per team.
     A held-out team cannot be evaluated against itself or its set."""
+    _require_regmb(con, "evaluate_final (Reg M-B ranks 51-100)")
     cols = seed_heldout(con)
     held = H.team_ids(con)
     bad = held & set(teams)
@@ -585,6 +599,7 @@ def stats(con):
 def seed(con, pool_dir=POOL_DIR, top50=TOP50, validate=True):
     """Import every VGCPastes Reg M-B paste (pool and featured/), keep one canonical team per
     distinct team, record every source file, and build the 'top50' column set."""
+    _require_regmb(con, "seed (VGCPastes Reg M-B pool)")
     meta = {t["id"]: t for t in json.load(open(top50))} if Path(top50).exists() else {}
     con.execute("DELETE FROM team_set WHERE set_name='top50'")
     val = Validator() if validate else None

@@ -22,6 +22,9 @@ pub const V_PROTO_DEF: u32 = 1 << 18;
 pub const V_PROTO_SPA: u32 = 1 << 19;
 pub const V_PROTO_SPD: u32 = 1 << 20;
 pub const V_PROTO_SPE: u32 = 1 << 21;
+pub const V_PROTO_BOOSTER: u32 = 1 << 22;
+pub const V_PROTO_MASK: u32 =
+    V_PROTO_ATK | V_PROTO_DEF | V_PROTO_SPA | V_PROTO_SPD | V_PROTO_SPE | V_PROTO_BOOSTER;
 
 #[derive(Copy, Clone, Debug)]
 pub struct Rng(pub u64);

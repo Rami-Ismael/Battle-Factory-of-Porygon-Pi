@@ -212,8 +212,8 @@ fn mon_from_wire(wm: &WireMon, dex: &Dex) -> Mon {
         terastallized,
         can_tera: dex.format.allow_tera && wm.can_tera && !terastallized && tera_type != TYPE_NONE,
         stellar_boosted_mask,
-        ability: Ability::from_id(&to_id(&wm.ability)),
-        item: Item::from_id(&item_id, is_mega_stone),
+        ability: Ability::from_id_for_format(&to_id(&wm.ability), dex.format.is_champions),
+        item: Item::from_id_for_format(&item_id, is_mega_stone, dex.format.is_champions),
         status: parse_status(&wm.status),
         sleep_turns: if parse_status(&wm.status) == STATUS_SLP {
             dex.format.max_sleep_turns.min(2)
@@ -268,6 +268,7 @@ fn mon_from_wire(wm: &WireMon, dex: &Dex) -> Mon {
             "protosynthesisspa" | "quarkdrivespa" => m.volatiles |= V_PROTO_SPA,
             "protosynthesisspd" | "quarkdrivespd" => m.volatiles |= V_PROTO_SPD,
             "protosynthesisspe" | "quarkdrivespe" => m.volatiles |= V_PROTO_SPE,
+            "protosynthesis_booster" | "quarkdrive_booster" => m.volatiles |= V_PROTO_BOOSTER,
             _ => {}
         }
     }
@@ -332,8 +333,9 @@ fn main() {
     let mut stdout = io::BufWriter::new(io::stdout());
     writeln!(
         stdout,
-        "{{\"kind\":\"ready\",\"format\":{:?},\"allow_mega\":{},\"allow_tera\":{},\"species\":{},\"moves\":{}}}",
+        "{{\"kind\":\"ready\",\"format\":{:?},\"is_champions\":{},\"allow_mega\":{},\"allow_tera\":{},\"species\":{},\"moves\":{}}}",
         dex.format_id,
+        dex.format.is_champions,
         dex.format.allow_mega,
         dex.format.allow_tera,
         dex.species.len(),
@@ -481,8 +483,8 @@ mod tests {
             base_types: sp.types,
             tera_type: parse_type(tera_type),
             can_tera: dex.format.allow_tera && parse_type(tera_type) != TYPE_NONE,
-            ability: Ability::from_id(ability),
-            item: Item::from_id(item, false),
+            ability: Ability::from_id_for_format(ability, dex.format.is_champions),
+            item: Item::from_id_for_format(item, false, dex.format.is_champions),
             move_count: moves.len().min(4) as u8,
             fainted: false,
             ..Mon::default()
@@ -510,6 +512,7 @@ mod tests {
     #[test]
     fn format_config_gates_regmb_vs_regf() {
         let mb = load_regmb_dex();
+        assert!(mb.format.is_champions);
         assert!(mb.format.allow_mega);
         assert!(!mb.format.allow_tera);
         assert_eq!(mb.format.max_sleep_turns, 2);
@@ -517,6 +520,7 @@ mod tests {
         assert_eq!(mb.format.full_para_denom, 8);
 
         let rf = load_regf_dex();
+        assert!(!rf.format.is_champions);
         assert!(!rf.format.allow_mega);
         assert!(rf.format.allow_tera);
         assert_eq!(rf.format.max_sleep_turns, 3);
@@ -693,5 +697,191 @@ mod tests {
         // Reg M-B dex gates off USED_TERA completely
         assert_eq!(evaluate_singles(&st, &mb), 0.0);
         assert_eq!(evaluate_doubles(&st, &mb), 0.0);
+    }
+
+    #[test]
+    fn gen9_sleep_skips_one_to_three_turns_never_zero() {
+        let rf = load_regf_dex();
+        let mut seen = [false; 5];
+        for seed in 1u64..=200 {
+            let mut st = two_mon_state(
+                make_mon(&rf, "amoonguss", &["spore"], "Water", "other", ""),
+                make_mon(&rf, "incineroar", &["protect"], "Water", "other", ""),
+                make_mon(&rf, "snorlax", &["tackle"], "Normal", "other", ""),
+                make_mon(&rf, "incineroar", &["protect"], "Water", "other", ""),
+            );
+            st.sides[0].mons[0].stats[5] = 200; // Amoonguss moves first
+            st.sides[1].mons[0].stats[5] = 50;
+            let mut rng = Rng::new(seed);
+            // Turn 1: Amoonguss uses Spore on Snorlax; Snorlax tries Tackle on slot 1 (must be asleep, never wakes on turn 1!)
+            let acts = [
+                [parse_slot_action("move 1 1"), parse_slot_action("pass")],
+                [parse_slot_action("move 1 1"), parse_slot_action("pass")],
+            ];
+            step(&mut st, &rf, acts, &mut rng);
+            // Snorlax was put to sleep (sleep_turns in {2,3,4}), then decremented once on its own action -> remaining in {1,2,3}
+            assert_eq!(st.sides[1].mons[0].status, STATUS_SLP, "Snorlax must never wake up on the turn it was Spored");
+            assert_eq!(st.sides[0].mons[0].hp, 200, "Snorlax must skip its turn when Spored");
+            let rem = st.sides[1].mons[0].sleep_turns as usize;
+            assert!((1..=3).contains(&rem), "remaining sleep counter after 1 skipped turn must be 1..=3, got {rem}");
+            seen[rem] = true;
+        }
+        assert!(seen[1] && seen[2] && seen[3], "expected sleep counters covering 1, 2, and 3 skipped turns: {seen:?}");
+    }
+
+    #[test]
+    fn embody_aspect_retriggers_on_switch_in() {
+        let rf = load_regf_dex();
+        let mut st = BattleState::default();
+        st.sides[0].mon_count = 3;
+        st.sides[0].active = [0, 1];
+        let mut oger = make_mon(&rf, "ogerponhearthflame", &["ivycudgel"], "Fire", "moldbreaker", "hearthflamemask");
+        oger.stats[5] = 150;
+        st.sides[0].mons[0] = oger;
+        st.sides[0].mons[1] = make_mon(&rf, "incineroar", &["protect"], "Water", "other", "");
+        st.sides[0].mons[2] = make_mon(&rf, "amoonguss", &["protect"], "Water", "other", "");
+        st.sides[1].mon_count = 2;
+        st.sides[1].active = [0, 1];
+        st.sides[1].mons[0] = make_mon(&rf, "snorlax", &["protect"], "Normal", "other", "");
+        st.sides[1].mons[1] = make_mon(&rf, "rillaboom", &["protect"], "Fire", "other", "");
+
+        run_tera(&mut st, &rf, 0, 0);
+        assert_eq!(st.sides[0].mons[0].ability, Ability::EmbodyAspectHearthflame);
+        assert_eq!(st.sides[0].mons[0].boosts[0], 1);
+
+        // Switch Ogerpon out then back in: boosts reset on switch-out, Embody Aspect re-applies +1 Atk on re-entry
+        let mut rng = Rng::new(1);
+        step(
+            &mut st,
+            &rf,
+            [
+                [parse_slot_action("switch 3"), parse_slot_action("pass")],
+                [parse_slot_action("pass"), parse_slot_action("pass")],
+            ],
+            &mut rng,
+        );
+        assert_eq!(st.sides[0].mons[2].boosts[0], 0);
+        step(
+            &mut st,
+            &rf,
+            [
+                [parse_slot_action("switch 3"), parse_slot_action("pass")],
+                [parse_slot_action("pass"), parse_slot_action("pass")],
+            ],
+            &mut rng,
+        );
+        assert_eq!(st.sides[0].mons[0].boosts[0], 1, "Embody Aspect must re-trigger on re-switch-in");
+    }
+
+    #[test]
+    fn proto_clears_on_weather_end_unless_booster_energy() {
+        let rf = load_regf_dex();
+        let flutter_sun = make_mon(&rf, "fluttermane", &["protect"], "Fairy", "protosynthesis", "");
+        let flutter_booster = make_mon(&rf, "fluttermane", &["protect"], "Fairy", "protosynthesis", "boosterenergy");
+        let dummy = make_mon(&rf, "snorlax", &["protect"], "Normal", "other", "");
+        let mut st = two_mon_state(flutter_sun, flutter_booster, dummy, dummy);
+        st.weather = WEATHER_SUN;
+        st.weather_turns = 1;
+        check_field_triggers(&mut st);
+        // Sun activates both (neither consumes Booster Energy while Sun is up)
+        assert_ne!(st.sides[0].mons[0].volatiles & V_PROTO_MASK, 0);
+        assert_eq!(st.sides[0].mons[0].volatiles & V_PROTO_BOOSTER, 0);
+        assert_eq!(st.sides[0].mons[1].item, Item::BoosterEnergy);
+
+        // End of turn expires Sun: slot 0 loses Protosynthesis, slot 1 consumes Booster Energy and stays boosted
+        let mut rng = Rng::new(9);
+        step(
+            &mut st,
+            &rf,
+            [
+                [parse_slot_action("pass"), parse_slot_action("pass")],
+                [parse_slot_action("pass"), parse_slot_action("pass")],
+            ],
+            &mut rng,
+        );
+        assert_eq!(st.weather, WEATHER_NONE);
+        assert_eq!(st.sides[0].mons[0].volatiles & V_PROTO_MASK, 0, "sun-driven Protosynthesis must clear when Sun ends");
+        assert_ne!(st.sides[0].mons[1].volatiles & V_PROTO_MASK, 0, "Booster Energy should activate once Sun ends");
+        assert_ne!(st.sides[0].mons[1].volatiles & V_PROTO_BOOSTER, 0);
+        assert_eq!(st.sides[0].mons[1].item, Item::None);
+    }
+
+    #[test]
+    fn toxic_debris_triggers_on_ally_hit_and_ignores_substitute() {
+        let rf = load_regf_dex();
+        let mut st = two_mon_state(
+            make_mon(&rf, "snorlax", &["tackle"], "Normal", "other", ""),
+            make_mon(&rf, "glimmora", &["protect"], "Grass", "toxicdebris", ""),
+            make_mon(&rf, "snorlax", &["protect"], "Normal", "other", ""),
+            make_mon(&rf, "incineroar", &["protect"], "Water", "other", ""),
+        );
+        // Ally (slot 0) physically hits Glimmora (slot 1, target -2) -> sets Toxic Spikes on OPPONENT's side (side 1)
+        let mut rng = Rng::new(3);
+        step(
+            &mut st,
+            &rf,
+            [
+                [parse_slot_action("move 1 -2"), parse_slot_action("pass")],
+                [parse_slot_action("pass"), parse_slot_action("pass")],
+            ],
+            &mut rng,
+        );
+        assert_eq!(st.sides[1].toxic_spikes, 1, "ally physical hit on Glimmora must set Toxic Spikes on opponent side");
+        assert_eq!(st.sides[0].toxic_spikes, 0);
+
+        // Hitting Glimmora behind a Substitute must NOT trigger Toxic Debris
+        st.sides[1].toxic_spikes = 0;
+        st.sides[0].mons[1].volatiles |= V_SUBSTITUTE;
+        st.sides[0].mons[1].sub_hp = 50;
+        step(
+            &mut st,
+            &rf,
+            [
+                [parse_slot_action("move 1 -2"), parse_slot_action("pass")],
+                [parse_slot_action("pass"), parse_slot_action("pass")],
+            ],
+            &mut rng,
+        );
+        assert_eq!(st.sides[1].toxic_spikes, 0, "hitting Substitute must not trigger Toxic Debris");
+    }
+
+    #[test]
+    fn stellar_tera_blast_drops_stats_on_substitute() {
+        let rf = load_regf_dex();
+        let mut st = two_mon_state(
+            make_mon(&rf, "urshifu", &["terablast"], "Stellar", "other", ""),
+            make_mon(&rf, "incineroar", &["protect"], "Water", "other", ""),
+            make_mon(&rf, "snorlax", &["protect"], "Normal", "other", ""),
+            make_mon(&rf, "incineroar", &["protect"], "Water", "other", ""),
+        );
+        run_tera(&mut st, &rf, 0, 0);
+        st.sides[1].mons[0].volatiles |= V_SUBSTITUTE;
+        st.sides[1].mons[0].sub_hp = 50;
+        let mut rng = Rng::new(4);
+        step(
+            &mut st,
+            &rf,
+            [
+                [parse_slot_action("move 1 1"), parse_slot_action("pass")],
+                [parse_slot_action("pass"), parse_slot_action("pass")],
+            ],
+            &mut rng,
+        );
+        assert_eq!(st.sides[0].mons[0].boosts[0], -1, "Stellar Tera Blast must drop Atk even when hitting Substitute");
+        assert_eq!(st.sides[0].mons[0].boosts[2], -1, "Stellar Tera Blast must drop SpA even when hitting Substitute");
+    }
+
+    #[test]
+    fn champions_flag_gates_new_regf_mechanics() {
+        let mb = load_regmb_dex();
+        let rf = load_regf_dex();
+        assert_eq!(Ability::from_id_for_format("stamina", mb.format.is_champions), Ability::Other);
+        assert_eq!(Ability::from_id_for_format("stamina", rf.format.is_champions), Ability::Stamina);
+        assert_eq!(Ability::from_id_for_format("supremeoverlord", mb.format.is_champions), Ability::Other);
+        assert_eq!(Ability::from_id_for_format("supremeoverlord", rf.format.is_champions), Ability::SupremeOverlord);
+        assert_eq!(Item::from_id_for_format("powerherb", false, mb.format.is_champions), Item::Other);
+        assert_eq!(Item::from_id_for_format("powerherb", false, rf.format.is_champions), Item::PowerHerb);
+        assert_eq!(Item::from_id_for_format("throatspray", false, mb.format.is_champions), Item::Other);
+        assert_eq!(Item::from_id_for_format("throatspray", false, rf.format.is_champions), Item::ThroatSpray);
     }
 }

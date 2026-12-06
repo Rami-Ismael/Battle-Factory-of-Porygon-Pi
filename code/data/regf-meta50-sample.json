@@ -1,11 +1,12 @@
 {
   "format": "gen9vgc2024regf",
+  "set_name": "meta50_sample",
   "source_repo": "cameronangliss/vgc-bench",
   "source_commit": "72057ce14bf28e88dd7250bd26a8bc520a4098d3",
   "pool_team_count": 466,
   "meta_team_count": 50,
   "seed": 523,
-  "selection_rule": "Uniform deterministic sample without replacement over unique 6-species compositions in vgc-bench@72057ce1 teams/reg_f, strictly excluding OLMo 2/3 Probe 2A completion source teams and exemplars.",
+  "selection_rule": "Uniform deterministic sample without replacement over unique 6-species compositions in vgc-bench@72057ce1 teams/reg_f (unranked and unweighted across compositions), strictly excluding OLMo 2 / OLMo 3 Probe 2A (the 2-shot Showdown paste completion benchmark from #521) source teams and exemplars.",
   "excluded_probe_2a_ids": [
     "F108",
     "F174",
@@ -50,7 +51,7 @@
     "F792",
     "F797"
   ],
-  "top_species_in_meta": {
+  "top_species_in_sample": {
     "Raging Bolt": 18,
     "Flutter Mane": 18,
     "Incineroar": 17,

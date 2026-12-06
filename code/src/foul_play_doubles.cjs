@@ -320,7 +320,7 @@ class View {
     if (!this.mons.has(key)) {
       this.mons.set(key, {side: m[1], name: m[3], species: m[3], frac: 1, status: '', boosts: {}, volatiles: {},
         fainted: false, revealed: false, item: undefined, itemGone: false, megaed: false, terastallized: '',
-        protoAbility: '', protoStat: '', protoFromBooster: false, _boosterActivated: false,
+        stellarBoostedTypes: [], protoAbility: '', protoStat: '', protoFromBooster: false, _boosterActivated: false,
         switchedTurn: 0, lastMove: null, lastMoveTurn: -1, protectChain: 0, movesSinceSwitch: 0});
     }
     return this.mons.get(key);
@@ -362,6 +362,9 @@ class View {
       const m = this.mon(a[1]);
       if (m) m._boosterActivated = line.includes('[fromitem]');
     }
+    if (kind === '-activate' && /move: Substitute/.test(line) && line.includes('[damage]')) {
+      this.recordStellarHit();
+    }
     if (kind === 'switch' || kind === 'drag' || kind === 'replace') {
       const slot = a[1][2] === 'a' ? 0 : 1, side = a[1].slice(0, 2);
       const old = this.active[side][slot];
@@ -379,8 +382,8 @@ class View {
         // Illusion broke: the same Pokémon stays in, so it keeps what its disguise showed. The line has no HP.
         if (old && old !== m) {
           for (const k of ['frac', 'status', 'boosts', 'volatiles', 'protectChain', 'switchedTurn',
-            'movesSinceSwitch', 'lastMove', 'lastMoveTurn', 'terastallized', 'protoAbility', 'protoStat',
-            'protoFromBooster']) m[k] = old[k];
+            'movesSinceSwitch', 'lastMove', 'lastMoveTurn', 'terastallized', 'stellarBoostedTypes',
+            'protoAbility', 'protoStat', 'protoFromBooster']) m[k] = old[k];
         }
         m.revealed = true;
         this.active[side][slot] = m;
@@ -411,6 +414,7 @@ class View {
       const m = this.mon(a[1]), hp = parseHP(a[2], this.format);
       if (!Number.isFinite(hp.frac)) return;
       m.frac = hp.frac; if (hp.status !== 'fnt') m.status = hp.status;
+      if (kind === '-damage' && !from) this.recordStellarHit();
     } else if (kind === 'faint') {
       const m = this.mon(a[1]); m.fainted = true; m.frac = 0;
     } else if (kind === '-status') {
@@ -486,15 +490,46 @@ class View {
     } else if (kind === 'move') {
       const m = this.mon(a[1]);
       this.lastMover = m;
+      const id = toID(a[2]);
+      const set = m.side === this.me ? this.mySet(m.name) : this.foeSet(m.name);
+      this.lastMoveUsed = {m, id, set};
       if (!from) {
-        const id = toID(a[2]);
         m.protectChain = PROTECT.has(id) && m.lastMoveTurn === this.turn - 1 && PROTECT.has(m.lastMove)
           ? m.protectChain + 1 : (PROTECT.has(id) ? 1 : 0);
         m.lastMove = id; m.lastMoveTurn = this.turn; m.movesSinceSwitch++;
-        const set = m.side === this.me ? this.mySet(m.name) : this.foeSet(m.name);
-        this.moveOrder.push({m, set, epoch: this.epoch || 0, priority: priorityOf(id, set),
+        this.moveOrder.push({m, set, epoch: this.epoch || 0, priority: priorityOf(id, set, this),
           mod: speedModifier(this, m, set), trickRoom: !!this.field.pseudo.trickroom});
       }
+    }
+  }
+  recordStellarHit() {
+    const info = this.lastMoveUsed;
+    if (!info || !info.m || info.m.terastallized !== 'Stellar') return;
+    if (info.m.species === 'Terapagos-Stellar') return;
+    const mv = Dex.moves.get(info.id);
+    if (!mv || !mv.exists || mv.category === 'Status') return;
+    let type = mv.type;
+    if (info.id === 'terablast') type = 'Stellar';
+    else if (info.id === 'ivycudgel') {
+      const sp = toID(info.m.species);
+      if (sp.startsWith('ogerponhearthflame')) type = 'Fire';
+      else if (sp.startsWith('ogerponwellspring')) type = 'Water';
+      else if (sp.startsWith('ogerponcornerstone')) type = 'Rock';
+    } else if (info.id === 'weatherball' && this.field.weather) {
+      const w = this.field.weather.id;
+      if (w === 'sunnyday') type = 'Fire';
+      else if (w === 'raindance') type = 'Water';
+      else if (w === 'sandstorm') type = 'Rock';
+      else if (w === 'snowscape' || w === 'snow' || w === 'hail') type = 'Ice';
+    } else if (type === 'Normal') {
+      const ab = toID(info.set && info.set.ability);
+      if (ab === 'pixilate') type = 'Fairy';
+      else if (ab === 'aerilate') type = 'Flying';
+      else if (ab === 'refrigerate') type = 'Ice';
+      else if (ab === 'galvanize') type = 'Electric';
+    }
+    if (type && type !== '???' && !info.m.stellarBoostedTypes.includes(type)) {
+      info.m.stellarBoostedTypes.push(type);
     }
   }
   // Foul Play narrows a foe's Speed from who moved first (fp/battle/inference.py). Two moves in one
@@ -541,13 +576,15 @@ function speedModifier(view, m, set) {
   if (['unburden', 'quickfeet', 'surgesurfer', 'protosynthesis', 'quarkdrive', 'slowstart'].includes(ability)) return null;
   return mod;
 }
-function priorityOf(moveId, set) {
+function priorityOf(moveId, set, view = null) {
   const move = Dex.moves.get(moveId);
   let p = move.priority;
   const ability = toID(set && set.ability);
   if (ability === 'prankster' && move.category === 'Status') p += 1;
   if (ability === 'triage' && move.flags && move.flags.heal) p += 3;
   if (ability === 'galewings' || ability === 'stall' || ability === 'myceliummight') return null;
+  if (moveId === 'grassyglide' && view && view.field && view.field.terrain &&
+      view.field.terrain.id === 'grassyterrain') return null;
   return p;
 }
 // ---------------------------------------------------------------- the opponent's hidden Stat Points / EVs
@@ -568,12 +605,12 @@ class Spreads {
          t.filter(r => toID(r.item) === toID(set.item)), t];
     return tiers.find(x => x.length) || [];
   }
-  speedStat(set, evs, nature = null) {
+  speedStat(set, evs, nature = null, ivs = null) {
     if (!this.scratch) this.scratch = new Battle({formatid: this.format, seed: [1, 2, 3, 4]});
     const sp = this.scratch.dex.species.get(set.species);
     return this.scratch.spreadModify(sp.baseStats, {
       ...set,
-      ivs: set.ivs || IVS,
+      ivs: set.ivs || (ivs ? {...IVS, ...ivs} : IVS),
       level: set.level || 50,
       nature: set.nature || nature || 'Serious',
       evs,
@@ -581,11 +618,15 @@ class Spreads {
   }
   sampleSpread(set, bound, rng) {
     const all = this.candidates(set);
-    let ok = bound ? all.filter(r => { const s = this.speedStat(set, r.evs, r.nature); return s >= bound.min && s <= bound.max; }) : all;
+    let ok = bound ? all.filter(r => { const s = this.speedStat(set, r.evs, r.nature, r.ivs); return s >= bound.min && s <= bound.max; }) : all;
     if (!ok.length) ok = all;
-    if (!ok.length) return {evs: defaultSpread(set, this.format), nature: set.nature || 'Serious'};
+    if (!ok.length) return {evs: defaultSpread(set, this.format), nature: set.nature || 'Serious', ivs: set.ivs || null};
     const picked = weightedPick(ok, ok.map(r => r.count), rng);
-    return {evs: {...picked.evs}, nature: set.nature || picked.nature || 'Serious'};
+    return {
+      evs: {...picked.evs},
+      nature: set.nature || picked.nature || 'Serious',
+      ivs: set.ivs || (picked.ivs ? {...IVS, ...picked.ivs} : null),
+    };
   }
   sample(set, bound, rng) {
     return this.sampleSpread(set, bound, rng).evs;
@@ -657,7 +698,7 @@ function determinize(view, spreads, affinities, rng, format = null) {  // eslint
     mine = view.mySets.map(s => ({...s}));
     theirs = view.foeSheet.map(s => {
       const drawn = spreads.sampleSpread(s, null, rng);
-      return {...s, ivs: s.ivs || IVS, evs: drawn.evs, nature: s.nature || drawn.nature};
+      return {...s, ivs: s.ivs || drawn.ivs || IVS, evs: drawn.evs, nature: s.nature || drawn.nature};
     });
   } else {
     const {names} = orderMine(view);
@@ -667,7 +708,7 @@ function determinize(view, spreads, affinities, rng, format = null) {  // eslint
       const s = view.foeSet(n);
       if (!s) throw new Error(`foe set missing: ${n} in ${view.foeSheet.map(setName)}`);
       const drawn = spreads.sampleSpread(s, view.speed.get(n), rng);
-      return {...s, ivs: s.ivs || IVS, evs: drawn.evs, nature: s.nature || drawn.nature};
+      return {...s, ivs: s.ivs || drawn.ivs || IVS, evs: drawn.evs, nature: s.nature || drawn.nature};
     });
   }
   const b = new Battle({formatid: fmt, seed: seed4(rng)});
@@ -710,6 +751,9 @@ function determinize(view, spreads, affinities, rng, format = null) {  // eslint
           p.apparentType = seen.terastallized;
           p.addedType = '';
           if (seen.terastallized !== 'Stellar') p.types = [seen.terastallized];
+        }
+        if (seen.terastallized === 'Stellar' && seen.stellarBoostedTypes && seen.stellarBoostedTypes.length) {
+          p.stellarBoostedTypes = [...seen.stellarBoostedTypes];
         }
       }
     }
@@ -1265,7 +1309,7 @@ function previewAffinities(results, foeNames) {
   return score;
 }
 
-const {getRustClient, serializeBattle} = require('./rust_engine_client.cjs');
+const {getRustClient, serializeBattle, defaultDexForFormat} = require('./rust_engine_client.cjs');
 
 class Agent {
   // policy: 'foulplay' | 'foulplay_det' | 'foulplay_doubles' | 'foulplay_joint' | 'foulplay_hybrid' |
@@ -1311,9 +1355,20 @@ class Agent {
     this.view.request = null;
     return choice;
   }
+  async rustClient() {
+    const dexPath = this.dex || defaultDexForFormat(this.format);
+    const client = getRustClient(dexPath);
+    const ready = await client.ready;
+    if (ready && ready.format && toID(ready.format) !== toID(this.format)) {
+      throw new Error(
+        `Rust engine dex format '${ready.format}' (${dexPath}) does not match battle format '${this.format}'`
+      );
+    }
+    return client;
+  }
   async rustPreviewChoice() {
     const subPolicy = this.policy.slice(5);
-    const client = getRustClient(this.dex);
+    const client = await this.rustClient();
     const results = [];
     for (let i = 0; i < this.samples; i++) {
       let b;
@@ -1364,7 +1419,7 @@ class Agent {
   async rustSearchChoice(req) {
     const subPolicy = this.policy.slice(5);
     const isJoint = subPolicy === 'foulplay_joint';
-    const client = getRustClient(this.dex);
+    const client = await this.rustClient();
     const ms = this.ms;
     const results = [];
     for (let i = 0; i < this.samples; i++) {

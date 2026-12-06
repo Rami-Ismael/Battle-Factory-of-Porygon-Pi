@@ -49,6 +49,7 @@ function inferRules(formatId, fmt, dex) {
   const allowTera = !isChampions && gen === 9 && !teraBanned;
   return {
     gen,
+    isChampions,
     allowMega,
     allowTera,
     maxSleepTurns: isChampions ? 2 : 3,

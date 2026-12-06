@@ -32,7 +32,7 @@ def meta_teams(n):
 def regf_meta_teams(n):
     con = sqlite3.connect(f"file:{REGF_DB}?mode=ro", uri=True)
     rows = con.execute("SELECT t.paste FROM team t JOIN team_set s ON s.team_id = t.team_id "
-                       "WHERE s.set_name = 'top50' ORDER BY t.team_id LIMIT ?", (n,)).fetchall()
+                       "WHERE s.set_name = 'meta50_sample' ORDER BY t.team_id LIMIT ?", (n,)).fetchall()
     con.close()
     return [r[0] for r in rows]
 
@@ -131,7 +131,12 @@ console.log(JSON.stringify({species: z.species, frac: z.frac, atk: z.boosts.atk,
             self.assertGreater(message["stats"]["p1"]["iterations"], 5000)
             self.assertEqual(message["stats"]["p1"]["fallbacks"], 0)
 
-    @unittest.skipUnless(REGF_DB.exists() and REGF_DEX.exists(), "needs Reg F matchup DB and regf-dex.json")
+
+@unittest.skipUnless(
+    RUNTIME.exists() and REGF_DB.exists() and REGF_DEX.exists(),
+    "needs Showdown runtime, Reg F matchup DB, and regf-dex.json",
+)
+class FoulPlayDoublesRegF(unittest.TestCase):
     def test_regf_rebuilt_battle_matches_real_battle_with_terastallization(self):
         """Showdown replay parity audit on gen9vgc2024regf matches every visible field including Terastallization."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -155,7 +160,6 @@ console.log(JSON.stringify({species: z.species, frac: z.frac, atk: z.boosts.atk,
         self.assertEqual(other, {}, audit["examples"][:5])
         self.assertLess(wrong, checks * 0.001)
 
-    @unittest.skipUnless(REGF_DB.exists() and REGF_DEX.exists(), "needs Reg F matchup DB and regf-dex.json")
     def test_regf_rust_doubles_engine_battle_and_differential_audit(self):
         """Rust doubles engine plays gen9vgc2024regf with Terastallization, zero fallbacks, and passes differential audit."""
         rust_bin = CODE / "rust" / "poke-engine-doubles" / "target" / "release" / "poke-engine-doubles"
@@ -200,7 +204,30 @@ console.log(JSON.stringify({species: z.species, frac: z.frac, atk: z.boosts.atk,
             self.assertGreater(message["stats"]["p1"]["iterations"], 2000)
             self.assertEqual(message["stats"]["p1"]["fallbacks"], 0, message["stats"]["p1"].get("rejected"))
 
-    @unittest.skipUnless(REGF_DB.exists() and REGF_DEX.exists() and REGF_SPREADS.exists(), "needs Reg F DB, dex, spreads")
+    def test_regf_rust_client_rejects_mismatched_dex_format(self):
+        """Passing the Reg M-B dex for a Reg F battle fails fast instead of silently disabling Terastallization."""
+        a, b = regf_meta_teams(2)
+        env = {**os.environ, "VGC_FORMAT": "gen9vgc2024regf", "VGC_DEX": str(CODE / "data" / "regmb-dex.json")}
+        proc = subprocess.Popen(
+            ["node", str(SRC / "foul_play_doubles_runner.cjs")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
+        )
+        self.assertEqual(json.loads(proc.stdout.readline())["kind"], "ready")
+        job = dict(kind="start", id="mismatch", format="gen9vgc2024regf", a=a, b=b, seed=7,
+                   p1={"policy": "rust_foulplay_det", "samples": 1, "ms": 20, "previewMs": 20},
+                   p2={"policy": "random"})
+        proc.stdin.write(json.dumps(job) + "\n")
+        proc.stdin.flush()
+        while True:
+            message = json.loads(proc.stdout.readline())
+            if message["kind"] in ("result", "error"):
+                break
+        proc.stdin.close()
+        proc.wait(timeout=30)
+        self.assertEqual(message["kind"], "error", message)
+        self.assertIn("does not match battle format", message["error"])
+
+    @unittest.skipUnless(REGF_SPREADS.exists(), "needs Reg F spreads dataset")
     def test_regf_rust_matchup_runner_live_end_to_end(self):
         """RustMatchupRunner plays live gen9vgc2024regf battles into an isolated Reg F SQLite database."""
         sys.path.insert(0, str(SRC))
@@ -208,7 +235,8 @@ console.log(JSON.stringify({species: z.species, frac: z.frac, atk: z.boosts.atk,
         import rust_matchup_runner as R
         src = sqlite3.connect(f"file:{REGF_DB}?mode=ro", uri=True)
         rows_data = src.execute(
-            "SELECT t.paste FROM team t JOIN team_set s ON s.team_id=t.team_id WHERE s.set_name='top50' ORDER BY t.team_id LIMIT 4"
+            "SELECT t.paste FROM team t JOIN team_set s ON s.team_id=t.team_id "
+            "WHERE s.set_name='meta50_sample' ORDER BY t.team_id LIMIT 4"
         ).fetchall()
         src.close()
         with tempfile.TemporaryDirectory() as tmp:
@@ -217,7 +245,7 @@ console.log(JSON.stringify({species: z.species, frac: z.frac, atk: z.boosts.atk,
             with con:
                 con.execute("UPDATE team SET legal=1")
                 for t in tids[2:]:
-                    con.execute("INSERT INTO team_set VALUES ('top50', ?, 1)", (t,))
+                    con.execute("INSERT INTO team_set VALUES ('meta50_sample', ?, 1)", (t,))
             runner = R.RustMatchupRunner(
                 "rust_foulplay_det", samples=1, iterations=2000, workers=2, concurrency=1,
                 format_id=R.REGF_FORMAT, evidence=Path(tmp) / "ev",

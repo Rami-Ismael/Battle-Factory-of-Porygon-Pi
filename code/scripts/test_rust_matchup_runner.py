@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE / "src"))
 import heldout as H
 import matchup_db as M
 import rust_matchup_runner as R
@@ -212,6 +213,43 @@ class RustRunner(unittest.TestCase):
         self.assertEqual(con_f.execute("SELECT format_id FROM policy WHERE policy_id=?", (pid,)).fetchone()[0], R.REGF_FORMAT)
         # Reg M-B DB remained untouched
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM cell").fetchone()[0], 0)
+
+    def test_regf_database_rejects_regmb_default_policy_runner_and_heldout_ops(self):
+        regf_path = Path(self.d.name) / "matchup_regf_guards.sqlite"
+        con_f = M.connect(regf_path, format_id=R.REGF_FORMAT)
+        self.addCleanup(con_f.close)
+        with con_f:
+            rf_ids = [con_f.execute(
+                "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, grid_hash, legal) "
+                "VALUES (?, ?, ?, ?, ?, 'vgc-bench', ?, 1)",
+                (R.REGF_FORMAT, n, paste(n), n, n, f"grid-{n}")).lastrowid for n in "abcd"]
+        # Default BC policy, BC runner, Reg M-B runner, and Reg M-B seed/heldout helpers must all refuse a Reg F DB
+        with self.assertRaises(ValueError):
+            M.get_policy(con_f)
+        rf_runner = R.RustMatchupRunner(format_id=R.REGF_FORMAT, play=FakePlay(), prov=PROV,
+                                        evidence=Path(self.d.name) / "ev_rf_guard")
+        pid = rf_runner.register(con_f)
+        with self.assertRaises(ValueError):
+            M.ensure(con_f, pid, rf_ids[:1], rf_ids[2:3], 1, runner=None)
+        mb_runner = self.runner(FakePlay())
+        with self.assertRaises(ValueError):
+            M.ensure(con_f, pid, rf_ids[:1], rf_ids[2:3], 1, runner=mb_runner)
+        for fn in (M.seed, M.seed_heldout, M.purge_heldout):
+            with self.assertRaises(ValueError):
+                fn(con_f)
+        with self.assertRaises(ValueError):
+            M.evaluate_final(con_f, pid, rf_ids[:1], per_cell=1, runner=rf_runner)
+
+    def test_regf_spreads_verifier_checks_meta_exclusion(self):
+        scripts_dir = str(CODE / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import build_regf_matchup_db as B
+        self.assertTrue(B.check_regf_spreads())
+        bad_spreads = Path(self.d.name) / "bad_spreads.json"
+        bad_spreads.write_text(json.dumps({"_format": R.REGF_FORMAT, "_excluded": {"meta50_sample": []}}))
+        with self.assertRaises(ValueError):
+            B.check_regf_spreads(bad_spreads)
 
 
 FAKE_WORKER = r"""

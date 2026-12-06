@@ -40,7 +40,6 @@ DEX = Path(os.environ.get("REGMB_DEX", CODE / "data/regmb-dex.json"))
 REGF_DEX = Path(os.environ.get("REGF_DEX", CODE / "data/regf-dex.json"))
 SPREADS = CODE / "data/foul-play-doubles-spreads.json"
 REGF_SPREADS = CODE / "data/foul-play-doubles-regf-spreads.json"
-REGF_DB = Path(os.environ.get("MATCHUP_REGF_DB", Path.home() / "vgc-data" / "matchup_regf.sqlite"))
 RUNNER_JS = HERE / "foul_play_doubles_runner.cjs"
 AGENT_JS = (HERE / "foul_play_doubles.cjs", RUNNER_JS, HERE / "rust_engine_client.cjs")
 RUNTIME = Path(os.environ.get("SHOWDOWN_RUNTIME", Path.home() / "vgc-data/battle-evaluations/runtime"))
@@ -49,8 +48,8 @@ EVIDENCE = Path(os.environ.get("RUST_MATCHUP_EVIDENCE", Path.home() / "vgc-data/
 
 def format_defaults(format_id):
     if format_id == REGF_FORMAT:
-        return {"dex": REGF_DEX, "spreads": REGF_SPREADS, "db": REGF_DB, "check_spreads": False}
-    return {"dex": DEX, "spreads": SPREADS, "db": Path.home() / "vgc-data" / "matchup_regmb.sqlite", "check_spreads": True}
+        return {"dex": REGF_DEX, "spreads": REGF_SPREADS, "check_spreads": True}
+    return {"dex": DEX, "spreads": SPREADS, "check_spreads": True}
 
 
 class RustRunnerError(RuntimeError):
@@ -119,9 +118,10 @@ def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=30000, samples=1
         raise ValueError(f"Rust policy format {fmt!r} does not match database format {db_fmt!r}; refusing to mix regulations")
     prov = prov or provenance(format_id=fmt)
     row, sim = policy_strings(policy_name, iterations, samples, prov)
-    meta = {"labeler": policy_name, "iterations": iterations, "samples": samples, "sha256": prov,
-            "issue": 418 if fmt == REGMB_FORMAT else 523}
-    if fmt != REGMB_FORMAT:
+    meta = {"labeler": policy_name, "iterations": iterations, "samples": samples, "sha256": prov}
+    if fmt == REGMB_FORMAT:
+        meta["issue"] = 418
+    else:
         meta["format"] = fmt
     note = json.dumps(meta)
     pid = M.get_policy(con, row, row, sim, note, format_id=fmt)
@@ -335,6 +335,12 @@ class RustMatchupRunner:
             if self.format_id == REGMB_FORMAT:
                 import foul_play_doubles_battles as F
                 F.check_spreads(merged["spreads"])
+            elif self.format_id == REGF_FORMAT:
+                scripts_dir = str(CODE / "scripts")
+                if scripts_dir not in sys.path:
+                    sys.path.insert(0, scripts_dir)
+                import build_regf_matchup_db as B
+                B.check_regf_spreads(merged["spreads"])
             self._spreads_checked.add(prov["spreads"])
         return prov
 

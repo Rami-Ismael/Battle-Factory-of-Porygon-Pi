@@ -46,6 +46,10 @@ function compare(view, real, built, out) {
         {name: rName, real: rp.terastallized || '', built: bp.terastallized || ''});
       check(`${mine ? 'own' : 'foe'} canTerastallize`, !!rp.canTerastallize === !!bp.canTerastallize,
         {name: rName, real: !!rp.canTerastallize, built: !!bp.canTerastallize});
+      const rStellar = [...(rp.stellarBoostedTypes || [])].sort().join(',');
+      const bStellar = [...(bp.stellarBoostedTypes || [])].sort().join(',');
+      check(`${mine ? 'own' : 'foe'} stellarBoostedTypes`, rStellar === bStellar,
+        {name: rName, real: rStellar, built: bStellar});
       for (const v of VOLATILES) {
         check(`volatile ${v}`, !!rp.volatiles[v] === !!bp.volatiles[v], {name: rName, real: !!rp.volatiles[v], built: !!bp.volatiles[v]});
       }

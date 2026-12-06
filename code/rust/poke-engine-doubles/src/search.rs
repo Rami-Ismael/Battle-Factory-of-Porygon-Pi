@@ -885,7 +885,7 @@ fn all_preview_90() -> Vec<[u8; 4]> {
     out
 }
 
-fn build_preview_battle(teams: &[[Mon; 6]; 2], p1: [u8; 4], p2: [u8; 4]) -> BattleState {
+fn build_preview_battle(teams: &[[Mon; 6]; 2], dex: &Dex, p1: [u8; 4], p2: [u8; 4]) -> BattleState {
     let mut st = BattleState::default();
     let picks = [p1, p2];
     for s in 0..2 {
@@ -906,7 +906,7 @@ fn build_preview_battle(teams: &[[Mon; 6]; 2], p1: [u8; 4], p2: [u8; 4]) -> Batt
     }
     leads.sort_by(|a, b| b.2.cmp(&a.2));
     for &(s, sl, _) in &leads {
-        run_switch_in(&mut st, s, sl);
+        run_switch_in(&mut st, dex, s, sl);
     }
     st
 }
@@ -980,7 +980,7 @@ pub fn run_preview_search(
                 p[s] = unv.unwrap_or(best);
             }
         }
-        let mut st = build_preview_battle(teams, opts[p[0]], opts[p[1]]);
+        let mut st = build_preview_battle(teams, dex, opts[p[0]], opts[p[1]]);
         let sc = if is_rollout {
             random_playout(&mut st, dex, &mut rng, 45);
             st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles(&st, dex), 0.009))
