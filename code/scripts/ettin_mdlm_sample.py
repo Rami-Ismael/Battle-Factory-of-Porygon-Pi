@@ -32,14 +32,17 @@ import torch
 import torch.nn.functional as F
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
 import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
 import inplace_prompt_grid as ipg
 import masked_diffusion_memory_bench as memory_bench
 import masked_diffusion_text as diffusion_text
+import team_codec
 
 DEFAULT_LEGALITY_TEAMS = 64
 DEFAULT_LEGALITY_ASK = 0.53
@@ -459,7 +462,7 @@ def _verdict_lineup(verdict: dict[str, Any]) -> tuple[str, ...] | None:
     team = verdict.get('team')
     if team is None or len(team) != 6 or any(mon is None for mon in team):
         return None
-    return edata.canonical_lineup_from_team(team)
+    return team_codec.canonical_lineup_from_team(team)
 
 
 def summarize_diversity_and_novelty(
@@ -568,10 +571,10 @@ def decode_and_judge_samples(
         team = verdict.get('team')
         complete_team = team is not None and len(team) == 6 and all(mon is not None for mon in team)
         if complete_team:
-            lineup = edata.canonical_lineup_from_team(team)
+            lineup = team_codec.canonical_lineup_from_team(team)
             verdict['lineup'] = lineup
             if known_train_keys is not None:
-                verdict['copied_train'] = edata.canonical_team_key_from_team(team) in known_train_keys
+                verdict['copied_train'] = team_codec.canonical_team_key_from_team(team) in known_train_keys
             else:
                 verdict['copied_train'] = False
             if eff_lineups is not None:

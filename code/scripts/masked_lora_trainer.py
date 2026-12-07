@@ -46,7 +46,6 @@ import json
 import math
 import os
 import random
-import re
 import subprocess
 import sys
 import time
@@ -68,12 +67,23 @@ import lr_schedule84 as lr_sched
 import mask_paste
 import masked_diffusion_memory_bench as memory_bench
 import masked_diffusion_text as diffusion_text
+import team_codec
 import wandb_tracking as wandb_track
 from early_stopping import EarlyStopper
+from team_codec import (
+    EXCLUDED_TEAMS_FILE,
+    NEUTRAL_NATURES as NEUTRAL_NATURES,
+    VOCAB_FILE,
+    RegMBVocab,
+    decode_team_84,
+    load_excluded_groups,
+    load_regmb_vocab,
+    row_48_key,
+    team_48_key as team_48_key,
+)
 
-VOCAB_FILE = Path(__file__).resolve().parents[1] / 'data/regmb-vocabulary.json'
-EXCLUDED_TEAMS_FILE = Path(__file__).resolve().parents[1] / 'data/masked-lora-excluded-teams.json'
-NEUTRAL_NATURES: frozenset[str] = frozenset({'bashful', 'docile', 'hardy', 'quirky', 'serious'})
+_display_name = team_codec.display_name
+_norm_field = team_codec.to_id
 TEXT_LIMIT = 1024
 MASK_LAB_TASKS: tuple[str, ...] = ('items', 'abilities', 'moves', 'natures', 'stats', 'pokemon')
 LORA_TARGETS: tuple[str, ...] = ('c_attn', 'c_proj', 'c_fc')
@@ -90,14 +100,6 @@ DIFFUGPT_S_INFO: dict[str, Any] = {
     'qwen2_files': False,
     'start_token': False,
 }
-
-
-@dataclass(frozen=True)
-class RegMBVocab:
-    """Regulation M-B token-ID to display-name tables from code/data/regmb-vocabulary.json."""
-
-    itos: dict[str, list[str]]
-    names: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -149,40 +151,6 @@ class LossBreakdown:
 
 
 # ---------- decoding lossdata84_shuffled_labels.npz ----------
-
-def load_regmb_vocab(path: Path = VOCAB_FILE) -> RegMBVocab:
-    raw = json.loads(path.read_text())
-    itos = {k: ['[MASK]', *sorted(set(v))] for k, v in raw['values'].items()}
-    return RegMBVocab(itos=itos, names=raw['names'])
-
-
-def _display_name(vocab: RegMBVocab, field: str, token_id: int) -> str:
-    raw = vocab.itos[field][token_id]
-    if not raw:
-        return ''
-    return vocab.names.get(raw, raw)
-
-
-def decode_team_84(row: Sequence[int] | np.ndarray, vocab: RegMBVocab) -> mask_paste.Team:
-    """Decode one 84-field row from lossdata84_shuffled_labels.npz into a Mask Lab Team."""
-    vals = [int(v) for v in row]
-    team: mask_paste.Team = []
-    for s in range(6):
-        base = s * 8
-        stat_points = {stat: vals[48 + s * 6 + j] - 1 for j, stat in enumerate(mask_paste.STATS)}
-        team.append({
-            'slot': s + 1,
-            'species': _display_name(vocab, 'species', vals[base + 0]),
-            'ability': _display_name(vocab, 'ability', vals[base + 1]),
-            'item': _display_name(vocab, 'item', vals[base + 2]),
-            'moves': [_display_name(vocab, 'move', vals[base + 3 + j]) for j in range(4)],
-            'nature': _display_name(vocab, 'nature', vals[base + 7]),
-            'statPoints': stat_points,
-            'ivs': dict.fromkeys(mask_paste.STATS, 31),
-            'level': 50,
-        })
-    return team
-
 
 def _sample_train_arrays(npz_path: Path, count: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
     """Read `count` training-side (`~all_val`) rows and win rates from an 84-field `.npz` table."""
@@ -250,58 +218,6 @@ def slice_training_npz(
 
 
 # ---------- 48-field team identity, exclusion sets, and 2% held-out split (#409) ----------
-
-def _norm_field(text: str | None) -> str:
-    return re.sub(r'[^a-z0-9]', '', (text or '').lower())
-
-
-def _canonical_slot_key(species: str, ability: str, item: str, moves: Sequence[str], nature: str) -> tuple[str, ...]:
-    ms = sorted(_norm_field(m) for m in moves if _norm_field(m))
-    ms += [''] * (4 - len(ms))
-    nat = _norm_field(nature)
-    return (_norm_field(species), _norm_field(ability), _norm_field(item), *ms[:4],
-            'serious' if nat in NEUTRAL_NATURES else nat)
-
-
-def _hash_slots(slots: list[tuple[str, ...]]) -> str:
-    slots.sort(key=lambda s: (s[0], s[2], s[1]))
-    return hashlib.sha1('|'.join(x for s in slots for x in s).encode()).hexdigest()
-
-
-def team_48_key(team: mask_paste.Team) -> str:
-    """Canonical 48-field SHA-1 identity matching heldout.grid_key_team (ignores slot/move order & Stat Points)."""
-    slots = [
-        _canonical_slot_key(mon['species'], mon['ability'], mon['item'], mon['moves'], mon['nature'])
-        for mon in team
-    ]
-    return _hash_slots(slots)
-
-
-def row_48_key(row: Sequence[int] | np.ndarray, vocab: RegMBVocab) -> str:
-    """Canonical 48-field SHA-1 identity of an encoded 84-field row (matches team_48_key(decode_team_84(...)))."""
-    itos = vocab.itos
-    slots = [
-        _canonical_slot_key(
-            itos['species'][int(row[s * 8 + 0])],
-            itos['ability'][int(row[s * 8 + 1])],
-            itos['item'][int(row[s * 8 + 2])],
-            [itos['move'][int(row[s * 8 + 3 + m])] for m in range(4)],
-            itos['nature'][int(row[s * 8 + 7])],
-        )
-        for s in range(6)
-    ]
-    return _hash_slots(slots)
-
-
-def load_excluded_groups(path: Path = EXCLUDED_TEAMS_FILE) -> dict[str, frozenset[str]]:
-    """Load the pinned 48-field SHA-1 exclusion groups: top-50 meta, ranks 51-100, and held-out-grid teams."""
-    raw = json.loads(path.read_text())
-    return {
-        'top50': frozenset(raw.get('top50', ())),
-        'ranks51_100': frozenset(raw.get('ranks51_100', ())),
-        'heldout_grid': frozenset(raw.get('heldout_grid', ())),
-    }
-
 
 def _union_excluded(groups: dict[str, frozenset[str]]) -> frozenset[str]:
     out: set[str] = set()

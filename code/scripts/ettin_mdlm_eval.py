@@ -55,8 +55,8 @@ import ettin_mdlm_train as etrain
 import inplace_prompt_grid as ipg
 import mask_paste
 import masked_diffusion_text as diffusion_text
-import masked_lora_trainer as lora_t
 import matchup_cache_metrics as mcm
+import team_codec
 
 GATE_A_LEGAL_THRESHOLD = 0.50
 GATE_A_MIN_EFFECTIVE_SPECIES = 10.0
@@ -137,10 +137,9 @@ def paired_diff_bootstrap(
     return {'diff': float(d.mean()), 'lo': float(lo), 'hi': float(hi), 'n': len(d)}
 
 
-def load_heldout_48_keys(path: Path = edata.EXCLUDED_TEAMS_FILE) -> frozenset[str]:
-    """Load ranks 51-100 (`ranks51_100`) 48-field SHA-1 keys matching `masked_lora_trainer.team_48_key`."""
-    groups = lora_t.load_excluded_groups(path)
-    return frozenset(groups.get('ranks51_100', ()))
+def load_heldout_48_keys(path: Path = team_codec.EXCLUDED_TEAMS_FILE) -> frozenset[str]:
+    """Load ranks 51-100 (`ranks51_100`) 48-field SHA-1 keys matching `team_codec.team_48_key`."""
+    return team_codec.load_heldout_48_keys(path)
 
 
 # ---------------------------------------------------------------------------
@@ -1396,11 +1395,11 @@ def draw_ettin_cell(
                 rejected += 1
                 for r in v.get('reasons') or ['rejected']:
                     reasons[str(r)] += 1
-            elif lora_t.team_48_key(v['team']) in heldout_keys:
+            elif team_codec.team_48_key(v['team']) in heldout_keys:
                 heldout_dropped += 1
             else:
                 team = v['team']
-                kept_pastes.append(mask_paste.team_paste(team))
+                kept_pastes.append(team_codec.team_paste(team))
                 kept_stats.append([(str(m['species']), dict(m['statPoints'])) for m in team])
             if len(kept_pastes) >= keep or tried >= max_tries:
                 break

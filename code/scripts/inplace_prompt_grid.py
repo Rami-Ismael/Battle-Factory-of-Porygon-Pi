@@ -71,8 +71,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
 import masked_diffusion_text as D
-from mask_paste import STATS, Team, json_pieces, team_from_json, team_paste, value_text
+import team_codec
+from mask_paste import Team, json_pieces, team_from_json, team_paste, value_text
 from masked_diffusion_sampler import SAMPLERS, SHARED_SAMPLER, SamplerSetting, resolve_sampler
 
 GRID = 'heldout'
@@ -156,9 +161,7 @@ PROMPTS = {'inplace_header': Prompt('inplace_header', 'Header only, values fille
                                              mode='freetext', fit_keys=('illada',))}
 
 
-def to_id(text: str) -> str:
-    """Showdown's toID: lower case, letters and digits only."""
-    return re.sub(r'[^a-z0-9]', '', text.lower())
+to_id = team_codec.to_id
 
 
 def vocabulary() -> dict[str, frozenset[str]]:
@@ -1558,30 +1561,10 @@ def controls(validate: Callable[[str], str | None], names: dict[str, frozenset[s
 def team_from_paste_row(row: dict[str, Any]) -> Team | None:
     """A uniform-legal team row from hps_reg_mb_100k.jsonl (its 'team' is paste text) as Mask Lab slots, or None
     when it is not six Pokemon."""
-    blocks = [b for b in row['team'].strip().split('\n\n') if b.strip()]
-    if len(blocks) != 6:
+    slots = team_codec.parse_showdown_paste(row['team'])
+    if len(slots) != 6:
         return None
-    team = []
-    for i, block in enumerate(blocks, 1):
-        lines = block.splitlines()
-        species, _, item = lines[0].partition(' @ ')
-        mon: dict[str, Any] = {'slot': i, 'species': species.strip(), 'item': item.strip(), 'ability': '',
-                               'nature': '', 'moves': [], 'statPoints': dict.fromkeys(STATS, 0),
-                               'ivs': dict.fromkeys(STATS, 31), 'level': 50}
-        for line in lines[1:]:
-            if line.startswith('Ability: '):
-                mon['ability'] = line.removeprefix('Ability: ').strip()
-            elif line.startswith('EVs: '):
-                for part in line.removeprefix('EVs: ').split(' / '):
-                    number, stat = part.split()
-                    mon['statPoints'][stat] = int(number)
-            elif line.endswith(' Nature'):
-                mon['nature'] = line.removesuffix(' Nature').strip()
-            elif line.startswith('- '):
-                mon['moves'].append(line[2:].strip())
-        mon['moves'] = (mon['moves'] + [''] * 4)[:4]
-        team.append(mon)
-    return team
+    return [slot.to_mask_lab_dict(i) for i, slot in enumerate(slots, 1)]
 
 
 def gpu_preflight(key: str, directory: Path, device: str = 'mps', sampler_name: str | None = None,

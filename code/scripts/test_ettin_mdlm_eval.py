@@ -197,17 +197,19 @@ class EttinEvalHarnessTests(unittest.TestCase):
                 eeval.check_gate_a(tiny, expected_checkpoint_sha256='sha_b')
 
     def test_heldout_48_keys_format_and_repo_example_match(self) -> None:
+        import team_codec
+
         heldout = eeval.load_heldout_48_keys()
         self.assertEqual(len(heldout), 50)
         self.assertTrue(all(isinstance(k, str) and len(k) == 40 for k in heldout))
 
-        groups = eeval.lora_t.load_excluded_groups(eeval.edata.EXCLUDED_TEAMS_FILE)
+        groups = team_codec.load_excluded_groups(team_codec.EXCLUDED_TEAMS_FILE)
         self.assertEqual(heldout, groups['ranks51_100'])
         self.assertTrue(groups['heldout_grid'].issubset(heldout))
 
         example_path = Path(__file__).resolve().parents[1] / 'data/inplace-example-team.json'
         example_team = json.loads(example_path.read_text())['team']
-        example_key = eeval.lora_t.team_48_key(example_team)
+        example_key = team_codec.team_48_key(example_team)
         self.assertIn(example_key, groups['top50'])
         self.assertNotIn(example_key, heldout)
 
@@ -219,10 +221,11 @@ class EttinEvalHarnessTests(unittest.TestCase):
             mon['statPoints'] = dict.fromkeys(mon['statPoints'], 0)
             if mon['nature'] == 'Serious':
                 mon['nature'] = 'Hardy'
-        self.assertEqual(eeval.lora_t.team_48_key(t1), eeval.lora_t.team_48_key(t2))
+        self.assertEqual(team_codec.team_48_key(t1), team_codec.team_48_key(t2))
 
     def test_heldout_48_keys_match_mask_lab_teams(self) -> None:
         import jev_fill
+        import team_codec
 
         tasks_path = jev_fill.GRIDS[eeval.ipg.GRID] / 'eval2.tasks.json'
         if not tasks_path.exists():
@@ -232,7 +235,7 @@ class EttinEvalHarnessTests(unittest.TestCase):
         base_teams = eeval._default_heldout_base_teams()
         self.assertGreaterEqual(len(base_teams), 5)
         for src, team in base_teams.items():
-            key = eeval.lora_t.team_48_key(team)
+            key = team_codec.team_48_key(team)
             self.assertIn(key, heldout, f'Held-out Mask Lab team {src} did not match load_heldout_48_keys()')
 
     def test_duplicate_probe_task_builder_and_summary(self) -> None:

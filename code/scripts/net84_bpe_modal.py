@@ -50,6 +50,7 @@ SCRIPT_FILES = (
     'masked_diffusion_memory_bench.py',
 )
 SRC_FILES = (
+    'team_codec.py',
     'lr_schedule84.py',
     'early_stopping.py',
     'wandb_tracking.py',

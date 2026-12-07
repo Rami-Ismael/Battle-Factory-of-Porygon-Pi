@@ -48,8 +48,16 @@ def _modal_app():
                 f"{REMOTE_CODE}/code/src/pokemon_trace_catalog.py",
             )
             .add_local_file(
+                CODE_DIR / "src" / "team_codec.py",
+                f"{REMOTE_CODE}/code/src/team_codec.py",
+            )
+            .add_local_file(
                 CODE_DIR / "src" / "olmo_sweep_521_benchmark.py",
                 f"{REMOTE_CODE}/code/src/olmo_sweep_521_benchmark.py",
+            )
+            .add_local_file(
+                CODE_DIR / "data" / "pokedex.json",
+                f"{REMOTE_CODE}/code/data/pokedex.json",
             )
             .add_local_file(
                 CODE_DIR / "scripts" / "eval_olmo_checkpoint_521.py",

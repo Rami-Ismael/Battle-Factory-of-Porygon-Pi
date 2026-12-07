@@ -61,10 +61,10 @@ REPO_SCRIPT_FILES: tuple[str, ...] = (
     'masked_diffusion_memory_bench.py',
     'mask_paste.py',
     'inplace_prompt_grid.py',
-    'masked_lora_trainer.py',
 )
 REPO_SRC_FILES: tuple[str, ...] = (
     'cuda_vram_autotune.py',
+    'team_codec.py',
     'lr_schedule84.py',
     'early_stopping.py',
     'wandb_tracking.py',

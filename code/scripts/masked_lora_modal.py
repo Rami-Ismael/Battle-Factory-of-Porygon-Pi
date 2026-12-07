@@ -49,6 +49,7 @@ PACKAGED_FILES: tuple[str, ...] = (
     'scripts/masked_diffusion_memory_bench.py',
     'scripts/masked_diffusion_sampler.py',
     'scripts/mask_paste.py',
+    'src/team_codec.py',
     'src/early_stopping.py',
     'src/checkpoints.py',
     'src/lr_schedule84.py',
