@@ -560,9 +560,9 @@ else:
         stdin_text=f"from pathlib import Path; Path('/content/outputs/{arm}').mkdir(parents=True, exist_ok=True)",
         timeout=60,
     )
-    if has_local_trunk:
+    if has_local_trunk and not trunk_ok:
         _upload_arm_resume_files(session, arm, arm, local_arm_dir, lock_file=lock_file)
-    if has_local_cd:
+    if has_local_cd and not cd_ok:
         _upload_arm_resume_files(session, arm, cd_stem, local_arm_dir, lock_file=lock_file)
     log(f'[{arm}] Uploaded local resume state.')
     return True
@@ -601,6 +601,32 @@ def _download_verified(session: str, remote_path: str, local_path: Path, *, lock
         raise RuntimeError(f'Downloaded file missing or empty: {local_path} (from {remote_path})')
 
 
+def _local_stop_reason(json_local: Path) -> str:
+    if not json_local.exists():
+        return 'running'
+    try:
+        return str(json.loads(json_local.read_text()).get('stop_reason', 'running'))
+    except Exception:
+        return 'running'
+
+
+def _download_checked(
+    session: str,
+    remote_path: str,
+    local_path: Path,
+    *,
+    lock_file: Path,
+    timeout: int = 300,
+    verified: bool = False,
+) -> bool:
+    if verified:
+        _download_verified(session, remote_path, local_path, lock_file=lock_file, timeout=timeout)
+        return True
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    res = run_colab(['download', '-s', session, remote_path, str(local_path)], lock_file=lock_file, timeout=timeout, check=False)
+    return res.returncode == 0 and local_path.exists() and local_path.stat().st_size > 0
+
+
 def sync_epoch_files(
     session: str,
     arm: str,
@@ -612,41 +638,53 @@ def sync_epoch_files(
     lock_file: Path,
     require_terminal: bool = False,
 ) -> tuple[int, dict[str, Any] | None]:
-    """Sync completed epoch outputs locally; enforce `check=True` on terminal artifacts when `require_terminal=True`."""
+    """Sync completed epoch outputs locally; guarantee verified terminal trunk backups before cooldown."""
     local_arm_dir.mkdir(parents=True, exist_ok=True)
     json_local = local_arm_dir / f'{arm}.json'
+    json_tmp = local_arm_dir / f'{arm}.json.tmp'
     log_local = runs_root / f'{arm}.log'
+    prev_stop_reason = _local_stop_reason(json_local)
     res = run_colab(
-        ['download', '-s', session, f'/content/outputs/{arm}/{arm}.json', str(json_local)],
+        ['download', '-s', session, f'/content/outputs/{arm}/{arm}.json', str(json_tmp)],
         lock_file=lock_file, timeout=60, check=require_terminal,
     )
     run_colab(
         ['download', '-s', session, f'/content/outputs/logs/{arm}.log', str(log_local)],
         lock_file=lock_file, timeout=60, check=False,
     )
-    if res.returncode != 0 or not json_local.exists():
+    if res.returncode != 0 or not json_tmp.exists():
+        json_tmp.unlink(missing_ok=True)
         return last_synced_ep, None
-    data = json.loads(json_local.read_text())
+    data = json.loads(json_tmp.read_text())
     ep = int(data.get('stopped_epoch', -1))
     stop_reason = str(data.get('stop_reason', 'running'))
-    if not (ep > last_synced_ep or (require_terminal and stop_reason in TERMINAL_REASONS)):
+    trunk_just_terminated = stop_reason in TERMINAL_REASONS and prev_stop_reason not in TERMINAL_REASONS
+    force_trunk_backup = require_terminal or trunk_just_terminated
+    if not (ep > last_synced_ep or force_trunk_backup):
+        json_tmp.replace(json_local)
         return last_synced_ep, data
 
-    dl = _download_verified if require_terminal else (
-        lambda s, r, dst, **kw: run_colab(['download', '-s', s, r, str(dst)], check=False, **kw)
-    )
     run_colab(
         ['download', '-s', session, f'/content/outputs/{arm}/{arm}_wandb_id.txt', str(local_arm_dir / f'{arm}_wandb_id.txt')],
         lock_file=lock_file, timeout=60, check=False,
     )
-    if data.get('best_epoch') == ep or ep == 0 or require_terminal:
-        dl(session, f'/content/outputs/{arm}/{arm}.pt', local_arm_dir / f'{arm}.pt', lock_file=lock_file, timeout=300)
-    if ep == 1 or ep % 3 == 0 or require_terminal:
-        dl(session, f'/content/outputs/{arm}/{arm}_resume.pt', local_arm_dir / f'{arm}_resume.pt', lock_file=lock_file, timeout=420)
+    if data.get('best_epoch') == ep or ep == 0 or force_trunk_backup:
+        _download_checked(
+            session, f'/content/outputs/{arm}/{arm}.pt', local_arm_dir / f'{arm}.pt',
+            lock_file=lock_file, timeout=300, verified=force_trunk_backup,
+        )
+    if ep == 1 or ep % 3 == 0 or force_trunk_backup:
+        _download_checked(
+            session, f'/content/outputs/{arm}/{arm}_resume.pt', local_arm_dir / f'{arm}_resume.pt',
+            lock_file=lock_file, timeout=420, verified=force_trunk_backup,
+        )
     if ep in matched_epochs:
         ep_name = f'{arm}_ep{ep:02d}.pt'
         (local_arm_dir / arm).mkdir(parents=True, exist_ok=True)
-        dl(session, f'/content/outputs/{arm}/{arm}/{ep_name}', local_arm_dir / arm / ep_name, lock_file=lock_file, timeout=300)
+        _download_checked(
+            session, f'/content/outputs/{arm}/{arm}/{ep_name}', local_arm_dir / arm / ep_name,
+            lock_file=lock_file, timeout=300, verified=require_terminal,
+        )
     if require_terminal:
         _download_verified(session, f'/content/outputs/{arm}/{arm}_final.pt', local_arm_dir / f'{arm}_final.pt', lock_file=lock_file, timeout=300)
         for mep in sorted(m for m in matched_epochs if m <= ep):
@@ -654,6 +692,7 @@ def sync_epoch_files(
             dst = local_arm_dir / arm / ep_name
             if not dst.exists():
                 _download_verified(session, f'/content/outputs/{arm}/{arm}/{ep_name}', dst, lock_file=lock_file, timeout=300)
+    json_tmp.replace(json_local)
     sync_wandb_to_cloud(session, arm, local_arm_dir, lock_file=lock_file)
     best_ill = data.get('best_illegal_share')
     best_note = f', best_ep={data.get("best_epoch")}' + (f' best_illegal={float(best_ill):.1%}' if best_ill is not None else '')
@@ -916,31 +955,43 @@ def _sync_cooldown_files(
 ) -> dict[str, Any] | None:
     cd_stem = f'{arm}_cooldown'
     json_local = local_arm_dir / f'{cd_stem}.json'
+    json_tmp = local_arm_dir / f'{cd_stem}.json.tmp'
     prev_ep = _local_last_epoch(local_arm_dir, cd_stem)
     res = run_colab(
-        ['download', '-s', session, f'/content/outputs/{arm}/{cd_stem}.json', str(json_local)],
+        ['download', '-s', session, f'/content/outputs/{arm}/{cd_stem}.json', str(json_tmp)],
         lock_file=lock_file, timeout=60, check=require_terminal,
     )
-    if res.returncode != 0 or not json_local.exists():
+    if res.returncode != 0 or not json_tmp.exists():
+        json_tmp.unlink(missing_ok=True)
         return None
-    cd_data = json.loads(json_local.read_text())
+    cd_data = json.loads(json_tmp.read_text())
     cd_ep = int(cd_data.get('stopped_epoch', -1))
     if not (cd_ep > prev_ep or require_terminal):
+        json_tmp.unlink(missing_ok=True)
         return cd_data
-    dl = _download_verified if require_terminal else (
-        lambda s, r, dst, **kw: run_colab(['download', '-s', s, r, str(dst)], check=False, **kw)
-    )
     run_colab(
         ['download', '-s', session, f'/content/outputs/{arm}/{cd_stem}_wandb_id.txt', str(local_arm_dir / f'{cd_stem}_wandb_id.txt')],
         lock_file=lock_file, timeout=60, check=False,
     )
-    dl(session, f'/content/outputs/{arm}/{cd_stem}.pt', local_arm_dir / f'{cd_stem}.pt', lock_file=lock_file, timeout=300)
-    dl(session, f'/content/outputs/{arm}/{cd_stem}_resume.pt', local_arm_dir / f'{cd_stem}_resume.pt', lock_file=lock_file, timeout=420)
+    pt_ok = _download_checked(
+        session, f'/content/outputs/{arm}/{cd_stem}.pt', local_arm_dir / f'{cd_stem}.pt',
+        lock_file=lock_file, timeout=300, verified=require_terminal,
+    )
+    res_ok = _download_checked(
+        session, f'/content/outputs/{arm}/{cd_stem}_resume.pt', local_arm_dir / f'{cd_stem}_resume.pt',
+        lock_file=lock_file, timeout=420, verified=require_terminal,
+    )
     if require_terminal:
         _download_verified(
             session, f'/content/outputs/{arm}/{cd_stem}_final.pt', local_arm_dir / f'{cd_stem}_final.pt',
             lock_file=lock_file, timeout=300,
         )
+    if pt_ok and res_ok:
+        json_tmp.replace(json_local)
+    else:
+        json_tmp.unlink(missing_ok=True)
+        log(f'[{cd_stem}] cooldown checkpoint download incomplete at ep {cd_ep:02d} (pt_ok={pt_ok}, resume_ok={res_ok}); will retry.')
+        return cd_data
     sync_wandb_to_cloud(session, arm, local_arm_dir, lock_file=lock_file)
     best_ill = cd_data.get('best_illegal_share')
     best_note = f', best_ep={cd_data.get("best_epoch")}' + (f' best_illegal={float(best_ill):.1%}' if best_ill is not None else '')

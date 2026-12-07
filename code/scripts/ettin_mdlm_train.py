@@ -1648,6 +1648,8 @@ def _maybe_run_auto_wsd_cooldown(
     )
     cd_model_shell = copy.deepcopy(ctx.net) if injected_model is not None else None
     cd_tok = ctx.batcher.tokenizer if tokenizer is None else tokenizer
+    if ctx.tracker is not None and cooldown_tracker_factory is not None:
+        ctx.tracker.finish()
     tracker_cm = (
         cooldown_tracker_factory(cd_cfg)
         if cooldown_tracker_factory is not None

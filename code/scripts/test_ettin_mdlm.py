@@ -2980,6 +2980,155 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
         )
         self.assertEqual(colab_sup.parse_active_sessions(banner), ['ettin17m_run'])
 
+    def test_auto_wsd_cooldown_finishes_trunk_tracker_before_opening_cooldown_tracker(self) -> None:
+        events: list[str] = []
+
+        class _SpyTracker:
+            def __init__(self, label: str) -> None:
+                self.label = label
+                self.finished = False
+
+            def log_epoch(self, *args, **kwargs) -> None:
+                pass
+
+            def log_summary(self, *args, **kwargs) -> None:
+                pass
+
+            def update_config(self, *args, **kwargs) -> None:
+                pass
+
+            def metadata(self) -> dict[str, str]:
+                return {'run_id': f'{self.label}_id'}
+
+            def finish(self) -> None:
+                if not self.finished:
+                    self.finished = True
+                    events.append(f'finish:{self.label}')
+
+        @contextlib.contextmanager
+        def _cd_factory(cd_cfg):
+            events.append(f'open:{cd_cfg.run_name}')
+            cd_tr = _SpyTracker('cooldown')
+            try:
+                yield cd_tr
+            finally:
+                cd_tr.finish()
+
+        tok, dataset = self._tiny_dataset()
+        torch.manual_seed(41)
+        base_model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+        trunk_tracker = _SpyTracker('trunk')
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp,
+                run_name='wsd_tr', epochs=1, global_batch=4, micro_batch=4, val_batch=2,
+                peak_lr=1e-3, min_lr=1e-3, lr_schedule='wsd_constant', warmup_steps=0,
+                patience=3, best_metric='unguided_illegal_share', stop_metric='val_loss',
+                cooldown_epochs=1, cooldown_beta2=0.99,
+                legality_teams=2, unguided_legality_teams=2, legality_steps=2, legality_batch=2,
+                constraint_probe_teams=0, shuffle_slots=False, shuffle_moves=False, val_shuffle_slots=False,
+                val_strata_t=(0.5,), matched_epochs=(1,), seed=0, device='cpu', smoke=True,
+            )
+            etrain.train_ettin_mdlm(
+                cfg, model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
+                validate_fn=lambda _p: None, tracker=trunk_tracker, cooldown_tracker_factory=_cd_factory,
+            )
+        self.assertTrue(trunk_tracker.finished)
+        self.assertEqual(events[:2], ['finish:trunk', 'open:wsd_tr_cooldown'])
+
+    def test_supervisor_terminal_trunk_backup_cooldown_retry_and_selective_upload(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_root = Path(tmp)
+            arm = 'ettin_wsd'
+            local_arm_dir = runs_root / arm
+            local_arm_dir.mkdir(parents=True)
+            lock_file = runs_root / 'colab.lock'
+
+            # 1) sync_epoch_files forces verified .pt + _resume.pt on trunk terminal transition
+            # even when ep=80 (80 % 3 != 0) and best_epoch=42 != 80 and require_terminal=False.
+            (local_arm_dir / f'{arm}.json').write_text(json.dumps({'stopped_epoch': 79, 'stop_reason': 'running'}))
+            downloaded: list[str] = []
+
+            def _fake_colab_trunk(args, **kwargs):
+                if args[0] == 'download':
+                    remote, local_dst = args[3], Path(args[4])
+                    downloaded.append(remote)
+                    if remote.endswith(f'/{arm}.json'):
+                        local_dst.write_text(json.dumps({
+                            'stopped_epoch': 80, 'stop_reason': 'epoch_cap',
+                            'best_epoch': 42, 'best_illegal_share': 0.25,
+                            'curves': [{'epoch': 80}],
+                        }))
+                    else:
+                        local_dst.write_bytes(b'ckpt-bytes')
+                return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+            with mock.patch.object(colab_sup, 'run_colab', side_effect=_fake_colab_trunk), \
+                 mock.patch.object(colab_sup, 'sync_wandb_to_cloud'):
+                ep, _ = colab_sup.sync_epoch_files(
+                    'sess', arm, local_arm_dir, runs_root, 79, {1, 80}, lock_file=lock_file, require_terminal=False,
+                )
+            self.assertEqual(ep, 80)
+            self.assertIn(f'/content/outputs/{arm}/{arm}.pt', downloaded)
+            self.assertIn(f'/content/outputs/{arm}/{arm}_resume.pt', downloaded)
+            self.assertEqual(json.loads((local_arm_dir / f'{arm}.json').read_text())['stop_reason'], 'epoch_cap')
+
+            # 2) _sync_cooldown_files does NOT promote json_local when .pt download fails,
+            # so a subsequent poll retries and succeeds once downloads pass.
+            cd_stem = f'{arm}_cooldown'
+            fail_pt = {'active': True}
+            cd_downloads: list[str] = []
+
+            def _fake_colab_cd(args, **kwargs):
+                if args[0] == 'download':
+                    remote, local_dst = args[3], Path(args[4])
+                    cd_downloads.append(remote)
+                    if remote.endswith(f'/{cd_stem}.json'):
+                        local_dst.write_text(json.dumps({
+                            'stopped_epoch': 2, 'stop_reason': 'running',
+                            'best_epoch': 2, 'best_illegal_share': 0.2,
+                            'curves': [{'epoch': 1}, {'epoch': 2}],
+                        }))
+                        return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+                    if remote.endswith(f'/{cd_stem}.pt') and fail_pt['active']:
+                        return subprocess.CompletedProcess(args, 1, stdout='', stderr='transient err')
+                    local_dst.write_bytes(b'ok')
+                return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+            with mock.patch.object(colab_sup, 'run_colab', side_effect=_fake_colab_cd), \
+                 mock.patch.object(colab_sup, 'sync_wandb_to_cloud') as wb_sync:
+                colab_sup._sync_cooldown_files('sess', arm, local_arm_dir, lock_file=lock_file)
+                self.assertFalse((local_arm_dir / f'{cd_stem}.json').exists())
+                wb_sync.assert_not_called()
+
+                fail_pt['active'] = False
+                colab_sup._sync_cooldown_files('sess', arm, local_arm_dir, lock_file=lock_file)
+                self.assertTrue((local_arm_dir / f'{cd_stem}.json').exists())
+                self.assertIn(f'/content/outputs/{arm}/{cd_stem}_wandb_id.txt', cd_downloads)
+                self.assertEqual(wb_sync.call_count, 1)
+
+                # Unchanged epoch skips redundant checkpoint downloads.
+                cd_downloads.clear()
+                colab_sup._sync_cooldown_files('sess', arm, local_arm_dir, lock_file=lock_file)
+                self.assertEqual(cd_downloads, [f'/content/outputs/{arm}/{cd_stem}.json'])
+
+            # 3) ensure_remote_resume_state uploads ONLY cooldown when trunk_ok=True and cd_ok=False.
+            uploaded_stems: list[str] = []
+            with mock.patch.object(
+                colab_sup, 'run_colab',
+                return_value=subprocess.CompletedProcess(['exec'], 0, stdout='REMOTE_STATE has_resume=1 ep=80 has_cd=0 cd_ep=-1\n', stderr=''),
+            ), mock.patch.object(
+                colab_sup, '_upload_arm_resume_files',
+                side_effect=lambda _s, _a, stem, _d, **_kw: uploaded_stems.append(stem),
+            ):
+                changed = colab_sup.ensure_remote_resume_state(
+                    'sess', arm, local_arm_dir, lock_file=lock_file, cooldown_epochs=15,
+                )
+            self.assertTrue(changed)
+            self.assertEqual(uploaded_stems, [cd_stem])
+
 
 if __name__ == '__main__':
     unittest.main()
