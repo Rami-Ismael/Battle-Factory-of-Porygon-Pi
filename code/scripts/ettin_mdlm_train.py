@@ -1499,6 +1499,8 @@ def _maybe_run_auto_wsd_cooldown(
     )
     cd_model_shell = copy.deepcopy(ctx.net) if injected_model is not None else None
     cd_tok = ctx.batcher.tokenizer if tokenizer is None else tokenizer
+    if ctx.tracker is not None and cooldown_tracker_factory is not None:
+        ctx.tracker.finish()
     tracker_cm = (
         cooldown_tracker_factory(cd_cfg)
         if cooldown_tracker_factory is not None
@@ -1556,6 +1558,19 @@ def train_ettin_mdlm(
     )
     resume_stop = _determine_resume_stop_reason(cfg, ctx.selection, ctx.control_guard, start_epoch, saved_term_reason)
     if resume_stop is not None:
+        if cfg.vram_receipt_path:
+            receipt = vram_tune.load_vram_receipt(
+                cfg.vram_receipt_path,
+                active_batches={
+                    'micro_batch': cfg.micro_batch,
+                    'val_batch': cfg.val_batch,
+                    'legality_batch': cfg.legality_batch,
+                },
+                strict=False,
+            )
+            if receipt is not None:
+                ctx = replace(ctx, vram_autotune=receipt)
+                _sync_autotune_wandb_config(ctx.tracker, cfg, receipt)
         trunk_rec = _finalize_already_stopped(
             ctx, start_epoch=start_epoch, step=step, curves=curves, stop_reason=resume_stop,
         )
