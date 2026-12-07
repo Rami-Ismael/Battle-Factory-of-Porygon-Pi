@@ -51,7 +51,7 @@ import net84_bpe_data as bdata
 import net84_bpe_models as bmodels
 import showdown_validator as sv
 import wandb_tracking as wandb_track
-from early_stopping import EarlyStopper
+from early_stopping import BEST_METRICS, ILLEGAL_SHARE_METRICS, STOP_METRICS, TrainingSelection
 
 ARM_READER_NAMES: dict[str, str] = {
     'net84_atomic_shuffled_moves': 'Atomic 84-field, 6 typed heads, shuffled moves',
@@ -100,6 +100,8 @@ class RunConfig:
     ema_decay: float = DEFAULT_EMA_DECAY
     patience: int = DEFAULT_PATIENCE
     early_stopping_threshold: float = 0.0
+    best_metric: str = 'unguided_illegal_share'
+    stop_metric: str = 'val_loss'
     label_noise: float = edata.LABEL_NOISE_DEFAULT
     ask_dropout: float = edata.ASK_DROPOUT_DEFAULT
     shuffle_slots: bool = True
@@ -1313,10 +1315,11 @@ def _save_resume_state(
     model: nn.Module,
     ema_model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    stopper: EarlyStopper,
+    selection: TrainingSelection,
     curves: list[dict[str, Any]],
     prior_minutes: float,
     wandb_run_id: str | None,
+    provenance: dict[str, Any] | None = None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + '.tmp')
@@ -1327,7 +1330,9 @@ def _save_resume_state(
         'model_sd': {k: v.detach().cpu() for k, v in model.state_dict().items()},
         'ema_sd': {k: v.detach().cpu() for k, v in ema_model.state_dict().items()},
         'opt_sd': optimizer.state_dict(),
-        'stopper': stopper.state_dict(),
+        'stopper': selection.stopper.state_dict(),
+        'selection_state': selection.state_dict(),
+        'provenance': provenance,
         'curves': curves,
         'prior_minutes': float(prior_minutes),
         'wandb_run_id': wandb_run_id,
@@ -1415,6 +1420,38 @@ def _resolve_train_batches(
     return replace(cfg, micro_batch=micro_batch, val_batch=val_batch, legality_batch=legality_batch), vram_autotune
 
 
+def _resume_provenance(cfg: RunConfig) -> dict[str, Any]:
+    prov: dict[str, Any] = {
+        'arm': cfg.arm,
+        'best_metric': cfg.best_metric,
+        'stop_metric': cfg.stop_metric,
+    }
+    if cfg.best_metric in ILLEGAL_SHARE_METRICS:
+        prov['legality_teams'] = int(cfg.legality_teams)
+        prov['legality_seed'] = int(cfg.legality_seed)
+    return prov
+
+
+def _verify_resume_provenance(saved: Any, expected: dict[str, Any], resume_path: Path) -> None:
+    if not isinstance(saved, dict):
+        legacy = {'best_metric': 'val_loss', 'stop_metric': 'val_loss'}
+        mismatches = [
+            f'{k}: legacy={legacy[k]!r} vs current={expected[k]!r}'
+            for k in legacy
+            if expected.get(k) != legacy[k]
+        ]
+        if mismatches:
+            raise ValueError(f'Legacy resume checkpoint {resume_path} metric mismatch: ' + '; '.join(mismatches))
+        return
+    mismatches = [
+        f'{k}: saved={saved.get(k)!r} vs current={expected.get(k)!r}'
+        for k in expected
+        if saved.get(k) != expected.get(k)
+    ]
+    if mismatches:
+        raise ValueError(f'Resume checkpoint {resume_path} provenance mismatch: ' + '; '.join(mismatches))
+
+
 def _maybe_load_resume(
     cfg: RunConfig,
     run_name: str,
@@ -1422,22 +1459,30 @@ def _maybe_load_resume(
     model: nn.Module,
     ema_model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    stopper: EarlyStopper,
+    selection: TrainingSelection,
 ) -> tuple[int, int, list[dict[str, Any]], float, str | None]:
     if not (cfg.resume and resume_path.exists()):
         return 0, 0, [], 0.0, None
     st = ckpt_io.load_checkpoint(resume_path, map_location='cpu')
+    _verify_resume_provenance(st.get('provenance'), _resume_provenance(cfg), resume_path)
     model.load_state_dict(st['model_sd'])
     ema_model.load_state_dict(st['ema_sd'])
     if isinstance(model, (bmodels.Net84Bpe50k, bmodels.Net84AtomicOneHead)):
         model.lm_head.weight = model.tok_emb.weight
         ema_model.lm_head.weight = ema_model.tok_emb.weight
     optimizer.load_state_dict(st['opt_sd'])
-    if isinstance(st.get('stopper'), dict):
-        stopper.load_state_dict(st['stopper'])
+    if isinstance(st.get('selection_state'), dict):
+        selection.load_state_dict(st['selection_state'])
+    elif isinstance(st.get('stopper'), dict):
+        selection.load_legacy_stopper_state(st['stopper'])
     start_epoch = int(st['epoch'])
     step = int(st['step'])
-    print(f'[{run_name}] resumed from {resume_path} at epoch {start_epoch} (step {step}, best_ep={stopper.best_index})', flush=True)
+    sel_sum = selection.summary()
+    print(
+        f'[{run_name}] resumed from {resume_path} at epoch {start_epoch} '
+        f'(step {step}, best_ep={sel_sum["best_epoch"]}, best_val_ep={sel_sum["best_val_loss_epoch"]})',
+        flush=True,
+    )
     return start_epoch, step, list(st.get('curves') or []), float(st.get('prior_minutes', 0.0)), st.get('wandb_run_id')
 
 
@@ -1520,12 +1565,21 @@ def _train_one_epoch(
     return step, epoch_loss_sum / denom, epoch_gnorm_sum / denom
 
 
+def _validate_run_config(cfg: RunConfig) -> None:
+    if cfg.best_metric not in BEST_METRICS:
+        raise ValueError(f'best_metric must be one of {BEST_METRICS}, got {cfg.best_metric!r}')
+    if cfg.stop_metric not in STOP_METRICS:
+        raise ValueError(f'stop_metric must be one of {STOP_METRICS}, got {cfg.stop_metric!r}')
+    if int(cfg.legality_teams) < 1:
+        raise ValueError(f'legality_teams must be >= 1, got {cfg.legality_teams}')
+
+
 def _build_result_doc(
     cfg: RunConfig,
     run_name: str,
     reader_name: str,
     run_config_dict: dict[str, Any],
-    stopper: EarlyStopper,
+    selection: TrainingSelection,
     curves: list[dict[str, Any]],
     tracker: wandb_track.WandbTracker,
     *,
@@ -1541,8 +1595,7 @@ def _build_result_doc(
         'config': run_config_dict,
         'status': status,
         'stop_reason': stop_reason,
-        'best_epoch': stopper.best_index,
-        'best_val_loss': None if stopper.best == math.inf else stopper.best,
+        **selection.summary(),
         'stopped_epoch': stopped_epoch,
         'minutes': minutes,
         'curves': curves,
@@ -1574,6 +1627,7 @@ def _attach_cuda_peak_stats(entry: dict[str, Any], device: torch.device) -> None
 
 def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -> dict[str, Any]:
     """Run full training for one `#566` arm up to early stopping or `effective_end_epoch()`."""
+    _validate_run_config(cfg)
     device = resolve_device(cfg.device)
     use_amp = resolve_amp_bf16(cfg.amp_bf16, device)
     out_dir = Path(cfg.out_dir)
@@ -1605,14 +1659,19 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
         'gidd_cosine', peak_lr=cfg.peak_lr, total_steps=total_steps,
         warmup_steps=min(cfg.warmup_steps, max(1, total_steps // 10)), min_lr=cfg.min_lr,
     )
-    stopper = EarlyStopper(patience=cfg.patience if cfg.patience > 0 else None, threshold=cfg.early_stopping_threshold)
+    selection = TrainingSelection(
+        best_metric=cfg.best_metric,
+        stop_metric=cfg.stop_metric,
+        patience=cfg.patience if cfg.patience > 0 else None,
+        threshold=cfg.early_stopping_threshold,
+    )
 
     resume_path = out_dir / f'{run_name}_resume.pt'
     best_path = out_dir / f'{run_name}.pt'
     json_path = out_dir / f'{run_name}.json'
     matched_dir = out_dir / 'matched_epochs'
     start_epoch, step, curves, prior_minutes, saved_wandb_id = _maybe_load_resume(
-        cfg, run_name, resume_path, model, ema_model, optimizer, stopper,
+        cfg, run_name, resume_path, model, ema_model, optimizer, selection,
     )
 
     run_config_dict = {
@@ -1678,39 +1737,50 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
                     use_amp_bf16=use_amp, keep_samples=0,
                 )
 
-                is_best, stop_now = stopper.observe(epoch, val_metrics['val_loss'])
                 elapsed_min = round(prior_minutes + (time.perf_counter() - t_start) / 60.0, 3)
                 entry: dict[str, Any] = {
                     'epoch': epoch, 'step': step, 'lr': float(optimizer.param_groups[0]['lr']),
                     'grad_norm': grad_norm, 'train_loss': train_loss,
                     **val_metrics, **leg_guided, 'unguided': leg_unguided,
-                    'best_epoch': stopper.best_index, 'best_val_loss': stopper.best, 'minutes': elapsed_min,
+                    'minutes': elapsed_min,
                 }
+                decision = selection.observe_entry(epoch, entry, step=step, train_loss=train_loss)
+                sel_fields = selection.summary()
+                entry.update({
+                    'best_epoch': sel_fields['best_epoch'],
+                    'best_metric': sel_fields['best_metric'],
+                    'best_metric_value': sel_fields['best_metric_value'],
+                    'best_illegal_share': sel_fields['best_illegal_share'],
+                    'best_val_loss': sel_fields['best_val_loss'],
+                    'best_val_loss_epoch': sel_fields['best_val_loss_epoch'],
+                })
                 _attach_cuda_peak_stats(entry, device)
                 curves.append(entry)
 
-                if is_best:
-                    _save_model_checkpoint(best_path, ema_model, arm=cfg.arm, epoch=epoch, meta=run_config_dict)
+                ckpt_meta = {**run_config_dict, **sel_fields}
+                if decision.is_best:
+                    _save_model_checkpoint(best_path, ema_model, arm=cfg.arm, epoch=epoch, meta=ckpt_meta)
                 if epoch in set(cfg.matched_epochs):
-                    _save_model_checkpoint(matched_dir / f'{run_name}_ep{epoch:02d}.pt', ema_model, arm=cfg.arm, epoch=epoch, meta=run_config_dict)
+                    _save_model_checkpoint(matched_dir / f'{run_name}_ep{epoch:02d}.pt', ema_model, arm=cfg.arm, epoch=epoch, meta=ckpt_meta)
                 _save_resume_state(
                     resume_path, arm=cfg.arm, epoch=epoch, step=step,
                     model=model, ema_model=ema_model, optimizer=optimizer,
-                    stopper=stopper, curves=curves, prior_minutes=elapsed_min, wandb_run_id=active_run_id,
+                    selection=selection, curves=curves,
+                    prior_minutes=elapsed_min, wandb_run_id=active_run_id,
+                    provenance=_resume_provenance(cfg),
                 )
 
-                non_finite = not math.isfinite(train_loss) or not math.isfinite(val_metrics['val_loss'])
-                if non_finite:
+                if decision.non_finite:
                     stop_reason = 'non_finite_loss'
-                elif stop_now:
+                elif decision.should_stop:
                     stop_reason = 'early_stopping'
                 elif cfg.stop_after_epoch is not None and epoch >= cfg.stop_after_epoch:
                     stop_reason = 'stop_after_epoch'
-                done_now = non_finite or stop_now or epoch >= end_epoch
+                done_now = decision.non_finite or decision.should_stop or epoch >= end_epoch
                 _atomic_write_json(
                     json_path,
                     _build_result_doc(
-                        cfg, run_name, reader_name, run_config_dict, stopper, curves, tracker,
+                        cfg, run_name, reader_name, run_config_dict, selection, curves, tracker,
                         status='done' if done_now else 'running',
                         stop_reason=stop_reason if done_now else None,
                         stopped_epoch=epoch, minutes=elapsed_min,
@@ -1718,11 +1788,11 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
                 )
                 _log_epoch_to_wandb(tracker, entry, epoch)
                 _print_epoch_line(run_name, entry)
-                if non_finite or stop_now:
+                if decision.non_finite or decision.should_stop:
                     break
 
             final_doc = _build_result_doc(
-                cfg, run_name, reader_name, run_config_dict, stopper, curves, tracker,
+                cfg, run_name, reader_name, run_config_dict, selection, curves, tracker,
                 status='done', stop_reason=stop_reason,
                 stopped_epoch=curves[-1]['epoch'] if curves else start_epoch,
                 minutes=curves[-1]['minutes'] if curves else prior_minutes,
@@ -1759,6 +1829,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--grad-clip', type=float, default=DEFAULT_GRAD_CLIP)
     p.add_argument('--ema-decay', type=float, default=DEFAULT_EMA_DECAY)
     p.add_argument('--patience', type=int, default=DEFAULT_PATIENCE)
+    p.add_argument('--best-metric', choices=BEST_METRICS, default='unguided_illegal_share')
+    p.add_argument('--stop-metric', choices=STOP_METRICS, default=None)
     p.add_argument('--max-seq-len', type=int, default=bdata.MAX_SEQ_LEN)
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--device', default='auto')
@@ -1803,6 +1875,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         grad_clip=args.grad_clip,
         ema_decay=args.ema_decay,
         patience=args.patience,
+        best_metric=args.best_metric,
+        stop_metric=(
+            args.stop_metric
+            if args.stop_metric is not None
+            else (args.best_metric if args.best_metric in STOP_METRICS else 'val_loss')
+        ),
         max_seq_len=args.max_seq_len,
         seed=args.seed,
         device=args.device,

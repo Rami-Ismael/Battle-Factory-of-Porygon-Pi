@@ -88,6 +88,8 @@ class EttinEvalHarnessTests(unittest.TestCase):
         })
         self.assertIn('1', out['arms']['enc_mdlm_full_17m']['matched_epochs'])
         self.assertIn('10', out['arms']['enc_mdlm_full_17m']['matched_epochs'])
+        self.assertEqual(out['arms']['enc_mdlm_full_17m']['best_metric'], 'val_loss')
+        self.assertEqual(out['arms']['enc_mdlm_full_17m']['best_val_loss_epoch'], 10)
         deltas = out['pretrained_vs_random_early']['early_ep1_10_gen3_9_rules_delta_pre_minus_rand']
         self.assertAlmostEqual(deltas["move the species can't learn"], -0.35, places=6)
         sp_deltas = out['pretrained_vs_random_early']['early_ep1_10_champions_rules_delta_pre_minus_rand']
