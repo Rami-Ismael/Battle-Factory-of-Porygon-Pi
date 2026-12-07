@@ -19,6 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import heldout as H            # ranks 51-100: never fitness, never selection (docs/heldout-51-100.md)
+import team_codec
 from slot_order import MODE as SLOT_ORDER, POLICY_TAG   # Pokémon order shuffled every battle (src/slot_order.py)
 REPO = HERE.parent
 DEFAULT_DB = Path(os.environ.get("MATCHUP_DB", Path.home() / "vgc-data" / "matchup_regmb.sqlite"))
@@ -32,8 +33,8 @@ FAST_RUNNER_DIR = Path(os.environ.get("MATCHUP_FAST_RUNNER_DIR", Path.home() / "
     / "Using Advance method search in the whole search of possible vgc pokemon format to find the right counter to a pokemon team"
     / "team_completion_pipeline"))
 FAST_EVIDENCE = Path(os.environ.get("MATCHUP_FAST_EVIDENCE", Path.home() / "vgc-data" / "battle-evaluations"))
-STATS = ["HP", "Atk", "Def", "SpA", "SpD", "Spe"]
-NEUTRAL = {"bashful", "docile", "hardy", "quirky", "serious"}
+STATS = list(team_codec.STATS)
+NEUTRAL = set(team_codec.NEUTRAL_NATURES)
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -94,75 +95,30 @@ CREATE VIEW IF NOT EXISTS matchup AS      -- directed view: row team's record ag
 """
 
 # ---------------------------------------------------------------- canonical team identity
-def _corpus():
-    sys.path.insert(0, "/tmp/vgc-pilot/src")
-    import corpus
-    return corpus
+_norm = team_codec.to_id
 
-def _norm(s):
-    return "".join(ch for ch in (s or "").lower() if ch.isalnum())
-
-def _parse_ivs_line(block):
-    ivs = {}
-    for line in block.splitlines():
-        s = line.strip()
-        if s.startswith("IVs:"):
-            for part in s[4:].split("/"):
-                bits = part.strip().split()
-                if len(bits) == 2 and bits[0].isdigit() and bits[1] in STATS:
-                    v = int(bits[0])
-                    if v != 31:
-                        ivs[bits[1]] = v
-    return ivs
 
 def canonical_slots(paste):
-    """Parse a Showdown paste into canonical slots. Order of slots and of moves, nicknames,
-    gender, level and neutral-nature spelling do not change the team; everything a player
+    """Parse a Showdown paste into canonical slot dicts via `team_codec`. Order of slots and of moves,
+    nicknames, gender, level and neutral-nature spelling do not change the team; everything a player
     chooses (species, ability, item, moves, Stat Points/EVs, alignment, Tera Type, non-31 IVs) does."""
-    slots = []
-    for block in paste.strip().split("\n\n"):        # one block per Pokemon: corpus.parse_team_text merges an
-        parsed = _corpus().parse_team_text(block)    # item-less slot into the slot before it (MB77, MB502, MB661)
-        ivs = _parse_ivs_line(block)
-        for s in parsed:
-            nat = s.get("nature") or "Serious"
-            if _norm(nat) in NEUTRAL: nat = "Serious"
-            evs = {k: int(s["evs"].get(k, 0)) for k in STATS}
-            slot = {"species": s["species"].strip(), "item": (s.get("item") or "").strip(),
-                    "ability": s["ability"].strip(), "nature": nat.strip(),
-                    "evs": evs, "moves": sorted(m.strip() for m in s["moves"])}
-            tera = (s.get("tera") or "").strip()
-            if tera: slot["tera"] = tera
-            if ivs: slot["ivs"] = dict(ivs)
-            slots.append(slot)
-    key = lambda x: (_norm(x["species"]), _norm(x["item"]), _norm(x["ability"]))
-    return sorted(slots, key=key)
+    return [s.to_matchup_dict() for s in team_codec.canonical_slots(paste)]
+
 
 def slot_text(s):
-    head = s["species"] + (f" @ {s['item']}" if s["item"] else "")
-    lines = [head, f"Ability: {s['ability']}", "Level: 50"]
-    if s.get("tera"): lines.append(f"Tera Type: {s['tera']}")
-    ev = " / ".join(f"{s['evs'][k]} {k}" for k in STATS if s["evs"].get(k))
-    if ev: lines.append(f"EVs: {ev}")
-    lines.append(f"{s['nature']} Nature")
-    if s.get("ivs"):
-        iv = " / ".join(f"{s['ivs'][k]} {k}" for k in STATS if k in s["ivs"] and s["ivs"][k] != 31)
-        if iv: lines.append(f"IVs: {iv}")
-    lines += [f"- {m}" for m in s["moves"]]
-    return "\n".join(lines)
+    return team_codec.format_slot_paste(s, include_tera=True, include_ivs=True)
+
 
 def canonical_paste(paste):
-    return "\n\n".join(slot_text(s) for s in canonical_slots(paste)) + "\n"
+    return team_codec.canonical_paste(paste)
+
 
 def canon_hash(canon):
     return hashlib.sha256(canon.encode()).hexdigest()
 
+
 def species_keys(canon):
-    c = _corpus(); full, base = [], []
-    for s in canonical_slots(canon):
-        full.append(_norm(s["species"]))
-        e = c.dex_entry(s["species"])
-        base.append(_norm((e.get("baseSpecies") or s["species"]) if e else s["species"]))
-    return ",".join(sorted(full)), ",".join(sorted(base))
+    return team_codec.species_keys(canon)
 
 # ---------------------------------------------------------------- database
 def db_format(con):

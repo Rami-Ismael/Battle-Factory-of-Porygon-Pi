@@ -16,7 +16,6 @@ Key contract invariants (`code/docs/ettin-encoder-diffusion.md`):
 from __future__ import annotations
 
 import hashlib
-import json
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -27,11 +26,28 @@ import numpy as np
 import torch
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
 import mask_paste
 import masked_diffusion_text as diffusion_text
+import team_codec
+from team_codec import (
+    EXCLUDED_TEAMS_FILE as EXCLUDED_TEAMS_FILE,
+    VOCAB_FILE,
+    RegMBVocab,
+    canonical_lineup_from_team as canonical_lineup_from_team,
+    canonical_lineups_from_npz as canonical_lineups_from_npz,
+    canonical_team_key_84,
+    canonical_team_key_from_team as canonical_team_key_from_team,
+    canonical_team_keys_from_npz as canonical_team_keys_from_npz,
+    decode_team_84 as decode_team_84,
+    display_name,
+    empty_move_token_id,
+    load_regmb_vocab,
+)
 
 NULL_ASK = 'n/a'
 TEXT_LIMIT = 1024
@@ -39,8 +55,6 @@ TIME_EPSILON = 1e-3
 WEIGHT_EPS = 1e-6
 LABEL_NOISE_DEFAULT = 1.0 / 48.0
 ASK_DROPOUT_DEFAULT = 0.15
-VOCAB_FILE = Path(__file__).resolve().parents[1] / 'data/regmb-vocabulary.json'
-EXCLUDED_TEAMS_FILE = Path(__file__).resolve().parents[1] / 'data/masked-lora-excluded-teams.json'
 NATS_CHECK_1024_FILE = Path(__file__).resolve().parents[1] / 'data/nats_check_1024.npz'
 NATS_CHECK_1024_SHA256 = '5a0878ed971b0604bc50856c40296d54f3c0dfa780f89913a87d90e2816f0231'
 EXPECTED_TABLE_SHA256 = '91908441ab0d4f524a15369a62a9649b880f7e9434a1fea382d3382dbe8a7e4c'
@@ -128,14 +142,6 @@ ETTIN_SCALES: dict[str, EttinScaleSpec] = {
 
 
 @dataclass(frozen=True)
-class RegMBVocab:
-    """Regulation M-B token-ID to display-name tables from code/data/regmb-vocabulary.json."""
-
-    itos: dict[str, list[str]]
-    names: dict[str, str]
-
-
-@dataclass(frozen=True)
 class EttinBatch:
     """Fixed-width minibatch ready for Ettin MDLM loss."""
 
@@ -161,49 +167,6 @@ class EttinBatch:
             self.slot_pad_mask[start:end],
         )
         return sliced.to(device) if device is not None else sliced
-
-
-def load_regmb_vocab(path: Path = VOCAB_FILE) -> RegMBVocab:
-    raw = json.loads(path.read_text())
-    itos = {k: ['[MASK]', *sorted(set(v))] for k, v in raw['values'].items()}
-    return RegMBVocab(itos=itos, names=raw['names'])
-
-
-def display_name(vocab: RegMBVocab, field: str, token_id: int) -> str:
-    raw = vocab.itos[field][token_id]
-    if not raw:
-        return ''
-    return vocab.names.get(raw, raw)
-
-
-def empty_move_token_id(vocab: RegMBVocab) -> int:
-    """Return the `.npz` token ID for an empty `""` move slot (`1` in Regulation M-B, `0` if absent)."""
-    moves = vocab.itos.get('move', ())
-    try:
-        return int(moves.index(''))
-    except ValueError:
-        return 0
-
-
-def decode_team_84(row: Sequence[int] | np.ndarray, vocab: RegMBVocab) -> mask_paste.Team:
-    """Decode one 84-field row from an `.npz` table into a Mask Lab Team."""
-    vals = [int(v) for v in row]
-    team: mask_paste.Team = []
-    for s in range(6):
-        base = s * 8
-        stat_points = {stat: vals[48 + s * 6 + j] - 1 for j, stat in enumerate(mask_paste.STATS)}
-        team.append({
-            'slot': s + 1,
-            'species': display_name(vocab, 'species', vals[base + 0]),
-            'ability': display_name(vocab, 'ability', vals[base + 1]),
-            'item': display_name(vocab, 'item', vals[base + 2]),
-            'moves': [display_name(vocab, 'move', vals[base + 3 + j]) for j in range(4)],
-            'nature': display_name(vocab, 'nature', vals[base + 7]),
-            'statPoints': stat_points,
-            'ivs': dict.fromkeys(mask_paste.STATS, 31),
-            'level': 50,
-        })
-    return team
 
 
 def make_blank_all6_task(team: mask_paste.Team | None = None) -> dict[str, Any]:
@@ -237,8 +200,8 @@ def _tokenize_value_in_context(
     pad_id: int,
 ) -> list[int]:
     """Tokenize one field value inside its exact JSON context and right-pad with `pad_id`."""
-    pieces = diffusion_text._probe(field, value, position)
-    text, where = diffusion_text.render(pieces, lambda _, val: mask_paste.value_text(val))
+    pieces = diffusion_text.probe_pieces(field, value, position)
+    text, where = diffusion_text.render(pieces, lambda _, val: team_codec.value_text(val))
     encoded = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)
     ids = encoded['input_ids']
     spans = [tuple(o) for o in encoded['offset_mapping']]
@@ -810,94 +773,6 @@ def load_214k_npz(
         'n_val_nats_excluded': int(n_val_excluded),
         'nats_check_1024_sha256': nats_sha,
     }
-
-
-def canonical_team_key_84(row: Sequence[int] | np.ndarray) -> tuple[tuple[int, ...], ...]:
-    """Canonical 84-field team key ignoring Pokémon slot order and move order (matches epoch_legality.team_key)."""
-    vals = [int(v) for v in row]
-    mons = []
-    for s in range(6):
-        f = vals[s * 8:(s + 1) * 8]
-        mons.append((*f[:3], *sorted(f[3:7]), f[7], *vals[48 + s * 6:48 + (s + 1) * 6]))
-    return tuple(sorted(mons))
-
-
-def canonical_team_key_from_team(team: mask_paste.Team) -> tuple[tuple[Any, ...], ...]:
-    """Canonical 84-field team key from a parsed Mask Lab Team dict (species/ability/item/moves/nature/statPoints)."""
-    mons = []
-    for mon in team:
-        if mon is None:
-            raise ValueError('cannot compute canonical key on an incomplete team')
-        sp = tuple(int(mon['statPoints'][stat]) for stat in mask_paste.STATS)
-        moves = tuple(sorted(_norm_id(m) for m in mon['moves']))
-        mons.append((
-            _norm_id(mon['species']),
-            _norm_id(mon['ability']),
-            _norm_id(mon['item']),
-            moves,
-            _norm_nature(mon['nature']),
-            sp,
-        ))
-    return tuple(sorted(mons))
-
-
-_NEUTRAL_NATURES = frozenset({'bashful', 'docile', 'hardy', 'quirky', 'serious'})
-
-
-def _norm_id(text: str) -> str:
-    return ''.join(ch for ch in (text or '').lower() if ch.isalnum())
-
-
-def _norm_nature(text: str) -> str:
-    n = _norm_id(text)
-    return 'serious' if n in _NEUTRAL_NATURES else n
-
-
-def canonical_lineup_from_team(team: mask_paste.Team) -> tuple[str, ...]:
-    """Canonical six-species line-up key ignoring slot order (sorted normalized species IDs)."""
-    species = []
-    for mon in team:
-        if mon is None:
-            raise ValueError('cannot compute canonical line-up on an incomplete team')
-        species.append(_norm_id(mon['species']))
-    return tuple(sorted(species))
-
-
-def canonical_team_keys_from_npz(rows_x: np.ndarray, vocab: RegMBVocab) -> set[tuple[tuple[Any, ...], ...]]:
-    """Build exact canonical team-key set matching `canonical_team_key_from_team` for fast copy detection."""
-    itos_sp = [_norm_id(v) for v in vocab.itos['species']]
-    itos_ab = [_norm_id(v) for v in vocab.itos['ability']]
-    itos_it = [_norm_id(v) for v in vocab.itos['item']]
-    itos_mv = [_norm_id(v) for v in vocab.itos['move']]
-    itos_nt = [_norm_nature(v) for v in vocab.itos['nature']]
-    keys: set[tuple[tuple[Any, ...], ...]] = set()
-    for row in rows_x:
-        mons = []
-        for s in range(6):
-            b = s * 8
-            moves = tuple(sorted((itos_mv[int(row[b + 3])], itos_mv[int(row[b + 4])],
-                                  itos_mv[int(row[b + 5])], itos_mv[int(row[b + 6])])))
-            sp = tuple(int(row[48 + s * 6 + j]) - 1 for j in range(6))
-            mons.append((
-                itos_sp[int(row[b + 0])],
-                itos_ab[int(row[b + 1])],
-                itos_it[int(row[b + 2])],
-                moves,
-                itos_nt[int(row[b + 7])],
-                sp,
-            ))
-        keys.add(tuple(sorted(mons)))
-    return keys
-
-
-def canonical_lineups_from_npz(rows_x: np.ndarray, vocab: RegMBVocab) -> set[tuple[str, ...]]:
-    """Build exact canonical six-species line-up set matching `canonical_lineup_from_team` for novelty checks."""
-    arr = np.asarray(rows_x, dtype=np.int64)
-    if len(arr) == 0:
-        return set()
-    itos_sp = [_norm_id(v) for v in vocab.itos['species']]
-    unique_sp = np.unique(np.sort(arr[:, 0:48:8], axis=1), axis=0)
-    return {tuple(sorted(itos_sp[int(i)] for i in row)) for row in unique_sp}
 
 
 def training_name_length_reference(batcher: EttinFastBatcher, rows_x: np.ndarray) -> dict[str, dict[str, float]]:

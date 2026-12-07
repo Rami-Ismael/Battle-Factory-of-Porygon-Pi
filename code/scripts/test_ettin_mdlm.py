@@ -874,14 +874,7 @@ class MatchupCacheMetricsTest(unittest.TestCase):
             "Tyranitar @ Tyranitarite\nAbility: Sand Stream\nLevel: 50\n"
             "EVs: 27 HP / 26 Atk / 1 Def / 12 Spe\nQuirky Nature\n- Rock Slide\n- Protect\n"
         )
-        if Path('/tmp/vgc-pilot/data/pokedex.json').exists():
-            mdb_hash = mdb.canon_hash(mdb.canonical_paste(paste_q))
-        else:
-            # CI has no /tmp/vgc-pilot/data/pokedex.json; stub only corpus.parse_team_text so matchup_db's
-            # neutral-nature normalization, move sorting, slot_text formatting, and SHA-256 still execute.
-            fake_corpus = types.SimpleNamespace(parse_team_text=lambda _block: [dict(slot_q)])
-            with mock.patch.object(mdb, '_corpus', return_value=fake_corpus):
-                mdb_hash = mdb.canon_hash(mdb.canonical_paste(paste_q))
+        mdb_hash = mdb.canon_hash(mdb.canonical_paste(paste_q))
         self.assertEqual(cache_metrics.canonical_hash_from_slots([slot_q]), mdb_hash)
 
     def test_nested_arm_prefix_isolation_corpus_split_and_pre_battle_snapshot(self):

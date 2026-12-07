@@ -22,6 +22,7 @@ from typing import Any
 
 import numpy as np
 
+import team_codec
 from pokemon_trace_catalog import (
     DEFAULT_DATA_DIR,
     POKEMON_TYPES,
@@ -37,7 +38,7 @@ DEFAULT_PPL_PANEL = 250
 DEFAULT_COMPLETION_TASKS = 40
 REGF_FORMAT = "gen9vgc2024regf"
 REGMB_FORMAT = "gen9championsvgc2026regmb"
-STATS_ORDER: tuple[str, ...] = ("HP", "Atk", "Def", "SpA", "SpD", "Spe")
+STATS_ORDER: tuple[str, ...] = team_codec.STATS
 NATURES: frozenset[str] = frozenset(
     {
         "adamant", "bashful", "bold", "brave", "calm", "careful", "docile", "gentle",
@@ -45,7 +46,7 @@ NATURES: frozenset[str] = frozenset(
         "naive", "naughty", "quiet", "quirky", "rash", "relaxed", "sassy", "serious", "timid",
     }
 )
-NEUTRAL_NATURES: frozenset[str] = frozenset({"bashful", "docile", "hardy", "quirky", "serious"})
+NEUTRAL_NATURES: frozenset[str] = team_codec.NEUTRAL_NATURES
 VALID_TERA_TYPES: frozenset[str] = frozenset(t.lower() for t in POKEMON_TYPES) | {"stellar"}
 
 # Exact 17 #467 RULES from code/scripts/inplace_prompt_grid.py (preserved verbatim for schema parity).
@@ -172,9 +173,7 @@ HE_TF_TEMPLATES: dict[str, tuple[str, str]] = {
 SPOTLIGHT_GEN9: tuple[str, ...] = ("Flutter Mane", "Gholdengo", "Ogerpon", "Archaludon", "Iron Hands")
 
 
-def to_id(text: str | None) -> str:
-    """Normalize a Pokémon Showdown identifier to lowercase ASCII alphanumerics."""
-    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+to_id = team_codec.to_id
 
 
 def checkpoint_key(model_id: str, revision: str) -> str:
@@ -189,137 +188,36 @@ def strip_tera_type(paste_text: str) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
-def canonical_48_hash(slots: Sequence[dict[str, Any]]) -> str:
-    """Compute the exact 48-field canonical SHA-1 team key matching `code/src/heldout.py`."""
-    ordered = sorted(
-        slots,
-        key=lambda s: (to_id(s.get("species")), to_id(s.get("item")), to_id(s.get("ability"))),
-    )
-    fields: list[str] = []
-    for s in ordered:
-        nat = to_id(s.get("nature"))
-        nat = "serious" if nat in NEUTRAL_NATURES else nat
-        moves = sorted(to_id(m) for m in (s.get("moves") or [])[:4])
-        moves.extend([""] * max(0, 4 - len(moves)))
-        fields.extend([to_id(s.get("species")), to_id(s.get("ability")), to_id(s.get("item")), *moves[:4], nat])
-    return hashlib.sha1("|".join(fields).encode()).hexdigest()
-
-
-def _parse_header_line(line: str) -> tuple[str, str]:
-    """Parse `Species @ Item` (handling optional nickname `(Species)` and gender `(M)`/`(F)`)."""
-    parts = line.split(" @ ", 1)
-    left = re.sub(r"\s*\([MF]\)\s*$", "", parts[0].strip())
-    item = parts[1].strip() if len(parts) > 1 else ""
-    m = re.search(r"\(([^()]+)\)\s*$", left)
-    species = m.group(1).strip() if m else left.strip()
-    return species, item
-
-
-def _parse_evs_line(line: str, *, default_val: int = 0) -> dict[str, int]:
-    """Parse `EVs:` or `IVs:` line into a 6-stat integer dict with explicit default."""
-    evs = dict.fromkeys(STATS_ORDER, default_val)
-    body = line.split(":", 1)[1] if ":" in line else line
-    stat_map = {s.lower(): s for s in STATS_ORDER}
-    for part in body.split("/"):
-        m = re.match(r"^\s*(\d+)\s+([A-Za-z]+)\s*$", part.strip())
-        if m:
-            st = stat_map.get(m.group(2).lower())
-            if st is not None:
-                evs[st] = int(m.group(1))
-    return evs
-
-
-def _apply_block_line(slot: dict[str, Any], ln: str) -> None:
-    low = ln.lower()
-    if low.startswith("ability:"):
-        slot["ability"] = ln.split(":", 1)[1].strip()
-    elif low.startswith("tera type:"):
-        slot["tera_type"] = ln.split(":", 1)[1].strip()
-    elif low.startswith("level:"):
-        m = re.search(r"\d+", ln)
-        if m:
-            slot["level"] = int(m.group(0))
-    elif low.startswith("evs:"):
-        slot["evs"] = _parse_evs_line(ln)
-    elif low.startswith("ivs:"):
-        slot["ivs"] = _parse_evs_line(ln, default_val=31)
-    elif low.endswith(" nature"):
-        slot["nature"] = ln[:-7].strip()
-    elif ln.startswith("- "):
-        slot["moves"].append(ln[2:].strip())
-
-
-def _parse_single_block(block: str) -> dict[str, Any] | None:
-    """Parse one non-empty Pokémon Showdown paste block into a structured dict."""
-    lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
-    if lines and (lines[0].startswith("###") or lines[0].startswith("===")):
-        lines = lines[1:]
-    if not lines:
-        return None
-    species, item = _parse_header_line(lines[0])
-    if not species or species.startswith("-") or ":" in species:
-        return None
-    slot: dict[str, Any] = {
-        "species": species,
-        "item": item,
-        "ability": "",
-        "level": 50,
-        "tera_type": "",
-        "evs": dict.fromkeys(STATS_ORDER, 0),
-        "ivs": {},
-        "nature": "",
-        "moves": [],
-    }
-    for ln in lines[1:]:
-        _apply_block_line(slot, ln)
-    return slot
+canonical_48_hash = team_codec.canonical_48_hash
 
 
 def parse_showdown_blocks(text: str) -> list[dict[str, Any]]:
-    """Parse a multi-Pokémon Showdown paste into a list of structured slot dicts."""
-    clean = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not clean:
-        return []
-    blocks = re.split(r"\n\s*\n", clean)
-    out: list[dict[str, Any]] = []
-    for blk in blocks:
-        if blk.strip().startswith("###"):
-            if out:
-                break
-            continue
-        parsed = _parse_single_block(blk)
-        if parsed is not None:
-            out.append(parsed)
-    return out
+    """Parse a multi-Pokémon Showdown paste into OLMo benchmark slot dicts via `team_codec`."""
+    return [slot.to_olmo_dict() for slot in team_codec.parse_showdown_paste(text, stop_at_heading=True)]
 
 
-def format_slot_paste(slot: dict[str, Any], *, include_tera: bool = True) -> str:
-    """Format one parsed Pokémon slot dict into canonical Showdown paste text."""
-    header = f"{slot['species']} @ {slot['item']}" if slot.get("item") else str(slot["species"])
-    lines = [header]
-    if slot.get("ability"):
-        lines.append(f"Ability: {slot['ability']}")
-    lines.append(f"Level: {int(slot.get('level', 50))}")
-    if include_tera and slot.get("tera_type"):
-        lines.append(f"Tera Type: {slot['tera_type']}")
-    evs = slot.get("evs") or {}
-    ev_parts = [f"{int(evs[st])} {st}" for st in STATS_ORDER if int(evs.get(st, 0)) > 0]
-    if ev_parts:
-        lines.append("EVs: " + " / ".join(ev_parts))
-    if slot.get("nature"):
-        lines.append(f"{slot['nature']} Nature")
-    ivs = slot.get("ivs") or {}
-    iv_parts = [f"{int(ivs[st])} {st}" for st in STATS_ORDER if st in ivs and int(ivs[st]) != 31]
-    if iv_parts:
-        lines.append("IVs: " + " / ".join(iv_parts))
-    for mv in slot.get("moves") or []:
-        lines.append(f"- {mv}")
-    return "\n".join(lines)
+def format_slot_paste(slot: team_codec.SlotInput, *, include_tera: bool = True) -> str:
+    """Format one Pokémon slot into Showdown paste text via `team_codec`."""
+    return team_codec.format_slot_paste(
+        slot,
+        include_tera=include_tera,
+        include_ivs=True,
+        include_empty_ability=False,
+        include_empty_nature=False,
+        skip_empty_moves=False,
+    )
 
 
-def format_team_paste(slots: Sequence[dict[str, Any]], *, include_tera: bool = True) -> str:
+def format_team_paste(slots: Sequence[team_codec.SlotInput], *, include_tera: bool = True) -> str:
     """Format a sequence of Pokémon slots into a blank-line-separated Showdown paste."""
-    return "\n\n".join(format_slot_paste(s, include_tera=include_tera) for s in slots) + "\n"
+    return team_codec.format_team_paste(
+        slots,
+        include_tera=include_tera,
+        include_ivs=True,
+        include_empty_ability=False,
+        include_empty_nature=False,
+        skip_empty_moves=False,
+    )
 
 
 def _cut_at_stop(raw_completion: str) -> str:

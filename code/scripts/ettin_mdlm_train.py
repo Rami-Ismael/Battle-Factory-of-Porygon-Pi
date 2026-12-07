@@ -35,6 +35,7 @@ import ettin_mdlm_data as edata
 import ettin_mdlm_objective as eobj
 import ettin_mdlm_sample as esample
 import lr_schedule84 as lr_sched
+import team_codec
 import wandb_tracking as wandb_track
 from early_stopping import EarlyStopper
 
@@ -1272,8 +1273,8 @@ def _build_run_context(
         train_w=train_w,
         val_x=val_x,
         val_w=val_w,
-        known_train_keys=edata.canonical_team_keys_from_npz(train_x, batcher.vocab),
-        known_train_lineups=edata.canonical_lineups_from_npz(train_x, batcher.vocab),
+        known_train_keys=team_codec.canonical_team_keys_from_npz(train_x, batcher.vocab),
+        known_train_lineups=team_codec.canonical_lineups_from_npz(train_x, batcher.vocab),
         train_name_lengths=edata.training_name_length_reference(batcher, train_x),
         net=net,
         ema_net=ema_net,

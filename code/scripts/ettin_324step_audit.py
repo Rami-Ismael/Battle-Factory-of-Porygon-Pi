@@ -23,6 +23,7 @@ for _p in (_SCRIPTS_DIR, _SRC_DIR):
 import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
 import ettin_mdlm_sample as esample
+import team_codec
 
 _SPECIES_RE = re.compile(r'"species":"([^"]+)"')
 
@@ -116,9 +117,9 @@ def _audit_one_checkpoint(
         tok = eckpt.load_tokenizer(meta['scale'])
         batcher = edata.EttinFastBatcher(tok)
         if train_x is not None and known_keys is None:
-            known_keys = edata.canonical_team_keys_from_npz(train_x, batcher.vocab)
+            known_keys = team_codec.canonical_team_keys_from_npz(train_x, batcher.vocab)
         if train_x is not None and known_lineups is None:
-            known_lineups = edata.canonical_lineups_from_npz(train_x, batcher.vocab)
+            known_lineups = team_codec.canonical_lineups_from_npz(train_x, batcher.vocab)
     record: dict[str, Any] = {'checkpoint': meta}
     for mode_name, ask_val, guidance_val in modes:
         t0 = time.perf_counter()

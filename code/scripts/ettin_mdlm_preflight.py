@@ -40,7 +40,7 @@ import ettin_mdlm_sample as esample
 import ettin_mdlm_train as etrain
 import inplace_prompt_grid as ipg
 import masked_diffusion_text as diffusion_text
-import masked_lora_trainer as lora_t
+import team_codec
 import wandb_tracking as wandb_track
 
 NATS_HELD_OUT_COUNT = 1024
@@ -87,25 +87,25 @@ def check_dataset_separation_and_coverage(
 ) -> dict[str, Any]:
     """Verify SHA-256, zero overlap with excluded/held-out sets (train AND val vs nats_check 1,024), and 644-token coverage."""
     sha_ok = data['sha256'] == edata.EXPECTED_TABLE_SHA256
-    excluded = lora_t.load_excluded_groups(edata.EXCLUDED_TEAMS_FILE)
+    excluded = team_codec.load_excluded_groups(team_codec.EXCLUDED_TEAMS_FILE)
     train_x, val_x = data['train_x'], data['val_x']
 
     overlaps = {'top50': 0, 'ranks51_100': 0, 'heldout_grid': 0}
-    vocab = lora_t.load_regmb_vocab(edata.VOCAB_FILE)
+    vocab = batcher.vocab
     all_rows = np.concatenate([train_x, val_x], axis=0)
     for row in all_rows:
-        key = lora_t.row_48_key(row, vocab)
+        key = team_codec.row_48_key(row, vocab)
         for group_name, group_keys in excluded.items():
             if key in group_keys:
                 overlaps[group_name] += 1
 
-    train_keys = {edata.canonical_team_key_84(r) for r in train_x}
-    val_keys = {edata.canonical_team_key_84(r) for r in val_x}
+    train_keys = {team_codec.canonical_team_key_84(r) for r in train_x}
+    val_keys = {team_codec.canonical_team_key_84(r) for r in val_x}
     train_val_overlap = len(train_keys & val_keys)
 
     nats_rows, nats_sha = edata.load_nats_check_1024()
     nats_checked = len(nats_rows)
-    nats_keys = [edata.canonical_team_key_84(r) for r in nats_rows]
+    nats_keys = [team_codec.canonical_team_key_84(r) for r in nats_rows]
     nats_train_overlap = sum(1 for k in nats_keys if k in train_keys)
     nats_val_overlap = sum(1 for k in nats_keys if k in val_keys)
     live_parity_ok = True

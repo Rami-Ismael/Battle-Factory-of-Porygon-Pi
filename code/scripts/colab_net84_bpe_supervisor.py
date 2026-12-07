@@ -61,6 +61,7 @@ REPO_SCRIPT_FILES: tuple[str, ...] = (
     'masked_diffusion_memory_bench.py',
 )
 REPO_SRC_FILES: tuple[str, ...] = (
+    'team_codec.py',
     'lr_schedule84.py',
     'early_stopping.py',
     'wandb_tracking.py',
