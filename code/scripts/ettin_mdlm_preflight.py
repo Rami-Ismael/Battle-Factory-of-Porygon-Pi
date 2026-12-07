@@ -1027,6 +1027,7 @@ def run_cuda_preflight(
     *,
     showdown_dir: str | None = None,
     global_attn_every_n_layers: int | None = None,
+    grad_checkpointing: bool = False,
     global_batch: int = 128,
     legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS,
     target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
@@ -1052,6 +1053,7 @@ def run_cuda_preflight(
         init_mode='pretrained',
         seed=0,
         global_attn_every_n_layers=global_attn_every_n_layers,
+        grad_checkpointing=grad_checkpointing,
     ).to(device)
     batch, _, _ = batcher.assemble(data['train_x'][:8], data['train_w'][:8])
     bf16_parity = eckpt.verify_cuda_bf16_parity(model, batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5)
@@ -1123,8 +1125,10 @@ def run_cuda_preflight(
             and recommended_batches.get('passed') and bench.get('passed')
             and len(previews) == 3 and no_mask_in_slots
         ),
+        'scale': scale,
         'gpu_name': torch.cuda.get_device_name(0),
         'global_attn_every_n_layers': getattr(model.config, 'global_attn_every_n_layers', None),
+        'grad_checkpointing': bool(grad_checkpointing),
         'layer_types': list(getattr(model.config, 'layer_types', ()) or ()) or None,
         'git_commit': prov['git_commit'],
         'bundle_sha256': prov['bundle_sha256'],
@@ -1147,7 +1151,7 @@ def _default_out_dir() -> Path:
     return Path.home() / 'vgc-data/ettin_17m_preflight'
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description='Ettin 17M MDLM preflight checks and local MPS smoke run (#503, #559).')
     p.add_argument('--mode', choices=('mps-full', 'cuda-preflight', 'phase-bundle-smoke'), default='mps-full')
     p.add_argument('--scale', choices=tuple(edata.ETTIN_SCALES), default='17m')
@@ -1156,11 +1160,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     p.add_argument('--overfit-epochs', type=int, default=50)
     p.add_argument('--smoke-epochs', type=int, default=2)
     p.add_argument('--global-attn-every-n-layers', type=int, default=None)
+    p.add_argument('--grad-checkpointing', action='store_true')
     p.add_argument('--global-batch', type=int, default=128)
     p.add_argument('--legality-teams', type=int, default=esample.DEFAULT_LEGALITY_TEAMS)
     p.add_argument('--target-vram-frac', type=float, default=vram_tune.DEFAULT_TARGET_VRAM_FRAC)
     p.add_argument('--showdown-dir', default=None)
-    args = p.parse_args(argv)
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_arg_parser().parse_args(argv)
 
     table_path = Path(args.table)
     out_dir = Path(args.out_dir)
@@ -1174,6 +1183,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 scale=args.scale,
                 showdown_dir=args.showdown_dir,
                 global_attn_every_n_layers=args.global_attn_every_n_layers,
+                grad_checkpointing=bool(args.grad_checkpointing),
                 global_batch=int(args.global_batch),
                 legality_teams=int(args.legality_teams),
                 target_vram_frac=float(args.target_vram_frac),
@@ -1183,6 +1193,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             report = {
                 'passed': False,
                 'scale': args.scale,
+                'grad_checkpointing': bool(args.grad_checkpointing),
                 'git_commit': prov['git_commit'],
                 'bundle_sha256': prov['bundle_sha256'],
                 'error': f'{type(exc).__name__}: {exc}',
