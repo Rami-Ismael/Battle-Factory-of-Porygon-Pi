@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WSD 1−√p cooldown cuts validation ELBO from 0.4300 to 0.4230</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:470px}
+</style>
+</head>
+<body>
+<main>
+<h1>WSD 1−√p cooldown cuts validation ELBO from 0.4300 to 0.4230</h1>
+<p class="sub">Deterministic 8-stratum fixed-t validation ELBO on 3,344 clean teams (epochs 20–95 zoomed; ep 1 = 1.6519).</p>
+<div id="chart"></div>
+<p class="note">Constant 5e-4 trunk beats cosine decay at ep 80 (0.42883 vs 0.42996); 15-epoch 1−√p cooldown drops val_loss another −0.00586 to 0.42297 (content CE 0.7806).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"grid": {"left": 72, "right": 32, "top": 96, "bottom": 72}, "legend": {"top": 0, "type": "plain", "itemGap": 18, "textStyle": {"fontSize": 12}, "data": ["Cosine decay (5e-4 → 5e-5)", "Early-stopped WSD cooldown (5e-4 → 0)"]}, "tooltip": {"trigger": "axis", "valueFormatter": "js:v => v == null ? '' : Number(v).toFixed(5)"}, "dataZoom": [{"type": "inside"}, {"type": "slider", "bottom": 8, "height": 18}], "xAxis": {"type": "value", "min": 20, "max": 95, "name": "Epoch", "nameLocation": "middle", "nameGap": 30}, "yAxis": {"type": "value", "name": "Validation ELBO (val_loss)", "nameLocation": "middle", "nameGap": 54, "min": 0.42, "max": 0.465}, "series": [{"type": "line", "name": "Cosine decay (5e-4 → 5e-5)", "color": "#6f6e69", "symbolSize": 3, "lineStyle": {"width": 2.2, "type": "dashed"}, "emphasis": {"focus": "series"}, "data": [[1, 1.66066], [2, 0.6973], [3, 0.61294], [4, 0.57652], [5, 0.55123], [6, 0.53277], [7, 0.51887], [8, 0.50798], [9, 0.49969], [10, 0.49329], [11, 0.4878], [12, 0.48312], [13, 0.47917], [14, 0.47575], [15, 0.47272], [16, 0.47007], [17, 0.46784], [18, 0.46553], [19, 0.46348], [20, 0.46171], [21, 0.46017], [22, 0.45869], [23, 0.45714], [24, 0.45589], [25, 0.4549], [26, 0.45382], [27, 0.45283], [28, 0.45174], [29, 0.45072], [30, 0.44967], [31, 0.44889], [32, 0.44817], [33, 0.44728], [34, 0.44651], [35, 0.44579], [36, 0.44516], [37, 0.44453], [38, 0.44388], [39, 0.4434], [40, 0.44269], [41, 0.44206], [42, 0.4415], [43, 0.44101], [44, 0.44041], [45, 0.43988], [46, 0.43935], [47, 0.43885], [48, 0.4384], [49, 0.43798], [50, 0.43748], [51, 0.43705], [52, 0.43662], [53, 0.43618], [54, 0.43587], [55, 0.43551], [56, 0.43507], [57, 0.4347], [58, 0.43436], [59, 0.434], [60, 0.43373], [61, 0.43343], [62, 0.43329], [63, 0.43302], [64, 0.43276], [65, 0.43245], [66, 0.43219], [67, 0.43202], [68, 0.43186], [69, 0.43167], [70, 0.43153], [71, 0.43135], [72, 0.43116], [73, 0.43098], [74, 0.43083], [75, 0.43063], [76, 0.43057], [77, 0.43032], [78, 0.43019], [79, 0.43007], [80, 0.42996]]}, {"type": "line", "name": "Early-stopped WSD cooldown (5e-4 → 0)", "color": "#168a74", "symbolSize": 3, "lineStyle": {"width": 2.8}, "emphasis": {"focus": "series"}, "markLine": {"symbol": "none", "silent": true, "lineStyle": {"color": "#4f6ef7", "type": "dashed", "width": 1.5}, "label": {"formatter": "ep 80: 1−√p cooldown starts (β₂ 0.98→0.99)", "position": "insideEndTop", "fontSize": 11}, "data": [{"xAxis": 80}]}, "data": [[1, 1.65192], [2, 0.69608], [3, 0.61234], [4, 0.5754], [5, 0.5501], [6, 0.53167], [7, 0.51778], [8, 0.50703], [9, 0.49896], [10, 0.49251], [11, 0.48729], [12, 0.48258], [13, 0.47863], [14, 0.47513], [15, 0.47218], [16, 0.46964], [17, 0.46733], [18, 0.46508], [19, 0.46319], [20, 0.46171], [21, 0.46016], [22, 0.45872], [23, 0.45723], [24, 0.45604], [25, 0.45522], [26, 0.45395], [27, 0.45304], [28, 0.45215], [29, 0.45102], [30, 0.45001], [31, 0.44923], [32, 0.44853], [33, 0.44761], [34, 0.44686], [35, 0.4462], [36, 0.44563], [37, 0.44506], [38, 0.44436], [39, 0.44394], [40, 0.44316], [41, 0.44281], [42, 0.44223], [43, 0.44164], [44, 0.44109], [45, 0.44067], [46, 0.44018], [47, 0.4396], [48, 0.43913], [49, 0.4387], [50, 0.43815], [51, 0.43774], [52, 0.43721], [53, 0.43679], [54, 0.43655], [55, 0.43608], [56, 0.43557], [57, 0.43508], [58, 0.43481], [59, 0.43444], [60, 0.43408], [61, 0.43367], [62, 0.43346], [63, 0.43314], [64, 0.43289], [65, 0.43247], [66, 0.4322], [67, 0.43212], [68, 0.43189], [69, 0.43162], [70, 0.43132], [71, 0.43116], [72, 0.43093], [73, 0.43051], [74, 0.43034], [75, 0.43005], [76, 0.42971], [77, 0.4294], [78, 0.42921], [79, 0.42907], [80, 0.42883], [81, 0.42848], [82, 0.42785], [83, 0.42723], [84, 0.42663], [85, 0.42596], [86, 0.42548], [87, 0.42505], [88, 0.42472], [89, 0.42433], [90, 0.42396], [91, 0.42373], [92, 0.42353], [93, 0.42329], [94, 0.42308], [95, 0.42297]]}], "animation": false}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

@@ -31,7 +31,9 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 
 import ettin_mdlm_data as edata
 import inplace_prompt_grid as ipg
+import lr_schedule84 as lr_sched
 import net84_bpe_data as bdata
+import net84_bpe_decode_audit as baudit
 import net84_bpe_models as bmodels
 import net84_bpe_report as breport
 import net84_bpe_train as btrain
@@ -325,18 +327,39 @@ class TestNet84Bpe(unittest.TestCase):
         self.assertEqual(diag['max_first_eos_pos'], 3)
 
         vocab = edata.load_regmb_vocab()
-        rows = _sample_rows(vocab, n=2)
+        rows = _sample_rows(vocab, n=3)
         regmb = ipg.vocabulary()
         known = edata.canonical_team_keys_from_npz(rows[:1], vocab)
+        known_lineups = edata.canonical_lineups_from_npz(rows[:1], vocab)
         v0 = bdata.judge_atomic_row(rows[0], vocab, lambda _: None, regmb_names=regmb, known_train_keys=known)
-        v1 = bdata.judge_compact_team('broken text', lambda _: None, regmb_names=regmb, known_train_keys=known)
-        agg = bdata.aggregate_legality([v0, v1])
-        self.assertEqual(agg['legality_teams'], 2)
-        self.assertEqual(agg['legal_count'], 1)
-        self.assertEqual(agg['copied_share'], 0.5)
-        self.assertEqual(agg['unreadable_share'], 0.5)
+        v1 = bdata.judge_atomic_row(rows[1], vocab, lambda _: None, regmb_names=regmb, known_train_keys=known)
+        v2 = bdata.judge_compact_team('broken text', lambda _: None, regmb_names=regmb, known_train_keys=known)
+        agg = bdata.aggregate_legality([v0, v1, v2], known_train_lineups=known_lineups)
+        self.assertEqual(agg['legality_teams'], 3)
+        self.assertEqual(agg['legal_count'], 2)
+        self.assertAlmostEqual(agg['copied_share'], 1 / 3, places=6)
+        self.assertAlmostEqual(agg['unreadable_share'], 1 / 3, places=6)
         self.assertGreater(agg['effective_species'], 1.0)
-        self.assertEqual(agg['rule_shares']['does not parse as a team'], 0.5)
+        self.assertGreater(agg['effective_lineups'], 1.0)
+        self.assertEqual(agg['distinct_lineups_legal'], 2)
+        self.assertGreater(agg['effective_species_legal'], 1.0)
+        self.assertEqual(agg['distinct_novel_lineups'], 1)
+        self.assertEqual(agg['distinct_novel_lineups_legal'], 1)
+        self.assertAlmostEqual(agg['novel_lineup_share'], 0.5, places=6)
+        self.assertAlmostEqual(agg['novel_legal_lineup_share'], 0.5, places=6)
+        self.assertAlmostEqual(agg['novel_legal_team_share'], 1 / 3, places=6)
+        self.assertAlmostEqual(agg['rule_shares']['does not parse as a team'], 1 / 3, places=6)
+
+        # Verify W&B payload mirrors all #569 diversity & novelty scalars for both guided and unguided
+        wb = btrain._wandb_epoch_payload({'epoch': 1, 'train_loss': 1.0, 'val_loss': 1.0, **agg, 'unguided': agg})
+        for key in (
+            'effective_lineups', 'top_species_share', 'top_lineup_share',
+            'distinct_lineups_legal', 'effective_species_legal', 'effective_lineups_legal',
+            'novel_lineup_share', 'novel_legal_lineup_share', 'novel_legal_team_share',
+            'distinct_novel_lineups', 'distinct_novel_lineups_legal',
+        ):
+            self.assertIn(key, wb, f'missing guided W&B key {key}')
+            self.assertIn(f'unguided/{key}', wb, f'missing unguided W&B key unguided/{key}')
 
     def test_train_and_resume_smoke_parity(self) -> None:
         vocab = edata.load_regmb_vocab()
@@ -577,6 +600,259 @@ class TestNet84Bpe(unittest.TestCase):
             self.assertIn('echarts@6.1.0', html)
             self.assertIn('dataZoom', html)
             self.assertTrue((out_dir / 'rules-net84_bpe50k_endpad_shuffled.html').exists())
+
+    def test_validate_run_config_rejects_invalid_wsd_combinations(self) -> None:
+        with self.assertRaisesRegex(ValueError, 'wsd_constant'):
+            btrain.validate_run_config(btrain.RunConfig(lr_schedule='gidd_cosine', cooldown_epochs=10))
+        with self.assertRaisesRegex(ValueError, 'adam_beta2'):
+            btrain.validate_run_config(btrain.RunConfig(adam_beta2=1.0))
+        with self.assertRaisesRegex(ValueError, 'cooldown_beta2'):
+            btrain.validate_run_config(btrain.RunConfig(cooldown_beta2=0.0))
+        with self.assertRaisesRegex(ValueError, 'cooldown_min_lr'):
+            btrain.validate_run_config(btrain.RunConfig(lr_schedule='wsd_constant', peak_lr=5e-4, cooldown_min_lr=1e-3))
+        btrain.validate_run_config(
+            btrain.RunConfig(lr_schedule='wsd_constant', peak_lr=5e-4, adam_beta2=0.98, cooldown_epochs=15, cooldown_beta2=0.99, cooldown_min_lr=0.0)
+        )
+        # Ensure CLI parsers construct cleanly without conflicting flags
+        parsed = btrain.build_arg_parser().parse_args([
+            '--arm', 'net84_bpe50k_endpad_shuffled', '--table', 'x.npz', '--out-dir', 'out',
+            '--run-name', 'net84_bpe50k_endpad_wsd', '--lr-schedule', 'wsd_constant',
+            '--cooldown-epochs', '15', '--cooldown-beta2', '0.99', '--wandb-tags', 'issue-572,wsd',
+        ])
+        self.assertEqual(parsed.lr_schedule, 'wsd_constant')
+        self.assertEqual(parsed.cooldown_epochs, 15)
+        self.assertEqual(parsed.wandb_tags, 'issue-572,wsd')
+        ap = baudit.build_arg_parser().parse_args(['--checkpoint', 'm.pt', '--table', 'x.npz', '--out', 'o.json'])
+        self.assertEqual(ap.orders, 'standard_conf,random_order')
+
+    def test_wsd_early_stop_triggers_sqrt_cooldown_from_best_trunk_and_switches_beta2(self) -> None:
+        vocab = edata.load_regmb_vocab()
+        rows = _sample_rows(vocab, n=16)
+        ws = np.linspace(0.3, 0.7, 16, dtype=np.float32)
+        val_seq = iter([4.0, 3.0, 3.1, 3.2, 3.3, 2.8, 2.6])
+        recorded_betas: list[tuple[int, float]] = []
+
+        class _StubValidator:
+            def __init__(self, showdown: Any = None) -> None:
+                pass
+
+            def __call__(self, text: str, fmt: str = '') -> str | None:
+                return None
+
+            def close(self) -> None:
+                pass
+
+        def _fake_val(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            v = next(val_seq)
+            return {'val_loss': v, 'val_unweighted_ce': v, 'val_strata': {'t_0.2500': v}}
+
+        orig_train_ep = btrain._train_one_epoch
+
+        def _spy_train_ep(*args: Any, **kwargs: Any):
+            epoch = args[1]
+            optimizer = args[7]
+            recorded_betas.append((epoch, float(optimizer.param_groups[0]['betas'][1])))
+            return orig_train_ep(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            npz_path = tmp_path / 'tiny.npz'
+            all_val = np.zeros(16, dtype=bool)
+            all_val[12:] = True
+            np.savez(npz_path, all_X=rows, all_W=ws, all_val=all_val)
+
+            with (
+                mock.patch.object(edata, 'load_nats_check_1024', return_value=(np.zeros((0, 84), dtype=np.int64), 'testsha')),
+                mock.patch.object(btrain.sv, 'Validator', _StubValidator),
+                mock.patch.object(btrain, 'evaluate_val_loss', side_effect=_fake_val),
+                mock.patch.object(btrain, '_train_one_epoch', side_effect=_spy_train_ep),
+            ):
+                cfg = btrain.RunConfig(
+                    arm='net84_atomic_shuffled_moves',
+                    run_name='net84_wsd_es_test',
+                    table_path=str(npz_path),
+                    out_dir=str(tmp_path / 'run'),
+                    epochs=10,
+                    global_batch=8,
+                    micro_batch=4,
+                    val_batch=4,
+                    lr_schedule='wsd_constant',
+                    peak_lr=5e-4,
+                    warmup_steps=1,
+                    adam_beta2=0.98,
+                    patience=3,
+                    early_stopping_threshold=0.0,
+                    cooldown_epochs=2,
+                    cooldown_min_lr=0.0,
+                    cooldown_beta2=0.99,
+                    cooldown_warmup_steps=0,
+                    legality_teams=2,
+                    legality_batch=2,
+                    device='cpu',
+                    amp_bf16=False,
+                    smoke=True,
+                    val_strata_t=(0.25,),
+                )
+                doc = btrain.train_arm(cfg)
+
+            self.assertEqual(doc['stop_reason'], 'wsd_cooldown_complete')
+            self.assertEqual(doc['trunk_stop_reason'], 'early_stopping')
+            self.assertEqual(doc['trunk_best_epoch'], 2)
+            self.assertEqual(doc['trunk_stopped_epoch'], 5)
+            self.assertEqual(doc['cooldown_epochs_completed'], 2)
+            self.assertEqual(doc['stopped_epoch'], 7)
+            self.assertEqual(doc['best_epoch'], 7)
+            self.assertAlmostEqual(doc['best_val_loss'], 2.6, places=6)
+
+            curves = doc['curves']
+            self.assertEqual([c['epoch'] for c in curves], [1, 2, 3, 4, 5, 6, 7])
+            self.assertEqual([c['phase'] for c in curves], ['trunk'] * 5 + ['cooldown'] * 2)
+            self.assertEqual(recorded_betas, [(1, 0.98), (2, 0.98), (3, 0.98), (4, 0.98), (5, 0.98), (6, 0.99), (7, 0.99)])
+
+            # Cooldown restored step from best trunk epoch 2 (2 steps/epoch -> step 4), then ran 2 steps/epoch -> 6, 8
+            self.assertEqual(curves[1]['step'], 4)
+            self.assertEqual(curves[4]['step'], 10)
+            self.assertEqual(curves[5]['step'], 6)
+            self.assertEqual(curves[6]['step'], 8)
+
+            # Verify exact 1 - sqrt(progress) LR values on the last step of each cooldown epoch (steps 1 and 3 of 4)
+            cd_sched = lr_sched.make_lr_at('wsd_sqrt', peak_lr=5e-4, total_steps=4, warmup_steps=0, min_lr=0.0)
+            self.assertAlmostEqual(curves[5]['lr'], cd_sched(1), places=10)
+            self.assertAlmostEqual(curves[6]['lr'], cd_sched(3), places=10)
+            self.assertGreater(curves[5]['lr'], curves[6]['lr'])
+
+            run_dir = tmp_path / 'run'
+            for fname in (
+                'net84_wsd_es_test.pt',
+                'net84_wsd_es_test_trunk_best.pt',
+                'net84_wsd_es_test_trunk_best_state.pt',
+                'net84_wsd_es_test_cooldown_best.pt',
+                'net84_wsd_es_test_cooldown_final.pt',
+            ):
+                self.assertTrue((run_dir / fname).exists(), f'missing {fname}')
+
+    def test_wsd_epoch_cap_cooldown_and_resume_parity_across_boundary(self) -> None:
+        vocab = edata.load_regmb_vocab()
+        rows = _sample_rows(vocab, n=16)
+        ws = np.linspace(0.3, 0.7, 16, dtype=np.float32)
+        tok = FakeDelimTokenizer()
+
+        class _StubValidator:
+            def __init__(self, showdown: Any = None) -> None:
+                pass
+
+            def __call__(self, text: str, fmt: str = '') -> str | None:
+                return None
+
+            def close(self) -> None:
+                pass
+
+        def _tiny_bpe_builder(arm: str, *, vocab: Any, max_seq_len: int = 180, seed: int = 0):
+            torch.manual_seed(seed)
+            m = bmodels.Net84Bpe50k(vocab_size=50368, max_seq_len=max_seq_len, d=32, nhead=4, nlayer=1)
+            return m, {'arm': arm, 'param_counts': {'non_vocab': 1, 'vocab': 1, 'total': 2}}
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            npz_path = tmp_path / 'tiny.npz'
+            all_val = np.zeros(16, dtype=bool)
+            all_val[12:] = True
+            np.savez(npz_path, all_X=rows, all_W=ws, all_val=all_val)
+
+            base_kw: dict[str, Any] = {
+                'arm': 'net84_bpe50k_endpad_shuffled',
+                'run_name': 'net84_bpe50k_endpad_wsd',
+                'table_path': str(npz_path),
+                'epochs': 2,
+                'global_batch': 8,
+                'micro_batch': 4,
+                'val_batch': 4,
+                'max_seq_len': 180,
+                'lr_schedule': 'wsd_constant',
+                'peak_lr': 5e-4,
+                'warmup_steps': 1,
+                'adam_beta2': 0.98,
+                'patience': 3,
+                'cooldown_epochs': 2,
+                'cooldown_min_lr': 0.0,
+                'cooldown_beta2': 0.99,
+                'cooldown_warmup_steps': 0,
+                'legality_teams': 1,
+                'legality_batch': 1,
+                'device': 'cpu',
+                'amp_bf16': False,
+                'smoke': True,
+                'val_strata_t': (0.25,),
+            }
+
+            with (
+                mock.patch.object(edata, 'load_nats_check_1024', return_value=(np.zeros((0, 84), dtype=np.int64), 'testsha')),
+                mock.patch.object(btrain.sv, 'Validator', _StubValidator),
+                mock.patch.object(btrain, 'load_ettin_tokenizer', return_value=tok),
+                mock.patch.object(bmodels, 'build_arm_model', side_effect=_tiny_bpe_builder),
+            ):
+                res_full = btrain.train_arm(btrain.RunConfig(out_dir=str(tmp_path / 'full'), **base_kw))
+                self.assertEqual(res_full['stop_reason'], 'wsd_cooldown_complete')
+                self.assertEqual(res_full['trunk_stop_reason'], 'epoch_cap')
+                self.assertEqual(len(res_full['curves']), 4)
+
+                # Interrupt mid-trunk (ep 1), at exact trunk->cooldown boundary (ep 2), and mid-cooldown (ep 3)
+                res_dir = str(tmp_path / 'resumed')
+                for stop_ep, do_res in ((1, False), (2, True), (3, True), (None, True)):
+                    res_part = btrain.train_arm(
+                        btrain.RunConfig(out_dir=res_dir, stop_after_epoch=stop_ep, resume=do_res, **base_kw)
+                    )
+
+            self.assertEqual(res_part['stop_reason'], 'wsd_cooldown_complete')
+            self.assertEqual(len(res_part['curves']), 4)
+            for c_full, c_res in zip(res_full['curves'], res_part['curves'], strict=True):
+                self.assertEqual(c_full['epoch'], c_res['epoch'])
+                self.assertEqual(c_full['phase'], c_res['phase'])
+                self.assertEqual(c_full['cooldown_epoch'], c_res['cooldown_epoch'])
+                self.assertEqual(c_full['beta2'], c_res['beta2'])
+                self.assertAlmostEqual(c_full['lr'], c_res['lr'], places=10)
+                self.assertLess(abs(c_full['train_loss'] - c_res['train_loss']), 1e-5)
+                self.assertLess(abs(c_full['val_loss'] - c_res['val_loss']), 1e-5)
+
+    def test_random_order_sampling_batch_invariance_and_gate_a_audit(self) -> None:
+        m = bmodels.Net84Bpe50k(vocab_size=64, max_seq_len=16, d=32, nhead=4, nlayer=1).eval()
+        r_all, ranks_all = btrain.sample_single_head_random_order(
+            m, 2, seq_len=16, mask_id=63, device=torch.device('cpu'),
+            ask=0.53, guidance=2.0, temperature=0.8, row_seeds=[300, 301],
+        )
+        r0, _ = btrain.sample_single_head_random_order(
+            m, 1, seq_len=16, mask_id=63, device=torch.device('cpu'),
+            ask=0.53, guidance=2.0, temperature=0.8, row_seeds=[300],
+        )
+        r1, _ = btrain.sample_single_head_random_order(
+            m, 1, seq_len=16, mask_id=63, device=torch.device('cpu'),
+            ask=0.53, guidance=2.0, temperature=0.8, row_seeds=[301],
+        )
+        self.assertTrue(bool((r_all != 63).all()))
+        self.assertEqual(sorted(ranks_all[0].tolist()), list(range(16)))
+        self.assertEqual(sorted(ranks_all[1].tolist()), list(range(16)))
+        self.assertTrue(torch.equal(r_all[0], r0[0]))
+        self.assertTrue(torch.equal(r_all[1], r1[0]))
+
+        # Gate A with diversity checks
+        lo, hi = baudit.wilson_ci_95(32, 64)
+        self.assertLess(lo, 0.50)
+        self.assertGreater(hi, 0.50)
+        passing = baudit.enrich_mode_summary({
+            'legality_teams': 64, 'legal_count': 36, 'legal_share': 36 / 64,
+            'illegal_share': 28 / 64, 'unreadable_share': 10 / 64,
+            'distinct_lineups': 24, 'effective_species': 18.5, 'copied_share': 0.0,
+        })
+        self.assertTrue(passing['gate_a']['passed'])
+        self.assertAlmostEqual(passing['legal_given_parseable'], 36 / 54, places=3)
+
+        collapsed = baudit.check_gate_a_with_diversity({
+            'legality_teams': 64, 'legal_share': 0.85,
+            'distinct_lineups': 4, 'effective_species': 7.0, 'copied_share': 0.0,
+        })
+        self.assertFalse(collapsed['passed'])
+        self.assertFalse(collapsed['checks']['distinct_lineups_ge_bar'])
+        self.assertFalse(collapsed['checks']['effective_species_ge_15'])
 
 
 if __name__ == '__main__':

@@ -28,7 +28,7 @@ import math
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -45,13 +45,20 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 
 import checkpoints as ckpt_io
 import ettin_mdlm_data as edata
+import ettin_mdlm_sample as esample
 import inplace_prompt_grid as ipg
 import lr_schedule84 as lr_sched
 import net84_bpe_data as bdata
 import net84_bpe_models as bmodels
 import showdown_validator as sv
 import wandb_tracking as wandb_track
-from early_stopping import BEST_METRICS, ILLEGAL_SHARE_METRICS, STOP_METRICS, TrainingSelection
+from early_stopping import (
+    BEST_METRICS,
+    ILLEGAL_SHARE_METRICS,
+    STOP_METRICS,
+    TrainingSelection,
+    selection_key_from_entry,
+)
 
 ARM_READER_NAMES: dict[str, str] = {
     'net84_atomic_shuffled_moves': 'Atomic 84-field, 6 typed heads, shuffled moves',
@@ -63,6 +70,8 @@ DEFAULT_GLOBAL_BATCH = 256
 DEFAULT_PEAK_LR = 5e-4
 DEFAULT_MIN_LR = 5e-5
 DEFAULT_WARMUP_STEPS = 1000
+DEFAULT_ADAM_BETA2 = 0.98
+DEFAULT_COOLDOWN_BETA2 = 0.99
 DEFAULT_WEIGHT_DECAY = 0.01
 DEFAULT_GRAD_CLIP = 1.0
 DEFAULT_EMA_DECAY = 0.999
@@ -73,13 +82,14 @@ DEFAULT_LEGALITY_GUIDANCE = 2.0
 DEFAULT_LEGALITY_SEED = 12345
 DEFAULT_TARGET_VRAM_FRAC = 0.85
 MAX_TARGET_VRAM_FRAC = 0.95
+DECODING_ORDERS: tuple[str, ...] = ('standard_conf', 'random_order')
 _EVAL_BATCH_LADDER: tuple[int, ...] = (4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512)
 NAN = float('nan')
 
 
 @dataclass(frozen=True)
 class RunConfig:
-    """Full configuration for one `#566` training or preflight run."""
+    """Full configuration for one `#566` / `#572` training or preflight run."""
 
     arm: str = 'net84_atomic_shuffled_moves'
     table_path: str = ''
@@ -92,9 +102,16 @@ class RunConfig:
     micro_batch: int = DEFAULT_GLOBAL_BATCH
     val_batch: int = 128
     legality_batch: int = 64
+    lr_schedule: str = 'gidd_cosine'
     peak_lr: float = DEFAULT_PEAK_LR
     min_lr: float = DEFAULT_MIN_LR
     warmup_steps: int = DEFAULT_WARMUP_STEPS
+    adam_beta2: float = DEFAULT_ADAM_BETA2
+    cooldown_epochs: int = 0
+    cooldown_min_lr: float = 0.0
+    cooldown_beta2: float = DEFAULT_COOLDOWN_BETA2
+    cooldown_warmup_steps: int = 0
+    init_from_checkpoint: str | None = None
     weight_decay: float = DEFAULT_WEIGHT_DECAY
     grad_clip: float = DEFAULT_GRAD_CLIP
     ema_decay: float = DEFAULT_EMA_DECAY
@@ -126,6 +143,7 @@ class RunConfig:
     smoke: bool = False
     showdown_dir: str | None = None
     wandb_group: str = 'net84-bpe-50k-phase-change-566'
+    wandb_tags: tuple[str, ...] = ()
 
     def effective_run_name(self) -> str:
         return self.run_name.strip() or self.arm
@@ -138,6 +156,44 @@ class RunConfig:
 
     def effective_end_epoch(self) -> int:
         return self.epochs if self.stop_after_epoch is None else min(self.epochs, int(self.stop_after_epoch))
+
+    def effective_wandb_tags(self) -> tuple[str, ...]:
+        if self.wandb_tags:
+            return tuple(self.wandb_tags)
+        return ('issue-566', self.arm, 'phase-change')
+
+
+def _validate_wsd_config(cfg: RunConfig) -> None:
+    if cfg.lr_schedule not in lr_sched.SCHEDULES:
+        raise ValueError(f'lr_schedule must be one of {lr_sched.SCHEDULES}, got {cfg.lr_schedule!r}')
+    if not (0.0 < float(cfg.adam_beta2) < 1.0):
+        raise ValueError(f'adam_beta2 must be in (0, 1), got {cfg.adam_beta2}')
+    if not (0.0 < float(cfg.cooldown_beta2) < 1.0):
+        raise ValueError(f'cooldown_beta2 must be in (0, 1), got {cfg.cooldown_beta2}')
+    if int(cfg.cooldown_epochs) < 0:
+        raise ValueError(f'cooldown_epochs must be >= 0, got {cfg.cooldown_epochs}')
+    if int(cfg.cooldown_epochs) > 0 and cfg.lr_schedule != 'wsd_constant':
+        raise ValueError(
+            f'cooldown_epochs > 0 requires lr_schedule="wsd_constant", got {cfg.lr_schedule!r}'
+        )
+    if int(cfg.cooldown_warmup_steps) < 0:
+        raise ValueError(f'cooldown_warmup_steps must be >= 0, got {cfg.cooldown_warmup_steps}')
+    if not (0.0 <= float(cfg.cooldown_min_lr) <= float(cfg.peak_lr)):
+        raise ValueError(
+            f'cooldown_min_lr must satisfy 0 <= cooldown_min_lr <= peak_lr, '
+            f'got cooldown_min_lr={cfg.cooldown_min_lr}, peak_lr={cfg.peak_lr}'
+        )
+
+
+def validate_run_config(cfg: RunConfig) -> None:
+    """Reject inconsistent learning-rate schedule, WSD cooldown, or checkpoint-selection settings."""
+    if cfg.best_metric not in BEST_METRICS:
+        raise ValueError(f'best_metric must be one of {BEST_METRICS}, got {cfg.best_metric!r}')
+    if cfg.stop_metric not in STOP_METRICS:
+        raise ValueError(f'stop_metric must be one of {STOP_METRICS}, got {cfg.stop_metric!r}')
+    if int(cfg.legality_teams) < 1:
+        raise ValueError(f'legality_teams must be >= 1, got {cfg.legality_teams}')
+    _validate_wsd_config(cfg)
 
 
 def resolve_device(requested: str = 'auto') -> torch.device:
@@ -162,13 +218,32 @@ def _amp_ctx(device: torch.device, use_amp_bf16: bool):
     return contextlib.nullcontext()
 
 
-def _make_adamw(params: Sequence[nn.Parameter], *, lr: float, wd: float, device: torch.device) -> tuple[torch.optim.Optimizer, bool]:
+def _make_adamw(
+    params: Sequence[nn.Parameter],
+    *,
+    lr: float,
+    wd: float,
+    device: torch.device,
+    beta2: float = DEFAULT_ADAM_BETA2,
+) -> tuple[torch.optim.Optimizer, bool]:
+    betas = (0.9, float(beta2))
     if device.type == 'cuda':
         try:
-            return torch.optim.AdamW(params, lr=lr, weight_decay=wd, betas=(0.9, 0.98), fused=True), True
+            return torch.optim.AdamW(params, lr=lr, weight_decay=wd, betas=betas, fused=True), True
         except (RuntimeError, TypeError, ValueError):
             pass
-    return torch.optim.AdamW(params, lr=lr, weight_decay=wd, betas=(0.9, 0.98)), False
+    return torch.optim.AdamW(params, lr=lr, weight_decay=wd, betas=betas), False
+
+
+def _set_optimizer_beta2(optimizer: torch.optim.Optimizer, beta2: float) -> None:
+    for pg in optimizer.param_groups:
+        beta1 = pg.get('betas', (0.9, DEFAULT_ADAM_BETA2))[0]
+        pg['betas'] = (float(beta1), float(beta2))
+
+
+def _retie_single_head_if_needed(model: nn.Module) -> None:
+    if isinstance(model, (bmodels.Net84Bpe50k, bmodels.Net84AtomicOneHead)):
+        model.lm_head.weight = model.tok_emb.weight
 
 
 def load_ettin_tokenizer() -> Any:
@@ -679,6 +754,90 @@ def sample_single_head_confidence(
     return x, commit_rank
 
 
+def _deterministic_row_permutations(
+    seq_len: int,
+    row_seeds: Sequence[int],
+    *,
+    device: torch.device,
+) -> torch.Tensor:
+    """Batch-size-invariant uniform random unmasking orders keyed strictly by `row_seed`."""
+    perms = torch.empty((len(row_seeds), seq_len), dtype=torch.long)
+    for i, rseed in enumerate(row_seeds):
+        seed_val = (int(rseed) * 1_000_003 + 777_777) & 0x7FFF_FFFF_FFFF_FFFF
+        gen = torch.Generator().manual_seed(seed_val)
+        perms[i] = torch.randperm(seq_len, generator=gen)
+    return perms.to(device=device)
+
+
+@torch.no_grad()
+def sample_single_head_random_order(
+    model: bmodels.Net84Bpe50k | bmodels.Net84AtomicOneHead,
+    n_teams: int,
+    *,
+    seq_len: int,
+    mask_id: int,
+    device: torch.device,
+    ask: float | None,
+    guidance: float,
+    temperature: float = 1.0,
+    row_seeds: Sequence[int],
+    use_amp_bf16: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """1-token-per-pass (`seq_len` passes) table-free uniform random-order sampler.
+
+    Projects only the single chosen position per team at each pass (`[B, 1, d] -> [B, 1, V]`),
+    matching dense projection bit-for-bit while slashing LM-head FLOPs and VRAM.
+    """
+    x = torch.full((n_teams, seq_len), int(mask_id), dtype=torch.long, device=device)
+    commit_rank = torch.full((n_teams, seq_len), -1, dtype=torch.long, device=device)
+    perms = _deterministic_row_permutations(seq_len, row_seeds, device=device)
+    use_cfg = ask is not None and float(guidance) != 1.0
+    ask_w = torch.full((n_teams,), NAN if ask is None else float(ask), device=device, dtype=torch.float32)
+    null_w = torch.full((n_teams,), NAN, device=device, dtype=torch.float32)
+    row_arange = torch.arange(n_teams, device=device)
+    weight = model.lm_head.weight
+    bias = model.lm_head.bias
+
+    for step in range(seq_len):
+        t = torch.full((n_teams,), 1.0 - step / float(seq_len), device=device, dtype=torch.float32)
+        chosen_pos = perms[:, step]
+        pos_idx = chosen_pos.view(n_teams, 1, 1)
+
+        with _amp_ctx(device, use_amp_bf16):
+            if use_cfg:
+                both_x = torch.cat([x, x], dim=0)
+                both_t = torch.cat([t, t], dim=0)
+                both_w = torch.cat([ask_w, null_w], dim=0)
+                h_both = model.forward_hidden(both_x, both_t, both_w)
+                h_cond = h_both[:n_teams].gather(1, pos_idx.expand(-1, 1, h_both.shape[-1]))
+                h_uncond = h_both[n_teams:].gather(1, pos_idx.expand(-1, 1, h_both.shape[-1]))
+                lg_cond = F.linear(h_cond, weight, bias)
+                lg_uncond = F.linear(h_uncond, weight, bias)
+            else:
+                h_full = model.forward_hidden(x, t, ask_w)
+                h_cond = h_full.gather(1, pos_idx.expand(-1, 1, h_full.shape[-1]))
+                lg_cond = F.linear(h_cond, weight, bias)
+                lg_uncond = None
+
+        lp_c = F.log_softmax(lg_cond.float(), dim=-1)
+        del lg_cond
+        if lg_uncond is not None:
+            lp_u = F.log_softmax(lg_uncond.float(), dim=-1)
+            del lg_uncond
+            guided = lp_u.add_(lp_c.sub_(lp_u), alpha=float(guidance))
+            del lp_c
+        else:
+            guided = lp_c
+        guided[..., int(mask_id)] = -math.inf  # forbid [MASK] strictly AFTER CFG subtraction
+
+        drawn = _gumbel_argmax_rows(guided, temperature, row_seeds, step)
+        del guided
+        x[row_arange, chosen_pos] = drawn[:, 0]
+        commit_rank[row_arange, chosen_pos] = step
+
+    return x, commit_rank
+
+
 def _judge_decoded_row(
     arm: str,
     row: np.ndarray,
@@ -712,6 +871,39 @@ def _judge_decoded_row(
     return v, str(row.tolist())
 
 
+def _sample_arm_batch(
+    arm: str,
+    model: nn.Module,
+    encoder: ArmDataEncoder,
+    bsz: int,
+    *,
+    device: torch.device,
+    ask: float | None,
+    guidance: float,
+    temperature: float,
+    decoding_order: str,
+    row_seeds: Sequence[int],
+    use_amp_bf16: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if decoding_order not in DECODING_ORDERS:
+        raise ValueError(f'decoding_order must be one of {DECODING_ORDERS}, got {decoding_order!r}')
+    if arm == 'net84_atomic_shuffled_moves':
+        if decoding_order != 'standard_conf':
+            raise ValueError(f'atomic6 sampler only supports standard_conf, got {decoding_order!r}')
+        assert isinstance(model, bmodels.Net84Atomic6Head)
+        return sample_atomic6_confidence(
+            model, bsz, device=device, ask=ask, guidance=guidance,
+            temperature=temperature, row_seeds=row_seeds, use_amp_bf16=use_amp_bf16,
+        )
+    assert isinstance(model, (bmodels.Net84Bpe50k, bmodels.Net84AtomicOneHead))
+    sampler = sample_single_head_random_order if decoding_order == 'random_order' else sample_single_head_confidence
+    return sampler(
+        model, bsz, seq_len=encoder.seq_len, mask_id=encoder.mask_id,
+        device=device, ask=ask, guidance=guidance, temperature=temperature,
+        row_seeds=row_seeds, use_amp_bf16=use_amp_bf16,
+    )
+
+
 @torch.no_grad()
 def evaluate_legality_mode(
     arm: str,
@@ -727,8 +919,11 @@ def evaluate_legality_mode(
     batch_size: int,
     regmb_names: dict[str, frozenset[str]],
     known_train_keys: set[tuple[tuple[Any, ...], ...]] | None,
+    known_train_lineups: set[tuple[str, ...]] | None = None,
     use_amp_bf16: bool = False,
     keep_samples: int = 0,
+    decoding_order: str = 'standard_conf',
+    temperature: float = 1.0,
 ) -> dict[str, Any]:
     """Decode `n_teams` blank-canvas teams at 1 token/pass in forked RNG and judge every team."""
     t0 = time.perf_counter()
@@ -744,19 +939,12 @@ def evaluate_legality_mode(
         for offset in range(0, int(n_teams), int(batch_size)):
             bsz = min(int(batch_size), int(n_teams) - offset)
             row_seeds = [int(seed) + offset + i for i in range(bsz)]
-            if arm == 'net84_atomic_shuffled_moves':
-                assert isinstance(model, bmodels.Net84Atomic6Head)
-                ids, ranks = sample_atomic6_confidence(
-                    model, bsz, device=device, ask=ask, guidance=guidance,
-                    row_seeds=row_seeds, use_amp_bf16=use_amp_bf16,
-                )
-            else:
-                assert isinstance(model, (bmodels.Net84Bpe50k, bmodels.Net84AtomicOneHead))
-                ids, ranks = sample_single_head_confidence(
-                    model, bsz, seq_len=encoder.seq_len, mask_id=encoder.mask_id,
-                    device=device, ask=ask, guidance=guidance,
-                    row_seeds=row_seeds, use_amp_bf16=use_amp_bf16,
-                )
+            ids, ranks = _sample_arm_batch(
+                arm, model, encoder, bsz,
+                device=device, ask=ask, guidance=guidance,
+                temperature=temperature, decoding_order=decoding_order,
+                row_seeds=row_seeds, use_amp_bf16=use_amp_bf16,
+            )
             all_ids.append(ids.cpu())
             all_ranks.append(ranks.cpu())
 
@@ -787,7 +975,12 @@ def evaluate_legality_mode(
                 'raw_text': raw_text,
             })
 
-    summary = bdata.aggregate_legality(verdicts)
+    eff_lineups = (
+        esample._lineups_from_team_keys(known_train_keys)
+        if known_train_lineups is None
+        else known_train_lineups
+    )
+    summary = bdata.aggregate_legality(verdicts, known_train_lineups=eff_lineups)
     if arm == 'net84_bpe50k_endpad_shuffled' and encoder.eos_id is not None:
         eos_diag = bdata.summarize_eos_diagnostics(filled_ids, commit_ranks, eos_id=encoder.eos_id)
         summary['eos_diagnostics'] = eos_diag
@@ -1306,7 +1499,28 @@ def _save_model_checkpoint(path: Path, model: nn.Module, *, arm: str, epoch: int
     tmp.replace(path)
 
 
-def _save_resume_state(
+@dataclass
+class TrainState:
+    """Mutable training progress state spanning single-phase or two-phase WSD cooldown runs."""
+
+    phase: str = 'trunk'
+    global_epoch: int = 0
+    trunk_epoch: int = 0
+    cooldown_epoch: int = 0
+    step: int = 0
+    cooldown_step: int = 0
+    trunk_stop_reason: str | None = None
+    trunk_stopped_epoch: int | None = None
+    trunk_best_epoch: int | None = None
+    trunk_best_val_loss: float | None = None
+    overall_best_val_loss: float = math.inf
+    overall_best_epoch: int | None = None
+    curves: list[dict[str, Any]] = field(default_factory=list)
+    prior_minutes: float = 0.0
+    wandb_run_id: str | None = None
+
+
+def _save_trunk_best_state(
     path: Path,
     *,
     arm: str,
@@ -1315,12 +1529,8 @@ def _save_resume_state(
     model: nn.Module,
     ema_model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    selection: TrainingSelection,
-    curves: list[dict[str, Any]],
-    prior_minutes: float,
-    wandb_run_id: str | None,
-    provenance: dict[str, Any] | None = None,
 ) -> None:
+    """Atomically snapshot raw model, EMA model, and AdamW moments at the best trunk epoch."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + '.tmp')
     torch.save({
@@ -1330,12 +1540,46 @@ def _save_resume_state(
         'model_sd': {k: v.detach().cpu() for k, v in model.state_dict().items()},
         'ema_sd': {k: v.detach().cpu() for k, v in ema_model.state_dict().items()},
         'opt_sd': optimizer.state_dict(),
+    }, tmp)
+    tmp.replace(path)
+
+
+def _save_resume_state(
+    path: Path,
+    *,
+    arm: str,
+    state: TrainState,
+    model: nn.Module,
+    ema_model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    selection: TrainingSelection,
+    cooldown_selection: TrainingSelection,
+    provenance: dict[str, Any] | None = None,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    torch.save({
+        'arm': arm,
+        'phase': state.phase,
+        'epoch': int(state.global_epoch),
+        'trunk_epoch': int(state.trunk_epoch),
+        'cooldown_epoch': int(state.cooldown_epoch),
+        'step': int(state.step),
+        'cooldown_step': int(state.cooldown_step),
+        'trunk_stop_reason': state.trunk_stop_reason,
+        'trunk_stopped_epoch': state.trunk_stopped_epoch,
+        'trunk_best_epoch': state.trunk_best_epoch,
+        'trunk_best_val_loss': state.trunk_best_val_loss,
+        'model_sd': {k: v.detach().cpu() for k, v in model.state_dict().items()},
+        'ema_sd': {k: v.detach().cpu() for k, v in ema_model.state_dict().items()},
+        'opt_sd': optimizer.state_dict(),
         'stopper': selection.stopper.state_dict(),
         'selection_state': selection.state_dict(),
+        'cooldown_selection_state': cooldown_selection.state_dict(),
         'provenance': provenance,
-        'curves': curves,
-        'prior_minutes': float(prior_minutes),
-        'wandb_run_id': wandb_run_id,
+        'curves': state.curves,
+        'prior_minutes': float(state.prior_minutes),
+        'wandb_run_id': state.wandb_run_id,
     }, tmp)
     tmp.replace(path)
 
@@ -1349,19 +1593,21 @@ def _wandb_epoch_payload(entry: dict[str, Any]) -> dict[str, Any]:
         grad_norm=entry.get('grad_norm'),
         best_val_loss=entry.get('best_val_loss'),
     )
+    if 'phase' in entry:
+        out['phase_is_cooldown'] = 1.0 if entry['phase'] == 'cooldown' else 0.0
+    if 'cooldown_epoch' in entry:
+        out['cooldown_epoch'] = float(entry['cooldown_epoch'])
+    if 'beta2' in entry:
+        out['adam_beta2'] = float(entry['beta2'])
     ung = entry.get('unguided')
     if isinstance(ung, dict):
-        for key in ('illegal_share', 'legal_share', 'errors_per_team', 'copied_share',
-                    'effective_species', 'distinct_lineups', 'unreadable_share',
-                    'eos_token_share', 'mean_first_eos_pos', 'content_after_eos_share'):
-            val = ung.get(key)
-            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+        for key, val in ung.items():
+            if key == 'rule_shares' and isinstance(val, dict):
+                for rule, share in val.items():
+                    if isinstance(share, (int, float)) and not isinstance(share, bool) and math.isfinite(share):
+                        out[f'unguided_rule_shares/{rule}'] = float(share)
+            elif isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
                 out[f'unguided/{key}'] = float(val)
-        urs = ung.get('rule_shares')
-        if isinstance(urs, dict):
-            for rule, share in urs.items():
-                if isinstance(share, (int, float)) and not isinstance(share, bool) and math.isfinite(share):
-                    out[f'unguided_rule_shares/{rule}'] = float(share)
     return out
 
 
@@ -1369,14 +1615,22 @@ def _print_epoch_line(arm: str, entry: dict[str, Any]) -> None:
     ung = entry.get('unguided') or {}
     g_leg = 100.0 * (1.0 - float(entry.get('illegal_share', 1.0)))
     u_leg = 100.0 * (1.0 - float(ung.get('illegal_share', 1.0)))
+    phase_tag = ''
+    if entry.get('phase') == 'cooldown':
+        phase_tag = f" [CD {entry.get('cooldown_epoch', 0):02d}]"
+    novel_tag = ''
+    if entry.get('distinct_novel_lineups_legal') is not None:
+        g_nov = int(entry.get('distinct_novel_lineups_legal', 0))
+        u_nov = int(ung.get('distinct_novel_lineups_legal', 0))
+        novel_tag = f" | novLu(g2/g1)={g_nov}/{u_nov}"
     extra = ''
     if 'val_content_ce' in entry:
         extra = f" | val_cCE={entry['val_content_ce']:.4f} val_eosCE={entry['val_eos_ce']:.4f} eosPos={entry.get('mean_first_eos_pos', 0.0):.1f}"
     vram = f" | vram={entry['cuda_vram_pct']:.1f}%" if 'cuda_vram_pct' in entry else ''
     print(
-        f"[{arm}] ep {entry['epoch']:02d} | tr={entry['train_loss']:.4f} val={entry['val_loss']:.4f} "
-        f"| legal(g2/g1)={g_leg:.1f}%/{u_leg:.1f}% | effSp(g2/g1)={entry.get('effective_species', 0.0):.1f}/{ung.get('effective_species', 0.0):.1f} "
-        f"| copy={100.0 * float(entry.get('copied_share', 0.0)):.1f}%{extra}{vram} | {entry['minutes']:.1f}m",
+        f"[{arm}]{phase_tag} ep {entry['epoch']:02d} (lr={entry.get('lr', 0.0):.2e}) | tr={entry['train_loss']:.4f} val={entry['val_loss']:.4f} "
+        f"| legal(g2/g1)={g_leg:.1f}%/{u_leg:.1f}% | effSp(g2/g1)={entry.get('effective_species', 0.0):.1f}/{ung.get('effective_species', 0.0):.1f}"
+        f"{novel_tag} | copy={100.0 * float(entry.get('copied_share', 0.0)):.1f}%{extra}{vram} | {entry['minutes']:.1f}m",
         flush=True,
     )
 
@@ -1420,6 +1674,19 @@ def _resolve_train_batches(
     return replace(cfg, micro_batch=micro_batch, val_batch=val_batch, legality_batch=legality_batch), vram_autotune
 
 
+def _maybe_init_from_checkpoint(cfg: RunConfig, model: nn.Module, ema_model: nn.Module) -> None:
+    if not cfg.init_from_checkpoint:
+        return
+    ck = ckpt_io.load_checkpoint(Path(cfg.init_from_checkpoint), map_location='cpu')
+    sd = ck.get('state_dict') or ck.get('model_state_dict')
+    if not isinstance(sd, dict):
+        raise ValueError(f'Checkpoint {cfg.init_from_checkpoint} lacks state_dict')
+    model.load_state_dict(sd, strict=True)
+    ema_model.load_state_dict(sd, strict=True)
+    _retie_single_head_if_needed(model)
+    _retie_single_head_if_needed(ema_model)
+
+
 def _resume_provenance(cfg: RunConfig) -> dict[str, Any]:
     prov: dict[str, Any] = {
         'arm': cfg.arm,
@@ -1460,30 +1727,113 @@ def _maybe_load_resume(
     ema_model: nn.Module,
     optimizer: torch.optim.Optimizer,
     selection: TrainingSelection,
-) -> tuple[int, int, list[dict[str, Any]], float, str | None]:
+    cooldown_selection: TrainingSelection,
+) -> TrainState:
     if not (cfg.resume and resume_path.exists()):
-        return 0, 0, [], 0.0, None
+        _maybe_init_from_checkpoint(cfg, model, ema_model)
+        return TrainState()
     st = ckpt_io.load_checkpoint(resume_path, map_location='cpu')
     _verify_resume_provenance(st.get('provenance'), _resume_provenance(cfg), resume_path)
     model.load_state_dict(st['model_sd'])
     ema_model.load_state_dict(st['ema_sd'])
-    if isinstance(model, (bmodels.Net84Bpe50k, bmodels.Net84AtomicOneHead)):
-        model.lm_head.weight = model.tok_emb.weight
-        ema_model.lm_head.weight = ema_model.tok_emb.weight
+    _retie_single_head_if_needed(model)
+    _retie_single_head_if_needed(ema_model)
     optimizer.load_state_dict(st['opt_sd'])
     if isinstance(st.get('selection_state'), dict):
         selection.load_state_dict(st['selection_state'])
     elif isinstance(st.get('stopper'), dict):
         selection.load_legacy_stopper_state(st['stopper'])
-    start_epoch = int(st['epoch'])
-    step = int(st['step'])
+    if isinstance(st.get('cooldown_selection_state'), dict):
+        cooldown_selection.load_state_dict(st['cooldown_selection_state'])
+    phase = str(st.get('phase', 'trunk'))
+    _set_optimizer_beta2(optimizer, cfg.cooldown_beta2 if phase == 'cooldown' else cfg.adam_beta2)
     sel_sum = selection.summary()
+    state = TrainState(
+        phase=phase,
+        global_epoch=int(st['epoch']),
+        trunk_epoch=int(st.get('trunk_epoch', st['epoch'])),
+        cooldown_epoch=int(st.get('cooldown_epoch', 0)),
+        step=int(st['step']),
+        cooldown_step=int(st.get('cooldown_step', 0)),
+        trunk_stop_reason=st.get('trunk_stop_reason'),
+        trunk_stopped_epoch=st.get('trunk_stopped_epoch'),
+        trunk_best_epoch=st.get('trunk_best_epoch', sel_sum['best_epoch']),
+        trunk_best_val_loss=st.get('trunk_best_val_loss', sel_sum['best_val_loss']),
+        curves=list(st.get('curves') or []),
+        prior_minutes=float(st.get('prior_minutes', 0.0)),
+        wandb_run_id=st.get('wandb_run_id'),
+    )
     print(
-        f'[{run_name}] resumed from {resume_path} at epoch {start_epoch} '
-        f'(step {step}, best_ep={sel_sum["best_epoch"]}, best_val_ep={sel_sum["best_val_loss_epoch"]})',
+        f'[{run_name}] resumed from {resume_path} at epoch {state.global_epoch} '
+        f'(phase={state.phase}, cd_ep={state.cooldown_epoch}, step={state.step}, '
+        f'best_ep={sel_sum["best_epoch"]}, best_val_ep={sel_sum["best_val_loss_epoch"]})',
         flush=True,
     )
-    return start_epoch, step, list(st.get('curves') or []), float(st.get('prior_minutes', 0.0)), st.get('wandb_run_id')
+    return state
+
+
+def _enter_cooldown_phase(
+    cfg: RunConfig,
+    run_name: str,
+    state: TrainState,
+    trunk_best_state_path: Path,
+    model: nn.Module,
+    ema_model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    *,
+    trunk_stop_reason: str,
+) -> None:
+    """Restore best trunk weights + AdamW state, raise beta2, and switch into WSD 1-sqrt cooldown."""
+    if not trunk_best_state_path.exists():
+        raise FileNotFoundError(f'Missing best trunk state checkpoint for cooldown: {trunk_best_state_path}')
+    st = ckpt_io.load_checkpoint(trunk_best_state_path, map_location='cpu')
+    model.load_state_dict(st['model_sd'])
+    ema_model.load_state_dict(st['ema_sd'])
+    _retie_single_head_if_needed(model)
+    _retie_single_head_if_needed(ema_model)
+    optimizer.load_state_dict(st['opt_sd'])
+    _set_optimizer_beta2(optimizer, cfg.cooldown_beta2)
+
+    state.trunk_stop_reason = trunk_stop_reason
+    state.trunk_stopped_epoch = int(state.trunk_epoch)
+    state.trunk_best_epoch = int(st['epoch'])
+    state.step = int(st['step'])
+    state.phase = 'cooldown'
+    state.cooldown_epoch = 0
+    state.cooldown_step = 0
+    print(
+        f'[{run_name}] trunk finished ({trunk_stop_reason} at ep {state.trunk_stopped_epoch}); '
+        f'entering {cfg.cooldown_epochs}-epoch WSD 1-sqrt cooldown (beta2={cfg.cooldown_beta2}, '
+        f'lr={cfg.peak_lr:.1e}->{cfg.cooldown_min_lr:.1e}) from best trunk ep {state.trunk_best_epoch}',
+        flush=True,
+    )
+
+
+def _build_phase_schedules(
+    cfg: RunConfig,
+    steps_per_epoch: int,
+) -> tuple[Callable[[int], float], Callable[[int], float] | None, int, int]:
+    trunk_total_steps = steps_per_epoch * cfg.epochs
+    trunk_warmup = min(cfg.warmup_steps, max(1, trunk_total_steps // 10)) if cfg.warmup_steps > 0 else 0
+    trunk_lr_at = lr_sched.make_lr_at(
+        cfg.lr_schedule,
+        peak_lr=cfg.peak_lr,
+        total_steps=trunk_total_steps,
+        warmup_steps=trunk_warmup,
+        min_lr=cfg.min_lr,
+    )
+    if cfg.cooldown_epochs <= 0:
+        return trunk_lr_at, None, trunk_total_steps, 0
+    cd_total_steps = steps_per_epoch * cfg.cooldown_epochs
+    cd_warmup = min(cfg.cooldown_warmup_steps, max(1, cd_total_steps // 10)) if cfg.cooldown_warmup_steps > 0 else 0
+    cd_lr_at = lr_sched.make_lr_at(
+        'wsd_sqrt',
+        peak_lr=cfg.peak_lr,
+        total_steps=cd_total_steps,
+        warmup_steps=cd_warmup,
+        min_lr=cfg.cooldown_min_lr,
+    )
+    return trunk_lr_at, cd_lr_at, trunk_total_steps, cd_total_steps
 
 
 def _train_one_epoch(
@@ -1501,7 +1851,8 @@ def _train_one_epoch(
     *,
     device: torch.device,
     use_amp: bool,
-) -> tuple[int, float, float]:
+    lr_step: int | None = None,
+) -> tuple[int, int, float, float]:
     model.train()
     np_rng = np.random.default_rng(int(cfg.seed) * 100_003 + epoch * 997)
     th_gen = torch.Generator().manual_seed(int(cfg.seed) * 100_003 + epoch * 997 + 1)
@@ -1511,6 +1862,7 @@ def _train_one_epoch(
     epoch_loss_sum = 0.0
     epoch_gnorm_sum = 0.0
     epoch_steps = 0
+    cur_lr_step = step if lr_step is None else int(lr_step)
 
     for g_start in range(0, len(train_x), cfg.global_batch):
         g_idx = perm_order[g_start:g_start + cfg.global_batch]
@@ -1528,7 +1880,7 @@ def _train_one_epoch(
         g_t = antithetic_t(g_bsz, generator=th_gen)
         g_u = torch.rand((g_bsz, encoder.seq_len), generator=th_gen, dtype=torch.float32)
 
-        cur_lr = lr_at(step)
+        cur_lr = lr_at(cur_lr_step)
         for pg in optimizer.param_groups:
             pg['lr'] = cur_lr
         optimizer.zero_grad(set_to_none=True)
@@ -1552,6 +1904,7 @@ def _train_one_epoch(
         gnorm = float(nn.utils.clip_grad_norm_(net_params, cfg.grad_clip).detach().float().item())
         optimizer.step()
         step += 1
+        cur_lr_step += 1
 
         with torch.no_grad():
             alpha = 1.0 - min(cfg.ema_decay, (1.0 + step) / (10.0 + step))
@@ -1562,16 +1915,7 @@ def _train_one_epoch(
         epoch_steps += 1
 
     denom = float(max(epoch_steps, 1))
-    return step, epoch_loss_sum / denom, epoch_gnorm_sum / denom
-
-
-def _validate_run_config(cfg: RunConfig) -> None:
-    if cfg.best_metric not in BEST_METRICS:
-        raise ValueError(f'best_metric must be one of {BEST_METRICS}, got {cfg.best_metric!r}')
-    if cfg.stop_metric not in STOP_METRICS:
-        raise ValueError(f'stop_metric must be one of {STOP_METRICS}, got {cfg.stop_metric!r}')
-    if int(cfg.legality_teams) < 1:
-        raise ValueError(f'legality_teams must be >= 1, got {cfg.legality_teams}')
+    return step, cur_lr_step, epoch_loss_sum / denom, epoch_gnorm_sum / denom
 
 
 def _build_result_doc(
@@ -1579,26 +1923,36 @@ def _build_result_doc(
     run_name: str,
     reader_name: str,
     run_config_dict: dict[str, Any],
+    state: TrainState,
     selection: TrainingSelection,
-    curves: list[dict[str, Any]],
+    cooldown_selection: TrainingSelection,
     tracker: wandb_track.WandbTracker,
     *,
     status: str,
     stop_reason: str | None,
-    stopped_epoch: int,
     minutes: float,
 ) -> dict[str, Any]:
+    sel_sum = selection.summary()
+    cd_sum = cooldown_selection.summary()
     doc: dict[str, Any] = {
         'arm': cfg.arm,
         'run_name': run_name,
         'reader_name': reader_name,
         'config': run_config_dict,
         'status': status,
+        'phase': state.phase,
         'stop_reason': stop_reason,
-        **selection.summary(),
-        'stopped_epoch': stopped_epoch,
+        **sel_sum,
+        'stopped_epoch': state.global_epoch,
+        'trunk_stop_reason': state.trunk_stop_reason,
+        'trunk_stopped_epoch': state.trunk_stopped_epoch,
+        'trunk_best_epoch': state.trunk_best_epoch if state.trunk_best_epoch is not None else sel_sum['best_epoch'],
+        'trunk_best_val_loss': state.trunk_best_val_loss if state.trunk_best_val_loss is not None else sel_sum['best_val_loss'],
+        'cooldown_epochs_completed': state.cooldown_epoch,
+        'cooldown_best_epoch': cd_sum['best_epoch'],
+        'cooldown_best_val_loss': cd_sum['best_val_loss'],
         'minutes': minutes,
-        'curves': curves,
+        'curves': state.curves,
     }
     if meta := tracker.metadata():
         doc['wandb'] = meta
@@ -1625,15 +1979,320 @@ def _attach_cuda_peak_stats(entry: dict[str, Any], device: torch.device) -> None
     entry['cuda_vram_pct'] = round(100.0 * max(alloc_b, resv_b) / max(total_b, 1), 1)
 
 
+@dataclass(frozen=True)
+class _RunPaths:
+    out_dir: Path
+    resume_path: Path
+    best_path: Path
+    trunk_best_path: Path
+    trunk_best_state_path: Path
+    cooldown_best_path: Path
+    cooldown_final_path: Path
+    json_path: Path
+    matched_dir: Path
+
+
+def _make_run_paths(out_dir: Path, run_name: str) -> _RunPaths:
+    return _RunPaths(
+        out_dir=out_dir,
+        resume_path=out_dir / f'{run_name}_resume.pt',
+        best_path=out_dir / f'{run_name}.pt',
+        trunk_best_path=out_dir / f'{run_name}_trunk_best.pt',
+        trunk_best_state_path=out_dir / f'{run_name}_trunk_best_state.pt',
+        cooldown_best_path=out_dir / f'{run_name}_cooldown_best.pt',
+        cooldown_final_path=out_dir / f'{run_name}_cooldown_final.pt',
+        json_path=out_dir / f'{run_name}.json',
+        matched_dir=out_dir / 'matched_epochs',
+    )
+
+
+def _evaluate_epoch_metrics(
+    cfg: RunConfig,
+    ema_model: nn.Module,
+    encoder: ArmDataEncoder,
+    validator: Any,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    *,
+    epoch: int,
+    keep_samples: int = 0,
+    device: torch.device,
+    use_amp: bool,
+    regmb_names: dict[str, frozenset[str]],
+    known_train_keys: set[tuple[tuple[Any, ...], ...]],
+    known_train_lineups: set[tuple[str, ...]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    val_metrics = evaluate_val_loss(
+        cfg.arm, ema_model, encoder, val_x, val_w,
+        device=device, val_batch=cfg.val_batch, strata_t=cfg.val_strata_t,
+        val_shuffle_slots=cfg.val_shuffle_slots, shuffle_moves=cfg.shuffle_moves, use_amp_bf16=use_amp,
+    )
+    leg_guided = evaluate_legality_mode(
+        cfg.arm, ema_model, encoder, validator,
+        device=device, n_teams=cfg.legality_teams,
+        ask=cfg.legality_ask, guidance=cfg.legality_guidance,
+        seed=cfg.legality_seed, batch_size=cfg.legality_batch,
+        regmb_names=regmb_names, known_train_keys=known_train_keys,
+        known_train_lineups=known_train_lineups,
+        use_amp_bf16=use_amp, keep_samples=keep_samples if keep_samples > 0 else (2 if epoch in (1, 20, 33, 40, 80) else 0),
+    )
+    leg_unguided = evaluate_legality_mode(
+        cfg.arm, ema_model, encoder, validator,
+        device=device, n_teams=cfg.legality_teams,
+        ask=None, guidance=1.0,
+        seed=cfg.legality_seed + 10_000, batch_size=cfg.legality_batch,
+        regmb_names=regmb_names, known_train_keys=known_train_keys,
+        known_train_lineups=known_train_lineups,
+        use_amp_bf16=use_amp, keep_samples=0,
+    )
+    return val_metrics, leg_guided, leg_unguided
+
+
+def _observe_cooldown_overall(
+    selection: TrainingSelection,
+    epoch: int,
+    entry: dict[str, Any],
+    *,
+    step: int,
+) -> bool:
+    """Update overall best checkpoint selector & min val_loss during cooldown without triggering trunk early stopping."""
+    val_loss = float(entry['val_loss'])
+    if math.isfinite(val_loss) and val_loss < selection.min_val_loss:
+        selection.min_val_loss = val_loss
+        selection.min_val_loss_epoch = int(epoch)
+    sel_key = selection_key_from_entry(entry, selection.best_metric)
+    return selection.selector.observe(epoch, sel_key, meta={'val_loss': val_loss, 'step': int(step)})
+
+
+def _update_best_checkpoints(
+    cfg: RunConfig,
+    state: TrainState,
+    paths: _RunPaths,
+    model: nn.Module,
+    ema_model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    selection: TrainingSelection,
+    cooldown_selection: TrainingSelection,
+    entry: dict[str, Any],
+    train_loss: float,
+    run_config_dict: dict[str, Any],
+) -> tuple[bool, bool]:
+    """Observe metrics on decoupled checkpoint selector + early stopper, save checkpoints, return `(trunk_stop_now, non_finite)`."""
+    run_name = cfg.effective_run_name()
+    if state.phase == 'trunk':
+        decision = selection.observe_entry(state.trunk_epoch, entry, step=state.step, train_loss=train_loss)
+        is_overall_best = decision.is_best
+        trunk_stop_now = decision.should_stop
+        non_finite = decision.non_finite
+        ckpt_meta = {**run_config_dict, **selection.summary()}
+        if decision.is_best:
+            state.trunk_best_epoch = state.trunk_epoch
+            state.trunk_best_val_loss = float(entry['val_loss'])
+            if cfg.cooldown_epochs > 0:
+                _save_model_checkpoint(paths.trunk_best_path, ema_model, arm=cfg.arm, epoch=state.trunk_epoch, meta=ckpt_meta)
+                _save_trunk_best_state(
+                    paths.trunk_best_state_path, arm=cfg.arm, epoch=state.trunk_epoch, step=state.step,
+                    model=model, ema_model=ema_model, optimizer=optimizer,
+                )
+        if state.trunk_epoch in set(cfg.matched_epochs):
+            _save_model_checkpoint(
+                paths.matched_dir / f'{run_name}_ep{state.trunk_epoch:02d}.pt',
+                ema_model, arm=cfg.arm, epoch=state.trunk_epoch, meta=ckpt_meta,
+            )
+    else:
+        cd_decision = cooldown_selection.observe_entry(state.global_epoch, entry, step=state.step, train_loss=train_loss)
+        non_finite = cd_decision.non_finite
+        trunk_stop_now = False
+        is_overall_best = False if non_finite else _observe_cooldown_overall(selection, state.global_epoch, entry, step=state.step)
+        ckpt_meta = {**run_config_dict, **selection.summary()}
+        if cd_decision.is_best:
+            _save_model_checkpoint(paths.cooldown_best_path, ema_model, arm=cfg.arm, epoch=state.global_epoch, meta=ckpt_meta)
+        if state.cooldown_epoch >= cfg.cooldown_epochs:
+            _save_model_checkpoint(paths.cooldown_final_path, ema_model, arm=cfg.arm, epoch=state.global_epoch, meta=ckpt_meta)
+
+    if is_overall_best:
+        _save_model_checkpoint(paths.best_path, ema_model, arm=cfg.arm, epoch=state.global_epoch, meta=ckpt_meta)
+    return trunk_stop_now, non_finite
+
+
+def _decide_post_epoch_transition(
+    cfg: RunConfig,
+    run_name: str,
+    state: TrainState,
+    paths: _RunPaths,
+    model: nn.Module,
+    ema_model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    *,
+    non_finite: bool,
+    trunk_stop_now: bool,
+) -> tuple[bool, str | None]:
+    """Handle trunk->cooldown transition or termination; return `(done_now, stop_reason)`."""
+    if non_finite:
+        return True, 'non_finite_loss'
+    if state.phase == 'trunk':
+        trunk_done = trunk_stop_now or state.trunk_epoch >= cfg.epochs
+        if trunk_done:
+            trunk_reason = 'early_stopping' if trunk_stop_now else 'epoch_cap'
+            if cfg.cooldown_epochs > 0:
+                _enter_cooldown_phase(
+                    cfg, run_name, state, paths.trunk_best_state_path,
+                    model, ema_model, optimizer, trunk_stop_reason=trunk_reason,
+                )
+            else:
+                state.trunk_stop_reason = trunk_reason
+                state.trunk_stopped_epoch = state.trunk_epoch
+                return True, trunk_reason
+    elif state.cooldown_epoch >= cfg.cooldown_epochs:
+        return True, 'wsd_cooldown_complete'
+
+    if cfg.stop_after_epoch is not None and state.global_epoch >= int(cfg.stop_after_epoch):
+        return True, 'stop_after_epoch'
+    return False, None
+
+
+def _run_training_loop(
+    cfg: RunConfig,
+    run_name: str,
+    reader_name: str,
+    paths: _RunPaths,
+    state: TrainState,
+    model: nn.Module,
+    ema_model: nn.Module,
+    encoder: ArmDataEncoder,
+    optimizer: torch.optim.Optimizer,
+    selection: TrainingSelection,
+    cooldown_selection: TrainingSelection,
+    tracker: wandb_track.WandbTracker,
+    validator: Any,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    *,
+    run_config_dict: dict[str, Any],
+    trunk_lr_at: Callable[[int], float],
+    cd_lr_at: Callable[[int], float] | None,
+    cd_total_steps: int,
+    device: torch.device,
+    use_amp: bool,
+    regmb_names: dict[str, frozenset[str]],
+    known_train_keys: set[tuple[tuple[Any, ...], ...]],
+    known_train_lineups: set[tuple[str, ...]],
+) -> str:
+    net_params = list(model.parameters())
+    ema_params = list(ema_model.parameters())
+    prior_minutes_base = float(state.prior_minutes)
+    t_start = time.perf_counter()
+    stop_reason = 'epoch_cap'
+
+    while True:
+        if state.phase == 'trunk' and state.trunk_epoch >= cfg.epochs and cfg.cooldown_epochs <= 0:
+            break
+        if state.phase == 'cooldown' and state.cooldown_epoch >= cfg.cooldown_epochs:
+            stop_reason = 'wsd_cooldown_complete'
+            break
+        if cfg.stop_after_epoch is not None and state.global_epoch >= int(cfg.stop_after_epoch):
+            stop_reason = 'stop_after_epoch'
+            break
+
+        phase_now = state.phase
+        state.global_epoch += 1
+        if phase_now == 'trunk':
+            state.trunk_epoch += 1
+            active_lr_at = trunk_lr_at
+            lr_step_in = state.step
+            active_beta2 = cfg.adam_beta2
+        else:
+            assert cd_lr_at is not None
+            state.cooldown_epoch += 1
+            active_lr_at = cd_lr_at
+            lr_step_in = state.cooldown_step
+            active_beta2 = cfg.cooldown_beta2
+
+        if device.type == 'cuda':
+            torch.cuda.reset_peak_memory_stats(device)
+        state.step, lr_step_out, train_loss, grad_norm = _train_one_epoch(
+            cfg, state.global_epoch, state.step, model, encoder, train_x, train_w,
+            optimizer, active_lr_at, net_params, ema_params,
+            device=device, use_amp=use_amp, lr_step=lr_step_in,
+        )
+        if phase_now == 'cooldown':
+            state.cooldown_step = lr_step_out
+
+        keep_n = 2 if (phase_now == 'cooldown' and state.cooldown_epoch >= cfg.cooldown_epochs) else 0
+        val_metrics, leg_guided, leg_unguided = _evaluate_epoch_metrics(
+            cfg, ema_model, encoder, validator, val_x, val_w,
+            epoch=state.global_epoch, keep_samples=keep_n, device=device, use_amp=use_amp,
+            regmb_names=regmb_names, known_train_keys=known_train_keys,
+            known_train_lineups=known_train_lineups,
+        )
+        elapsed_min = round(prior_minutes_base + (time.perf_counter() - t_start) / 60.0, 3)
+        entry: dict[str, Any] = {
+            'epoch': state.global_epoch, 'phase': phase_now,
+            'phase_epoch': state.trunk_epoch if phase_now == 'trunk' else state.cooldown_epoch,
+            'trunk_epoch': state.trunk_epoch if phase_now == 'trunk' else state.trunk_best_epoch,
+            'cooldown_epoch': 0 if phase_now == 'trunk' else state.cooldown_epoch,
+            'cooldown_progress': 0.0 if phase_now == 'trunk' else min(1.0, state.cooldown_step / float(max(cd_total_steps, 1))),
+            'beta2': float(active_beta2), 'step': state.step,
+            'lr': float(optimizer.param_groups[0]['lr']), 'grad_norm': grad_norm, 'train_loss': train_loss,
+            **val_metrics, **leg_guided, 'unguided': leg_unguided,
+            'minutes': elapsed_min,
+        }
+        trunk_stop_now, non_finite = _update_best_checkpoints(
+            cfg, state, paths, model, ema_model, optimizer, selection, cooldown_selection,
+            entry, train_loss, run_config_dict,
+        )
+        sel_fields = selection.summary()
+        entry.update({
+            'best_epoch': sel_fields['best_epoch'],
+            'best_metric': sel_fields['best_metric'],
+            'best_metric_value': sel_fields['best_metric_value'],
+            'best_illegal_share': sel_fields['best_illegal_share'],
+            'best_val_loss': sel_fields['best_val_loss'],
+            'best_val_loss_epoch': sel_fields['best_val_loss_epoch'],
+        })
+        _attach_cuda_peak_stats(entry, device)
+        state.curves.append(entry)
+
+        done_now, reason_now = _decide_post_epoch_transition(
+            cfg, run_name, state, paths, model, ema_model, optimizer,
+            non_finite=non_finite, trunk_stop_now=trunk_stop_now,
+        )
+        state.prior_minutes = elapsed_min
+        _save_resume_state(
+            paths.resume_path, arm=cfg.arm, state=state,
+            model=model, ema_model=ema_model, optimizer=optimizer,
+            selection=selection, cooldown_selection=cooldown_selection,
+            provenance=_resume_provenance(cfg),
+        )
+        _atomic_write_json(
+            paths.json_path,
+            _build_result_doc(
+                cfg, run_name, reader_name, run_config_dict, state, selection, cooldown_selection, tracker,
+                status='done' if done_now else 'running',
+                stop_reason=reason_now if done_now else None,
+                minutes=elapsed_min,
+            ),
+        )
+        _log_epoch_to_wandb(tracker, entry, state.global_epoch)
+        _print_epoch_line(run_name, entry)
+        if done_now:
+            stop_reason = reason_now or stop_reason
+            break
+    return stop_reason
+
+
 def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -> dict[str, Any]:
-    """Run full training for one `#566` arm up to early stopping or `effective_end_epoch()`."""
-    _validate_run_config(cfg)
+    """Run full training for one `#566` / `#572` / `#594` arm (including optional early-stopped WSD cooldown)."""
+    validate_run_config(cfg)
     device = resolve_device(cfg.device)
     use_amp = resolve_amp_bf16(cfg.amp_bf16, device)
     out_dir = Path(cfg.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     run_name = cfg.effective_run_name()
     reader_name = cfg.effective_reader_name()
+    paths = _make_run_paths(out_dir, run_name)
 
     vocab = edata.load_regmb_vocab()
     regmb_names = ipg.vocabulary()
@@ -1641,6 +2300,7 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
     train_x, train_w = data['train_x'][:cfg.max_train_rows], data['train_w'][:cfg.max_train_rows]
     val_x, val_w = data['val_x'][:cfg.max_val_rows], data['val_w'][:cfg.max_val_rows]
     known_train_keys = edata.canonical_team_keys_from_npz(train_x, vocab)
+    known_train_lineups = edata.canonical_lineups_from_npz(train_x, vocab)
 
     tokenizer = load_ettin_tokenizer() if cfg.arm == 'net84_bpe50k_endpad_shuffled' else None
     encoder = ArmDataEncoder(cfg.arm, vocab, tokenizer=tokenizer, max_seq_len=cfg.max_seq_len)
@@ -1649,29 +2309,27 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
     cfg, vram_autotune = _resolve_train_batches(cfg, run_name, model, encoder, train_x, train_w, device=device, use_amp=use_amp)
 
     ema_model = copy.deepcopy(model).eval()
-    net_params = list(model.parameters())
-    ema_params = list(ema_model.parameters())
-    optimizer, fused_adamw = _make_adamw(net_params, lr=cfg.peak_lr, wd=cfg.weight_decay, device=device)
+    _retie_single_head_if_needed(ema_model)
+    optimizer, fused_adamw = _make_adamw(
+        list(model.parameters()), lr=cfg.peak_lr, wd=cfg.weight_decay, device=device, beta2=cfg.adam_beta2,
+    )
 
     steps_per_epoch = math.ceil(len(train_x) / cfg.global_batch)
-    total_steps = steps_per_epoch * cfg.epochs
-    lr_at = lr_sched.make_lr_at(
-        'gidd_cosine', peak_lr=cfg.peak_lr, total_steps=total_steps,
-        warmup_steps=min(cfg.warmup_steps, max(1, total_steps // 10)), min_lr=cfg.min_lr,
-    )
+    trunk_lr_at, cd_lr_at, trunk_total_steps, cd_total_steps = _build_phase_schedules(cfg, steps_per_epoch)
     selection = TrainingSelection(
         best_metric=cfg.best_metric,
         stop_metric=cfg.stop_metric,
         patience=cfg.patience if cfg.patience > 0 else None,
         threshold=cfg.early_stopping_threshold,
     )
-
-    resume_path = out_dir / f'{run_name}_resume.pt'
-    best_path = out_dir / f'{run_name}.pt'
-    json_path = out_dir / f'{run_name}.json'
-    matched_dir = out_dir / 'matched_epochs'
-    start_epoch, step, curves, prior_minutes, saved_wandb_id = _maybe_load_resume(
-        cfg, run_name, resume_path, model, ema_model, optimizer, selection,
+    cooldown_selection = TrainingSelection(
+        best_metric=cfg.best_metric,
+        stop_metric=cfg.stop_metric,
+        patience=None,
+        threshold=0.0,
+    )
+    state = _maybe_load_resume(
+        cfg, run_name, paths.resume_path, model, ema_model, optimizer, selection, cooldown_selection,
     )
 
     run_config_dict = {
@@ -1688,117 +2346,38 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
         'fused_adamw': fused_adamw,
         'vram_autotune': vram_autotune,
         'steps_per_epoch': steps_per_epoch,
-        'total_steps': total_steps,
+        'total_steps': trunk_total_steps,
+        'cooldown_total_steps': cd_total_steps,
     }
     tracker = (
         wandb_track.from_cli_args(
             wandb_args, name=reader_name, job_type='train',
-            tags=('issue-566', cfg.arm, 'phase-change'), config=run_config_dict,
-            smoke=cfg.smoke, run_id=saved_wandb_id, resume='allow' if saved_wandb_id else None,
+            tags=cfg.effective_wandb_tags(), config=run_config_dict,
+            smoke=cfg.smoke, run_id=state.wandb_run_id, resume='allow' if state.wandb_run_id else None,
         )
         if wandb_args is not None else wandb_track.WandbTracker(disabled=True)
     )
 
     validator = sv.Validator(showdown=cfg.showdown_dir)
-    t_start = time.perf_counter()
-    stop_reason = 'epoch_cap'
-    end_epoch = cfg.effective_end_epoch()
-
     try:
         with tracker:
-            active_run_id = getattr(getattr(tracker, 'run', None), 'id', None) or saved_wandb_id
-            for ep_idx in range(start_epoch, end_epoch):
-                epoch = ep_idx + 1
-                if device.type == 'cuda':
-                    torch.cuda.reset_peak_memory_stats(device)
-                step, train_loss, grad_norm = _train_one_epoch(
-                    cfg, epoch, step, model, encoder, train_x, train_w,
-                    optimizer, lr_at, net_params, ema_params, device=device, use_amp=use_amp,
-                )
-                val_metrics = evaluate_val_loss(
-                    cfg.arm, ema_model, encoder, val_x, val_w,
-                    device=device, val_batch=cfg.val_batch, strata_t=cfg.val_strata_t,
-                    val_shuffle_slots=cfg.val_shuffle_slots, shuffle_moves=cfg.shuffle_moves, use_amp_bf16=use_amp,
-                )
-                leg_guided = evaluate_legality_mode(
-                    cfg.arm, ema_model, encoder, validator,
-                    device=device, n_teams=cfg.legality_teams,
-                    ask=cfg.legality_ask, guidance=cfg.legality_guidance,
-                    seed=cfg.legality_seed, batch_size=cfg.legality_batch,
-                    regmb_names=regmb_names, known_train_keys=known_train_keys,
-                    use_amp_bf16=use_amp, keep_samples=2 if epoch in (1, 20, 33, 40, 80) else 0,
-                )
-                leg_unguided = evaluate_legality_mode(
-                    cfg.arm, ema_model, encoder, validator,
-                    device=device, n_teams=cfg.legality_teams,
-                    ask=None, guidance=1.0,
-                    seed=cfg.legality_seed + 10_000, batch_size=cfg.legality_batch,
-                    regmb_names=regmb_names, known_train_keys=known_train_keys,
-                    use_amp_bf16=use_amp, keep_samples=0,
-                )
-
-                elapsed_min = round(prior_minutes + (time.perf_counter() - t_start) / 60.0, 3)
-                entry: dict[str, Any] = {
-                    'epoch': epoch, 'step': step, 'lr': float(optimizer.param_groups[0]['lr']),
-                    'grad_norm': grad_norm, 'train_loss': train_loss,
-                    **val_metrics, **leg_guided, 'unguided': leg_unguided,
-                    'minutes': elapsed_min,
-                }
-                decision = selection.observe_entry(epoch, entry, step=step, train_loss=train_loss)
-                sel_fields = selection.summary()
-                entry.update({
-                    'best_epoch': sel_fields['best_epoch'],
-                    'best_metric': sel_fields['best_metric'],
-                    'best_metric_value': sel_fields['best_metric_value'],
-                    'best_illegal_share': sel_fields['best_illegal_share'],
-                    'best_val_loss': sel_fields['best_val_loss'],
-                    'best_val_loss_epoch': sel_fields['best_val_loss_epoch'],
-                })
-                _attach_cuda_peak_stats(entry, device)
-                curves.append(entry)
-
-                ckpt_meta = {**run_config_dict, **sel_fields}
-                if decision.is_best:
-                    _save_model_checkpoint(best_path, ema_model, arm=cfg.arm, epoch=epoch, meta=ckpt_meta)
-                if epoch in set(cfg.matched_epochs):
-                    _save_model_checkpoint(matched_dir / f'{run_name}_ep{epoch:02d}.pt', ema_model, arm=cfg.arm, epoch=epoch, meta=ckpt_meta)
-                _save_resume_state(
-                    resume_path, arm=cfg.arm, epoch=epoch, step=step,
-                    model=model, ema_model=ema_model, optimizer=optimizer,
-                    selection=selection, curves=curves,
-                    prior_minutes=elapsed_min, wandb_run_id=active_run_id,
-                    provenance=_resume_provenance(cfg),
-                )
-
-                if decision.non_finite:
-                    stop_reason = 'non_finite_loss'
-                elif decision.should_stop:
-                    stop_reason = 'early_stopping'
-                elif cfg.stop_after_epoch is not None and epoch >= cfg.stop_after_epoch:
-                    stop_reason = 'stop_after_epoch'
-                done_now = decision.non_finite or decision.should_stop or epoch >= end_epoch
-                _atomic_write_json(
-                    json_path,
-                    _build_result_doc(
-                        cfg, run_name, reader_name, run_config_dict, selection, curves, tracker,
-                        status='done' if done_now else 'running',
-                        stop_reason=stop_reason if done_now else None,
-                        stopped_epoch=epoch, minutes=elapsed_min,
-                    ),
-                )
-                _log_epoch_to_wandb(tracker, entry, epoch)
-                _print_epoch_line(run_name, entry)
-                if decision.non_finite or decision.should_stop:
-                    break
-
-            final_doc = _build_result_doc(
-                cfg, run_name, reader_name, run_config_dict, selection, curves, tracker,
-                status='done', stop_reason=stop_reason,
-                stopped_epoch=curves[-1]['epoch'] if curves else start_epoch,
-                minutes=curves[-1]['minutes'] if curves else prior_minutes,
+            state.wandb_run_id = getattr(getattr(tracker, 'run', None), 'id', None) or state.wandb_run_id
+            stop_reason = _run_training_loop(
+                cfg, run_name, reader_name, paths, state, model, ema_model, encoder,
+                optimizer, selection, cooldown_selection, tracker, validator,
+                train_x, train_w, val_x, val_w,
+                run_config_dict=run_config_dict, trunk_lr_at=trunk_lr_at,
+                cd_lr_at=cd_lr_at, cd_total_steps=cd_total_steps,
+                device=device, use_amp=use_amp, regmb_names=regmb_names,
+                known_train_keys=known_train_keys, known_train_lineups=known_train_lineups,
             )
-            _atomic_write_json(json_path, final_doc)
-            tracker.log_summary(final_doc, stop_reason=stop_reason, checkpoint_name=best_path.name)
+            final_doc = _build_result_doc(
+                cfg, run_name, reader_name, run_config_dict, state, selection, cooldown_selection, tracker,
+                status='done', stop_reason=stop_reason,
+                minutes=state.curves[-1]['minutes'] if state.curves else state.prior_minutes,
+            )
+            _atomic_write_json(paths.json_path, final_doc)
+            tracker.log_summary(final_doc, stop_reason=stop_reason, checkpoint_name=paths.best_path.name)
             return final_doc
     finally:
         validator.close()
@@ -1809,7 +2388,7 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
 # ---------------------------------------------------------------------------
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description='Train or preflight Net84 vs. BPE 50k arms (#566).')
+    p = argparse.ArgumentParser(description='Train or preflight Net84 vs. BPE 50k arms (#566 / #572).')
     p.add_argument('--mode', choices=('train', 'preflight'), default='train')
     p.add_argument('--arm', choices=tuple(ARM_READER_NAMES.keys()), required=True)
     p.add_argument('--table', required=True, help='Path to lossdata84_foul_play_ridge_214k.npz')
@@ -1822,13 +2401,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--micro-batch', type=int, default=DEFAULT_GLOBAL_BATCH)
     p.add_argument('--val-batch', type=int, default=128)
     p.add_argument('--legality-batch', type=int, default=64)
+    p.add_argument('--lr-schedule', choices=lr_sched.SCHEDULES, default='gidd_cosine')
     p.add_argument('--peak-lr', type=float, default=DEFAULT_PEAK_LR)
     p.add_argument('--min-lr', type=float, default=DEFAULT_MIN_LR)
     p.add_argument('--warmup-steps', type=int, default=DEFAULT_WARMUP_STEPS)
+    p.add_argument('--adam-beta2', type=float, default=DEFAULT_ADAM_BETA2)
+    p.add_argument('--cooldown-epochs', type=int, default=0)
+    p.add_argument('--cooldown-min-lr', type=float, default=0.0)
+    p.add_argument('--cooldown-beta2', type=float, default=DEFAULT_COOLDOWN_BETA2)
+    p.add_argument('--cooldown-warmup-steps', type=int, default=0)
+    p.add_argument('--init-from-checkpoint', default=None)
     p.add_argument('--weight-decay', type=float, default=DEFAULT_WEIGHT_DECAY)
     p.add_argument('--grad-clip', type=float, default=DEFAULT_GRAD_CLIP)
     p.add_argument('--ema-decay', type=float, default=DEFAULT_EMA_DECAY)
     p.add_argument('--patience', type=int, default=DEFAULT_PATIENCE)
+    p.add_argument('--early-stopping-threshold', type=float, default=0.0)
     p.add_argument('--best-metric', choices=BEST_METRICS, default='unguided_illegal_share')
     p.add_argument('--stop-metric', choices=STOP_METRICS, default=None)
     p.add_argument('--max-seq-len', type=int, default=bdata.MAX_SEQ_LEN)
@@ -1856,6 +2443,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.wandb_group is None:
         args.wandb_group = 'net84-bpe-50k-phase-change-566'
+    raw_tags = args.wandb_tags or ''
+    tags = tuple(t.strip() for t in str(raw_tags).split(',') if t.strip())
     cfg = RunConfig(
         arm=args.arm,
         table_path=args.table,
@@ -1868,13 +2457,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         micro_batch=args.micro_batch,
         val_batch=args.val_batch,
         legality_batch=args.legality_batch,
+        lr_schedule=args.lr_schedule,
         peak_lr=args.peak_lr,
         min_lr=args.min_lr,
         warmup_steps=args.warmup_steps,
+        adam_beta2=args.adam_beta2,
+        cooldown_epochs=args.cooldown_epochs,
+        cooldown_min_lr=args.cooldown_min_lr,
+        cooldown_beta2=args.cooldown_beta2,
+        cooldown_warmup_steps=args.cooldown_warmup_steps,
+        init_from_checkpoint=args.init_from_checkpoint,
         weight_decay=args.weight_decay,
         grad_clip=args.grad_clip,
         ema_decay=args.ema_decay,
         patience=args.patience,
+        early_stopping_threshold=args.early_stopping_threshold,
         best_metric=args.best_metric,
         stop_metric=(
             args.stop_metric
@@ -1898,6 +2495,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         smoke=args.smoke,
         showdown_dir=args.showdown_dir,
         wandb_group=args.wandb_group,
+        wandb_tags=tags,
     )
     if args.mode == 'preflight':
         receipt = run_preflight(cfg)

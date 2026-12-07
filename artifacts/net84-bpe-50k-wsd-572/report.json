@@ -1,0 +1,58 @@
+{
+  "issue": 572,
+  "verdict": "gate_a_failed_pure_rope_eos_singularity",
+  "gate_a_passed": false,
+  "baseline_566": {
+    "code_id": "net84_bpe50k_endpad_shuffled",
+    "best_epoch": 80,
+    "best_val_loss": 0.4299619269855855,
+    "final_content_ce": 0.7916639866786739
+  },
+  "wsd_572": {
+    "code_id": "net84_bpe50k_endpad_wsd",
+    "trunk_stop_reason": "epoch_cap",
+    "trunk_best_epoch": 80,
+    "trunk_best_val_loss": 0.42883322114906547,
+    "cooldown_epochs_completed": 15,
+    "best_epoch": 95,
+    "best_val_loss": 0.42297097904067155,
+    "final_content_ce": 0.7805941761460046,
+    "final_eos_ce": 0.006466289488308801,
+    "minutes": 1060.03,
+    "peak_guided_epoch": 45,
+    "peak_guided_legal": 0.78125,
+    "peak_unguided_epoch": 34,
+    "peak_unguided_legal": 0.21875,
+    "best_raw_audit_mode": "random_order__T0.9__guided",
+    "best_raw_audit_legal": 0.140625,
+    "best_raw_audit_ci95": [
+      0.0758,
+      0.2462
+    ],
+    "best_raw_audit_eff_species": 19.543124947913192,
+    "trunk_audit_gate_a": false,
+    "best_audit_gate_a": false,
+    "wandb": {
+      "project": "battle-factory-of-porygon-pi",
+      "run_id": "0265e02i",
+      "run_name": "Early-stopped WSD cooldown (5e-4 \u2192 0)",
+      "mode": "offline"
+    }
+  },
+  "causal_mps_checks": [
+    {
+      "label": "Guided confidence\n(no [SEP] step 0, n = 16)",
+      "legal": 0.625,
+      "parseable": 0.625,
+      "eff_sp": 6.3,
+      "lineups": "2/16"
+    },
+    {
+      "label": "Unguided random order\n(no [SEP] <190, n = 16)",
+      "legal": 0.25,
+      "parseable": 0.8125,
+      "eff_sp": 27.6,
+      "lineups": "13/16"
+    }
+  ]
+}

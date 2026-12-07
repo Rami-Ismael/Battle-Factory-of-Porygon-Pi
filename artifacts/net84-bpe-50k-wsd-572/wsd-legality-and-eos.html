@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guided legality hits 78.1% at ep 45–50 before pure-RoPE [SEP] commits at position 0</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:470px}
+</style>
+</head>
+<body>
+<main>
+<h1>Guided legality hits 78.1% at ep 45–50 before pure-RoPE [SEP] commits at position 0</h1>
+<p class="sub">Standard confidence-order decoding (272 passes, n = 64/mode/epoch, tables = False, repair = False).</p>
+<div id="chart"></div>
+<p class="note">Training mean team length is 228.2 tokens. When mean first [SEP] drops to pos 0 (ep 38–42, 57–58, 63–95), parsing truncates 100% of teams to empty strings.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"grid": {"left": 64, "right": 66, "top": 118, "bottom": 72}, "legend": {"top": 0, "type": "plain", "itemGap": 14, "textStyle": {"fontSize": 11.5}, "data": ["Guided first-try legal (left)", "Unguided first-try legal (left)", "Guided mean first [SEP] pos (right)", "Unguided mean first [SEP] pos (right)"]}, "tooltip": {"trigger": "axis"}, "dataZoom": [{"type": "inside"}, {"type": "slider", "bottom": 8, "height": 18}], "xAxis": {"type": "value", "min": 1, "max": 95, "name": "Epoch", "nameLocation": "middle", "nameGap": 30}, "yAxis": [{"type": "value", "min": 0, "max": 1, "name": "First-try legality", "nameLocation": "middle", "nameGap": 46, "axisLabel": {"formatter": "js:v => Math.round(v * 100) + '%'"}}, {"type": "value", "min": 0, "max": 272, "name": "Mean first [SEP] token index", "nameLocation": "middle", "nameGap": 48, "splitLine": {"show": false}}], "series": [{"type": "line", "name": "Guided first-try legal (left)", "yAxisIndex": 0, "color": "#168a74", "symbolSize": 3, "lineStyle": {"width": 2.5}, "emphasis": {"focus": "series"}, "markLine": {"symbol": "none", "silent": true, "lineStyle": {"color": "#4f6ef7", "type": "dashed", "width": 1.4}, "label": {"formatter": "ep 80 cooldown", "position": "insideEndTop", "fontSize": 11}, "data": [{"xAxis": 80}]}, "data": [[1, 0.0], [2, 0.0], [3, 0.0], [4, 0.0], [5, 0.3438], [6, 0.3281], [7, 0.3125], [8, 0.5312], [9, 0.5469], [10, 0.5625], [11, 0.6406], [12, 0.5938], [13, 0.4375], [14, 0.3594], [15, 0.3906], [16, 0.5938], [17, 0.4531], [18, 0.4531], [19, 0.5938], [20, 0.5156], [21, 0.4062], [22, 0.5781], [23, 0.5469], [24, 0.5469], [25, 0.5938], [26, 0.6094], [27, 0.5625], [28, 0.6406], [29, 0.5625], [30, 0.5312], [31, 0.5469], [32, 0.5938], [33, 0.5156], [34, 0.625], [35, 0.6094], [36, 0.4688], [37, 0.5938], [38, 0.0], [39, 0.0], [40, 0.0], [41, 0.0], [42, 0.0], [43, 0.5938], [44, 0.4844], [45, 0.7812], [46, 0.6406], [47, 0.5469], [48, 0.625], [49, 0.6562], [50, 0.7812], [51, 0.5781], [52, 0.6719], [53, 0.6719], [54, 0.5938], [55, 0.5625], [56, 0.5938], [57, 0.0], [58, 0.0], [59, 0.5781], [60, 0.6406], [61, 0.5625], [62, 0.5938], [63, 0.0], [64, 0.0], [65, 0.0], [66, 0.0], [67, 0.0], [68, 0.0], [69, 0.0], [70, 0.0], [71, 0.0], [72, 0.0], [73, 0.0], [74, 0.0], [75, 0.0], [76, 0.0], [77, 0.0], [78, 0.0], [79, 0.0], [80, 0.0], [81, 0.0], [82, 0.0], [83, 0.0], [84, 0.0], [85, 0.0], [86, 0.0], [87, 0.0], [88, 0.0], [89, 0.0], [90, 0.0], [91, 0.0], [92, 0.0], [93, 0.0], [94, 0.0], [95, 0.0]]}, {"type": "line", "name": "Unguided first-try legal (left)", "yAxisIndex": 0, "color": "#e0702a", "symbolSize": 3, "lineStyle": {"width": 2.0}, "emphasis": {"focus": "series"}, "data": [[1, 0.0], [2, 0.0], [3, 0.0], [4, 0.0], [5, 0.0], [6, 0.0], [7, 0.0], [8, 0.0], [9, 0.0], [10, 0.0], [11, 0.0156], [12, 0.0], [13, 0.0156], [14, 0.0312], [15, 0.0], [16, 0.1406], [17, 0.0625], [18, 0.0625], [19, 0.0625], [20, 0.0156], [21, 0.0469], [22, 0.0625], [23, 0.0469], [24, 0.0], [25, 0.0469], [26, 0.0781], [27, 0.1562], [28, 0.1406], [29, 0.1094], [30, 0.0], [31, 0.0], [32, 0.0], [33, 0.125], [34, 0.2188], [35, 0.0781], [36, 0.0156], [37, 0.0156], [38, 0.0312], [39, 0.0], [40, 0.0], [41, 0.1875], [42, 0.0], [43, 0.0], [44, 0.0], [45, 0.0], [46, 0.0], [47, 0.0], [48, 0.0781], [49, 0.0], [50, 0.0], [51, 0.0], [52, 0.0], [53, 0.0], [54, 0.0], [55, 0.0], [56, 0.0], [57, 0.0], [58, 0.0], [59, 0.0], [60, 0.0], [61, 0.0], [62, 0.0], [63, 0.0], [64, 0.0], [65, 0.0], [66, 0.0], [67, 0.0], [68, 0.0], [69, 0.0], [70, 0.0], [71, 0.0], [72, 0.0], [73, 0.0], [74, 0.0], [75, 0.0], [76, 0.0], [77, 0.0], [78, 0.0], [79, 0.0], [80, 0.0], [81, 0.0], [82, 0.0], [83, 0.0], [84, 0.0], [85, 0.0], [86, 0.0], [87, 0.0], [88, 0.0], [89, 0.0], [90, 0.0], [91, 0.0], [92, 0.0], [93, 0.0], [94, 0.0], [95, 0.0]]}, {"type": "line", "name": "Guided mean first [SEP] pos (right)", "yAxisIndex": 1, "color": "#2a78d6", "symbolSize": 2, "lineStyle": {"width": 1.8, "type": "dashed"}, "emphasis": {"focus": "series"}, "data": [[1, 199.5], [2, 220.4], [3, 226.3], [4, 225.6], [5, 235.2], [6, 233.1], [7, 235.5], [8, 234.6], [9, 235.6], [10, 236.4], [11, 236.5], [12, 237.3], [13, 236.8], [14, 235.4], [15, 236.5], [16, 236.9], [17, 235.7], [18, 235.4], [19, 235.9], [20, 235.7], [21, 235.9], [22, 235.9], [23, 235.5], [24, 235.5], [25, 236.0], [26, 236.6], [27, 236.3], [28, 236.3], [29, 234.6], [30, 234.1], [31, 231.5], [32, 235.0], [33, 235.0], [34, 234.5], [35, 234.8], [36, 235.2], [37, 235.9], [38, 0.5], [39, 0.0], [40, 0.0], [41, 0.1], [42, 0.4], [43, 236.0], [44, 234.3], [45, 235.4], [46, 235.9], [47, 236.2], [48, 236.5], [49, 235.9], [50, 237.9], [51, 236.9], [52, 235.5], [53, 236.6], [54, 236.5], [55, 235.2], [56, 236.5], [57, 0.1], [58, 0.5], [59, 237.0], [60, 236.8], [61, 236.1], [62, 236.6], [63, 0.2], [64, 0.0], [65, 0.0], [66, 0.0], [67, 0.0], [68, 0.1], [69, 0.2], [70, 0.1], [71, 0.0], [72, 0.0], [73, 0.0], [74, 0.0], [75, 0.0], [76, 0.0], [77, 0.0], [78, 0.0], [79, 0.0], [80, 0.0], [81, 0.0], [82, 0.0], [83, 0.0], [84, 0.0], [85, 0.0], [86, 0.0], [87, 0.0], [88, 0.2], [89, 0.0], [90, 0.0], [91, 0.0], [92, 0.0], [93, 0.0], [94, 0.2], [95, 0.2]]}, {"type": "line", "name": "Unguided mean first [SEP] pos (right)", "yAxisIndex": 1, "color": "#d9483b", "symbolSize": 2, "lineStyle": {"width": 1.8, "type": "dotted"}, "emphasis": {"focus": "series"}, "data": [[1, 203.8], [2, 174.4], [3, 176.4], [4, 175.6], [5, 177.9], [6, 184.8], [7, 179.8], [8, 181.1], [9, 187.6], [10, 191.9], [11, 193.1], [12, 189.0], [13, 196.8], [14, 194.0], [15, 181.3], [16, 198.1], [17, 197.1], [18, 191.0], [19, 193.5], [20, 199.4], [21, 194.6], [22, 199.2], [23, 198.8], [24, 1.3], [25, 187.6], [26, 192.6], [27, 201.6], [28, 199.4], [29, 192.8], [30, 1.3], [31, 2.8], [32, 2.9], [33, 202.0], [34, 208.2], [35, 185.4], [36, 166.7], [37, 181.5], [38, 179.7], [39, 1.0], [40, 0.8], [41, 197.2], [42, 3.7], [43, 0.5], [44, 0.0], [45, 0.0], [46, 1.8], [47, 2.4], [48, 83.9], [49, 0.6], [50, 0.0], [51, 0.0], [52, 0.1], [53, 0.0], [54, 0.1], [55, 0.1], [56, 0.0], [57, 0.0], [58, 0.5], [59, 0.0], [60, 0.0], [61, 0.0], [62, 0.0], [63, 0.0], [64, 0.0], [65, 0.0], [66, 0.0], [67, 0.0], [68, 0.0], [69, 0.0], [70, 0.0], [71, 0.0], [72, 0.0], [73, 0.0], [74, 0.0], [75, 0.0], [76, 0.0], [77, 0.0], [78, 0.0], [79, 0.0], [80, 0.0], [81, 0.0], [82, 0.0], [83, 0.0], [84, 0.0], [85, 0.0], [86, 0.0], [87, 0.0], [88, 0.0], [89, 0.0], [90, 0.0], [91, 0.0], [92, 0.0], [93, 0.0], [94, 0.0], [95, 0.0]]}], "animation": false}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

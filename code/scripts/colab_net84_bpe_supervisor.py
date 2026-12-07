@@ -53,7 +53,9 @@ REPO_SCRIPT_FILES: tuple[str, ...] = (
     'net84_bpe_data.py',
     'net84_bpe_models.py',
     'net84_bpe_train.py',
+    'net84_bpe_decode_audit.py',
     'ettin_mdlm_data.py',
+    'ettin_mdlm_sample.py',
     'inplace_prompt_grid.py',
     'mask_paste.py',
     'masked_diffusion_text.py',
@@ -271,11 +273,34 @@ def sync_wandb_offline(local_wandb_dir: Path, *, only_names: set[str] | None = N
             log(f'  W&B sync warning ({run_dir.name}, rc={proc.returncode}): {out[-400:]}')
 
 
+def _upload_local_checkpoints_if_missing(
+    session: str,
+    run_name: str,
+    local_arm_dir: Path,
+    *,
+    lock_file: Path,
+) -> None:
+    for fname in (f'{run_name}_resume.pt', f'{run_name}_trunk_best_state.pt', f'{run_name}_trunk_best.pt'):
+        local_ckpt = local_arm_dir / fname
+        if not local_ckpt.exists():
+            continue
+        remote_ckpt = f'/content/outputs/{run_name}/{fname}'
+        chk = run_colab(
+            ['exec', '-s', session, '--timeout', '30'],
+            lock_file=lock_file,
+            stdin_text=f"from pathlib import Path; print('HAS_CKPT', Path({remote_ckpt!r}).exists())",
+            timeout=60,
+        )
+        if 'HAS_CKPT False' in chk.stdout:
+            log(f'[{session}] Uploading local checkpoint {fname}...')
+            upload_chunked(session, local_ckpt, remote_ckpt, lock_file=lock_file)
+
+
 def _ensure_remote_setup(
     session: str,
     gpu: str,
     bundle_local: Path,
-    arm: str,
+    run_name: str,
     local_arm_dir: Path,
     *,
     lock_file: Path,
@@ -346,18 +371,7 @@ print('UNPACK_OK', flush=True)
             raise RuntimeError(f'Remote unpack failed: {r2.stdout[-600:]}')
         log(f'[{session}] Remote workspace unpacked on {live_gpu}.')
 
-    # Upload local resume checkpoint if remote lacks one
-    local_resume = local_arm_dir / f'{arm}_resume.pt'
-    if local_resume.exists():
-        chk = run_colab(
-            ['exec', '-s', session, '--timeout', '30'],
-            lock_file=lock_file,
-            stdin_text=f"from pathlib import Path; print('HAS_RESUME', Path('/content/outputs/{arm}/{arm}_resume.pt').exists())",
-            timeout=60,
-        )
-        if 'HAS_RESUME False' in chk.stdout:
-            log(f'[{session}] Uploading local resume checkpoint {local_resume.name}...')
-            upload_chunked(session, local_resume, f'/content/outputs/{arm}/{arm}_resume.pt', lock_file=lock_file)
+    _upload_local_checkpoints_if_missing(session, run_name, local_arm_dir, lock_file=lock_file)
     return live_gpu
 
 
@@ -410,14 +424,34 @@ print('PREFLIGHT_OK', flush=True)
     return receipt
 
 
+def _build_train_extra_args(args: argparse.Namespace, run_name: str) -> list[str]:
+    extra = [
+        '--run-name', run_name,
+        '--lr-schedule', str(args.lr_schedule),
+        '--peak-lr', str(float(args.peak_lr)),
+        '--min-lr', str(float(args.min_lr)),
+        '--warmup-steps', str(int(args.warmup_steps)),
+        '--adam-beta2', str(float(args.adam_beta2)),
+        '--patience', str(int(args.patience)),
+        '--early-stopping-threshold', str(float(args.early_stopping_threshold)),
+        '--cooldown-epochs', str(int(args.cooldown_epochs)),
+        '--cooldown-min-lr', str(float(args.cooldown_min_lr)),
+        '--cooldown-beta2', str(float(args.cooldown_beta2)),
+        '--cooldown-warmup-steps', str(int(args.cooldown_warmup_steps)),
+    ]
+    if getattr(args, 'reader_name', ''):
+        extra.extend(['--reader-name', str(args.reader_name)])
+    if getattr(args, 'wandb_tags', ''):
+        extra.extend(['--wandb-tags', str(args.wandb_tags)])
+    return extra
+
+
 def _launch_remote_trainer(
     session: str,
     arm: str,
+    run_name: str,
     *,
-    epochs: int,
-    global_batch: int,
-    target_vram_frac: float,
-    wandb_group: str,
+    args: argparse.Namespace,
     receipt: dict[str, Any],
     live_gpu: str,
     lock_file: Path,
@@ -433,21 +467,22 @@ def _launch_remote_trainer(
             '--no-auto-batch',
         ]
     else:
-        batch_args = ['--auto-batch', '--target-vram-frac', str(float(target_vram_frac))]
+        batch_args = ['--auto-batch', '--target-vram-frac', str(float(args.target_vram_frac))]
 
     cmd = [
         '/usr/bin/python3', '-u', '/content/net84_566/repo/code/scripts/net84_bpe_train.py',
         '--mode', 'train',
         '--arm', arm,
         '--table', '/content/net84_566/results/lossdata84_foul_play_ridge_214k.npz',
-        '--out-dir', f'/content/outputs/{arm}',
-        '--epochs', str(int(epochs)),
-        '--global-batch', str(int(global_batch)),
+        '--out-dir', f'/content/outputs/{run_name}',
+        '--epochs', str(int(args.epochs)),
+        '--global-batch', str(int(args.global_batch)),
+        *_build_train_extra_args(args, run_name),
         *batch_args,
         '--device', 'cuda',
         '--amp-bf16',
         '--showdown-dir', '/content/net84_566/runtime/validator-913da36',
-        '--wandb-group', wandb_group,
+        '--wandb-group', args.wandb_group,
         '--wandb-mode', 'offline',
         '--resume',
     ]
@@ -455,12 +490,12 @@ def _launch_remote_trainer(
 import os, subprocess
 from pathlib import Path
 ps = subprocess.run(['ps', 'aux'], capture_output=True, text=True).stdout
-running = [ln for ln in ps.splitlines() if 'net84_bpe_train.py' in ln and '--mode train' in ln and {arm!r} in ln]
+running = [ln for ln in ps.splitlines() if 'net84_bpe_train.py' in ln and '--mode train' in ln and {run_name!r} in ln]
 if running:
     print('ALREADY_RUNNING', running[0], flush=True)
 else:
     Path('/content/outputs/wandb').mkdir(parents=True, exist_ok=True)
-    log_path = Path('/content/outputs/{arm}.log')
+    log_path = Path('/content/outputs/{run_name}.log')
     env = dict(
         os.environ,
         PYTHONUNBUFFERED='1',
@@ -478,7 +513,7 @@ else:
 
 def _sync_remote_outputs(
     session: str,
-    arm: str,
+    run_name: str,
     local_arm_dir: Path,
     local_wandb_dir: Path,
     *,
@@ -486,19 +521,27 @@ def _sync_remote_outputs(
     download_resume: bool,
 ) -> dict[str, Any] | None:
     local_arm_dir.mkdir(parents=True, exist_ok=True)
-    local_json = local_arm_dir / f'{arm}.json'
-    remote_json = f'/content/outputs/{arm}/{arm}.json'
+    local_json = local_arm_dir / f'{run_name}.json'
+    remote_json = f'/content/outputs/{run_name}/{run_name}.json'
+    extra_ckpts = [
+        f'{run_name}_trunk_best.pt',
+        f'{run_name}_cooldown_best.pt',
+        f'{run_name}_cooldown_final.pt',
+    ]
     chk = run_colab(
         ['exec', '-s', session, '--timeout', '30'],
         lock_file=lock_file,
         stdin_text=(
             f"import json; from pathlib import Path; "
+            f"base=Path('/content/outputs/{run_name}'); "
             f"p=Path({remote_json!r}); "
-            f"mp=Path('/content/outputs/{arm}/matched_epochs'); "
+            f"mp=base / 'matched_epochs'; "
             f"matched=sorted(x.name for x in mp.glob('*.pt')) if mp.exists() else []; "
+            f"extras=[n for n in {extra_ckpts!r} if (base / n).exists()]; "
+            f"has_tbs=(base / '{run_name}_trunk_best_state.pt').exists(); "
             f"wp=Path('/content/outputs/wandb'); "
             f"wruns=sorted(x.name for x in wp.rglob('offline-run-*') if x.is_dir()) if wp.exists() else []; "
-            f"print('SYNC_LIST', json.dumps({{'has_json': p.exists(), 'matched': matched, 'wruns': wruns}}))"
+            f"print('SYNC_LIST', json.dumps({{'has_json': p.exists(), 'matched': matched, 'extras': extras, 'has_tbs': has_tbs, 'wruns': wruns}}))"
         ),
         timeout=60,
     )
@@ -508,17 +551,21 @@ def _sync_remote_outputs(
         return None
 
     run_colab(['download', '-s', session, remote_json, str(local_json)], lock_file=lock_file, timeout=120)
-    run_colab(['download', '-s', session, f'/content/outputs/{arm}.log', str(local_arm_dir / f'{arm}.log')], lock_file=lock_file, timeout=120, check=False)
-    run_colab(['download', '-s', session, f'/content/outputs/{arm}/{arm}.pt', str(local_arm_dir / f'{arm}.pt')], lock_file=lock_file, timeout=240, check=False)
+    run_colab(['download', '-s', session, f'/content/outputs/{run_name}.log', str(local_arm_dir / f'{run_name}.log')], lock_file=lock_file, timeout=120, check=False)
+    run_colab(['download', '-s', session, f'/content/outputs/{run_name}/{run_name}.pt', str(local_arm_dir / f'{run_name}.pt')], lock_file=lock_file, timeout=240, check=False)
+    for ename in info.get('extras') or []:
+        run_colab(['download', '-s', session, f'/content/outputs/{run_name}/{ename}', str(local_arm_dir / ename)], lock_file=lock_file, timeout=240, check=False)
     if download_resume:
-        run_colab(['download', '-s', session, f'/content/outputs/{arm}/{arm}_resume.pt', str(local_arm_dir / f'{arm}_resume.pt')], lock_file=lock_file, timeout=300, check=False)
+        run_colab(['download', '-s', session, f'/content/outputs/{run_name}/{run_name}_resume.pt', str(local_arm_dir / f'{run_name}_resume.pt')], lock_file=lock_file, timeout=300, check=False)
+        if info.get('has_tbs'):
+            run_colab(['download', '-s', session, f'/content/outputs/{run_name}/{run_name}_trunk_best_state.pt', str(local_arm_dir / f'{run_name}_trunk_best_state.pt')], lock_file=lock_file, timeout=300, check=False)
 
     matched_local = local_arm_dir / 'matched_epochs'
     matched_local.mkdir(parents=True, exist_ok=True)
     for mname in info['matched']:
         dst = matched_local / mname
         if not dst.exists():
-            run_colab(['download', '-s', session, f'/content/outputs/{arm}/matched_epochs/{mname}', str(dst)], lock_file=lock_file, timeout=240, check=False)
+            run_colab(['download', '-s', session, f'/content/outputs/{run_name}/matched_epochs/{mname}', str(dst)], lock_file=lock_file, timeout=240, check=False)
 
     # Sync offline wandb tarballs
     if info['wruns']:
@@ -540,7 +587,7 @@ with tarfile.open('/content/outputs/wandb_sync.tar.gz', 'w:gz') as tf:
 print('W_TAR_OK')
 """
         run_colab(['exec', '-s', session, '--timeout', '60'], lock_file=lock_file, stdin_text=tar_code, timeout=90, check=False)
-        local_tar = local_wandb_dir / f'{arm}_wandb_sync.tar.gz'
+        local_tar = local_wandb_dir / f'{run_name}_wandb_sync.tar.gz'
         dl = run_colab(['download', '-s', session, '/content/outputs/wandb_sync.tar.gz', str(local_tar)], lock_file=lock_file, timeout=120, check=False)
         if dl.returncode == 0 and local_tar.exists():
             with tarfile.open(local_tar, 'r:gz') as tf:
@@ -550,14 +597,14 @@ print('W_TAR_OK')
     return json.loads(local_json.read_text())
 
 
-def _poll_remote_heartbeat(session: str, arm: str, *, lock_file: Path) -> dict[str, Any]:
+def _poll_remote_heartbeat(session: str, run_name: str, *, lock_file: Path) -> dict[str, Any]:
     hb_code = f"""
 import json, subprocess
 from pathlib import Path
 ps = subprocess.run(['ps', 'aux'], capture_output=True, text=True).stdout
-running = any('net84_bpe_train.py' in ln and '--mode train' in ln and {arm!r} in ln for ln in ps.splitlines())
+running = any('net84_bpe_train.py' in ln and '--mode train' in ln and {run_name!r} in ln for ln in ps.splitlines())
 smi = subprocess.run(['nvidia-smi', '--query-gpu=utilization.gpu,memory.used,memory.total', '--format=csv,noheader'], capture_output=True, text=True).stdout.strip()
-jp = Path('/content/outputs/{arm}/{arm}.json')
+jp = Path('/content/outputs/{run_name}/{run_name}.json')
 doc = json.loads(jp.read_text()) if jp.exists() else {{}}
 curves = doc.get('curves') or []
 last = curves[-1] if curves else {{}}
@@ -565,8 +612,10 @@ print('HB_JSON', json.dumps({{
     'running': running,
     'smi': smi,
     'status': doc.get('status'),
+    'phase': last.get('phase', doc.get('phase')),
     'stop_reason': doc.get('stop_reason'),
     'epoch': last.get('epoch', 0),
+    'lr': last.get('lr'),
     'val_loss': last.get('val_loss'),
     'illegal_share': last.get('illegal_share'),
     'unguided_illegal': (last.get('unguided') or {{}}).get('illegal_share'),
@@ -576,6 +625,56 @@ print('HB_JSON', json.dumps({{
     hb = run_colab(['exec', '-s', session, '--timeout', '45'], lock_file=lock_file, stdin_text=hb_code, timeout=75)
     hb_line = [ln for ln in hb.stdout.splitlines() if ln.startswith('HB_JSON ')][-1]
     return json.loads(hb_line.split('HB_JSON ', 1)[1])
+
+
+def _run_remote_post_audit(
+    session: str,
+    run_name: str,
+    local_arm_dir: Path,
+    *,
+    temperatures: str,
+    lock_file: Path,
+) -> None:
+    """Run 272-pass decoding-order + temperature audit on the warm Colab GPU before stopping VM."""
+    targets: list[tuple[str, str, str]] = [
+        (f'{run_name}_trunk_best.pt', f'audit_{run_name}_trunk_best.json', '1.0'),
+        (f'{run_name}.pt', f'audit_{run_name}_best.json', temperatures),
+        (f'{run_name}_cooldown_final.pt', f'audit_{run_name}_cooldown_final.json', '1.0'),
+    ]
+    for ckpt_name, out_name, temps in targets:
+        remote_ckpt = f'/content/outputs/{run_name}/{ckpt_name}'
+        remote_out = f'/content/outputs/{run_name}/{out_name}'
+        audit_code = f"""
+import os, subprocess
+from pathlib import Path
+if not Path({remote_ckpt!r}).exists():
+    print('AUDIT_SKIP_MISSING', flush=True)
+else:
+    env = dict(os.environ, PYTHONUNBUFFERED='1', PYTORCH_CUDA_ALLOC_CONF={DEFAULT_ALLOC_CONF!r})
+    cmd = [
+        '/usr/bin/python3', '-u', '/content/net84_566/repo/code/scripts/net84_bpe_decode_audit.py',
+        '--checkpoint', {remote_ckpt!r},
+        '--table', '/content/net84_566/results/lossdata84_foul_play_ridge_214k.npz',
+        '--out', {remote_out!r},
+        '--orders', 'standard_conf,random_order',
+        '--temperatures', {temps!r},
+        '--n-teams', '64',
+        '--batch-size', '64',
+        '--device', 'cuda',
+        '--amp-bf16',
+        '--showdown-dir', '/content/net84_566/runtime/validator-913da36',
+    ]
+    proc = subprocess.run(cmd, env=env, text=True)
+    assert proc.returncode == 0, f'audit rc={{proc.returncode}}'
+    print('AUDIT_OK', flush=True)
+"""
+        log(f'[{session}] Running post-training 272-pass audit on {ckpt_name} (T={temps})...')
+        res = run_colab(['exec', '-s', session, '--timeout', '900'], lock_file=lock_file, stdin_text=audit_code, timeout=960, check=False)
+        if 'AUDIT_OK' in res.stdout:
+            run_colab(['download', '-s', session, remote_out, str(local_arm_dir / out_name)], lock_file=lock_file, timeout=120, check=False)
+            log(f'[{session}] Downloaded {out_name}')
+        elif 'AUDIT_SKIP_MISSING' not in res.stdout:
+            log(f'[{session}] Post-audit warning for {ckpt_name}: {res.stdout[-500:]} {res.stderr[-400:]}')
 
 
 def _ensure_preflight_receipt(
@@ -603,7 +702,7 @@ def _ensure_preflight_receipt(
 
 def _monitor_arm_until_stop(
     args: argparse.Namespace,
-    arm: str,
+    run_name: str,
     *,
     local_arm_dir: Path,
     local_wandb_dir: Path,
@@ -613,23 +712,28 @@ def _monitor_arm_until_stop(
 ) -> tuple[bool, int]:
     while True:
         time.sleep(args.heartbeat_sec)
-        st = _poll_remote_heartbeat(args.session, arm, lock_file=lock_file)
+        st = _poll_remote_heartbeat(args.session, run_name, lock_file=lock_file)
         ep = int(st.get('epoch') or 0)
         log(
-            f'[{args.session}] {arm} {"RUNNING" if st["running"] else "STOPPED"} | GPU: {st["smi"]} | '
-            f'ep={ep} val={st.get("val_loss")} ill(g2/g1)={st.get("illegal_share")}/{st.get("unguided_illegal")} '
+            f'[{args.session}] {run_name} ({st.get("phase") or "trunk"}) {"RUNNING" if st["running"] else "STOPPED"} | GPU: {st["smi"]} | '
+            f'ep={ep} lr={st.get("lr")} val={st.get("val_loss")} ill(g2/g1)={st.get("illegal_share")}/{st.get("unguided_illegal")} '
             f'vram={st.get("vram_pct")}% status={st.get("status")}'
         )
         if ep > last_synced_ep or st.get('status') == 'done':
             dl_res = (ep % max(1, args.resume_sync_every) == 0) or st.get('status') == 'done'
             doc = _sync_remote_outputs(
-                args.session, arm, local_arm_dir, local_wandb_dir,
+                args.session, run_name, local_arm_dir, local_wandb_dir,
                 lock_file=lock_file, download_resume=dl_res,
             )
             if doc is not None:
                 last_synced_ep = ep
                 if doc.get('status') == 'done':
-                    log(f'[{args.session}] {arm} COMPLETE ({doc.get("stop_reason")} at ep {doc.get("stopped_epoch")}).')
+                    log(f'[{args.session}] {run_name} COMPLETE ({doc.get("stop_reason")} at ep {doc.get("stopped_epoch")}).')
+                    if getattr(args, 'post_audit', False):
+                        _run_remote_post_audit(
+                            args.session, run_name, local_arm_dir,
+                            temperatures=str(args.audit_temperatures), lock_file=lock_file,
+                        )
                     if stop_vm_on_done:
                         log(f'[{args.session}] Stopping Colab VM...')
                         run_colab(['stop', '-s', args.session], lock_file=lock_file, timeout=120, check=False)
@@ -639,7 +743,7 @@ def _monitor_arm_until_stop(
             tail = run_colab(
                 ['exec', '-s', args.session, '--timeout', '30'],
                 lock_file=lock_file,
-                stdin_text=f"from pathlib import Path; p=Path('/content/outputs/{arm}.log'); print(p.read_text()[-1500:] if p.exists() else 'NO_LOG')",
+                stdin_text=f"from pathlib import Path; p=Path('/content/outputs/{run_name}.log'); print(p.read_text()[-1500:] if p.exists() else 'NO_LOG')",
                 timeout=60, check=False,
             )
             log(f'[{args.session}] Remote log tail:\n{tail.stdout[-1200:]}')
@@ -647,17 +751,18 @@ def _monitor_arm_until_stop(
 
 
 def supervise_one_arm(args: argparse.Namespace, arm: str, *, stop_vm_on_done: bool) -> int:
+    run_name = args.run_name.strip() if (getattr(args, 'run_name', '') and not args.arms) else arm
     bundle_local = Path(args.bundle)
     if args.rebuild_bundle or not bundle_local.exists():
         build_bundle(bundle_local)
     runs_root = Path(args.runs_root)
-    local_arm_dir = runs_root / arm
+    local_arm_dir = runs_root / run_name
     local_wandb_dir = runs_root / 'wandb'
     lock_file = Path(args.lock_file)
 
-    local_json = local_arm_dir / f'{arm}.json'
+    local_json = local_arm_dir / f'{run_name}.json'
     if local_json.exists() and (existing := json.loads(local_json.read_text())).get('status') == 'done':
-        log(f'[{args.session}] {arm} already completed locally ({existing.get("stop_reason")} at ep {existing.get("stopped_epoch")}).')
+        log(f'[{args.session}] {run_name} already completed locally ({existing.get("stop_reason")} at ep {existing.get("stopped_epoch")}).')
         return 0
 
     last_synced_ep = 0
@@ -667,24 +772,21 @@ def supervise_one_arm(args: argparse.Namespace, arm: str, *, stop_vm_on_done: bo
     while True:
         try:
             live_gpu = _ensure_remote_setup(
-                args.session, args.gpu, bundle_local, arm, local_arm_dir,
+                args.session, args.gpu, bundle_local, run_name, local_arm_dir,
                 lock_file=lock_file, max_active_sessions=args.max_active_sessions,
             )
             preflight_receipt = _ensure_preflight_receipt(
                 args, arm, live_gpu, preflight_receipt, runs_root=runs_root, lock_file=lock_file,
             )
             _launch_remote_trainer(
-                args.session, arm,
-                epochs=args.epochs,
-                global_batch=args.global_batch,
-                target_vram_frac=args.target_vram_frac,
-                wandb_group=args.wandb_group,
+                args.session, arm, run_name,
+                args=args,
                 receipt=preflight_receipt,
                 live_gpu=live_gpu,
                 lock_file=lock_file,
             )
             done, last_synced_ep = _monitor_arm_until_stop(
-                args, arm,
+                args, run_name,
                 local_arm_dir=local_arm_dir,
                 local_wandb_dir=local_wandb_dir,
                 lock_file=lock_file,
@@ -709,20 +811,36 @@ def supervise(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description='Colab GPU supervisor for Net84 vs. BPE 50k (#566).')
+    p = argparse.ArgumentParser(description='Colab GPU supervisor for Net84 vs. BPE 50k (#566 / #572).')
     p.add_argument('--build-bundle-only', action='store_true')
     p.add_argument('--session', default='net84_bpe566')
     p.add_argument('--arm', choices=('net84_atomic_shuffled_moves', 'net84_bpe50k_endpad_shuffled', 'net84_atomic_onehead_shuffled'), default='net84_atomic_shuffled_moves')
+    p.add_argument('--run-name', default='', help='Custom run name (defaults to --arm)')
+    p.add_argument('--reader-name', default='', help='Descriptive reader name for JSON and W&B')
     p.add_argument('--arms', default='', help='Comma-separated arms to run sequentially on the same warm VM')
     p.add_argument('--gpu', default='L4')
     p.add_argument('--epochs', type=int, default=80)
     p.add_argument('--global-batch', type=int, default=256)
+    p.add_argument('--lr-schedule', default='gidd_cosine')
+    p.add_argument('--peak-lr', type=float, default=5e-4)
+    p.add_argument('--min-lr', type=float, default=5e-5)
+    p.add_argument('--warmup-steps', type=int, default=1000)
+    p.add_argument('--adam-beta2', type=float, default=0.98)
+    p.add_argument('--patience', type=int, default=3)
+    p.add_argument('--early-stopping-threshold', type=float, default=0.0)
+    p.add_argument('--cooldown-epochs', type=int, default=0)
+    p.add_argument('--cooldown-min-lr', type=float, default=0.0)
+    p.add_argument('--cooldown-beta2', type=float, default=0.99)
+    p.add_argument('--cooldown-warmup-steps', type=int, default=0)
     p.add_argument('--target-vram-frac', type=float, default=0.85)
     p.add_argument('--bundle', default=str(DEFAULT_BUNDLE))
     p.add_argument('--rebuild-bundle', action='store_true')
     p.add_argument('--runs-root', default=str(DEFAULT_RUNS_ROOT))
     p.add_argument('--lock-file', default=str(DEFAULT_LOCK_FILE))
     p.add_argument('--wandb-group', default='net84-bpe-50k-phase-change-566')
+    p.add_argument('--wandb-tags', default='')
+    p.add_argument('--post-audit', action='store_true', help='Run 272-pass decoding-order + temperature audit before stopping VM')
+    p.add_argument('--audit-temperatures', default='0.6,0.8,0.9,1.0')
     p.add_argument('--max-active-sessions', type=int, default=2)
     p.add_argument('--heartbeat-sec', type=int, default=120)
     p.add_argument('--resume-sync-every', type=int, default=5)
