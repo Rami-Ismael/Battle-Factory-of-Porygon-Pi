@@ -532,11 +532,39 @@ def score_pastes(con, pastes, per_cell=8, set_name="top50", seed=None, origin="s
             else {"team_id": t, "score": None, "illegal": True} for t in ids]
 
 # ---------------------------------------------------------------- reading: scores and labels
-def _battle_records_all_teams(con, policy_id, sorted_opponents):
+def _id_chunks(ids):
+    sorted_ids = sorted({int(team_id) for team_id in ids})
+    return [sorted_ids[start : start + SQL_CHUNK] for start in range(0, len(sorted_ids), SQL_CHUNK)]
+
+def cell_battles(con, policy_id, teams, opponents):
+    """{(lo, hi): battles} for unordered battled pairs (battles > 0) between `teams` and `opponents`.
+    Chunked by SQL_CHUNK to stay below SQLite's bind-parameter ceiling."""
+    team_chunks = _id_chunks(teams)
+    opp_chunks = _id_chunks(opponents)
+    if not team_chunks or not opp_chunks:
+        return {}
+    pid = int(policy_id)
+    found = {}
+    for team_chunk in team_chunks:
+        team_placeholders = ",".join("?" * len(team_chunk))
+        for opp_chunk in opp_chunks:
+            opp_placeholders = ",".join("?" * len(opp_chunk))
+            for lo_vals, hi_vals, lo_ph, hi_ph in (
+                (team_chunk, opp_chunk, team_placeholders, opp_placeholders),
+                (opp_chunk, team_chunk, opp_placeholders, team_placeholders),
+            ):
+                for lo, hi, battles in con.execute(
+                    f"SELECT lo, hi, battles FROM cell "
+                    f"WHERE policy_id=? AND battles > 0 AND lo IN ({lo_ph}) AND hi IN ({hi_ph})",
+                    [pid, *lo_vals, *hi_vals],
+                ):
+                    found[(int(lo), int(hi))] = int(battles)
+    return found
+
+def _battle_records_all_teams(con, policy_id, opp_chunks):
     records = {}
     pid = int(policy_id)
-    for start in range(0, len(sorted_opponents), SQL_CHUNK):
-        chunk = sorted_opponents[start : start + SQL_CHUNK]
+    for chunk in opp_chunks:
         placeholders = ",".join("?" * len(chunk))
         for lo, hi, lo_wins, hi_wins, ties in con.execute(
             f"SELECT lo, hi, lo_wins, hi_wins, ties FROM cell WHERE policy_id=? AND battles > 0 AND hi IN ({placeholders})",
@@ -553,21 +581,19 @@ def _battle_records_all_teams(con, policy_id, sorted_opponents):
 def battle_records(con, policy_id, teams, opponents):
     """{(team_id, opponent_id): (wins, losses, ties)} from `team_id`'s side for battled pairs (battles > 0).
     Chunked by SQL_CHUNK to stay below SQLite's bind-parameter ceiling. Pass `teams=None` for all teams vs `opponents`."""
-    sorted_opponents = sorted({int(opponent_id) for opponent_id in opponents})
-    if not sorted_opponents:
+    opp_chunks = _id_chunks(opponents)
+    if not opp_chunks:
         return {}
     if teams is None:
-        return _battle_records_all_teams(con, policy_id, sorted_opponents)
-    sorted_teams = sorted({int(team_id) for team_id in teams})
-    if not sorted_teams:
+        return _battle_records_all_teams(con, policy_id, opp_chunks)
+    team_chunks = _id_chunks(teams)
+    if not team_chunks:
         return {}
     pid = int(policy_id)
     records = {}
-    for team_start in range(0, len(sorted_teams), SQL_CHUNK):
-        team_chunk = sorted_teams[team_start : team_start + SQL_CHUNK]
+    for team_chunk in team_chunks:
         team_placeholders = ",".join("?" * len(team_chunk))
-        for opp_start in range(0, len(sorted_opponents), SQL_CHUNK):
-            opp_chunk = sorted_opponents[opp_start : opp_start + SQL_CHUNK]
+        for opp_chunk in opp_chunks:
             opp_placeholders = ",".join("?" * len(opp_chunk))
             for lo, hi, lo_wins, hi_wins, ties in con.execute(
                 f"SELECT lo, hi, lo_wins, hi_wins, ties FROM cell "

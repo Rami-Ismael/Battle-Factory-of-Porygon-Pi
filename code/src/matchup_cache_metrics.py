@@ -93,12 +93,7 @@ def _existing_cell_battles(
         return {}
     import matchup_db
 
-    records = matchup_db.battle_records(con, policy_id, team_ids, col_ids)
-    found: dict[tuple[int, int], int] = {}
-    for (team_id, opponent_id), (wins, losses, ties) in records.items():
-        pair = (team_id, opponent_id) if team_id < opponent_id else (opponent_id, team_id)
-        found[pair] = wins + losses + ties
-    return found
+    return matchup_db.cell_battles(con, policy_id, team_ids, col_ids)
 
 
 def _count_team_battles(

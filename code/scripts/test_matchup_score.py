@@ -121,6 +121,20 @@ class Score(unittest.TestCase):
         rev = M.battle_records(self.con, self.pid, [self.b, self.c], extra)
         self.assertEqual(rev[(self.b, extra[0])], (1, 3, 2))
         self.assertEqual(rev[(self.c, extra[-1])], (2, 1, 1))
+        counts = M.cell_battles(self.con, self.pid, extra, [self.b, self.c])
+        self.assertEqual(counts[(min(extra[0], self.b), max(extra[0], self.b))], 6)
+        self.assertEqual(counts[(min(extra[-1], self.c), max(extra[-1], self.c))], 4)
+
+    def test_cell_battles_only_requires_battles_column(self):
+        con = sqlite3.connect(":memory:")
+        try:
+            con.executescript(
+                "CREATE TABLE cell (policy_id INTEGER, lo INTEGER, hi INTEGER, battles INTEGER);"
+                "INSERT INTO cell VALUES (7, 1, 10, 3), (7, 2, 10, 0), (7, 10, 20, 5), (8, 1, 10, 9);"
+            )
+            self.assertEqual(M.cell_battles(con, 7, [10], [1, 2, 20]), {(1, 10): 3, (10, 20): 5})
+        finally:
+            con.close()
 
     def test_score_panel_enforces_heldout_and_pooled_full_coverage(self):
         with self.con:
