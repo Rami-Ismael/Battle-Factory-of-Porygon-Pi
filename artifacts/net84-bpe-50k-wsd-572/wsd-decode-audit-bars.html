@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Post-cooldown 272-pass audit (ep 95): raw modes fail Gate A, step-0 [SEP] ban restores 62.5%</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:470px}
+</style>
+</head>
+<body>
+<main>
+<h1>Post-cooldown 272-pass audit (ep 95): raw modes fail Gate A, step-0 [SEP] ban restores 62.5%</h1>
+<p class="sub">All bars use the exact same ep-95 checkpoint (val_loss = 0.42297, tables = False, repair = False, 0% exact copies).</p>
+<div id="chart"></div>
+<p class="note">Forbidding [SEP] on step 0 alone flips guided confidence order from 0.0% to 62.5% (100% of parseable); forbidding [SEP] before pos 190 lifts unguided random order to 25.0% legal / 81.2% parseable (effSp = 27.6).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"grid": {"left": 64, "right": 24, "top": 96, "bottom": 94}, "legend": {"top": 0, "type": "plain", "itemGap": 18, "data": ["First-try Showdown legal", "Parseable 6-Pokémon team"]}, "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "valueFormatter": "js:v => v == null ? '' : (v * 100).toFixed(1) + '%'"}, "xAxis": {"type": "category", "data": ["Guided confidence\n(raw T = 1.0, n = 64)", "Unguided confidence\n(raw T = 1.0, n = 64)", "Guided random order\n(raw T = 0.9, n = 64)", "Unguided random order\n(raw T = 0.8, n = 64)", "Unguided random order\n(raw T = 1.0, n = 64)", "Guided confidence\n(no [SEP] step 0, n = 16)", "Unguided random order\n(no [SEP] <190, n = 16)"], "axisLabel": {"interval": 0, "fontSize": 10.5}}, "yAxis": {"type": "value", "min": 0, "max": 1, "name": "Share of drawn teams", "nameLocation": "middle", "nameGap": 46, "axisLabel": {"formatter": "js:v => Math.round(v * 100) + '%'"}}, "series": [{"type": "bar", "name": "First-try Showdown legal", "color": "#168a74", "barMaxWidth": 28, "markLine": {"symbol": "none", "silent": true, "lineStyle": {"color": "#d9483b", "type": "dashed", "width": 1.5}, "label": {"formatter": "Gate A: 50% legal", "position": "insideStartTop", "fontSize": 11}, "data": [{"yAxis": 0.5}]}, "data": [0.0, 0.0, 0.1406, 0.0938, 0.0156, 0.625, 0.25]}, {"type": "bar", "name": "Parseable 6-Pokémon team", "color": "#4f6ef7", "barMaxWidth": 28, "data": [0.0, 0.0, 0.25, 0.1562, 0.1094, 0.625, 0.8125]}], "animation": false}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

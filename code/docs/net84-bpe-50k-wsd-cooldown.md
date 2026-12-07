@@ -2,7 +2,7 @@
 
 Parent map: [Pretrained Ettin text encoder as a masked diffusion model: does scaling 17M to 150M beat the 84-field from-scratch discrete diffusion baseline? (#499)](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/499)
 Ticket: [Can an early-stopped Warmup–Stable–Decay cooldown on the standard single-example layout push the small from-scratch BPE diffusion model past 50% diverse legality? (#572)](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/572)
-Status: **Pre-registered (Exploratory single-seed controlled learning-rate test)** — locked 2026-12-06 before launching Colab L4 compute.
+Status: **Completed (Exploratory single-seed controlled learning-rate test)** — pre-registered 2026-12-06; 80 trunk + 15 cooldown epochs + three 272-pass decoding-order audits completed on Google Colab NVIDIA L4 on 2026-12-07.
 
 ---
 
@@ -83,4 +83,74 @@ Executed on Apple M4 Pro MPS (`2026-12-06`, saved in `~/vgc-data/net84_bpe_572/p
 | **Unit tests (`code/scripts/test_net84_bpe.py`)** | **PASS** | `14/14` passing (including early-stop-triggered WSD cooldown from best trunk checkpoint, `beta2 = 0.98 → 0.99`, exact `1 − √progress` LR curve, 4-segment resume parity across trunk→cooldown boundary, `random_order` batch invariance, and Gate A checks) |
 | **Local MPS WSD trunk→cooldown CLI smoke** | **PASS** | `2`-epoch `wsd_constant` trunk (`lr = 5.00e-04, beta2 = 0.98`) → resumed cleanly across exact trunk→cooldown boundary (`phase=cooldown, cd_ep=0`) → `2`-epoch `wsd_sqrt` cooldown (`lr = 1.94e-04 → 3.23e-05, beta2 = 0.99`): monotonic `val_loss` `9.3628 → 8.7292 → 8.3010 → 8.1225` (`stop_reason = wsd_cooldown_complete`, saved in `~/vgc-data/net84_bpe_572/preflight/wsd_smoke/net84_bpe50k_endpad_wsd_smoke.json`) |
 | **Colab L4 CUDA preflight & VRAM auto-tune** | **PASS** | NVIDIA L4 (`amp_bf16 = True`, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, `--target-vram-frac 0.85`): `8/8` probes passed (`val_batch_invariance = 0.0`, `sparse_head_parity = 0.0`, `init_ce = 10.8203 → 4.4692`), tuned `micro_batch = 128` (`76.6%` est.), `val_batch = 128` (`73.0%`), `legality_batch = 64` (`62.8%`); saved in `~/vgc-data/net84_bpe_572/cuda_preflight_net84_bpe50k_endpad_shuffled.json` |
-| **Live Colab L4 Epoch 1 verification** | **RUNNING** | Session `net84_bpe572_wsd` (detached supervisor PID `1083`), [W&B run `0265e02i`](https://forge.coreweave.com/wandb/compress_rl/battle-factory-of-porygon-pi/runs/0265e02i): Epoch `1` finished in `11.12 min` (`98–100%` GPU util, peak VRAM **`81.4%`** = `16,075.9 MiB` alloc / `18,370.0 MiB` reserved), `train_loss = 4.3270`, `val_loss = 1.6519` (`val_content_ce = 2.3006`, `val_eos_ce = 0.0160`), `lr = 4.18e-4`, `beta2 = 0.98`, `17/17` `rule_shares` logged |
+| **Live Colab L4 Epoch 1 verification** | **PASS** | Session `net84_bpe572_wsd`, [W&B run `0265e02i`](https://forge.coreweave.com/wandb/compress_rl/battle-factory-of-porygon-pi/runs/0265e02i): Epoch `1` finished in `11.12 min` (`98–100%` GPU util, peak VRAM **`81.4%`** = `16,075.9 MiB` alloc / `18,370.0 MiB` reserved), `train_loss = 4.3270`, `val_loss = 1.6519`, `17/17` `rule_shares` logged |
+
+---
+
+## 7. Final Reconciled Results (`run-experiment` Step 4)
+
+### Verdict: **Gate A Failed (`0.0%` `standard_conf`, `14.1%` best `random_order`) — WSD Cooldown Sharply Improved Validation Loss (`0.4300 → 0.4230`), Diagnosing a Pure-RoPE All-`[MASK]` Symmetry Singularity**
+
+Holding `#566`'s exact 6-layer `Net84` transformer body (`4.88M` non-vocab / `17.82M` total parameters), Ettin `50,280`-token BPE vocabulary, `272`-token single-example `[SEP]`/`[EOS]`-padded layout, independent token masking, `1/t` ELBO loss, `214,055` train / `3,344` clean validation rows, `global_batch = 256`, `EMA = 0.999`, and `seed = 0` fixed ([W&B run `0265e02i`](https://forge.coreweave.com/wandb/compress_rl/battle-factory-of-porygon-pi/runs/0265e02i)):
+
+1. **WSD + `1 − √progress` cooldown delivered a substantial optimization gain:**
+   - The constant `5e-4` trunk (`beta2 = 0.98`) never triggered validation early stopping through epoch `80` (`trunk_stop_reason = epoch_cap`, `val_loss = 0.42883`, `val_content_ce = 0.7900` — already beating `#566` cosine's `0.42996` / `0.7917`).
+   - Guided legality peaked at **`78.1%` (`50/64`)** at epochs `45` and `50` (`+14 pp` above `#566`'s `64.1%` peak; `0.0%` exact copies).
+   - Launching the `15`-epoch `1 − √progress` cooldown (`ep 81–95`, `beta2 = 0.99`, `lr: 5e-4 → 0`) from the best trunk state (`ep 80`) dropped deterministic validation ELBO by another **`−0.00586`** down to **`0.42297`** (`val_content_ce = 0.7806`, `val_eos_ce = 0.0065` — **`−0.0070`** below `#566`).
+2. **Yet Gate A with diversity (`≥ 50%` legal, `≥ 20/64` line-ups, `effective_species ≥ 15`, `0%` copies) failed across all 16 decoded modes on the cooled checkpoint (`ep 95`):**
+
+| Checkpoint / Arm | Decode mode (`272` passes, `tables = False`) | Legal (`k/n`, 95% CI) | Parseable | Legal \| Parseable | Line-ups (legal / novel legal) | `effective_species` | `mean_first_eos_pos` | Gate A? |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Cosine decay (`5e-4 → 5e-5`)** (`#566` ep `80`) | Guided `standard_conf` `T = 1.0` (`bf16`) | `46.9%` (`30/64`) | `56.2%` | `83.3%` | `3` (`—`) | `6.6` | `236.2` | Fail |
+| **Cosine decay (`5e-4 → 5e-5`)** (`#566` ep `80`) | Unguided `standard_conf` `T = 1.0` (`bf16`) | `4.7%` (`3/64`) | `7.8%` | `60.0%` | `—` | `10.4` | `177.2` | Fail |
+| **Early-stopped WSD cooldown** — Trunk (`ep 80`) | Guided `standard_conf` `T = 1.0` | `0.0%` (`0/64`, `[0.0%, 5.7%]`) | `0.0%` | `0.0%` | `0` (`0 / 0`) | `0.0` | `0.0` | Fail |
+| **Early-stopped WSD cooldown** — Trunk (`ep 80`) | Unguided `random_order` `T = 1.0` | `3.1%` (`2/64`, `[0.9%, 10.7%]`) | `14.1%` | `22.2%` | `9` (`2 / 2`) | `23.0` | `121.9` | Fail |
+| **Early-stopped WSD cooldown** — Cooled (`ep 95`) | Guided `standard_conf` `T = 1.0` | `0.0%` (`0/64`, `[0.0%, 5.7%]`) | `0.0%` | `0.0%` | `0` (`0 / 0`) | `0.0` | `0.2` | Fail |
+| **Early-stopped WSD cooldown** — Cooled (`ep 95`) | Unguided `standard_conf` `T = 1.0` | `0.0%` (`0/64`, `[0.0%, 5.7%]`) | `0.0%` | `0.0%` | `0` (`0 / 0`) | `0.0` | `0.0` | Fail |
+| **Early-stopped WSD cooldown** — Cooled (`ep 95`) | Guided `random_order` `T = 0.9` *(best raw)* | **`14.1%`** (`9/64`, `[7.6%, 24.6%]`) | `25.0%` | **`56.2%`** | `14` (`7 / 3`) | `19.5` | `131.4` | Fail |
+| **Early-stopped WSD cooldown** — Cooled (`ep 95`) | Unguided `random_order` `T = 0.8` | `9.4%` (`6/64`, `[4.4%, 19.0%]`) | `15.6%` | **`60.0%`** | `9` (`5 / 3`) | `19.8` | `122.5` | Fail |
+| **Early-stopped WSD cooldown** — Cooled (`ep 95`) | Unguided `random_order` `T = 0.6` | `9.4%` (`6/64`, `[4.4%, 19.0%]`) | `17.2%` | `54.5%` | `11` (`6 / 2`) | `24.7` | `122.2` | Fail |
+| **Early-stopped WSD cooldown** — Cooled (`ep 95`) | Unguided `random_order` `T = 1.0` | `1.6%` (`1/64`, `[0.3%, 8.3%]`) | `10.9%` | `14.3%` | `7` (`1 / 1`) | `21.1` | `122.5` | Fail |
+
+*(Copied share was `0.0%` across every mode and every epoch. Cooldown best checkpoint `ep 95` is identical to cooldown final checkpoint `ep 95`.)*
+
+---
+
+## 8. Rule-Breaking Curves & the Pure-RoPE `t = 1.0` Symmetry Singularity (`AGENTS.md`)
+
+Interactive ECharts figures (`echarts@6.1.0`, `code/src/echarts_chart.py`, verified light/dark in headless Chrome via `verify-figure-pages`):
+- [artifacts/net84-bpe-50k-wsd-572/wsd-loss-comparison.html](../../artifacts/net84-bpe-50k-wsd-572/wsd-loss-comparison.html) — Validation ELBO for `#566` cosine vs. `#572` WSD trunk + 15-epoch `1 − √p` cooldown.
+- [artifacts/net84-bpe-50k-wsd-572/wsd-legality-and-eos.html](../../artifacts/net84-bpe-50k-wsd-572/wsd-legality-and-eos.html) — Guided/unguided legality vs. `mean_first_eos_pos` across epochs `1–95`.
+- [artifacts/net84-bpe-50k-wsd-572/wsd-rules.html](../../artifacts/net84-bpe-50k-wsd-572/wsd-rules.html) — Per-rule violation curves (`rule_shares`) over epochs `1–95`.
+- [artifacts/net84-bpe-50k-wsd-572/wsd-decode-audit-bars.html](../../artifacts/net84-bpe-50k-wsd-572/wsd-decode-audit-bars.html) — Post-cooldown `272`-pass decoding-order, temperature, and causal-fix bars vs. the `50%` Gate A bar.
+- [artifacts/net84-bpe-50k-wsd-572/eos-rope-singularity-explainer.html](../../artifacts/net84-bpe-50k-wsd-572/eos-rope-singularity-explainer.html) — Interactive visual explainer of the pure-RoPE all-`[MASK]` singularity and `[SEP]` chain reaction.
+
+### Direct logit diagnosis of the low-`val_loss` / `0%`-legality paradox
+
+Probing the exact saved `ep 95` weights (`net84_bpe50k_endpad_wsd.pt`) pinpointed a clean mathematical cause:
+
+1. **Validation never sees an all-`[MASK]` canvas (`0.00%` of val, `0.37%` of train):**
+   - Validation tests `t ∈ {0.0625, …, 0.9375}`; even at `t = 0.9375`, `~16` real tokens are visible. On a real validation team (`true_len = 220`), `pos 0` has `P([SEP]) = 0.00000`, mean content `P([SEP]) = 0.00044`, and tail `P([SEP]) = 0.872` (`1.00000` at `t = 0.50`). In training (`t ~ U(1e-3, 1)`), all `272` tokens are masked simultaneously on only `E[t^272] = 1/273 = 0.37%` of rows.
+2. **At `step 0` (`t = 1.0`, `0` visible tokens), pure RoPE is translation-invariant and position-blind:**
+   - `Net84Bpe50k` uses RoPE only (no absolute positional embeddings, no unmasked `[CLS]`/`[BOS]` prefix). When all `272` tokens are `[MASK]`, every input vector `x_i = emb([MASK]) + emb(t) + emb(w)` and value vector `V_j = W_V x_mask` is identical, so `Σ_j α_ij V_j = V` is identical across all `272` positions through all 6 layers (`h_0 = h_1 = … = h_271`).
+   - Measured at `step 0`: **unguided `P([SEP]) = 0.9993` identical at all `272` positions**; **guided CFG `P([SEP]) = 0.8833` identical at all `272` positions** (exact 272-way tie broken by `argmax` to **`pos = 0`**).
+3. **`pos 0 = [SEP]` triggers a self-reinforcing cascade (unguided) or empty-string truncation (guided):**
+   - Unguided `standard_conf` trace (`seed 22345`): `step 0 → pos 0 = [SEP]` (`0.9993`) → `step 1 → pos 4 = [SEP]` (`0.9997`) → `step 120 → 121/121` `[SEP]` → final `200/272` `[SEP]` (`75.4%` mean across 64 draws).
+   - Guided `standard_conf`: CFG still writes a complete 6-Pokémon team onto `pos 1..235` (`"[SEP]loette-Eternal|Flower Veil|..."`), which the parser discards because it splits at the first `[SEP]` (`pos 0`).
+4. **Causal verification on the exact same `ep 95` checkpoint (`n = 16`, Apple M4 Pro MPS, zero retraining):**
+   - Forbidding `[SEP]` on **`step 0` only** flips guided `standard_conf` from **`0.0%` → `62.5%` legal** (`10/16`, **`100.0%` legal among parseable**, `2/16` line-ups, `effective_species = 6.3`).
+   - Forbidding `[SEP]` at **`pos < 190`** flips unguided `random_order` (`T = 1.0`) from **`1.6%` → `25.0%` legal** (`4/16`, **`81.2%` parseable**, `13/16` line-ups, **`effective_species = 27.6`**).
+
+---
+
+## 9. Execution Deviations, Compute & VRAM Telemetry
+
+1. **Live hot-upgrade at Epoch 5 to wire `#569` diversity & novelty logging (zero lost epochs, zero change to model/loss/RNG):** Stopped the Colab trainer cleanly after Epoch `5` saved its `388.4 MB` resume state (`0cd2f153`), unpacked the updated bundle (`sha=4bcceac0688f`) adding `ettin_mdlm_sample.summarize_diversity_and_novelty` and `canonical_lineups_from_npz`, and resumed bit-for-bit into Epoch `6` on the same W&B run `0265e02i`.
+2. **Compute & VRAM telemetry:** Completed `95/95` epochs (`80` trunk + `15` cooldown) + `3` full `272`-pass decoding-order audits on Google Colab NVIDIA L4 (`1,060.0 min` training, `~50` compute units total, `1,233.09` CU remaining; `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, `micro_batch = 128`, `val_batch = 128`, `legality_batch = 64`, actual peak VRAM **`78.9%–91.4%`**).
+
+---
+
+## 10. Decision & Next Action (`#499`)
+
+- **Do not graduate this un-anchored `[SEP]`-padded checkpoint to Stage 3–5 Showdown battles** (Gate A failed).
+- **Next 1-variable test (owner decision, 2026-12-07):** Prepend an **unmasked `[CLS]` (`50281`) origin token at position `0`** (matching *DiffusionBERT*, *RoMAE*, and *ModernBERT/LLaDA* prompt-origin anchoring, zero extra parameters, still fits `100%` of teams inside `MAX_SEQ_LEN = 272`) on this exact WSD-cooled setup, tracked under a fresh `#499` child ticket.
