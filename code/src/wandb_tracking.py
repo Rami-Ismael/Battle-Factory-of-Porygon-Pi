@@ -185,8 +185,9 @@ def summary_metrics(info, *, stop_reason=None, checkpoint_name=None):
     if curves and isinstance(curves[-1], dict):
         last = curves[-1]
         _add_final_curve_scalars(out, last, prefix="final")
-        if isinstance(last.get("unguided_legality"), dict):
-            _add_final_curve_scalars(out, last["unguided_legality"], prefix="final_unguided")
+        ung_last = last.get("unguided_legality") or last.get("unguided")
+        if isinstance(ung_last, dict):
+            _add_final_curve_scalars(out, ung_last, prefix="final_unguided")
     if stop_reason:
         out["stop_reason"] = str(stop_reason)
     if checkpoint_name:

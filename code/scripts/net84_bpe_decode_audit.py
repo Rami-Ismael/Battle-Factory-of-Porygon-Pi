@@ -141,6 +141,7 @@ def audit_checkpoint(
     regmb_names = ipg.vocabulary()
     data = edata.load_214k_npz(table_path, exclude_nats_heldout=True)
     known_train_keys = edata.canonical_team_keys_from_npz(data['train_x'], vocab)
+    known_train_lineups = edata.canonical_lineups_from_npz(data['train_x'], vocab)
 
     encoder = btrain.ArmDataEncoder('net84_bpe50k_endpad_shuffled', vocab, tokenizer=tokenizer, max_seq_len=max_seq_len)
     model, ckpt_meta = load_bpe_checkpoint_model(checkpoint_path, vocab=vocab, max_seq_len=encoder.seq_len, device=device)
@@ -161,6 +162,7 @@ def audit_checkpoint(
                         device=device, n_teams=n_teams, ask=ask_v, guidance=g_v,
                         seed=seed_v, batch_size=batch_size,
                         regmb_names=regmb_names, known_train_keys=known_train_keys,
+                        known_train_lineups=known_train_lineups,
                         use_amp_bf16=use_amp, keep_samples=keep_samples,
                         decoding_order=order, temperature=float(temp),
                     )

@@ -55,6 +55,7 @@ REPO_SCRIPT_FILES: tuple[str, ...] = (
     'net84_bpe_train.py',
     'net84_bpe_decode_audit.py',
     'ettin_mdlm_data.py',
+    'ettin_mdlm_sample.py',
     'inplace_prompt_grid.py',
     'mask_paste.py',
     'masked_diffusion_text.py',

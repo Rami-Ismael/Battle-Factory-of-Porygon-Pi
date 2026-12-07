@@ -327,18 +327,39 @@ class TestNet84Bpe(unittest.TestCase):
         self.assertEqual(diag['max_first_eos_pos'], 3)
 
         vocab = edata.load_regmb_vocab()
-        rows = _sample_rows(vocab, n=2)
+        rows = _sample_rows(vocab, n=3)
         regmb = ipg.vocabulary()
         known = edata.canonical_team_keys_from_npz(rows[:1], vocab)
+        known_lineups = edata.canonical_lineups_from_npz(rows[:1], vocab)
         v0 = bdata.judge_atomic_row(rows[0], vocab, lambda _: None, regmb_names=regmb, known_train_keys=known)
-        v1 = bdata.judge_compact_team('broken text', lambda _: None, regmb_names=regmb, known_train_keys=known)
-        agg = bdata.aggregate_legality([v0, v1])
-        self.assertEqual(agg['legality_teams'], 2)
-        self.assertEqual(agg['legal_count'], 1)
-        self.assertEqual(agg['copied_share'], 0.5)
-        self.assertEqual(agg['unreadable_share'], 0.5)
+        v1 = bdata.judge_atomic_row(rows[1], vocab, lambda _: None, regmb_names=regmb, known_train_keys=known)
+        v2 = bdata.judge_compact_team('broken text', lambda _: None, regmb_names=regmb, known_train_keys=known)
+        agg = bdata.aggregate_legality([v0, v1, v2], known_train_lineups=known_lineups)
+        self.assertEqual(agg['legality_teams'], 3)
+        self.assertEqual(agg['legal_count'], 2)
+        self.assertAlmostEqual(agg['copied_share'], 1 / 3, places=6)
+        self.assertAlmostEqual(agg['unreadable_share'], 1 / 3, places=6)
         self.assertGreater(agg['effective_species'], 1.0)
-        self.assertEqual(agg['rule_shares']['does not parse as a team'], 0.5)
+        self.assertGreater(agg['effective_lineups'], 1.0)
+        self.assertEqual(agg['distinct_lineups_legal'], 2)
+        self.assertGreater(agg['effective_species_legal'], 1.0)
+        self.assertEqual(agg['distinct_novel_lineups'], 1)
+        self.assertEqual(agg['distinct_novel_lineups_legal'], 1)
+        self.assertAlmostEqual(agg['novel_lineup_share'], 0.5, places=6)
+        self.assertAlmostEqual(agg['novel_legal_lineup_share'], 0.5, places=6)
+        self.assertAlmostEqual(agg['novel_legal_team_share'], 1 / 3, places=6)
+        self.assertAlmostEqual(agg['rule_shares']['does not parse as a team'], 1 / 3, places=6)
+
+        # Verify W&B payload mirrors all #569 diversity & novelty scalars for both guided and unguided
+        wb = btrain._wandb_epoch_payload({'epoch': 1, 'train_loss': 1.0, 'val_loss': 1.0, **agg, 'unguided': agg})
+        for key in (
+            'effective_lineups', 'top_species_share', 'top_lineup_share',
+            'distinct_lineups_legal', 'effective_species_legal', 'effective_lineups_legal',
+            'novel_lineup_share', 'novel_legal_lineup_share', 'novel_legal_team_share',
+            'distinct_novel_lineups', 'distinct_novel_lineups_legal',
+        ):
+            self.assertIn(key, wb, f'missing guided W&B key {key}')
+            self.assertIn(f'unguided/{key}', wb, f'missing unguided W&B key unguided/{key}')
 
     def test_train_and_resume_smoke_parity(self) -> None:
         vocab = edata.load_regmb_vocab()

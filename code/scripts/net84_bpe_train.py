@@ -45,6 +45,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 
 import checkpoints as ckpt_io
 import ettin_mdlm_data as edata
+import ettin_mdlm_sample as esample
 import inplace_prompt_grid as ipg
 import lr_schedule84 as lr_sched
 import net84_bpe_data as bdata
@@ -900,6 +901,7 @@ def evaluate_legality_mode(
     batch_size: int,
     regmb_names: dict[str, frozenset[str]],
     known_train_keys: set[tuple[tuple[Any, ...], ...]] | None,
+    known_train_lineups: set[tuple[str, ...]] | None = None,
     use_amp_bf16: bool = False,
     keep_samples: int = 0,
     decoding_order: str = 'standard_conf',
@@ -955,7 +957,12 @@ def evaluate_legality_mode(
                 'raw_text': raw_text,
             })
 
-    summary = bdata.aggregate_legality(verdicts)
+    eff_lineups = (
+        esample._lineups_from_team_keys(known_train_keys)
+        if known_train_lineups is None
+        else known_train_lineups
+    )
+    summary = bdata.aggregate_legality(verdicts, known_train_lineups=eff_lineups)
     if arm == 'net84_bpe50k_endpad_shuffled' and encoder.eos_id is not None:
         eos_diag = bdata.summarize_eos_diagnostics(filled_ids, commit_ranks, eos_id=encoder.eos_id)
         summary['eos_diagnostics'] = eos_diag
@@ -1575,17 +1582,13 @@ def _wandb_epoch_payload(entry: dict[str, Any]) -> dict[str, Any]:
         out['adam_beta2'] = float(entry['beta2'])
     ung = entry.get('unguided')
     if isinstance(ung, dict):
-        for key in ('illegal_share', 'legal_share', 'errors_per_team', 'copied_share',
-                    'effective_species', 'distinct_lineups', 'unreadable_share',
-                    'eos_token_share', 'mean_first_eos_pos', 'content_after_eos_share'):
-            val = ung.get(key)
-            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+        for key, val in ung.items():
+            if key == 'rule_shares' and isinstance(val, dict):
+                for rule, share in val.items():
+                    if isinstance(share, (int, float)) and not isinstance(share, bool) and math.isfinite(share):
+                        out[f'unguided_rule_shares/{rule}'] = float(share)
+            elif isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
                 out[f'unguided/{key}'] = float(val)
-        urs = ung.get('rule_shares')
-        if isinstance(urs, dict):
-            for rule, share in urs.items():
-                if isinstance(share, (int, float)) and not isinstance(share, bool) and math.isfinite(share):
-                    out[f'unguided_rule_shares/{rule}'] = float(share)
     return out
 
 
@@ -1596,14 +1599,19 @@ def _print_epoch_line(arm: str, entry: dict[str, Any]) -> None:
     phase_tag = ''
     if entry.get('phase') == 'cooldown':
         phase_tag = f" [CD {entry.get('cooldown_epoch', 0):02d}]"
+    novel_tag = ''
+    if entry.get('distinct_novel_lineups_legal') is not None:
+        g_nov = int(entry.get('distinct_novel_lineups_legal', 0))
+        u_nov = int(ung.get('distinct_novel_lineups_legal', 0))
+        novel_tag = f" | novLu(g2/g1)={g_nov}/{u_nov}"
     extra = ''
     if 'val_content_ce' in entry:
         extra = f" | val_cCE={entry['val_content_ce']:.4f} val_eosCE={entry['val_eos_ce']:.4f} eosPos={entry.get('mean_first_eos_pos', 0.0):.1f}"
     vram = f" | vram={entry['cuda_vram_pct']:.1f}%" if 'cuda_vram_pct' in entry else ''
     print(
         f"[{arm}]{phase_tag} ep {entry['epoch']:02d} (lr={entry.get('lr', 0.0):.2e}) | tr={entry['train_loss']:.4f} val={entry['val_loss']:.4f} "
-        f"| legal(g2/g1)={g_leg:.1f}%/{u_leg:.1f}% | effSp(g2/g1)={entry.get('effective_species', 0.0):.1f}/{ung.get('effective_species', 0.0):.1f} "
-        f"| copy={100.0 * float(entry.get('copied_share', 0.0)):.1f}%{extra}{vram} | {entry['minutes']:.1f}m",
+        f"| legal(g2/g1)={g_leg:.1f}%/{u_leg:.1f}% | effSp(g2/g1)={entry.get('effective_species', 0.0):.1f}/{ung.get('effective_species', 0.0):.1f}"
+        f"{novel_tag} | copy={100.0 * float(entry.get('copied_share', 0.0)):.1f}%{extra}{vram} | {entry['minutes']:.1f}m",
         flush=True,
     )
 
@@ -1963,6 +1971,7 @@ def _evaluate_epoch_metrics(
     use_amp: bool,
     regmb_names: dict[str, frozenset[str]],
     known_train_keys: set[tuple[tuple[Any, ...], ...]],
+    known_train_lineups: set[tuple[str, ...]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     val_metrics = evaluate_val_loss(
         cfg.arm, ema_model, encoder, val_x, val_w,
@@ -1975,6 +1984,7 @@ def _evaluate_epoch_metrics(
         ask=cfg.legality_ask, guidance=cfg.legality_guidance,
         seed=cfg.legality_seed, batch_size=cfg.legality_batch,
         regmb_names=regmb_names, known_train_keys=known_train_keys,
+        known_train_lineups=known_train_lineups,
         use_amp_bf16=use_amp, keep_samples=keep_samples if keep_samples > 0 else (2 if epoch in (1, 20, 33, 40, 80) else 0),
     )
     leg_unguided = evaluate_legality_mode(
@@ -1983,6 +1993,7 @@ def _evaluate_epoch_metrics(
         ask=None, guidance=1.0,
         seed=cfg.legality_seed + 10_000, batch_size=cfg.legality_batch,
         regmb_names=regmb_names, known_train_keys=known_train_keys,
+        known_train_lineups=known_train_lineups,
         use_amp_bf16=use_amp, keep_samples=0,
     )
     return val_metrics, leg_guided, leg_unguided
@@ -2096,6 +2107,7 @@ def _run_training_loop(
     use_amp: bool,
     regmb_names: dict[str, frozenset[str]],
     known_train_keys: set[tuple[tuple[Any, ...], ...]],
+    known_train_lineups: set[tuple[str, ...]],
 ) -> str:
     net_params = list(model.parameters())
     ema_params = list(ema_model.parameters())
@@ -2142,6 +2154,7 @@ def _run_training_loop(
             cfg, ema_model, encoder, validator, val_x, val_w,
             epoch=state.global_epoch, keep_samples=keep_n, device=device, use_amp=use_amp,
             regmb_names=regmb_names, known_train_keys=known_train_keys,
+            known_train_lineups=known_train_lineups,
         )
         trunk_stop_now = _update_best_checkpoints(
             cfg, state, paths, model, ema_model, optimizer, stopper, cooldown_stopper,
@@ -2208,6 +2221,7 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
     train_x, train_w = data['train_x'][:cfg.max_train_rows], data['train_w'][:cfg.max_train_rows]
     val_x, val_w = data['val_x'][:cfg.max_val_rows], data['val_w'][:cfg.max_val_rows]
     known_train_keys = edata.canonical_team_keys_from_npz(train_x, vocab)
+    known_train_lineups = edata.canonical_lineups_from_npz(train_x, vocab)
 
     tokenizer = load_ettin_tokenizer() if cfg.arm == 'net84_bpe50k_endpad_shuffled' else None
     encoder = ArmDataEncoder(cfg.arm, vocab, tokenizer=tokenizer, max_seq_len=cfg.max_seq_len)
@@ -2265,7 +2279,8 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
                 train_x, train_w, val_x, val_w,
                 run_config_dict=run_config_dict, trunk_lr_at=trunk_lr_at,
                 cd_lr_at=cd_lr_at, cd_total_steps=cd_total_steps,
-                device=device, use_amp=use_amp, regmb_names=regmb_names, known_train_keys=known_train_keys,
+                device=device, use_amp=use_amp, regmb_names=regmb_names,
+                known_train_keys=known_train_keys, known_train_lineups=known_train_lineups,
             )
             final_doc = _build_result_doc(
                 cfg, run_name, reader_name, run_config_dict, state, stopper, cooldown_stopper, tracker,

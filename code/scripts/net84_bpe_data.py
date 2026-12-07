@@ -35,6 +35,7 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 import ettin_mdlm_data as edata
+import ettin_mdlm_sample as esample
 import inplace_prompt_grid as ipg
 import mask_paste
 
@@ -581,8 +582,12 @@ def summarize_eos_diagnostics(
     }
 
 
-def aggregate_legality(verdicts: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Aggregate verdicts into `illegal_share`, `rule_shares`, `copied_share`, and `effective_species`."""
+def aggregate_legality(
+    verdicts: Sequence[dict[str, Any]],
+    *,
+    known_train_lineups: set[tuple[str, ...]] | None = None,
+) -> dict[str, Any]:
+    """Aggregate verdicts into `illegal_share`, `rule_shares`, `copied_share`, and `#569` diversity/novelty metrics."""
     n = len(verdicts)
     legal_n = sum(1 for v in verdicts if v['legal'])
     unreadable_n = sum(1 for v in verdicts if not v['reads_as_team'])
@@ -603,7 +608,7 @@ def aggregate_legality(verdicts: Sequence[dict[str, Any]]) -> dict[str, Any]:
             total_errors += 1
         for reason in v.get('reasons') or ():
             reason_counter[reason] += 1
-    div = effective_species_from_verdicts(verdicts)
+    div_nov = esample.summarize_diversity_and_novelty(verdicts, known_train_lineups=known_train_lineups)
     return {
         'legality_teams': n,
         'legal_count': legal_n,
@@ -612,9 +617,7 @@ def aggregate_legality(verdicts: Sequence[dict[str, Any]]) -> dict[str, Any]:
         'unreadable_share': (unreadable_n / n) if n else 1.0,
         'errors_per_team': (total_errors / n) if n else 0.0,
         'copied_share': (copied_n / n) if n else 0.0,
-        'effective_species': div['effective_species'],
-        'distinct_species': div['distinct_species'],
-        'distinct_lineups': div['distinct_lineups'],
+        **div_nov,
         'rule_shares': shares,
         'rule_counts': counts,
         'rejection_reasons': [[r, c] for r, c in reason_counter.most_common(8)],
