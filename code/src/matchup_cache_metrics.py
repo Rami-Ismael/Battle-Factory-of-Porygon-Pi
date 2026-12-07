@@ -91,25 +91,13 @@ def _existing_cell_battles(
     """Chunked lookup of existing `(lo, hi) -> battles` for pairs between `team_ids` and `col_ids`."""
     if not team_ids or not col_ids:
         return {}
-    t_sorted = sorted(set(team_ids))
-    c_sorted = sorted(set(col_ids))
+    import matchup_db
+
+    records = matchup_db.battle_records(con, policy_id, team_ids, col_ids)
     found: dict[tuple[int, int], int] = {}
-    for t_start in range(0, len(t_sorted), _SQL_CHUNK):
-        t_chunk = t_sorted[t_start:t_start + _SQL_CHUNK]
-        t_ph = ",".join("?" * len(t_chunk))
-        for c_start in range(0, len(c_sorted), _SQL_CHUNK):
-            c_chunk = c_sorted[c_start:c_start + _SQL_CHUNK]
-            c_ph = ",".join("?" * len(c_chunk))
-            for lo_vals, hi_vals, lo_ph, hi_ph in (
-                (t_chunk, c_chunk, t_ph, c_ph),
-                (c_chunk, t_chunk, c_ph, t_ph),
-            ):
-                rows = con.execute(
-                    f"SELECT lo, hi, battles FROM cell WHERE policy_id=? AND lo IN ({lo_ph}) AND hi IN ({hi_ph})",
-                    [int(policy_id), *lo_vals, *hi_vals],
-                ).fetchall()
-                for lo, hi, battles in rows:
-                    found[(int(lo), int(hi))] = int(battles)
+    for (team_id, opponent_id), (wins, losses, ties) in records.items():
+        pair = (team_id, opponent_id) if team_id < opponent_id else (opponent_id, team_id)
+        found[pair] = wins + losses + ties
     return found
 
 
