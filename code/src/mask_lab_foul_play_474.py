@@ -829,9 +829,7 @@ def register_legal_teams(con, ds):
 
 def battle_bc_all(con, ds, *, chunk=64, log=print):
     """Battle all 776 legal Mask Lab teams under shuffled-slot BC (policy_id = 8) in matchup_regmb.sqlite."""
-    row = con.execute("SELECT row_policy, col_policy FROM policy WHERE policy_id=?", (BC_POLICY,)).fetchone()
-    if not row or not row[0].startswith("bc_100.zip:") or "+slots-shuffled" not in row[0] or row[0] != row[1]:
-        raise ValueError(f"policy {BC_POLICY} is {row}, expected shuffled-slot bc_100.zip")
+    MDB.verify_policy(con, BC_POLICY, kind="bc_shuffled")
 
     hash_to_tid, _ = register_legal_teams(con, ds)
     meta = MDB.set_members(con, "top50")
@@ -866,12 +864,12 @@ def battle_fp_all(con, ds, *, out_dir=DEFAULT_OUT, workers=8, chunk=32, allow_ot
     start_set = set(start_ids)
     cand_ids = sorted(tid for tid in set(hash_to_tid.values()) if tid not in start_set)
 
-    RMR.EVIDENCE = Path(out_dir) / "evidence"
     runner = RMR.RustMatchupRunner(
         "rust_foulplay_det",
         samples=1,
         iterations=30000,
         workers=workers,
+        evidence_root=Path(out_dir) / "evidence",
         allow_errors=False,
     )
     pid = runner.register(con)
@@ -921,23 +919,13 @@ def read_policy_scores(con, policy_id, hash_to_tid, weights, train39, val10):
     if not tids:
         return {}
     all_opps = sorted(weights)
-    ph_t = ",".join("?" * len(tids))
-    ph_o = ",".join("?" * len(all_opps))
-    rows_lo = con.execute(
-        f"SELECT lo, hi, lo_wins, hi_wins, ties, battles FROM cell "
-        f"WHERE policy_id=? AND lo IN ({ph_t}) AND hi IN ({ph_o})",
-        [policy_id, *tids, *all_opps],
-    ).fetchall()
-    rows_hi = con.execute(
-        f"SELECT hi, lo, hi_wins, lo_wins, ties, battles FROM cell "
-        f"WHERE policy_id=? AND hi IN ({ph_t}) AND lo IN ({ph_o})",
-        [policy_id, *tids, *all_opps],
-    ).fetchall()
+    records = MDB.battle_records(con, policy_id, tids, all_opps)
 
     by_team = {tid: {} for tid in tids}
-    for t, o, w, l, ti, b in rows_lo + rows_hi:
-        if b > 0:
-            by_team[int(t)][int(o)] = (int(w), int(l), int(ti), int(b))
+    for (team_id, opponent_id), (wins, losses, ties) in records.items():
+        battles = wins + losses + ties
+        if battles > 0:
+            by_team[team_id][opponent_id] = (wins, losses, ties, battles)
 
     def agg(cell_map, opp_list, use_weights=False):
         num = 0.0
