@@ -372,7 +372,9 @@ def parse_active_sessions(stdout: str) -> list[str]:
     for line in stdout.splitlines():
         s = line.strip()
         if s.startswith('[') and ']' in s:
-            names.append(s[1:s.index(']')])
+            tag = s[1:s.index(']')].strip()
+            if tag and tag.lower() != 'colab':
+                names.append(tag)
     return names
 
 

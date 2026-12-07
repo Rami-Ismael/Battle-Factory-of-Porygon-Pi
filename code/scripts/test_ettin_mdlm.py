@@ -2972,6 +2972,13 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
                 {'stop_reason': 'early_stopping', 'cooldown': {'stop_reason': 'epoch_cap'}}, cooldown_epochs=15
             )
         )
+        # Update-check banner lines prefixed with `[colab]` must never count as active GPU sessions.
+        banner = (
+            '[colab] A new version of Colab CLI is available: 0.8.1 (current: 0.8.0)\n'
+            '[colab] No active sessions found on server.\n'
+            '[ettin17m_run] GPU=L4 running\n'
+        )
+        self.assertEqual(colab_sup.parse_active_sessions(banner), ['ettin17m_run'])
 
 
 if __name__ == '__main__':
