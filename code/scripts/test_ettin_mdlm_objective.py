@@ -317,11 +317,15 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
 
         m = _NanOnSecondChunkModel(len(self.tok))
         objective = eobj.EttinMdlmObjective(self.batcher, device='cpu')
+        caller_acc = eobj.LossAccumulator()
         res = objective.accumulate_step(
-            m, step_batch, micro_batch=2, generator=torch.Generator().manual_seed(9), backward=True, fixed_t=0.5
+            m, step_batch, micro_batch=2, generator=torch.Generator().manual_seed(9),
+            acc=caller_acc, backward=True, fixed_t=0.5,
         )
         self.assertFalse(res.finite)
         self.assertTrue(all(p.grad is None for p in m.parameters()))
+        self.assertEqual(caller_acc.masked_count, 0.0)
+        self.assertEqual(caller_acc.eligible_count, 0.0)
 
     def test_evaluate_val_is_batch_size_invariant_tracks_t_band_fields_and_shuffles_deterministically(self) -> None:
         val_x = np.stack([_synthetic_row(self.vocab, offset=i * 3) for i in range(6)], axis=0)

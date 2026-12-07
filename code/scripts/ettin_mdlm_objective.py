@@ -432,6 +432,7 @@ class EttinMdlmObjective:
         step_n, seq_len = int(step_batch.input_ids.shape[0]), int(step_batch.input_ids.shape[1])
         draw = self._draw_step_noise(step_n, seq_len, generator=generator, fixed_t=fixed_t)
         step_acc = LossAccumulator()
+        step_outputs: list[EttinLossOutput] = []
         step_rows = float(max(step_n, 1))
 
         for micro_start in range(0, step_n, mb):
@@ -470,7 +471,10 @@ class EttinMdlmObjective:
             if backward:
                 (out.loss * (float(micro_end - micro_start) / step_rows)).backward()
             step_acc.add(out)
-            if acc is not None:
+            step_outputs.append(out)
+
+        if acc is not None:
+            for out in step_outputs:
                 acc.add(out)
 
         metrics = step_acc.finalize()

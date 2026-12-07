@@ -195,6 +195,8 @@ class EttinCheckpointCodecTest(unittest.TestCase):
         bad_rope_hub = FakeHubModelAdapter(local_rope_theta=10000.0, global_rope_theta=160000.0)
         with self.assertRaises(ValueError):
             eckpt.build_model('17m', init_mode='pretrained', global_attn_every_n_layers=1, hub=bad_rope_hub)
+        with self.assertRaises(ValueError):
+            eckpt.build_model('17m', init_mode='pretrained', global_attn_every_n_layers=2, hub=bad_rope_hub)
 
         bad_layer_hub = FakeHubModelAdapter(force_bad_local_attn_layer=2)
         with self.assertRaises(RuntimeError):

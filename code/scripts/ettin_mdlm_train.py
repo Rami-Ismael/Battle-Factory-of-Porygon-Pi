@@ -822,7 +822,7 @@ def _run_eval_and_legality(
             ctx.val_x,
             ctx.val_w,
             max_teams=cfg.constraint_probe_teams,
-            batch_size=max(cfg.val_batch, 64),
+            batch_size=cfg.val_batch,
         )
         if cfg.constraint_probe_teams > 0
         else {}

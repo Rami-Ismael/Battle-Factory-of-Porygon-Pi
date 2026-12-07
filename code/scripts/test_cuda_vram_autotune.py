@@ -322,6 +322,17 @@ class CudaVramAutotuneTest(unittest.TestCase):
             }))
             with self.assertRaises(ValueError):
                 vram_tune.load_vram_receipt(bad_mismatch, active_batches=active, strict=True)
+            # Even with strict=False, a mismatched receipt must return None rather than stale data.
+            self.assertIsNone(vram_tune.load_vram_receipt(bad_mismatch, active_batches=active, strict=False))
+
+            bad_json = root / 'corrupt.json'
+            bad_json.write_text('{not valid json')
+            with self.assertRaises(json.JSONDecodeError):
+                vram_tune.load_vram_receipt(bad_json, active_batches=active, strict=True)
+            self.assertIsNone(vram_tune.load_vram_receipt(bad_json, active_batches=active, strict=False))
+
+            with self.assertRaisesRegex(ValueError, 'candidates'):
+                vram_tune.BatchKnob(name='micro_batch', base=16, candidates=(), workload=lambda _b: None, tune=True)
 
             # Missing active batch keys or null values must raise ValueError under strict=True.
             bad_missing = root / 'bad_missing.json'

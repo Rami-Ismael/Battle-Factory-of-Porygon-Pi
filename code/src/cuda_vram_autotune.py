@@ -93,6 +93,8 @@ class BatchKnob:
             )
         if self.tune and self.workload is None:
             raise ValueError(f'BatchKnob {self.name!r}: workload is required when tune=True')
+        if self.tune and len(self.candidates) == 0:
+            raise ValueError(f'BatchKnob {self.name!r}: candidates must be non-empty when tune=True')
 
 
 @dataclass(frozen=True)
@@ -416,13 +418,22 @@ def _validate_receipt_batches(rec: Mapping[str, Any], active_batches: Mapping[st
         raise ValueError(f'VRAM receipt {path} does not match active batch sizes: ' + '; '.join(mismatches))
 
 
+def _read_receipt_json(path: Path, *, strict: bool) -> Any:
+    try:
+        return json.loads(path.read_text())
+    except (json.JSONDecodeError, OSError):
+        if strict:
+            raise
+        return None
+
+
 def load_vram_receipt(
     receipt_path: str | Path | None,
     *,
     active_batches: Mapping[str, int] | None = None,
     strict: bool = True,
 ) -> dict[str, Any] | None:
-    """Load a cached preflight VRAM receipt, optionally verifying every active batch size matches."""
+    """Load a cached preflight VRAM receipt, verifying every active batch size when provided."""
     if not receipt_path:
         return None
     path = Path(receipt_path)
@@ -430,7 +441,7 @@ def load_vram_receipt(
         if strict:
             raise FileNotFoundError(f'VRAM receipt not found: {path}')
         return None
-    raw = json.loads(path.read_text())
+    raw = _read_receipt_json(path, strict=strict)
     rec = raw.get('recommended_batches') if isinstance(raw, dict) else None
     if not isinstance(rec, dict):
         expected_keys = tuple(active_batches.keys()) if active_batches else ('micro_batch',)
@@ -439,8 +450,13 @@ def load_vram_receipt(
         if strict:
             raise ValueError(f'VRAM receipt {path} is missing recommended_batches')
         return None
-    if strict and active_batches:
-        _validate_receipt_batches(rec, active_batches, path)
+    if active_batches:
+        try:
+            _validate_receipt_batches(rec, active_batches, path)
+        except ValueError:
+            if strict:
+                raise
+            return None
     return {**rec, 'source': 'preflight_receipt', 'receipt_path': path.name}
 
 

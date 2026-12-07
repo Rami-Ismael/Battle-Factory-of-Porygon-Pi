@@ -7,7 +7,7 @@ Owns one audited path for:
   - Shared sparse slot projection (`sparse_slot_logits`) across 2D boolean masks and
     1D/2D integer slot indices.
   - EMA and resume checkpoint persistence through `src/checkpoints.py:load_checkpoint`
-    with read-only backward compatibility for `#504`/`#547`/`#559` checkpoints.
+    with read-only backward compatibility for legacy Ettin checkpoints (`#504`, `#547`, `#559`).
   - NaN-safe atomic JSON writes, atomic torch saves, and git/bundle provenance lookup.
 """
 from __future__ import annotations
@@ -137,7 +137,16 @@ def _embeddings_tied(model: torch.nn.Module) -> bool:
     return emb.weight.data_ptr() == dec.weight.data_ptr()
 
 
-def _verify_all_global_rope_theta(config: Any) -> None:
+def _expected_layer_types(global_attn_every_n_layers: int, num_layers: int) -> list[str]:
+    n = int(global_attn_every_n_layers)
+    return ['full_attention' if (i % n == 0) else 'sliding_attention' for i in range(int(num_layers))]
+
+
+def _cpu_state_dict(module: torch.nn.Module) -> dict[str, torch.Tensor]:
+    return {k: v.detach().cpu() for k, v in module.state_dict().items()}
+
+
+def _verify_rope_theta_parity(config: Any) -> None:
     local_theta = getattr(config, 'local_rope_theta', None)
     global_theta = getattr(config, 'global_rope_theta', None)
     if (
@@ -147,7 +156,7 @@ def _verify_all_global_rope_theta(config: Any) -> None:
         or float(global_theta) != EXPECTED_ETTIN_ROPE_THETA
     ):
         raise ValueError(
-            f'All-global attention requires local_rope_theta == global_rope_theta == '
+            f'Custom global_attn_every_n_layers requires local_rope_theta == global_rope_theta == '
             f'{EXPECTED_ETTIN_ROPE_THETA}, got local={local_theta!r}, global={global_theta!r}'
         )
 
@@ -158,11 +167,9 @@ def _apply_attention_config(config: Any, global_attn_every_n_layers: int | None)
     n = int(global_attn_every_n_layers)
     if n < 1:
         raise ValueError(f'global_attn_every_n_layers must be >= 1, got {n}')
-    if n == 1:
-        _verify_all_global_rope_theta(config)
+    _verify_rope_theta_parity(config)
     config.global_attn_every_n_layers = n
-    num_layers = int(getattr(config, 'num_hidden_layers', 0))
-    layer_types = ['full_attention' if (i % n == 0) else 'sliding_attention' for i in range(num_layers)]
+    layer_types = _expected_layer_types(n, int(getattr(config, 'num_hidden_layers', 0)))
     config.layer_types = layer_types
     return layer_types
 
@@ -178,10 +185,10 @@ def _verify_model_config_invariants(cfg: Any, global_attn_every_n_layers: int | 
     if global_attn_every_n_layers is None:
         return
     n = int(global_attn_every_n_layers)
-    if n == 1 and (hasattr(cfg, 'local_rope_theta') or hasattr(cfg, 'global_rope_theta')):
-        _verify_all_global_rope_theta(cfg)
+    if hasattr(cfg, 'local_rope_theta') or hasattr(cfg, 'global_rope_theta'):
+        _verify_rope_theta_parity(cfg)
     if hasattr(cfg, 'num_hidden_layers'):
-        expected = ['full_attention' if (i % n == 0) else 'sliding_attention' for i in range(int(cfg.num_hidden_layers))]
+        expected = _expected_layer_types(n, int(cfg.num_hidden_layers))
         if getattr(cfg, 'global_attn_every_n_layers', None) != n or list(getattr(cfg, 'layer_types', ()) or ()) != expected:
             raise RuntimeError(
                 f'Attention config mismatch: global_attn_every_n_layers='
@@ -412,7 +419,7 @@ def save_ema_checkpoint(
     attn_n = getattr(mcfg, 'global_attn_every_n_layers', global_attn_every_n_layers)
     layer_types = list(getattr(mcfg, 'layer_types', ()) or ()) or None
     payload: dict[str, Any] = {
-        'model_state_dict': {k: v.detach().cpu() for k, v in ema_model.state_dict().items()},
+        'model_state_dict': _cpu_state_dict(ema_model),
         'scale': scale,
         'init_mode': init_mode,
         'repo': spec.repo,
@@ -454,7 +461,7 @@ def _resolve_requested_attn(
         return req
     saved_lt = ck.get('layer_types')
     if saved_lt:
-        expected_lt = ['full_attention' if (i % req == 0) else 'sliding_attention' for i in range(len(saved_lt))]
+        expected_lt = _expected_layer_types(req, len(saved_lt))
         if list(saved_lt) != expected_lt:
             raise ValueError(
                 f'Checkpoint {ckpt_path} layer_types mismatch for global_attn_every_n_layers={req}: {list(saved_lt)!r}'
@@ -634,8 +641,8 @@ def save_resume_state(
             'step': int(step),
             'provenance': provenance,
             'wandb_run_id': wandb_run_id,
-            'model_state_dict': {k: v.detach().cpu() for k, v in model.state_dict().items()},
-            'ema_state_dict': {k: v.detach().cpu() for k, v in ema_model.state_dict().items()},
+            'model_state_dict': _cpu_state_dict(model),
+            'ema_state_dict': _cpu_state_dict(ema_model),
             'optimizer_state_dict': optimizer.state_dict(),
             'stopper_state': stopper.state_dict(),
             'control_guard_state': control_guard.state_dict() if control_guard is not None else None,
