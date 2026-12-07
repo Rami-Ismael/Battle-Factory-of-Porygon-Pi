@@ -6,8 +6,11 @@ Implements all five pre-registered evaluation measurements from `code/docs/ettin
     including early-epoch Gen 3-9 Pokémon rule transfer vs. Champions arithmetic and `[PAD]` diagnostics.
   - Stage 2 (`stage2` / `stage2-net84`): Within-model deterministic fixed-`t` held-out diffusion bound
     on the pinned 1,024 `nats_check` held-out teams (`code/data/nats_check_1024.npz`, `sha256: 5a0878ed...`,
-    explicitly no cross-model nats) + 256-candidate unconstrained first-try legality (`ask = 0.53`,
-    `guidance = 2.0`, `temperature = 1.0`, `128` passes) + Gate A (`>= 50.0%` first-try legality).
+    explicitly no cross-model nats) + guided & unguided 256-candidate unconstrained first-try legality
+    (`ask = 0.53`, `guidance = 2.0`, `temperature = 1.0`, `324` passes = 1 token/pass, paired with
+    `ask = n/a`, `guidance = 1.0`), diversity (`effective_species`, `distinct_lineups`, `copied_share`),
+    all 17 `rule_shares`, + diversity-guarded Gate A (`>= 50.0%` first-try legality and non-collapsed
+    diversity).
   - Stage 3 (`stage3`): 270-mask Mask Lab held-out infill grid (`5` ranks 51-100 teams x `54` cells,
     `ask = n/a`, `guidance = 1.0`, first-try only) broken down by task family and mask size `k`,
     plus targeted adjacent-vs-distant duplicate species/item infill probe across Ettin's `±64` local
@@ -56,6 +59,8 @@ import masked_lora_trainer as lora_t
 import matchup_cache_metrics as mcm
 
 GATE_A_LEGAL_THRESHOLD = 0.50
+GATE_A_MIN_EFFECTIVE_SPECIES = 10.0
+GATE_A_MIN_DISTINCT_LINEUPS = 16
 STAGE2_LEGALITY_TEAMS = 256
 STAGE2_LEGALITY_ASK = 0.53
 STAGE2_LEGALITY_SEED = 20261202
@@ -283,6 +288,206 @@ def _resolve_stage2_shuffle_flags(
     return edata.resolve_val_shuffle_flags(bool(raw_slots), bool(raw_moves))
 
 
+def _extract_diversity_field(primary: dict[str, Any], key: str) -> Any:
+    if primary.get(key) is not None:
+        return primary[key]
+    nested = primary.get('legality')
+    if isinstance(nested, dict) and nested.get(key) is not None:
+        return nested[key]
+    return None
+
+
+def _diversity_guard_failures(
+    eff_sp: float | None,
+    dist_lu: int | None,
+    eff_sp_legal: float | None,
+    dist_lu_legal: int | None,
+    *,
+    min_effective_species: float,
+    min_distinct_lineups: int,
+) -> list[str]:
+    failures: list[str] = []
+    if eff_sp is None or dist_lu is None:
+        failures.append('missing diversity metrics (effective_species / distinct_lineups)')
+        return failures
+    if eff_sp < min_effective_species:
+        failures.append(f'effective_species={eff_sp:.2f} < {min_effective_species:.1f}')
+    if dist_lu < min_distinct_lineups:
+        failures.append(f'distinct_lineups={dist_lu} < {min_distinct_lineups}')
+    if eff_sp_legal is not None and eff_sp_legal < min_effective_species:
+        failures.append(f'effective_species_legal={eff_sp_legal:.2f} < {min_effective_species:.1f}')
+    if dist_lu_legal is not None and dist_lu_legal < min_distinct_lineups:
+        failures.append(f'distinct_lineups_legal={dist_lu_legal} < {min_distinct_lineups}')
+    return failures
+
+
+def evaluate_gate_a(
+    first_try_legal: dict[str, Any],
+    diversity_source: dict[str, Any],
+    *,
+    min_legal_rate: float = GATE_A_LEGAL_THRESHOLD,
+    min_effective_species: float = GATE_A_MIN_EFFECTIVE_SPECIES,
+    min_distinct_lineups: int = GATE_A_MIN_DISTINCT_LINEUPS,
+) -> dict[str, Any]:
+    """Evaluate Gate A: >= 50.0% unconstrained first-try legality AND non-collapsed line-up/species diversity."""
+    n_draws = int(first_try_legal.get('n') or 0)
+    k_legal = int(first_try_legal.get('k') or 0)
+    rate = (k_legal / n_draws) if n_draws > 0 else first_try_legal.get('rate')
+    rate_f = None if rate is None else float(rate)
+
+    raw_eff_sp = _extract_diversity_field(diversity_source, 'effective_species')
+    raw_dist_lu = _extract_diversity_field(diversity_source, 'distinct_lineups')
+    raw_eff_sp_legal = _extract_diversity_field(diversity_source, 'effective_species_legal')
+    raw_dist_lu_legal = _extract_diversity_field(diversity_source, 'distinct_lineups_legal')
+
+    eff_sp = None if raw_eff_sp is None else float(raw_eff_sp)
+    dist_lu = None if raw_dist_lu is None else int(raw_dist_lu)
+    eff_sp_legal = None if raw_eff_sp_legal is None else float(raw_eff_sp_legal)
+    dist_lu_legal = None if raw_dist_lu_legal is None else int(raw_dist_lu_legal)
+
+    legality_passed = bool(rate_f is not None and rate_f >= float(min_legal_rate))
+    failures: list[str] = []
+    if not legality_passed:
+        rate_str = f'{rate_f:.1%}' if rate_f is not None else 'n/a'
+        failures.append(f'first_try_legal={rate_str} < {min_legal_rate:.0%}')
+    div_failures = _diversity_guard_failures(
+        eff_sp, dist_lu, eff_sp_legal, dist_lu_legal,
+        min_effective_species=float(min_effective_species),
+        min_distinct_lineups=int(min_distinct_lineups),
+    )
+    failures.extend(div_failures)
+    diversity_passed = not div_failures
+    return {
+        'passed': bool(legality_passed and diversity_passed),
+        'legality_passed': legality_passed,
+        'diversity_passed': diversity_passed,
+        'first_try_legal_rate': rate_f,
+        'n_draws': n_draws,
+        'min_legal_rate': float(min_legal_rate),
+        'effective_species': eff_sp,
+        'distinct_lineups': dist_lu,
+        'effective_species_legal': eff_sp_legal,
+        'distinct_lineups_legal': dist_lu_legal,
+        'min_effective_species': float(min_effective_species),
+        'min_distinct_lineups': int(min_distinct_lineups),
+        'failure_reasons': failures,
+    }
+
+
+def _stage2_stream_summary(
+    legality: dict[str, Any],
+    *,
+    ask: float | None,
+    guidance: float,
+    temperature: float,
+    steps: int,
+    seed: int,
+) -> dict[str, Any]:
+    legal_n = int(legality['legal_count'])
+    total_n = int(legality['legality_teams'])
+    first_try_ci = wilson_ci(legal_n, total_n)
+    return {
+        'ask': None if ask is None else float(ask),
+        'guidance': float(guidance),
+        'temperature': float(temperature),
+        'steps': int(steps),
+        'seed': int(seed),
+        'first_try_legal': first_try_ci,
+        'effective_species': legality.get('effective_species'),
+        'effective_species_legal': legality.get('effective_species_legal'),
+        'distinct_lineups': legality.get('distinct_lineups'),
+        'distinct_lineups_legal': legality.get('distinct_lineups_legal'),
+        'copied_share': legality.get('copied_share'),
+        'top_lineup_share': legality.get('top_lineup_share'),
+        'rule_shares': dict(legality.get('rule_shares') or {}),
+        'legality': legality,
+    }
+
+
+def _autotune_stage2_batches(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    nats_rows: np.ndarray,
+    uncond_w: np.ndarray,
+    *,
+    objective: eobj.EttinMdlmObjective,
+    device: torch.device,
+    val_batch: int,
+    sample_batch: int,
+    n_teams: int,
+    ask: float | None,
+    guidance: float,
+    auto_batch: bool,
+    target_vram_frac: float,
+    tune_fields: Sequence[str],
+) -> tuple[int, int, dict[str, Any] | None]:
+    if not (auto_batch and device.type == 'cuda' and tune_fields):
+        return val_batch, sample_batch, None
+    knobs = etrain.make_cuda_vram_knobs(
+        model, batcher, None, None, nats_rows, uncond_w,
+        objective=objective, base_val_batch=val_batch, base_legality_batch=sample_batch,
+        legality_teams=n_teams,
+        legality_ask=STAGE2_LEGALITY_ASK if ask is None else float(ask),
+        legality_guidance=guidance, tune_fields=tune_fields,
+        include_ema_overhead=False, include_optim_overhead=False,
+    )
+    report = vram_tune.autotune_cuda_batches(knobs, device=device, target_vram_frac=target_vram_frac)
+    vram_autotune = report.to_receipt_dict()
+    val_batch = report.batch_for('val_batch')
+    sample_batch = report.batch_for('legality_batch')
+    if not report.passed:
+        print(
+            f'[stage2] WARNING: smallest candidate batch exceeded target VRAM ceiling '
+            f'({target_vram_frac:.0%}); peak={vram_autotune["peak_vram_pct"]:.1f}% '
+            f'(fits: val={vram_autotune["val_batch_fits_target"]}, '
+            f'sample={vram_autotune["legality_batch_fits_target"]})',
+            file=sys.stderr,
+            flush=True,
+        )
+    return val_batch, sample_batch, vram_autotune
+
+
+def _sample_stage2_streams(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    validate_fn: Callable[[str], str | None],
+    *,
+    device: torch.device,
+    use_amp: bool,
+    n_teams: int,
+    unguided_n_teams: int,
+    ask: float | None,
+    guidance: float,
+    temperature: float,
+    steps: int,
+    seed: int,
+    sample_batch: int,
+    known_train_keys: set[tuple[tuple[Any, ...], ...]],
+    known_train_lineups: set[tuple[str, ...]],
+    train_name_lengths: dict[str, dict[str, float]],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    common = dict(
+        device=device, temperature=temperature, steps=steps, seed=seed,
+        use_amp_bf16=use_amp, known_train_keys=known_train_keys,
+        known_train_lineups=known_train_lineups, train_name_lengths=train_name_lengths,
+        keep_samples=3,
+    )
+    guided_leg = esample.evaluate_epoch_legality(
+        model, batcher, validate_fn,
+        n_teams=n_teams, ask=ask, guidance=guidance, batch_size=sample_batch, **common,
+    )
+    if unguided_n_teams <= 0:
+        return guided_leg, None
+    if ask is None and float(guidance) == 1.0 and int(unguided_n_teams) == int(n_teams):
+        return guided_leg, guided_leg
+    unguided_leg = esample.evaluate_epoch_legality(
+        model, batcher, validate_fn,
+        n_teams=int(unguided_n_teams), ask=None, guidance=1.0,
+        batch_size=min(sample_batch, int(unguided_n_teams)), **common,
+    )
+    return guided_leg, unguided_leg
+
+
 def run_stage2_ettin(
     ckpt_path: Path,
     *,
@@ -290,7 +495,8 @@ def run_stage2_ettin(
     device: torch.device,
     use_amp_bf16: bool,
     n_teams: int = STAGE2_LEGALITY_TEAMS,
-    ask: float = STAGE2_LEGALITY_ASK,
+    unguided_n_teams: int | None = None,
+    ask: float | None = STAGE2_LEGALITY_ASK,
     guidance: float = esample.DEFAULT_GUIDANCE,
     temperature: float = esample.DEFAULT_TEMPERATURE,
     steps: int = esample.DEFAULT_STEPS,
@@ -301,12 +507,17 @@ def run_stage2_ettin(
     target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
     tune_fields: Sequence[str] = ('val_batch', 'legality_batch'),
     shuffle_heldout_order: bool | None = None,
+    min_effective_species: float = GATE_A_MIN_EFFECTIVE_SPECIES,
+    min_distinct_lineups: int = GATE_A_MIN_DISTINCT_LINEUPS,
     showdown_dir: str | None = None,
     validate_fn: Callable[[str], str | None] | None = None,
     model_and_meta: tuple[torch.nn.Module, dict[str, Any]] | None = None,
     tokenizer: Any = None,
 ) -> dict[str, Any]:
-    """Run Stage 2 on one Ettin checkpoint: 1,024 held-out diffusion bound + 256-team legality + Gate A."""
+    """Run Stage 2 on one Ettin checkpoint: 1,024 held-out bound + guided/unguided 256-team legality + Gate A."""
+    eff_unguided = int(n_teams) if unguided_n_teams is None else int(unguided_n_teams)
+    if eff_unguided < 0:
+        raise ValueError(f'unguided_n_teams must be >= 0, got {eff_unguided}')
     model, ckpt_meta = eckpt.load_ema_checkpoint(ckpt_path, device=device) if model_and_meta is None else model_and_meta
     scale = ckpt_meta['scale']
     tok = eckpt.load_tokenizer(scale) if tokenizer is None else tokenizer
@@ -334,54 +545,18 @@ def run_stage2_ettin(
         )
 
     uncond_w = np.full(len(nats_rows), np.nan, dtype=np.float32)
-    vram_autotune: dict[str, Any] | None = None
-    if auto_batch and device.type == 'cuda' and tune_fields:
-        knobs = etrain.make_cuda_vram_knobs(
-            model,
-            batcher,
-            None,
-            None,
-            nats_rows,
-            uncond_w,
-            objective=objective,
-            base_val_batch=val_batch,
-            base_legality_batch=sample_batch,
-            legality_teams=n_teams,
-            legality_ask=ask,
-            legality_guidance=guidance,
-            tune_fields=tune_fields,
-            include_ema_overhead=False,
-            include_optim_overhead=False,
-        )
-        report = vram_tune.autotune_cuda_batches(
-            knobs,
-            device=device,
-            target_vram_frac=target_vram_frac,
-        )
-        vram_autotune = report.to_receipt_dict()
-        val_batch = report.batch_for('val_batch')
-        sample_batch = report.batch_for('legality_batch')
-        if not report.passed:
-            print(
-                f'[stage2] WARNING: smallest candidate batch exceeded target VRAM ceiling '
-                f'({target_vram_frac:.0%}); peak={vram_autotune["peak_vram_pct"]:.1f}% '
-                f'(fits: val={vram_autotune["val_batch_fits_target"]}, '
-                f'sample={vram_autotune["legality_batch_fits_target"]})',
-                file=sys.stderr,
-                flush=True,
-            )
+    val_batch, sample_batch, vram_autotune = _autotune_stage2_batches(
+        model, batcher, nats_rows, uncond_w,
+        objective=objective, device=device, val_batch=val_batch, sample_batch=sample_batch,
+        n_teams=n_teams, ask=ask, guidance=guidance, auto_batch=auto_batch,
+        target_vram_frac=target_vram_frac, tune_fields=tune_fields,
+    )
 
     eff_shuffle_slots, eff_shuffle_moves = _resolve_stage2_shuffle_flags(ckpt_meta, shuffle_heldout_order)
     t0 = time.perf_counter()
     diffusion_bound = objective.evaluate_val(
-        model,
-        nats_rows,
-        uncond_w,
-        batch_size=val_batch,
-        strata_t=edata.VAL_STRATA_T,
-        base_seed=20261114,
-        shuffle_slots=eff_shuffle_slots,
-        shuffle_moves=eff_shuffle_moves,
+        model, nats_rows, uncond_w, batch_size=val_batch, strata_t=edata.VAL_STRATA_T,
+        base_seed=20261114, shuffle_slots=eff_shuffle_slots, shuffle_moves=eff_shuffle_moves,
     )
     bound_seconds = round(time.perf_counter() - t0, 3)
 
@@ -392,32 +567,41 @@ def run_stage2_ettin(
         owned_val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
         validate_fn = owned_val
     try:
-        legality = esample.evaluate_epoch_legality(
-            model,
-            batcher,
-            validate_fn,
-            device=device,
-            n_teams=n_teams,
-            ask=ask,
-            guidance=guidance,
-            temperature=temperature,
-            steps=steps,
-            seed=seed,
-            batch_size=sample_batch,
-            use_amp_bf16=use_amp,
-            known_train_keys=known_train_keys,
-            known_train_lineups=known_train_lineups,
-            train_name_lengths=train_name_lengths,
-            keep_samples=3,
+        legality, unguided_legality = _sample_stage2_streams(
+            model, batcher, validate_fn,
+            device=device, use_amp=use_amp, n_teams=n_teams, unguided_n_teams=eff_unguided,
+            ask=ask, guidance=guidance, temperature=temperature, steps=steps, seed=seed,
+            sample_batch=sample_batch, known_train_keys=known_train_keys,
+            known_train_lineups=known_train_lineups, train_name_lengths=train_name_lengths,
         )
     finally:
         if owned_val is not None:
             owned_val.close()
 
-    legal_n = int(legality['legal_count'])
-    total_n = int(legality['legality_teams'])
-    first_try_ci = wilson_ci(legal_n, total_n)
-    gate_a_passed = bool((first_try_ci['rate'] or 0.0) >= GATE_A_LEGAL_THRESHOLD)
+    guided_block = _stage2_stream_summary(
+        legality, ask=ask, guidance=guidance, temperature=temperature, steps=steps, seed=seed,
+    )
+    gate_a = evaluate_gate_a(
+        guided_block['first_try_legal'],
+        guided_block,
+        min_legal_rate=GATE_A_LEGAL_THRESHOLD,
+        min_effective_species=min_effective_species,
+        min_distinct_lineups=min_distinct_lineups,
+    )
+    guided_block.update({
+        'gate_a_threshold': GATE_A_LEGAL_THRESHOLD,
+        'gate_a_min_effective_species': float(min_effective_species),
+        'gate_a_min_distinct_lineups': int(min_distinct_lineups),
+        'gate_a_diversity_guard': gate_a,
+        'gate_a_passed': gate_a['passed'],
+    })
+    unguided_block = (
+        None
+        if unguided_legality is None
+        else _stage2_stream_summary(
+            unguided_legality, ask=None, guidance=1.0, temperature=temperature, steps=steps, seed=seed,
+        )
+    )
 
     return {
         'stage': 'stage2_heldout_bound_and_256_legality',
@@ -440,17 +624,8 @@ def run_stage2_ettin(
             'seconds': bound_seconds,
             'metrics': diffusion_bound,
         },
-        'unconstrained_256': {
-            'ask': float(ask),
-            'guidance': float(guidance),
-            'temperature': float(temperature),
-            'steps': int(steps),
-            'seed': int(seed),
-            'first_try_legal': first_try_ci,
-            'gate_a_threshold': GATE_A_LEGAL_THRESHOLD,
-            'gate_a_passed': gate_a_passed,
-            'legality': legality,
-        },
+        'unconstrained_256': guided_block,
+        'unguided_256': unguided_block,
     }
 
 
@@ -1104,13 +1279,17 @@ def check_gate_a(
     *,
     expected_checkpoint_sha256: str | None = None,
     min_teams: int = STAGE2_LEGALITY_TEAMS,
+    min_effective_species: float = GATE_A_MIN_EFFECTIVE_SPECIES,
+    min_distinct_lineups: int = GATE_A_MIN_DISTINCT_LINEUPS,
     ignore_gate: bool = False,
 ) -> dict[str, Any]:
-    """Verify Gate A (`>= 50.0%` unconstrained first-try legality on Stage 2) before battle stages."""
+    """Verify Gate A (`>= 50.0%` unconstrained first-try legality AND non-collapsed diversity) before battle stages."""
     if stage2_json_path is None:
         if ignore_gate:
             return {'checked': False, 'gate_a_passed': False, 'override': True}
-        raise ValueError('Stage 4/5 requires --stage2-json to enforce Gate A (>= 50% first-try legality)')
+        raise ValueError(
+            'Stage 4/5 requires --stage2-json to enforce Gate A (>= 50% first-try legality + non-collapsed diversity)'
+        )
     receipt = json.loads(stage2_json_path.read_text())
     receipt_sha = (receipt.get('checkpoint') or {}).get('checkpoint_sha256')
     if expected_checkpoint_sha256 and receipt_sha != expected_checkpoint_sha256 and not ignore_gate:
@@ -1120,24 +1299,36 @@ def check_gate_a(
         )
     u256 = receipt.get('unconstrained_256') or {}
     ftl = u256.get('first_try_legal') or {}
-    n_draws = int(ftl.get('n') or 0)
-    k_legal = int(ftl.get('k') or 0)
-    rate = (k_legal / n_draws) if n_draws > 0 else ftl.get('rate')
-    rate_str = f'{float(rate):.1%}' if rate is not None else 'n/a'
+    verdict = evaluate_gate_a(
+        ftl,
+        u256,
+        min_legal_rate=GATE_A_LEGAL_THRESHOLD,
+        min_effective_species=min_effective_species,
+        min_distinct_lineups=min_distinct_lineups,
+    )
+    n_draws = int(verdict['n_draws'])
     if n_draws < int(min_teams) and not ignore_gate:
         raise RuntimeError(
             f'Gate A receipt has too few draws ({n_draws} < {min_teams}) on {stage2_json_path}'
         )
-    passed = bool(rate is not None and float(rate) >= GATE_A_LEGAL_THRESHOLD)
+    passed = bool(verdict['passed'] and n_draws >= int(min_teams))
     if not passed and not ignore_gate:
+        reasons = '; '.join(verdict['failure_reasons']) or 'Gate A criteria not met'
         raise RuntimeError(
-            f'Gate A FAILED ({rate_str} < {GATE_A_LEGAL_THRESHOLD:.0%}) on {stage2_json_path}; '
+            f'Gate A FAILED ({reasons}) on {stage2_json_path}; '
             'contract stops this checkpoint after Stage 3.'
         )
     return {
         'checked': True,
-        'first_try_legal_rate': rate,
+        'first_try_legal_rate': verdict['first_try_legal_rate'],
         'n_draws': n_draws,
+        'effective_species': verdict['effective_species'],
+        'distinct_lineups': verdict['distinct_lineups'],
+        'effective_species_legal': verdict['effective_species_legal'],
+        'distinct_lineups_legal': verdict['distinct_lineups_legal'],
+        'legality_passed': verdict['legality_passed'],
+        'diversity_passed': verdict['diversity_passed'],
+        'failure_reasons': list(verdict['failure_reasons']),
         'checkpoint_sha256': receipt_sha,
         'gate_a_passed': passed,
         'override': bool(ignore_gate and not passed),
@@ -1433,6 +1624,18 @@ def _cmd_stage1(args: argparse.Namespace) -> None:
     print(f'STAGE1_DONE -> {args.out}', flush=True)
 
 
+def _format_stage2_stream_line(label: str, block: dict[str, Any]) -> str:
+    rate = block['first_try_legal']['rate']
+    rate_s = f'{rate:.1%}' if rate is not None else 'n/a'
+    eff_sp = block.get('effective_species')
+    eff_s = f'{float(eff_sp):.1f}' if eff_sp is not None else 'n/a'
+    lu = block.get('distinct_lineups')
+    n = block['first_try_legal']['n']
+    copied = block.get('copied_share')
+    copied_s = f'{float(copied):.1%}' if copied is not None else 'n/a'
+    return f'{label}_legal={rate_s} (eff_sp={eff_s}, lu={lu}/{n}, copied={copied_s})'
+
+
 def _cmd_stage2(args: argparse.Namespace) -> None:
     device = eckpt.resolve_device(args.device)
     auto_batch, tune_fields = vram_tune.resolve_auto_batch(
@@ -1446,6 +1649,11 @@ def _cmd_stage2(args: argparse.Namespace) -> None:
         device=device,
         use_amp_bf16=bool(args.amp_bf16),
         n_teams=int(args.n_teams),
+        unguided_n_teams=args.unguided_teams,
+        ask=args.ask,
+        guidance=float(args.guidance),
+        temperature=float(args.temperature),
+        steps=int(args.steps),
         val_batch=int(args.val_batch) if int(args.val_batch) > 0 else etrain.DEFAULT_VAL_BATCH,
         sample_batch=int(args.sample_batch) if int(args.sample_batch) > 0 else etrain.DEFAULT_LEGALITY_BATCH,
         auto_batch=auto_batch,
@@ -1456,10 +1664,12 @@ def _cmd_stage2(args: argparse.Namespace) -> None:
     )
     eckpt.atomic_write_json(Path(args.out), res)
     u = res['unconstrained_256']
+    ung = res.get('unguided_256')
     b = res['nats_check_1024']['metrics']
+    ung_part = f' | {_format_stage2_stream_line("unguided", ung)}' if isinstance(ung, dict) else ''
     print(
         f"STAGE2_DONE | bound_loss={b['loss']:.4f} (val_ce={b['value_ce']:.3f}, pad_ce={b['pad_ce']:.3f}) | "
-        f"first_try_legal={u['first_try_legal']['rate']:.1%} | gate_a={u['gate_a_passed']}",
+        f"{_format_stage2_stream_line('guided', u)}{ung_part} | gate_a={u['gate_a_passed']}",
         flush=True,
     )
 
@@ -1518,6 +1728,7 @@ def _cmd_stage4_sample(args: argparse.Namespace) -> None:
         asks=asks, seeds=seeds, keep=keep, max_tries=max_tries,
         state_path=Path(args.state), device=device, use_amp_bf16=bool(args.amp_bf16),
         batch_size=int(args.sample_batch),
+        steps=int(args.steps), guidance=float(args.guidance), temperature=float(args.temperature),
         stage2_json=Path(args.stage2_json) if args.stage2_json else None,
         ignore_gate=bool(args.ignore_gate), showdown_dir=args.showdown_dir,
     )
@@ -1544,6 +1755,7 @@ def _cmd_stage5_sample(args: argparse.Namespace) -> None:
         asks=asks, seeds=seeds, keep=keep, max_tries=max_tries,
         state_path=Path(args.state), device=device, use_amp_bf16=bool(args.amp_bf16),
         batch_size=int(args.sample_batch),
+        steps=int(args.steps), guidance=float(args.guidance), temperature=float(args.temperature),
         stage2_json=Path(args.stage2_json) if args.stage2_json else None,
         ignore_gate=bool(args.ignore_gate), showdown_dir=args.showdown_dir,
     )
@@ -1559,6 +1771,12 @@ def _cmd_stage5_battle(args: argparse.Namespace) -> None:
     print('STAGE5_BATTLE_DONE', flush=True)
 
 
+def _parse_optional_ask(value: str) -> float | None:
+    if value.strip().lower() in ('none', 'n/a', 'na'):
+        return None
+    return float(value)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description='Five-stage Ettin MDLM evaluation harness (#504).')
     sub = p.add_subparsers(dest='cmd', required=True)
@@ -1568,13 +1786,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     s1.add_argument('--out', required=True)
     s1.set_defaults(func=_cmd_stage1)
 
-    s2 = sub.add_parser('stage2', help='Run 1,024 held-out diffusion bound + 256-team legality + Gate A.')
+    s2 = sub.add_parser('stage2', help='Run 1,024 held-out diffusion bound + guided/unguided 256-team legality + Gate A.')
     s2.add_argument('--checkpoint', required=True)
     s2.add_argument('--table', required=True)
     s2.add_argument('--out', required=True)
     s2.add_argument('--device', default='auto')
     s2.add_argument('--amp-bf16', action='store_true')
     s2.add_argument('--n-teams', type=int, default=STAGE2_LEGALITY_TEAMS)
+    s2.add_argument('--unguided-teams', type=int, default=None, help='Unguided paired-seed draws (defaults to --n-teams; 0 disables)')
+    s2.add_argument('--ask', type=_parse_optional_ask, default=STAGE2_LEGALITY_ASK, help='Target win-rate ask or "n/a" for unguided')
+    s2.add_argument('--guidance', type=float, default=esample.DEFAULT_GUIDANCE)
+    s2.add_argument('--temperature', type=float, default=esample.DEFAULT_TEMPERATURE)
+    s2.add_argument('--steps', type=int, default=esample.DEFAULT_STEPS)
     s2.add_argument('--val-batch', type=int, default=0, help='0 uses default (32) or CUDA --auto-batch')
     s2.add_argument('--sample-batch', type=int, default=0, help='0 uses default (16) or CUDA --auto-batch')
     s2.add_argument('--auto-batch', action=argparse.BooleanOptionalAction, default=None)
@@ -1617,6 +1840,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         sp.add_argument('--device', default='auto')
         sp.add_argument('--amp-bf16', action='store_true')
         sp.add_argument('--sample-batch', type=int, default=32)
+        sp.add_argument('--steps', type=int, default=esample.DEFAULT_STEPS)
+        sp.add_argument('--guidance', type=float, default=esample.DEFAULT_GUIDANCE)
+        sp.add_argument('--temperature', type=float, default=esample.DEFAULT_TEMPERATURE)
         sp.add_argument('--smoke', action='store_true')
         sp.add_argument('--showdown-dir', default=None)
         sp.set_defaults(func=fn)

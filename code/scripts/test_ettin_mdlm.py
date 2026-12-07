@@ -2692,5 +2692,292 @@ class CheckpointSelectionIllegalShareTest(unittest.TestCase):
         self.assertEqual(r1['rule_shares'], r2['rule_shares'])
 
 
+class WsdCooldownAnd324PassTest(unittest.TestCase):
+    """Tests for 324-pass 1-token/pass defaults, auto early-stopped WSD cooldown, and resume parity (#579)."""
+
+    @staticmethod
+    def _tiny_dataset() -> tuple[FakeEttinTokenizer, dict[str, Any]]:
+        return CheckpointSelectionIllegalShareTest._tiny_dataset()
+
+    @staticmethod
+    def _fake_val(loss: float) -> dict[str, Any]:
+        return CheckpointSelectionIllegalShareTest._fake_val(loss)
+
+    @staticmethod
+    def _fake_leg(illegal_share: float, unreadable_share: float, errors_per_team: float, n_teams: int) -> dict[str, Any]:
+        return CheckpointSelectionIllegalShareTest._fake_leg(illegal_share, unreadable_share, errors_per_team, n_teams)
+
+    def test_324_pass_defaults_and_strict_one_token_per_pass_decoding(self) -> None:
+        self.assertEqual(esample.DEFAULT_STEPS, 324)
+        self.assertEqual(etrain.TrainConfig().legality_steps, 324)
+        parsed = etrain.config_from_args(etrain.build_arg_parser().parse_args(['--table', 't.npz', '--out-dir', 'o']))
+        self.assertEqual(parsed.legality_steps, 324)
+
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+
+        # Tiny stub model for fast 324-step CPU decode verification (strictly 1 token committed per pass).
+        class _LinearSlotModel(torch.nn.Module):
+            def __init__(self, vocab_size: int) -> None:
+                super().__init__()
+                self.bias = torch.nn.Parameter(torch.linspace(-1.0, 1.0, vocab_size))
+
+            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                bsz, seq_len = input_ids.shape
+                pos = torch.arange(seq_len, device=input_ids.device, dtype=torch.float32).view(1, seq_len, 1) * 1e-4
+                logits = self.bias.view(1, 1, -1).expand(bsz, seq_len, -1) + pos
+                return types.SimpleNamespace(logits=logits)
+
+        stub = _LinearSlotModel(len(tok)).eval()
+
+        # 1. Exact 324-slot canvas (matching real Ettin 644-token layout): default steps=324 runs 324 1-token passes.
+        slot_indices_324 = list(range(324))
+        canvas_324 = torch.full((1, 324), batcher.mask_id, dtype=torch.long)
+        res_324 = esample.sample_ettin_mdlm(
+            stub, canvas_324, slot_indices_324, mask_id=batcher.mask_id, guidance=1.0, temperature=0.0,
+        )
+        self.assertEqual(res_324.steps_run, 324)
+        self.assertEqual(sorted(res_324.commit_step[0].tolist()), list(range(324)))
+        self.assertEqual(sorted(res_324.commit_rank[0].tolist()), list(range(324)))
+        self.assertFalse((res_324.ids[0] == batcher.mask_id).any().item())
+
+        # 2. Blank canvas from batcher commits strictly 1 token per pass across every slot.
+        n_slots = len(batcher.slot_indices)
+        canvas = torch.from_numpy(batcher.blank_canvas_ids(None)).unsqueeze(0)
+        res = esample.sample_ettin_mdlm(
+            stub, canvas, batcher.slot_indices, mask_id=batcher.mask_id, guidance=1.0, temperature=0.0,
+        )
+        self.assertEqual(res.steps_run, n_slots)
+        self.assertEqual(sorted(res.commit_step[0].tolist()), list(range(n_slots)))
+        self.assertEqual(sorted(res.commit_rank[0].tolist()), list(range(n_slots)))
+        self.assertFalse((res.ids[0, batcher.slot_indices] == batcher.mask_id).any().item())
+
+        # 3. Partial infill (12 masked slots) clamps default steps=324 cleanly to 12 passes (1 token/pass).
+        partial = canvas.clone()
+        partial[0, batcher.slot_indices[12:]] = tok.pad_token_id
+        res_part = esample.sample_ettin_mdlm(
+            stub, partial, batcher.slot_indices, mask_id=batcher.mask_id, guidance=1.0, temperature=0.0,
+        )
+        self.assertEqual(res_part.steps_run, 12)
+        self.assertEqual(sorted(res_part.commit_step[0, :12].tolist()), list(range(12)))
+        self.assertTrue((res_part.commit_step[0, 12:] == -1).all().item())
+
+    def test_cooldown_config_validation_and_builder(self) -> None:
+        with self.assertRaisesRegex(ValueError, 'wsd_constant'):
+            etrain.TrainConfig(lr_schedule='gidd_cosine', cooldown_epochs=12)
+        with self.assertRaisesRegex(ValueError, 'cooldown_beta2'):
+            etrain.TrainConfig(lr_schedule='wsd_constant', cooldown_epochs=12, cooldown_beta2=1.0)
+        with self.assertRaisesRegex(ValueError, 'cooldown_stop_after_epoch'):
+            etrain.TrainConfig(lr_schedule='wsd_constant', cooldown_epochs=0, cooldown_stop_after_epoch=1)
+        with self.assertRaisesRegex(ValueError, 'cooldown_stop_after_epoch'):
+            etrain.TrainConfig(lr_schedule='wsd_constant', cooldown_epochs=10, cooldown_stop_after_epoch=11)
+
+        trunk = etrain.TrainConfig(
+            scale='17m', init_mode='pretrained', table_path='t.npz', out_dir='/tmp/o', run_name='arm_wsd',
+            epochs=80, peak_lr=3e-4, min_lr=3e-4, lr_schedule='wsd_constant', adam_beta2=0.98,
+            patience=3, global_attn_every_n_layers=1, cooldown_epochs=15, cooldown_beta2=0.99,
+            best_metric='unguided_illegal_share', legality_steps=324,
+        )
+        cd = etrain.build_wsd_cooldown_config(trunk, '/tmp/o/arm_wsd.pt')
+        self.assertEqual(cd.run_name, 'arm_wsd_cooldown')
+        self.assertEqual(cd.lr_schedule, 'wsd_sqrt')
+        self.assertEqual(cd.epochs, 15)
+        self.assertEqual(cd.warmup_steps, 0)
+        self.assertEqual(cd.peak_lr, 3e-4)
+        self.assertEqual(cd.min_lr, 0.0)
+        self.assertEqual(cd.adam_beta2, 0.99)
+        self.assertEqual(cd.patience, 0)
+        self.assertEqual(cd.best_metric, 'unguided_illegal_share')
+        self.assertEqual(cd.legality_steps, 324)
+        self.assertEqual(cd.global_attn_every_n_layers, 1)
+        self.assertEqual(cd.init_from_checkpoint, '/tmp/o/arm_wsd.pt')
+        self.assertEqual(cd.cooldown_epochs, 0)
+        self.assertEqual(cd.matched_epochs, (1, 5, 10, 15))
+
+    def test_early_stopping_auto_launches_wsd_cooldown_from_lowest_illegal_share_with_resume_parity(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        torch.manual_seed(37)
+        base_model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+
+        # Trunk (patience=2):
+        #   ep0: val=4.0, ung=(1.0, 1.0, 1.0)
+        #   ep1: val=3.0, ung=(0.25, 0.0, 0.5)   <-- LOWEST UNGUIDED ILLEGAL SHARE (trunk best_epoch=1)
+        #   ep2: val=2.0, ung=(0.75, 0.0, 2.0)   <-- LOWEST VAL LOSS (trunk best_val_loss_epoch=2)
+        #   ep3: val=2.1, ung=(0.75, 0.0, 2.0)   (1/2 patience)
+        #   ep4: val=2.2, ung=(0.75, 0.0, 2.0)   (2/2 patience -> early_stopping!)
+        # Cooldown (3 epochs from trunk ep1 EMA weights):
+        #   cd_ep0: val=3.0, ung=(0.25, 0.0, 0.5)
+        #   cd_ep1: val=2.5, ung=(0.125, 0.0, 0.25)  <-- BEST COOLDOWN EPOCH (best_epoch=1)
+        #   cd_ep2: val=2.1, ung=(0.25, 0.0, 0.5)
+        #   cd_ep3: val=1.9, ung=(0.25, 0.0, 0.5)    <-- LOWEST COOLDOWN VAL LOSS (best_val_loss_epoch=3)
+        all_vals = [4.0, 3.0, 2.0, 2.1, 2.2, 3.0, 2.5, 2.1, 1.9]
+        all_ungs = [
+            (1.0, 1.0, 1.0),
+            (0.25, 0.0, 0.5),
+            (0.75, 0.0, 2.0),
+            (0.75, 0.0, 2.0),
+            (0.75, 0.0, 2.0),
+            (0.25, 0.0, 0.5),
+            (0.125, 0.0, 0.25),
+            (0.25, 0.0, 0.5),
+            (0.25, 0.0, 0.5),
+        ]
+
+        def _make_eval_patches(start_idx: int):
+            v_it = iter([self._fake_val(v) for v in all_vals[start_idx:]])
+            u_it = iter(all_ungs[start_idx:])
+
+            def _leg(*_a, **kw):
+                ill, unr, err = next(u_it) if kw.get('ask') is None else (0.5, 0.0, 1.0)
+                return self._fake_leg(ill, unr, err, kw['n_teams'])
+
+            return v_it, _leg
+
+        with tempfile.TemporaryDirectory() as tmp_full, tempfile.TemporaryDirectory() as tmp_res:
+            base_kw = dict(
+                scale='17m', init_mode='random', table_path='in_memory', run_name='wsd_auto',
+                epochs=8, global_batch=4, micro_batch=4, val_batch=2,
+                peak_lr=3e-4, min_lr=3e-4, lr_schedule='wsd_constant', warmup_steps=1,
+                adam_beta2=0.98, patience=2, cooldown_epochs=3, cooldown_beta2=0.99,
+                seed=0, device='cpu', legality_teams=2, unguided_legality_teams=2,
+                legality_steps=4, legality_batch=2, constraint_probe_teams=0,
+                val_strata_t=(0.5,), matched_epochs=(1, 2), smoke=True,
+            )
+
+            # 1. Uninterrupted trunk + automatic early-stopped WSD cooldown.
+            v_full, leg_full = _make_eval_patches(0)
+            with (
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(v_full)),
+                mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_full),
+            ):
+                rec_full = etrain.train_ettin_mdlm(
+                    etrain.TrainConfig(out_dir=tmp_full, **base_kw),
+                    model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
+                )
+
+            self.assertEqual(rec_full['stop_reason'], 'early_stopping')
+            self.assertEqual(rec_full['stopped_epoch'], 4)
+            self.assertEqual(rec_full['best_epoch'], 1)
+            self.assertEqual(rec_full['best_val_loss_epoch'], 2)
+            self.assertIn('cooldown', rec_full)
+            cd_summary = rec_full['cooldown']
+            self.assertEqual(cd_summary['run_name'], 'wsd_auto_cooldown')
+            self.assertEqual(cd_summary['init_from_epoch'], 1)
+            self.assertEqual(cd_summary['best_epoch'], 1)
+            self.assertEqual(cd_summary['best_val_loss_epoch'], 3)
+            self.assertEqual(cd_summary['stopped_epoch'], 3)
+            self.assertEqual(cd_summary['stop_reason'], 'epoch_cap')
+
+            cd_json_full = json.loads((Path(tmp_full) / 'wsd_auto_cooldown.json').read_text())
+            self.assertEqual(cd_json_full['config']['lr_schedule'], 'wsd_sqrt')
+            self.assertAlmostEqual(cd_json_full['config']['adam_beta2'], 0.99)
+            self.assertAlmostEqual(cd_json_full['config']['min_lr'], 0.0)
+            self.assertEqual(cd_json_full['cooldown_source']['trunk_best_epoch'], 1)
+            self.assertEqual(cd_json_full['cooldown_source']['trunk_stop_reason'], 'early_stopping')
+            self.assertLess(cd_json_full['curves'][-1]['learning_rate'], cd_json_full['curves'][1]['learning_rate'])
+
+            # Verify trunk ep1 EMA checkpoint (not ep2 lowest-loss!) was the exact handoff checkpoint.
+            trunk_best = ckpt_io.load_checkpoint(Path(tmp_full) / 'wsd_auto.pt', trusted_objects=True, map_location='cpu')
+            trunk_ep1 = ckpt_io.load_checkpoint(Path(tmp_full) / 'wsd_auto/wsd_auto_ep01.pt', trusted_objects=True, map_location='cpu')
+            self.assertEqual(trunk_best['epoch'], 1)
+            for k in trunk_best['model_state_dict']:
+                self.assertTrue(torch.equal(trunk_best['model_state_dict'][k], trunk_ep1['model_state_dict'][k]))
+
+            # 2. Interrupted mid-cooldown (cooldown_stop_after_epoch=1) then resumed (resume=True) -> exact parity!
+            v_p1, leg_p1 = _make_eval_patches(0)
+            with (
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(v_p1)),
+                mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_p1),
+            ):
+                rec_p1 = etrain.train_ettin_mdlm(
+                    etrain.TrainConfig(out_dir=tmp_res, cooldown_stop_after_epoch=1, **base_kw),
+                    model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
+                )
+            self.assertEqual(rec_p1['stop_reason'], 'early_stopping')
+            self.assertEqual(rec_p1['cooldown']['stop_reason'], 'scheduled_stop')
+            self.assertEqual(rec_p1['cooldown']['stopped_epoch'], 1)
+
+            # 2b. Tampering with the trunk checkpoint triggers init_from_checkpoint_sha256 provenance mismatch.
+            trunk_ckpt_path = Path(tmp_res) / 'wsd_auto.pt'
+            orig_bytes = trunk_ckpt_path.read_bytes()
+            try:
+                trunk_ckpt_path.write_bytes(orig_bytes + b'tamper')
+                with self.assertRaisesRegex(ValueError, 'init_from_checkpoint_sha256'):
+                    etrain.train_ettin_mdlm(
+                        etrain.TrainConfig(out_dir=tmp_res, resume=True, **base_kw),
+                        model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
+                    )
+            finally:
+                trunk_ckpt_path.write_bytes(orig_bytes)
+
+            v_p2, leg_p2 = _make_eval_patches(7)  # 5 trunk evals (0..4) + 2 cooldown evals (0..1) already done
+            with (
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(v_p2)),
+                mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_p2),
+            ):
+                rec_res = etrain.train_ettin_mdlm(
+                    etrain.TrainConfig(out_dir=tmp_res, resume=True, **base_kw),
+                    model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
+                )
+
+            self.assertEqual(rec_res['cooldown']['best_epoch'], rec_full['cooldown']['best_epoch'])
+            self.assertEqual(rec_res['cooldown']['best_selection_key'], rec_full['cooldown']['best_selection_key'])
+            self.assertEqual(rec_res['cooldown']['best_val_loss_epoch'], rec_full['cooldown']['best_val_loss_epoch'])
+            self.assertEqual(rec_res['cooldown']['stop_reason'], 'epoch_cap')
+
+            cd_full_ck = ckpt_io.load_checkpoint(Path(tmp_full) / 'wsd_auto_cooldown.pt', trusted_objects=True, map_location='cpu')
+            cd_res_ck = ckpt_io.load_checkpoint(Path(tmp_res) / 'wsd_auto_cooldown.pt', trusted_objects=True, map_location='cpu')
+            for k in cd_full_ck['model_state_dict']:
+                self.assertTrue(torch.allclose(cd_full_ck['model_state_dict'][k], cd_res_ck['model_state_dict'][k], atol=1e-6), k)
+
+            # 3. Scheduled stop during trunk does NOT trigger cooldown.
+            with tempfile.TemporaryDirectory() as tmp_sched:
+                v_s, leg_s = _make_eval_patches(0)
+                with (
+                    mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(v_s)),
+                    mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_s),
+                ):
+                    rec_sched = etrain.train_ettin_mdlm(
+                        etrain.TrainConfig(out_dir=tmp_sched, stop_after_epoch=1, **base_kw),
+                        model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
+                    )
+                self.assertEqual(rec_sched['stop_reason'], 'scheduled_stop')
+                self.assertNotIn('cooldown', rec_sched)
+                self.assertFalse((Path(tmp_sched) / 'wsd_auto_cooldown.json').exists())
+
+    def test_colab_supervisor_defaults_324_steps_and_wsd_cooldown_wiring(self) -> None:
+        cmd = colab_sup.build_train_cmd(
+            scale='17m', init_mode='pretrained', arm='ettin_17m_wsd',
+            lr_schedule='wsd_constant', adam_beta2=0.98, global_attn_every_n_layers=1,
+            cooldown_epochs=15, cooldown_beta2=0.99,
+        )
+        self.assertEqual(cmd[cmd.index('--legality-steps') + 1], '324')
+        self.assertEqual(cmd[cmd.index('--lr-schedule') + 1], 'wsd_constant')
+        self.assertEqual(cmd[cmd.index('--min-lr') + 1], str(edata.ETTIN_SCALES['17m'].peak_lr))
+        self.assertEqual(cmd[cmd.index('--global-attn-every-n-layers') + 1], '1')
+        self.assertEqual(cmd[cmd.index('--cooldown-epochs') + 1], '15')
+        self.assertEqual(cmd[cmd.index('--cooldown-beta2') + 1], '0.99')
+
+        s2_cmd = colab_sup.build_stage2_cmd(arm='ettin_17m_wsd', checkpoint_name='ettin_17m_wsd_cooldown.pt')
+        self.assertEqual(s2_cmd[s2_cmd.index('--steps') + 1], '324')
+        self.assertTrue(s2_cmd[s2_cmd.index('--checkpoint') + 1].endswith('/ettin_17m_wsd_cooldown.pt'))
+        self.assertTrue(s2_cmd[s2_cmd.index('--out') + 1].endswith('/stage2_ettin_17m_wsd_cooldown.json'))
+
+        # Terminal check waits for cooldown completion when cooldown_epochs > 0.
+        self.assertTrue(colab_sup._is_run_terminal({'stop_reason': 'early_stopping'}, cooldown_epochs=0))
+        self.assertFalse(colab_sup._is_run_terminal({'stop_reason': 'early_stopping'}, cooldown_epochs=15))
+        self.assertFalse(
+            colab_sup._is_run_terminal(
+                {'stop_reason': 'early_stopping', 'cooldown': {'stop_reason': 'running'}}, cooldown_epochs=15
+            )
+        )
+        self.assertTrue(
+            colab_sup._is_run_terminal(
+                {'stop_reason': 'early_stopping', 'cooldown': {'stop_reason': 'epoch_cap'}}, cooldown_epochs=15
+            )
+        )
+
+
 if __name__ == '__main__':
     unittest.main()

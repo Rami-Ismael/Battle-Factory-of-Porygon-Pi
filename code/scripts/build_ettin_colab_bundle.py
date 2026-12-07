@@ -27,6 +27,7 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 import ettin_mdlm_data as edata
+import ettin_mdlm_sample as esample
 
 ROOT = Path(__file__).resolve().parents[2]
 CODE_DIR = ROOT / 'code'
@@ -294,7 +295,7 @@ cmd = [
     '--device', 'cuda',
     '--amp-bf16',
     '--legality-teams', '64',
-    '--legality-steps', '128',
+    '--legality-steps', '{esample.DEFAULT_STEPS}',
     '--showdown-dir', str(VALIDATOR_DIR),
     '--wandb-group', 'ettin-{scale}-mdlm',
     '--resume',
@@ -401,7 +402,7 @@ except Exception:
 print('Workspace ready:', WORK)
 print('Drive outputs:  ', OUT_DRIVE)
 """),
-        _code_cell(f"""# Cell 3: Mandatory CUDA preflight (SHA-256, amp_bf16 parity < 0.5, VRAM batch autotune, 128-pass benchmark, 3 raw eye-read smoke decodes)
+        _code_cell(f"""# Cell 3: Mandatory CUDA preflight (SHA-256, amp_bf16 parity < 0.5, VRAM batch autotune, {esample.DEFAULT_STEPS}-pass benchmark, 3 raw eye-read smoke decodes)
 import json, os, subprocess, sys
 from pathlib import Path
 
@@ -476,8 +477,14 @@ for label, arm in ARMS:
     best = next((c for c in curves if c.get('epoch') == best_ep), last)
     best_val = res.get('best_val_loss')
     best_val_s = f'{{best_val:.4f}}' if best_val is not None else 'n/a'
+    best_ill = res.get('best_illegal_share')
+    best_ill_s = _fmt_pct(best_ill)
     print(f'=== {{label}} ({{arm}}, {{res.get("stop_reason")}}) ===')
-    print(f'  Best epoch: {{best_ep}} | Best validation loss: {{best_val_s}} | Stopped epoch: {{res.get("stopped_epoch")}}')
+    print(
+        f'  Best epoch: {{best_ep}} ({{res.get("best_metric", "val_loss")}}, best unguided illegal={{best_ill_s}}) | '
+        f'Best validation loss: {{best_val_s}} (ep {{res.get("best_val_loss_epoch", best_ep)}}) | '
+        f'Stopped epoch: {{res.get("stopped_epoch")}}'
+    )
     if last:
         print(
             f"  Last epoch {{last.get('epoch')}}: validation loss={{last['val_loss']:.4f}} "

@@ -9,7 +9,9 @@ Composes the deep Ettin modules directly:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
+import hashlib
 import json
 import math
 import os
@@ -41,6 +43,8 @@ from early_stopping import BEST_METRICS, STOP_METRICS, TrainingSelection
 DEFAULT_EPOCHS = 80
 MAX_EPOCHS = 80
 PERMANENT_STOP_REASONS = frozenset({'early_stopping', 'non_finite_loss', 'worse_than_control'})
+COOLDOWN_TRIGGER_REASONS = frozenset({'early_stopping', 'epoch_cap'})
+DEFAULT_COOLDOWN_BETA2 = 0.99
 DEFAULT_VAL_BATCH = 32
 DEFAULT_LEGALITY_BATCH = 16
 ALL_AUTOBATCH_FIELDS: tuple[str, ...] = ('micro_batch', 'val_batch', 'legality_batch')
@@ -172,6 +176,25 @@ def _validate_train_config_phase559(cfg: TrainConfig) -> None:
         raise ValueError(f'loss_weighting must be one of {eobj.LOSS_WEIGHTINGS}, got {cfg.loss_weighting!r}')
     if int(cfg.constraint_probe_teams) < 0:
         raise ValueError(f'constraint_probe_teams must be >= 0, got {cfg.constraint_probe_teams}')
+    _validate_train_config_cooldown(cfg)
+
+
+def _validate_train_config_cooldown(cfg: TrainConfig) -> None:
+    if int(cfg.cooldown_epochs) < 0:
+        raise ValueError(f'cooldown_epochs must be >= 0, got {cfg.cooldown_epochs}')
+    if not (0.0 < float(cfg.cooldown_beta2) < 1.0):
+        raise ValueError(f'cooldown_beta2 must be in (0, 1), got {cfg.cooldown_beta2}')
+    if int(cfg.cooldown_epochs) > 0 and cfg.lr_schedule != 'wsd_constant':
+        raise ValueError(
+            f'cooldown_epochs > 0 requires lr_schedule="wsd_constant", got {cfg.lr_schedule!r}'
+        )
+    if cfg.cooldown_stop_after_epoch is not None:
+        if int(cfg.cooldown_epochs) < 1:
+            raise ValueError('cooldown_stop_after_epoch requires cooldown_epochs >= 1')
+        if not (1 <= int(cfg.cooldown_stop_after_epoch) <= int(cfg.cooldown_epochs)):
+            raise ValueError(
+                f'cooldown_stop_after_epoch must be in 1..{cfg.cooldown_epochs}, got {cfg.cooldown_stop_after_epoch}'
+            )
 
 
 @dataclass(frozen=True)
@@ -205,6 +228,10 @@ class TrainConfig:
     mask_mix: tuple[float, float, float] = eobj.DEFAULT_MASK_MIX
     loss_weighting: str = 'inv_t'
     init_from_checkpoint: str | None = None
+    cooldown_epochs: int = 0
+    cooldown_beta2: float = DEFAULT_COOLDOWN_BETA2
+    cooldown_run_name: str = ''
+    cooldown_stop_after_epoch: int | None = None
     constraint_probe_teams: int = 64
     control_curve_path: str | None = None
     worse_than_control_after_epoch: int = 5
@@ -740,6 +767,10 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
         'shuffle_moves': bool(cfg.shuffle_moves),
         'val_shuffle_slots': bool(cfg.val_shuffle_slots),
     }
+    if cfg.init_from_checkpoint:
+        init_path = Path(cfg.init_from_checkpoint)
+        if init_path.is_file():
+            prov['init_from_checkpoint_sha256'] = hashlib.sha256(init_path.read_bytes()).hexdigest()
     if cfg.best_metric == 'unguided_illegal_share':
         prov['unguided_legality_teams'] = int(cfg.unguided_legality_teams or 0)
         prov['legality_seed'] = int(cfg.legality_seed)
@@ -1478,6 +1509,166 @@ def _assert_runtime_ordering_contract(ctx: _RunContext, *, min_rows: int = 256, 
         edata.assert_no_ordering_bias(shuf_val, ctx.batcher.vocab)
 
 
+def build_wsd_cooldown_config(
+    trunk_cfg: TrainConfig,
+    trunk_checkpoint: str | Path,
+    *,
+    run_name: str | None = None,
+    reader_name: str | None = None,
+    out_dir: str | Path | None = None,
+    micro_batch: int | None = None,
+    val_batch: int | None = None,
+    legality_batch: int | None = None,
+    auto_batch: bool | None = None,
+) -> TrainConfig:
+    """Build the `1 - sqrt(progress)` WSD cooldown `TrainConfig` branching from the trunk's best EMA checkpoint."""
+    if int(trunk_cfg.cooldown_epochs) < 1:
+        raise ValueError(f'build_wsd_cooldown_config requires cooldown_epochs >= 1, got {trunk_cfg.cooldown_epochs}')
+    spec = edata.ETTIN_SCALES[trunk_cfg.scale]
+    trunk_name = trunk_cfg.run_name or spec.arm_code(trunk_cfg.init_mode)
+    cd_name = (run_name or trunk_cfg.cooldown_run_name or f'{trunk_name}_cooldown').strip()
+    if reader_name is not None:
+        cd_reader = reader_name
+    elif trunk_cfg.reader_name.strip():
+        cd_reader = f'{trunk_cfg.reader_name.strip()} — WSD cooldown ({cd_name})'
+    else:
+        cd_reader = ''
+    cd_epochs = int(trunk_cfg.cooldown_epochs)
+    matched = tuple(sorted({e for e in (1, 5, 10, cd_epochs) if 1 <= e <= cd_epochs}))
+    return replace(
+        trunk_cfg,
+        out_dir=str(trunk_cfg.out_dir if out_dir is None else out_dir),
+        run_name=cd_name,
+        reader_name=cd_reader,
+        epochs=cd_epochs,
+        stop_after_epoch=trunk_cfg.cooldown_stop_after_epoch,
+        micro_batch=trunk_cfg.micro_batch if micro_batch is None else int(micro_batch),
+        val_batch=trunk_cfg.val_batch if val_batch is None else int(val_batch),
+        legality_batch=trunk_cfg.legality_batch if legality_batch is None else int(legality_batch),
+        min_lr=0.0,
+        lr_schedule='wsd_sqrt',
+        warmup_steps=0,
+        adam_beta2=float(trunk_cfg.cooldown_beta2),
+        patience=0,
+        init_from_checkpoint=str(trunk_checkpoint),
+        control_curve_path=None,
+        cooldown_epochs=0,
+        cooldown_run_name='',
+        cooldown_stop_after_epoch=None,
+        matched_epochs=matched,
+        auto_batch=trunk_cfg.auto_batch if auto_batch is None else bool(auto_batch),
+    )
+
+
+def _cooldown_source_payload(
+    ctx: _RunContext,
+    trunk_record: dict[str, Any],
+    trunk_best_ckpt: Path,
+    trunk_ckpt_sha: str,
+) -> dict[str, Any]:
+    return {
+        'trunk_run_name': ctx.run_name,
+        'trunk_checkpoint_path': str(trunk_best_ckpt),
+        'trunk_checkpoint_sha256': trunk_ckpt_sha,
+        'trunk_best_epoch': trunk_record.get('best_epoch'),
+        'trunk_best_metric': trunk_record.get('best_metric'),
+        'trunk_best_illegal_share': trunk_record.get('best_illegal_share'),
+        'trunk_best_selection_key': trunk_record.get('best_selection_key'),
+        'trunk_best_val_loss': trunk_record.get('best_val_loss'),
+        'trunk_best_val_loss_epoch': trunk_record.get('best_val_loss_epoch'),
+        'trunk_stopped_epoch': trunk_record.get('stopped_epoch'),
+        'trunk_stop_reason': trunk_record.get('stop_reason'),
+    }
+
+
+def _cooldown_summary_payload(
+    cd_cfg: TrainConfig,
+    cd_rec: dict[str, Any],
+    trunk_record: dict[str, Any],
+    trunk_best_ckpt: Path,
+    trunk_ckpt_sha: str,
+) -> dict[str, Any]:
+    cd_out_dir = Path(cd_cfg.out_dir)
+    cd_name = str(cd_rec['run_name'])
+    return {
+        'run_name': cd_name,
+        'results_path': str(cd_out_dir / f'{cd_name}.json'),
+        'checkpoint_path': str(cd_out_dir / f'{cd_name}.pt'),
+        'init_from_checkpoint': str(trunk_best_ckpt),
+        'init_from_checkpoint_sha256': trunk_ckpt_sha,
+        'init_from_epoch': trunk_record.get('best_epoch'),
+        'best_epoch': cd_rec.get('best_epoch'),
+        'best_metric': cd_rec.get('best_metric'),
+        'best_metric_value': cd_rec.get('best_metric_value'),
+        'best_selection_key': cd_rec.get('best_selection_key'),
+        'best_illegal_share': cd_rec.get('best_illegal_share'),
+        'best_unreadable_share': cd_rec.get('best_unreadable_share'),
+        'best_errors_per_team': cd_rec.get('best_errors_per_team'),
+        'best_val_loss': cd_rec.get('best_val_loss'),
+        'best_val_loss_epoch': cd_rec.get('best_val_loss_epoch'),
+        'stopped_epoch': cd_rec.get('stopped_epoch'),
+        'stop_reason': cd_rec.get('stop_reason'),
+        'curves_count': len(cd_rec.get('curves') or ()),
+    }
+
+
+def _maybe_run_auto_wsd_cooldown(
+    ctx: _RunContext,
+    trunk_record: dict[str, Any],
+    *,
+    injected_model: torch.nn.Module | None,
+    tokenizer: Any,
+    validate_fn: Callable[[str], str | None] | None,
+    cooldown_tracker_factory: Callable[[TrainConfig], Any] | None,
+) -> dict[str, Any]:
+    """Branch automatic `1 - sqrt(progress)` WSD cooldown from the trunk's lowest unguided illegal-share checkpoint."""
+    if ctx.cfg.cooldown_epochs < 1 or trunk_record.get('stop_reason') not in COOLDOWN_TRIGGER_REASONS:
+        return trunk_record
+    trunk_best_ckpt = ctx.out_dir / f'{ctx.run_name}.pt'
+    if not trunk_best_ckpt.is_file():
+        raise FileNotFoundError(
+            f'Cannot launch WSD cooldown for {ctx.run_name}: trunk best checkpoint {trunk_best_ckpt} is missing'
+        )
+    trunk_ckpt_sha = hashlib.sha256(trunk_best_ckpt.read_bytes()).hexdigest()
+    reuse_tuned = bool(ctx.vram_autotune is not None)
+    cd_cfg = build_wsd_cooldown_config(
+        ctx.cfg,
+        trunk_best_ckpt,
+        micro_batch=ctx.cfg.micro_batch,
+        val_batch=ctx.cfg.val_batch,
+        legality_batch=ctx.cfg.legality_batch,
+        auto_batch=False if reuse_tuned else ctx.cfg.auto_batch,
+    )
+    print(
+        f'[{ctx.display_name}] Trunk stopped ({trunk_record["stop_reason"]} at ep {trunk_record["stopped_epoch"]}); '
+        f'launching {cd_cfg.epochs}-epoch WSD 1-sqrt cooldown ({cd_cfg.run_name}, beta2={cd_cfg.adam_beta2}) '
+        f'from trunk best ep {trunk_record.get("best_epoch")} ({trunk_best_ckpt.name}).',
+        flush=True,
+    )
+    cd_model_shell = copy.deepcopy(ctx.net) if injected_model is not None else None
+    cd_tok = ctx.batcher.tokenizer if tokenizer is None else tokenizer
+    tracker_cm = (
+        cooldown_tracker_factory(cd_cfg)
+        if cooldown_tracker_factory is not None
+        else contextlib.nullcontext(None)
+    )
+    with tracker_cm as cd_tracker:
+        cd_rec = train_ettin_mdlm(
+            cd_cfg,
+            model=cd_model_shell,
+            tokenizer=cd_tok,
+            dataset=ctx.data,
+            validate_fn=validate_fn,
+            tracker=cd_tracker,
+        )
+    cd_rec['cooldown_source'] = _cooldown_source_payload(ctx, trunk_record, trunk_best_ckpt, trunk_ckpt_sha)
+    eckpt.atomic_write_json(Path(cd_cfg.out_dir) / f'{cd_rec["run_name"]}.json', cd_rec)
+    updated_trunk = dict(trunk_record)
+    updated_trunk['cooldown'] = _cooldown_summary_payload(cd_cfg, cd_rec, trunk_record, trunk_best_ckpt, trunk_ckpt_sha)
+    eckpt.atomic_write_json(ctx.results_path, updated_trunk)
+    return updated_trunk
+
+
 def train_ettin_mdlm(
     cfg: TrainConfig,
     *,
@@ -1486,6 +1677,7 @@ def train_ettin_mdlm(
     dataset: dict[str, Any] | None = None,
     validate_fn: Callable[[str], str | None] | None = None,
     tracker: wandb_track.WandbTracker | None = None,
+    cooldown_tracker_factory: Callable[[TrainConfig], Any] | None = None,
 ) -> dict[str, Any]:
     """Train one Ettin MDLM arm (`pretrained` or `random`) with deterministic validation & `rule_shares`."""
     ctx = _build_run_context(
@@ -1512,8 +1704,12 @@ def train_ettin_mdlm(
     )
     resume_stop = _determine_resume_stop_reason(cfg, ctx.selection, ctx.control_guard, start_epoch, saved_term_reason)
     if resume_stop is not None:
-        return _finalize_already_stopped(
+        trunk_rec = _finalize_already_stopped(
             ctx, start_epoch=start_epoch, step=step, curves=curves, stop_reason=resume_stop,
+        )
+        return _maybe_run_auto_wsd_cooldown(
+            ctx, trunk_rec, injected_model=model, tokenizer=tokenizer,
+            validate_fn=validate_fn, cooldown_tracker_factory=cooldown_tracker_factory,
         )
 
     cfg, vram_autotune = _maybe_autotune_cuda_batches(ctx)
@@ -1540,10 +1736,15 @@ def train_ettin_mdlm(
             if ctx.device.type == 'mps':
                 torch.mps.empty_cache()
 
-        return _finalize_run(ctx, stopped_epoch=stopped_epoch, step=step, stop_reason=stop_reason, curves=curves)
+        trunk_rec = _finalize_run(ctx, stopped_epoch=stopped_epoch, step=step, stop_reason=stop_reason, curves=curves)
     finally:
         if owned_validator is not None:
             owned_validator.close()
+
+    return _maybe_run_auto_wsd_cooldown(
+        ctx, trunk_rec, injected_model=model, tokenizer=tokenizer,
+        validate_fn=validate_fn, cooldown_tracker_factory=cooldown_tracker_factory,
+    )
 
 
 def _positive_int(value: str) -> int:
@@ -1642,6 +1843,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--mask-mix', type=_parse_mask_mix, default=eobj.DEFAULT_MASK_MIX, help='field,mon,token probabilities summing to 1')
     p.add_argument('--loss-weighting', choices=eobj.LOSS_WEIGHTINGS, default='inv_t')
     p.add_argument('--init-from-checkpoint', default=None, help='Initialize weights from an EMA checkpoint (for WSD cooldown)')
+    p.add_argument(
+        '--cooldown-epochs',
+        type=_nonneg_int,
+        default=0,
+        help='If > 0 with --lr-schedule wsd_constant, auto-launch a 1-sqrt WSD cooldown from the trunk best EMA checkpoint once early stopping or epoch cap finishes',
+    )
+    p.add_argument(
+        '--cooldown-beta2',
+        type=float,
+        default=DEFAULT_COOLDOWN_BETA2,
+        help=f'AdamW beta2 during automatic WSD cooldown (default: {DEFAULT_COOLDOWN_BETA2})',
+    )
+    p.add_argument('--cooldown-run-name', default='', help='Override automatic WSD cooldown run name (default: <run_name>_cooldown)')
+    p.add_argument(
+        '--cooldown-stop-after-epoch',
+        type=_positive_int,
+        default=None,
+        help='Stop cleanly after this cooldown epoch while keeping the --cooldown-epochs 1-sqrt schedule horizon',
+    )
     p.add_argument('--constraint-probe-teams', type=_nonneg_int, default=64)
     p.add_argument('--matched-epochs', type=_parse_matched_epochs, default=edata.MATCHED_EPOCHS)
     p.add_argument('--control-curve-json', default=None, help='Control run JSON for worse-than-control early stop')
@@ -1742,6 +1962,10 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
         mask_mix=tuple(args.mask_mix),
         loss_weighting=str(args.loss_weighting),
         init_from_checkpoint=args.init_from_checkpoint,
+        cooldown_epochs=int(args.cooldown_epochs),
+        cooldown_beta2=float(args.cooldown_beta2),
+        cooldown_run_name=str(args.cooldown_run_name),
+        cooldown_stop_after_epoch=args.cooldown_stop_after_epoch,
         constraint_probe_teams=int(args.constraint_probe_teams),
         matched_epochs=tuple(args.matched_epochs),
         control_curve_path=args.control_curve_json,
@@ -1771,9 +1995,8 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
     )
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    args = build_arg_parser().parse_args(argv)
-    cfg = config_from_args(args)
+@contextlib.contextmanager
+def _open_run_tracker(args: argparse.Namespace, cfg: TrainConfig, *, extra_tags: Sequence[str] = ()):
     out_dir = Path(cfg.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     wandb_id_file = out_dir / f'{cfg.run_name}_wandb_id.txt'
@@ -1784,7 +2007,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         args,
         name=display_name,
         job_type='train',
-        tags=['ettin', f'ettin-{cfg.scale}', cfg.init_mode, 'mdlm'],
+        tags=['ettin', f'ettin-{cfg.scale}', cfg.init_mode, 'mdlm', *extra_tags],
         config=asdict(cfg),
         smoke=cfg.smoke,
         run_id=saved_run_id or None,
@@ -1793,7 +2016,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     ) as tracker:
         if tracker.run is not None and getattr(tracker.run, 'id', None):
             wandb_id_file.write_text(str(tracker.run.id) + '\n')
-        train_ettin_mdlm(cfg, tracker=tracker)
+        yield tracker
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_arg_parser().parse_args(argv)
+    cfg = config_from_args(args)
+    with _open_run_tracker(args, cfg) as tracker:
+        train_ettin_mdlm(
+            cfg,
+            tracker=tracker,
+            cooldown_tracker_factory=lambda cd_cfg: _open_run_tracker(args, cd_cfg, extra_tags=('wsd-cooldown',)),
+        )
 
 
 if __name__ == '__main__':
