@@ -1,0 +1,728 @@
+{
+  "format": "gen9vgc2024regf",
+  "set_name": "meta50_sample",
+  "source_repo": "cameronangliss/vgc-bench",
+  "source_commit": "72057ce14bf28e88dd7250bd26a8bc520a4098d3",
+  "pool_team_count": 466,
+  "meta_team_count": 50,
+  "seed": 523,
+  "selection_rule": "Uniform deterministic sample without replacement over unique 6-species compositions in vgc-bench@72057ce1 teams/reg_f (unranked and unweighted across compositions), strictly excluding OLMo 2 / OLMo 3 Probe 2A (the 2-shot Showdown paste completion benchmark from #521) source teams and exemplars.",
+  "excluded_probe_2a_ids": [
+    "F108",
+    "F174",
+    "F176",
+    "F182",
+    "F186",
+    "F187",
+    "F233",
+    "F259",
+    "F284",
+    "F337",
+    "F353",
+    "F372",
+    "F379",
+    "F385",
+    "F400",
+    "F403",
+    "F407",
+    "F428",
+    "F442",
+    "F449",
+    "F48",
+    "F506",
+    "F560",
+    "F576",
+    "F589",
+    "F600",
+    "F617",
+    "F635",
+    "F640",
+    "F641",
+    "F667",
+    "F705",
+    "F712",
+    "F720",
+    "F726",
+    "F746",
+    "F754",
+    "F766",
+    "F768",
+    "F79",
+    "F792",
+    "F797"
+  ],
+  "top_species_in_sample": {
+    "Raging Bolt": 18,
+    "Flutter Mane": 18,
+    "Incineroar": 17,
+    "Ogerpon-Wellspring": 16,
+    "Urshifu-Rapid-Strike": 14,
+    "Rillaboom": 12,
+    "Chien-Pao": 12,
+    "Torkoal": 9,
+    "Farigiraf": 8,
+    "Indeedee-F": 8,
+    "Urshifu": 8,
+    "Amoonguss": 6,
+    "Gouging Fire": 6,
+    "Tornadus": 6,
+    "Ogerpon-Hearthflame": 6,
+    "Gholdengo": 5,
+    "Chi-Yu": 4,
+    "Landorus": 4,
+    "Kingambit": 4,
+    "Ting-Lu": 4
+  },
+  "teams": [
+    {
+      "id": "F32",
+      "canon_hash": "9fefc55f4b56e87164dab6edf1891233c9526cf3e47383c9cdeb856c1d9ddde5",
+      "species_key": "archaludon,enamorus,incineroar,ogerponwellspring,rillaboom,thundurus",
+      "species": [
+        "Archaludon",
+        "Enamorus",
+        "Incineroar",
+        "Ogerpon-Wellspring",
+        "Rillaboom",
+        "Thundurus"
+      ]
+    },
+    {
+      "id": "F71",
+      "canon_hash": "1d009edf584ba74033dadc4ad3ac6535fc40cc83341f27476a2e639969883754",
+      "species_key": "incineroar,porygon2,primarina,ragingbolt,registeel,rillaboom",
+      "species": [
+        "Incineroar",
+        "Porygon2",
+        "Primarina",
+        "Raging Bolt",
+        "Registeel",
+        "Rillaboom"
+      ]
+    },
+    {
+      "id": "F82",
+      "canon_hash": "55468cb868d3f891ffb00b192defc94cb3c672cf478031bcf7ec1c8edb71815b",
+      "species_key": "fluttermane,incineroar,jumpluff,ragingbolt,torkoal,walkingwake",
+      "species": [
+        "Flutter Mane",
+        "Incineroar",
+        "Jumpluff",
+        "Raging Bolt",
+        "Torkoal",
+        "Walking Wake"
+      ]
+    },
+    {
+      "id": "F83",
+      "canon_hash": "5acb4dbdbc475d9295341d93caad4ee684def846fe0deccd98bb9c3ffe381e61",
+      "species_key": "amoonguss,archaludon,chienpao,incineroar,pelipper,urshifurapidstrike",
+      "species": [
+        "Amoonguss",
+        "Archaludon",
+        "Chien-Pao",
+        "Incineroar",
+        "Pelipper",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F87",
+      "canon_hash": "1edb818077ab283e1cb0f965f926ab28d2ea5679659846b76c8493cf92175b77",
+      "species_key": "chiyu,ironbundle,minun,ogerponwellspring,orthworm,plusle",
+      "species": [
+        "Chi-Yu",
+        "Iron Bundle",
+        "Minun",
+        "Ogerpon-Wellspring",
+        "Orthworm",
+        "Plusle"
+      ]
+    },
+    {
+      "id": "F97",
+      "canon_hash": "fbc975aedd93f0d34e838fbc697d2fc0d449dc2085bb699df8b320de07dbfb0a",
+      "species_key": "chiyu,farigiraf,fluttermane,terrakion,torkoal,whimsicott",
+      "species": [
+        "Chi-Yu",
+        "Farigiraf",
+        "Flutter Mane",
+        "Terrakion",
+        "Torkoal",
+        "Whimsicott"
+      ]
+    },
+    {
+      "id": "F100",
+      "canon_hash": "bdbb0dd1daf4f253c40fe28beaaa40a4c8ccbeff36c84b10be202de6821d8a99",
+      "species_key": "corviknight,fluttermane,incineroar,landorus,ogerponwellspring,ragingbolt",
+      "species": [
+        "Corviknight",
+        "Flutter Mane",
+        "Incineroar",
+        "Landorus",
+        "Ogerpon-Wellspring",
+        "Raging Bolt"
+      ]
+    },
+    {
+      "id": "F105",
+      "canon_hash": "5e964cd6c5223a6f0dbfbeec53966d13ab421362973170d33371e1bb6391a468",
+      "species_key": "corviknight,gougingfire,ragingbolt,torkoal,walkingwake,whimsicott",
+      "species": [
+        "Corviknight",
+        "Gouging Fire",
+        "Raging Bolt",
+        "Torkoal",
+        "Walking Wake",
+        "Whimsicott"
+      ]
+    },
+    {
+      "id": "F106",
+      "canon_hash": "f653b809c4693b73df25bac03980c62aa25c69390f7081d1bb9eea912db82a45",
+      "species_key": "annihilape,armarouge,hatterene,indeedeef,kingambit,torkoal",
+      "species": [
+        "Annihilape",
+        "Armarouge",
+        "Hatterene",
+        "Indeedee-F",
+        "Kingambit",
+        "Torkoal"
+      ]
+    },
+    {
+      "id": "F131",
+      "canon_hash": "5c822f0f352dbb40de390450cfbc877586a121afea7fc6f7898d4a4a042ef05a",
+      "species_key": "fluttermane,glimmora,incineroar,latias,ogerponwellspring,registeel",
+      "species": [
+        "Flutter Mane",
+        "Glimmora",
+        "Incineroar",
+        "Latias",
+        "Ogerpon-Wellspring",
+        "Registeel"
+      ]
+    },
+    {
+      "id": "F133",
+      "canon_hash": "826354855dbf5546f25863e0cc2190e3210b68519ea89c15d2704f7f5099d13e",
+      "species_key": "kommoo,latios,magmar,primarina,rillaboom,tyranitar",
+      "species": [
+        "Kommo-o",
+        "Latios",
+        "Magmar",
+        "Primarina",
+        "Rillaboom",
+        "Tyranitar"
+      ]
+    },
+    {
+      "id": "F171",
+      "canon_hash": "b4c42d5885b684c5e869ed5d46ddf5625be1c82b36c588f74cec93d91f66440f",
+      "species_key": "bronzong,fluttermane,incineroar,ogerponwellspring,ragingbolt,rhyperior",
+      "species": [
+        "Bronzong",
+        "Flutter Mane",
+        "Incineroar",
+        "Ogerpon-Wellspring",
+        "Raging Bolt",
+        "Rhyperior"
+      ]
+    },
+    {
+      "id": "F178",
+      "canon_hash": "9d8a8feaddd9f0f547f6ad61deb3ffe4643e5543a9565d54ad9cd862f444df77",
+      "species_key": "gallade,hatterene,indeedeef,torkoal,ursaluna,urshifu",
+      "species": [
+        "Gallade",
+        "Hatterene",
+        "Indeedee-F",
+        "Torkoal",
+        "Ursaluna",
+        "Urshifu"
+      ]
+    },
+    {
+      "id": "F195",
+      "canon_hash": "0ef16845d84639b1b6d0e84174e7b04bac31cd483f9d1cfab0592c69582ac880",
+      "species_key": "amoonguss,chiyu,cresselia,fluttermane,incineroar,ursaluna",
+      "species": [
+        "Amoonguss",
+        "Chi-Yu",
+        "Cresselia",
+        "Flutter Mane",
+        "Incineroar",
+        "Ursaluna"
+      ]
+    },
+    {
+      "id": "F199",
+      "canon_hash": "cf8ca002e569cb353be41ce4aae28ec8db337f3024fc0adfc2afdd91f643a6c2",
+      "species_key": "chienpao,fluttermane,incineroar,ogerponwellspring,okidogi,tinglu",
+      "species": [
+        "Chien-Pao",
+        "Flutter Mane",
+        "Incineroar",
+        "Ogerpon-Wellspring",
+        "Okidogi",
+        "Ting-Lu"
+      ]
+    },
+    {
+      "id": "F214",
+      "canon_hash": "736895188da286f7432c1c68d57f1ed054a89e264c0e2512655f0f45c5a95515",
+      "species_key": "cresselia,fluttermane,indeedeef,ironcrown,ironhands,torkoal",
+      "species": [
+        "Cresselia",
+        "Flutter Mane",
+        "Indeedee-F",
+        "Iron Crown",
+        "Iron Hands",
+        "Torkoal"
+      ]
+    },
+    {
+      "id": "F235",
+      "canon_hash": "01501ae70d77ab89f5ae3b8061366eae2f936a8218e56c9cf24084d132e3fe3f",
+      "species_key": "delphox,indeedeef,ironhands,ogerponwellspring,regidrago,tornadus",
+      "species": [
+        "Delphox",
+        "Indeedee-F",
+        "Iron Hands",
+        "Ogerpon-Wellspring",
+        "Regidrago",
+        "Tornadus"
+      ]
+    },
+    {
+      "id": "F250",
+      "canon_hash": "755187e3301b953b92b831170230358dd1800adc7816a363e010b2c18c6dac87",
+      "species_key": "dragonite,entei,fluttermane,ogerponwellspring,tinglu,urshifu",
+      "species": [
+        "Dragonite",
+        "Entei",
+        "Flutter Mane",
+        "Ogerpon-Wellspring",
+        "Ting-Lu",
+        "Urshifu"
+      ]
+    },
+    {
+      "id": "F266",
+      "canon_hash": "572d6b97a84c40d04471f2be90dc2e2a960532027a3d8c7909e85b86e03b0f99",
+      "species_key": "farigiraf,fluttermane,ogerponhearthflame,rillaboom,ursalunabloodmoon,urshifurapidstrike",
+      "species": [
+        "Farigiraf",
+        "Flutter Mane",
+        "Ogerpon-Hearthflame",
+        "Rillaboom",
+        "Ursaluna-Bloodmoon",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F283",
+      "canon_hash": "0f5443969b2d934e48771e28a8cab7dd6ee3c3fc16a70a173eada65efb5eb4e5",
+      "species_key": "gougingfire,gyarados,ironhands,kingambit,latios,rillaboom",
+      "species": [
+        "Gouging Fire",
+        "Gyarados",
+        "Iron Hands",
+        "Kingambit",
+        "Latios",
+        "Rillaboom"
+      ]
+    },
+    {
+      "id": "F300",
+      "canon_hash": "258f9101c912e9b3c11984f2e3f2eed49d45e0a243ef7553c088213bd92d5e61",
+      "species_key": "arcaninehisui,gholdengo,ragingbolt,roaringmoon,urshifu,weezinggalar",
+      "species": [
+        "Arcanine-Hisui",
+        "Gholdengo",
+        "Raging Bolt",
+        "Roaring Moon",
+        "Urshifu",
+        "Weezing-Galar"
+      ]
+    },
+    {
+      "id": "F334",
+      "canon_hash": "d7536988d084597f6c10d529f5db39245204b47b68341c21c3f289629b55a229",
+      "species_key": "amoonguss,chienpao,entei,ironboulder,ogerponwellspring,whimsicott",
+      "species": [
+        "Amoonguss",
+        "Chien-Pao",
+        "Entei",
+        "Iron Boulder",
+        "Ogerpon-Wellspring",
+        "Whimsicott"
+      ]
+    },
+    {
+      "id": "F339",
+      "canon_hash": "f29831fcc8b4111f43e85142c003d1c80f26d52b5bbd5079783bd21f4fe690c9",
+      "species_key": "baxcalibur,incineroar,ironbundle,ninetalesalola,regigigas,weezinggalar",
+      "species": [
+        "Baxcalibur",
+        "Incineroar",
+        "Iron Bundle",
+        "Ninetales-Alola",
+        "Regigigas",
+        "Weezing-Galar"
+      ]
+    },
+    {
+      "id": "F351",
+      "canon_hash": "8e9c9377105a13c6ba2ff192c1aa2e3c0a28fbe294187f6c60c5c914264eb1a7",
+      "species_key": "chiyu,incineroar,ironbundle,porygon2,ragingbolt,urshifu",
+      "species": [
+        "Chi-Yu",
+        "Incineroar",
+        "Iron Bundle",
+        "Porygon2",
+        "Raging Bolt",
+        "Urshifu"
+      ]
+    },
+    {
+      "id": "F362",
+      "canon_hash": "4e6eb10d9c0eb654e9047297b711c28f181a391f576e0a241e3857b02e65e492",
+      "species_key": "farigiraf,ironhands,ogerponhearthflame,tornadus,ursalunabloodmoon,urshifu",
+      "species": [
+        "Farigiraf",
+        "Iron Hands",
+        "Ogerpon-Hearthflame",
+        "Tornadus",
+        "Ursaluna-Bloodmoon",
+        "Urshifu"
+      ]
+    },
+    {
+      "id": "F391",
+      "canon_hash": "95f8d51d0ebbb2e3f0d055a526aa99b453b3ccfef3f9dd6922a434ee3b24c813",
+      "species_key": "archaludon,chienpao,pelipper,rillaboom,toxapex,urshifurapidstrike",
+      "species": [
+        "Archaludon",
+        "Chien-Pao",
+        "Pelipper",
+        "Rillaboom",
+        "Toxapex",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F408",
+      "canon_hash": "b28c0daee0107483a21651c70a620caefb3e004e3fd03bb15d99a5a2401292af",
+      "species_key": "chienpao,incineroar,ragingbolt,rillaboom,tinglu,urshifurapidstrike",
+      "species": [
+        "Chien-Pao",
+        "Incineroar",
+        "Raging Bolt",
+        "Rillaboom",
+        "Ting-Lu",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F426",
+      "canon_hash": "57807c0478e6b2be2ea58ba405abcff2ab263c749430e91d654018b4108fd865",
+      "species_key": "chienpao,farigiraf,incineroar,ogerpon,ragingbolt,urshifurapidstrike",
+      "species": [
+        "Chien-Pao",
+        "Farigiraf",
+        "Incineroar",
+        "Ogerpon",
+        "Raging Bolt",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F437",
+      "canon_hash": "7684d9627f05d6edce89780cbf18b8f0bcb26ce9e429eda58e15b22308dd5766",
+      "species_key": "fluttermane,incineroar,landorus,ragingbolt,rillaboom,urshifurapidstrike",
+      "species": [
+        "Flutter Mane",
+        "Incineroar",
+        "Landorus",
+        "Raging Bolt",
+        "Rillaboom",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F460",
+      "canon_hash": "635bed9f975deeeab7e738723a74f4148d49cdf0a1473f6655d310837e774050",
+      "species_key": "farigiraf,fluttermane,lilliganthisui,ragingbolt,torkoal,walkingwake",
+      "species": [
+        "Farigiraf",
+        "Flutter Mane",
+        "Lilligant-Hisui",
+        "Raging Bolt",
+        "Torkoal",
+        "Walking Wake"
+      ]
+    },
+    {
+      "id": "F468",
+      "canon_hash": "064def9b147494947f13d701c6822b0cd14db6a168c534d380b24f70b8ac9fd6",
+      "species_key": "baxcalibur,gholdengo,gougingfire,ogerponwellspring,rillaboom,urshifurapidstrike",
+      "species": [
+        "Baxcalibur",
+        "Gholdengo",
+        "Gouging Fire",
+        "Ogerpon-Wellspring",
+        "Rillaboom",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F469",
+      "canon_hash": "e394219c7343e847b1bd32facfc49a0869ba8ecb0e1a50e860b9a3797bc57822",
+      "species_key": "fluttermane,indeedeef,ironcrown,ogerponhearthflame,tornadus,urshifurapidstrike",
+      "species": [
+        "Flutter Mane",
+        "Indeedee-F",
+        "Iron Crown",
+        "Ogerpon-Hearthflame",
+        "Tornadus",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F486",
+      "canon_hash": "e68a1900ae59e8e30d94cb560f8526860c93a3f6bf49aa1b89c2ebcaef154d5b",
+      "species_key": "chienpao,farigiraf,ragingbolt,stonjourner,ursalunabloodmoon,zapdosgalar",
+      "species": [
+        "Chien-Pao",
+        "Farigiraf",
+        "Raging Bolt",
+        "Stonjourner",
+        "Ursaluna-Bloodmoon",
+        "Zapdos-Galar"
+      ]
+    },
+    {
+      "id": "F496",
+      "canon_hash": "40bf3a06f8c08b2b3e963cedc3d6a76f214d75e982b0e5555d537b46b15849c2",
+      "species_key": "arcaninehisui,articuno,landorus,ninetalesalola,ogerponwellspring,ragingbolt",
+      "species": [
+        "Arcanine-Hisui",
+        "Articuno",
+        "Landorus",
+        "Ninetales-Alola",
+        "Ogerpon-Wellspring",
+        "Raging Bolt"
+      ]
+    },
+    {
+      "id": "F527",
+      "canon_hash": "5474dbf433efac4609f8b5fa4fad9a09edca3f807c1e0e9c1eebe39ee67caff7",
+      "species_key": "gholdengo,ogerponhearthflame,regidrago,rillaboom,tornadus,urshifurapidstrike",
+      "species": [
+        "Gholdengo",
+        "Ogerpon-Hearthflame",
+        "Regidrago",
+        "Rillaboom",
+        "Tornadus",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F534",
+      "canon_hash": "ec1655aab6ad20893eb064459069261f9c69411acab8add305b2d4beb59518b1",
+      "species_key": "amoonguss,gholdengo,incineroar,ogerponwellspring,ragingbolt,regidrago",
+      "species": [
+        "Amoonguss",
+        "Gholdengo",
+        "Incineroar",
+        "Ogerpon-Wellspring",
+        "Raging Bolt",
+        "Regidrago"
+      ]
+    },
+    {
+      "id": "F573",
+      "canon_hash": "5075eb1141d8d73157a5fdcc91ddbbde0eae7d89f53f6a530e12d78213d202e8",
+      "species_key": "arcaninehisui,fluttermane,moltresgalar,ogerponwellspring,ragingbolt,sneasler",
+      "species": [
+        "Arcanine-Hisui",
+        "Flutter Mane",
+        "Moltres-Galar",
+        "Ogerpon-Wellspring",
+        "Raging Bolt",
+        "Sneasler"
+      ]
+    },
+    {
+      "id": "F574",
+      "canon_hash": "3363e0c4389281fa199a6e4189f4991f5eeb1c6d309ccec5bff136fba59d4250",
+      "species_key": "chienpao,fluttermane,incineroar,ragingbolt,rillaboom,urshifurapidstrike",
+      "species": [
+        "Chien-Pao",
+        "Flutter Mane",
+        "Incineroar",
+        "Raging Bolt",
+        "Rillaboom",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F592",
+      "canon_hash": "e3c853528caea20a3aa51516b081b0d38ce239b4dfecad8f1be37e6d05f83677",
+      "species_key": "cresselia,fluttermane,ogerponhearthflame,ragingbolt,ursalunabloodmoon,urshifu",
+      "species": [
+        "Cresselia",
+        "Flutter Mane",
+        "Ogerpon-Hearthflame",
+        "Raging Bolt",
+        "Ursaluna-Bloodmoon",
+        "Urshifu"
+      ]
+    },
+    {
+      "id": "F605",
+      "canon_hash": "2ba6bb58e45ef9676cc32c4088c62996cf9110b08c3e2b9f4d1427c5270bc8ae",
+      "species_key": "articuno,dondozo,lycanroc,ninetalesalola,tatsugiri,tyranitar",
+      "species": [
+        "Articuno",
+        "Dondozo",
+        "Lycanroc",
+        "Ninetales-Alola",
+        "Tatsugiri",
+        "Tyranitar"
+      ]
+    },
+    {
+      "id": "F619",
+      "canon_hash": "e4726edb23714836e0eab5a9f584641e90f22980802bf402b14d9fa195b36004",
+      "species_key": "amoonguss,baxcalibur,fluttermane,gholdengo,incineroar,urshifurapidstrike",
+      "species": [
+        "Amoonguss",
+        "Baxcalibur",
+        "Flutter Mane",
+        "Gholdengo",
+        "Incineroar",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F623",
+      "canon_hash": "b62b1b74f7ca09abdff9a8c034368d5eaa64c1fc6ec9c55cc61b1d6eee538811",
+      "species_key": "indeedeef,ironcrown,landorus,okidogi,tornadus,urshifurapidstrike",
+      "species": [
+        "Indeedee-F",
+        "Iron Crown",
+        "Landorus",
+        "Okidogi",
+        "Tornadus",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F691",
+      "canon_hash": "04019db8d6059b75ec5854b0be250a03ded873275c1d19e259c2c7b3862b2b49",
+      "species_key": "gardevoir,indeedeef,ogerponwellspring,ragingbolt,torkoal,ursaluna",
+      "species": [
+        "Gardevoir",
+        "Indeedee-F",
+        "Ogerpon-Wellspring",
+        "Raging Bolt",
+        "Torkoal",
+        "Ursaluna"
+      ]
+    },
+    {
+      "id": "F703",
+      "canon_hash": "74abffae71aede5213443385e061752456ffec381644565691834b8202dbd8bf",
+      "species_key": "farigiraf,gallade,hatterene,indeedeef,torkoal,urshifu",
+      "species": [
+        "Farigiraf",
+        "Gallade",
+        "Hatterene",
+        "Indeedee-F",
+        "Torkoal",
+        "Urshifu"
+      ]
+    },
+    {
+      "id": "F708",
+      "canon_hash": "e303b09803d54dba54ca310e3b3a733526f9c53d05393bd5c7fc21e606bdd652",
+      "species_key": "gyarados,latias,lucario,regieleki,torterra,volcarona",
+      "species": [
+        "Gyarados",
+        "Latias",
+        "Lucario",
+        "Regieleki",
+        "Torterra",
+        "Volcarona"
+      ]
+    },
+    {
+      "id": "F741",
+      "canon_hash": "220ec96b1e67637ae737e1da4777994e1bb1e94290b0175c9c41c7e2fc4fa28b",
+      "species_key": "chienpao,dragonite,gougingfire,kingambit,rillaboom,urshifurapidstrike",
+      "species": [
+        "Chien-Pao",
+        "Dragonite",
+        "Gouging Fire",
+        "Kingambit",
+        "Rillaboom",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F765",
+      "canon_hash": "8b2e0094b15e66e92f385de186da24c7c9e0e585c792f33fad000e4e955e7c0b",
+      "species_key": "farigiraf,fluttermane,ogerponhearthflame,smeargle,tornadus,urshifu",
+      "species": [
+        "Farigiraf",
+        "Flutter Mane",
+        "Ogerpon-Hearthflame",
+        "Smeargle",
+        "Tornadus",
+        "Urshifu"
+      ]
+    },
+    {
+      "id": "F790",
+      "canon_hash": "21062a9f9dc4da5fc42d5c6bf8f3c391766ce7cc92474de9d3bd899a8d24112d",
+      "species_key": "chienpao,dragonite,gougingfire,thundurus,tinglu,urshifurapidstrike",
+      "species": [
+        "Chien-Pao",
+        "Dragonite",
+        "Gouging Fire",
+        "Thundurus",
+        "Ting-Lu",
+        "Urshifu-Rapid-Strike"
+      ]
+    },
+    {
+      "id": "F793",
+      "canon_hash": "48e95c52c77999ed6ebfa1eaed35888082b9884fc254d39e23e5d02ac76ba787",
+      "species_key": "chienpao,enamorus,entei,ironthorns,ogerponwellspring,thundurus",
+      "species": [
+        "Chien-Pao",
+        "Enamorus",
+        "Entei",
+        "Iron Thorns",
+        "Ogerpon-Wellspring",
+        "Thundurus"
+      ]
+    },
+    {
+      "id": "F798",
+      "canon_hash": "8d62caee7f51f3755f6d8a27dd95e06c5e3f3cfbc079d29099f699f4a64e88f0",
+      "species_key": "amoonguss,chienpao,dragonite,gougingfire,kingambit,ogerponwellspring",
+      "species": [
+        "Amoonguss",
+        "Chien-Pao",
+        "Dragonite",
+        "Gouging Fire",
+        "Kingambit",
+        "Ogerpon-Wellspring"
+      ]
+    }
+  ]
+}

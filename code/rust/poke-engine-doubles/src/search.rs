@@ -7,6 +7,7 @@ use std::time::Instant;
 const BOOST_TABLE: [f32; 13] = [
     -3.3, -3.15, -3.0, -2.5, -2.0, -1.0, 0.0, 1.0, 2.0, 2.5, 3.0, 3.15, 3.3,
 ];
+const USED_TERA: f32 = -75.0;
 
 #[inline]
 fn boost_w(b: i8) -> f32 {
@@ -22,8 +23,12 @@ fn eval_side_singles(state: &BattleState, dex: &Dex, s: usize) -> f32 {
     let side = &state.sides[s];
     let gravity = state.gravity > 0;
     let mut score = 0.0f32;
+    let mut used_tera = side.tera_used;
     for i in 0..side.mon_count as usize {
         let p = &side.mons[i];
+        if p.terastallized {
+            used_tera = true;
+        }
         if !p.alive() {
             continue;
         }
@@ -90,6 +95,9 @@ fn eval_side_singles(state: &BattleState, dex: &Dex, s: usize) -> f32 {
             score += boost_w(p.boosts[4]) * 30.0;
         }
     }
+    if dex.format.allow_tera && used_tera {
+        score += USED_TERA;
+    }
     score += 20.0 * (side.reflect as f32);
     score += 20.0 * (side.light_screen as f32);
     score += 40.0 * (side.aurora_veil as f32);
@@ -110,8 +118,12 @@ fn eval_side_doubles(state: &BattleState, dex: &Dex, s: usize) -> f32 {
     let gravity = state.gravity > 0;
     let psy_t = state.terrain == TERRAIN_PSYCHIC;
     let mut score = 0.0f32;
+    let mut used_tera = side.tera_used;
     for i in 0..side.mon_count as usize {
         let p = &side.mons[i];
+        if p.terastallized {
+            used_tera = true;
+        }
         if !p.alive() {
             continue;
         }
@@ -191,6 +203,9 @@ fn eval_side_doubles(state: &BattleState, dex: &Dex, s: usize) -> f32 {
             }
         }
     }
+    if dex.format.allow_tera && used_tera {
+        score += USED_TERA;
+    }
     score += 18.0 * (side.reflect as f32);
     score += 18.0 * (side.light_screen as f32);
     score += 36.0 * (side.aurora_veil as f32);
@@ -258,7 +273,7 @@ impl SlotNode {
 fn ucb_pick_slot(list: &[OptStat], parent_visits: u32, taken: Option<SlotAction>, rng: &mut Rng) -> usize {
     let mut best = 0usize;
     let mut best_s = f32::NEG_INFINITY;
-    let mut unvisited = [0usize; 32];
+    let mut unvisited = [0usize; 48];
     let mut u_len = 0usize;
     let ln_n = (parent_visits.max(1) as f32).ln();
     for (i, o) in list.iter().enumerate() {
@@ -268,7 +283,7 @@ fn ucb_pick_slot(list: &[OptStat], parent_visits: u32, taken: Option<SlotAction>
             }
         }
         if o.n == 0 {
-            if u_len < 32 {
+            if u_len < 48 {
                 unvisited[u_len] = i;
                 u_len += 1;
             }
@@ -288,7 +303,7 @@ fn ucb_pick_slot(list: &[OptStat], parent_visits: u32, taken: Option<SlotAction>
 }
 
 fn random_pick_slot(list: &[OptStat], taken: Option<SlotAction>, rng: &mut Rng) -> usize {
-    let mut ok = [0usize; 32];
+    let mut ok = [0usize; 48];
     let mut n = 0usize;
     for (i, o) in list.iter().enumerate() {
         if let Some(t) = taken {
@@ -296,7 +311,7 @@ fn random_pick_slot(list: &[OptStat], taken: Option<SlotAction>, rng: &mut Rng) 
                 continue;
             }
         }
-        if n < 32 {
+        if n < 48 {
             ok[n] = i;
             n += 1;
         }
@@ -311,10 +326,10 @@ fn random_playout(state: &mut BattleState, dex: &Dex, rng: &mut Rng, max_turns: 
         for s in 0..2 {
             let opts = slot_options(state, dex, s);
             let a0 = opts[0][rng.gen_range(opts[0].len())];
-            let mut cands = [SlotAction::Pass; 32];
+            let mut cands = [SlotAction::Pass; 48];
             let mut cn = 0;
             for &o in &opts[1] {
-                if SlotAction::compatible(a0, o) && cn < 32 {
+                if SlotAction::compatible(a0, o) && cn < 48 {
                     cands[cn] = o;
                     cn += 1;
                 }
@@ -637,26 +652,41 @@ fn single_prior(state: &BattleState, dex: &Dex, s: usize, slot: usize, act: Slot
     match act {
         SlotAction::Pass => 0.1,
         SlotAction::Switch(_) => 0.6,
-        SlotAction::Move { move_idx, target, mega } => {
+        SlotAction::Move { move_idx, target, mega, terastallize } => {
             let ai = state.sides[s].active[slot];
             if ai < 0 { return 0.1; }
             let me = &state.sides[s].mons[ai as usize];
             let mv = &dex.moves[me.moves[(move_idx as usize).min(3)] as usize];
             let mut sc = 1.0f32;
             if mega { sc += 0.65; }
+            if terastallize { sc += 0.25; }
             if mv.is_fake_out { sc += if me.active_move_actions == 0 { 1.4 } else { -0.9 }; }
             else if mv.is_protect { sc += if me.stall_counter > 0 { -0.8 } else { 0.7 }; }
             else if mv.is_tactical { sc += 0.75; }
             if mv.category != Category::Status {
+                let mtype = if mv.is_tera_blast && (me.terastallized || terastallize) && me.tera_type != TYPE_NONE {
+                    me.tera_type
+                } else {
+                    mv.move_type
+                };
                 sc += ((mv.base_power.max(60) as f32) / 100.0).min(1.2);
-                if me.has_type(mv.move_type) { sc += 0.25; }
+                if me.has_type(mtype)
+                    || me.has_base_type(mtype)
+                    || ((me.terastallized || terastallize) && me.tera_type == mtype)
+                {
+                    sc += 0.25;
+                }
                 if target > 0 {
                     let fsl = (target as usize - 1).min(1);
                     let fi = state.sides[1 - s].active[fsl];
                     if fi >= 0 && state.sides[1 - s].mons[fi as usize].alive() {
                         let foe = &state.sides[1 - s].mons[fi as usize];
-                        let eff = TYPE_CHART[mv.move_type as usize][foe.types[0] as usize]
-                            * TYPE_CHART[mv.move_type as usize][foe.types[1] as usize];
+                        let eff = if mtype == TYPE_STELLAR {
+                            if foe.terastallized { 2.0 } else { 1.0 }
+                        } else {
+                            TYPE_CHART[mtype as usize][foe.types[0] as usize]
+                                * TYPE_CHART[mtype as usize][foe.types[1] as usize]
+                        };
                         if eff == 0.0 { sc -= 1.6; }
                         else if eff > 1.0 { sc += 0.5 * eff.log2(); }
                         else if eff < 1.0 { sc += 0.25 * eff.log2(); }
@@ -855,7 +885,7 @@ fn all_preview_90() -> Vec<[u8; 4]> {
     out
 }
 
-fn build_preview_battle(teams: &[[Mon; 6]; 2], p1: [u8; 4], p2: [u8; 4]) -> BattleState {
+fn build_preview_battle(teams: &[[Mon; 6]; 2], dex: &Dex, p1: [u8; 4], p2: [u8; 4]) -> BattleState {
     let mut st = BattleState::default();
     let picks = [p1, p2];
     for s in 0..2 {
@@ -876,7 +906,7 @@ fn build_preview_battle(teams: &[[Mon; 6]; 2], p1: [u8; 4], p2: [u8; 4]) -> Batt
     }
     leads.sort_by(|a, b| b.2.cmp(&a.2));
     for &(s, sl, _) in &leads {
-        run_switch_in(&mut st, s, sl);
+        run_switch_in(&mut st, dex, s, sl);
     }
     st
 }
@@ -950,7 +980,7 @@ pub fn run_preview_search(
                 p[s] = unv.unwrap_or(best);
             }
         }
-        let mut st = build_preview_battle(teams, opts[p[0]], opts[p[1]]);
+        let mut st = build_preview_battle(teams, dex, opts[p[0]], opts[p[1]]);
         let sc = if is_rollout {
             random_playout(&mut st, dex, &mut rng, 45);
             st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles(&st, dex), 0.009))
