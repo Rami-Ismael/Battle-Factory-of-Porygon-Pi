@@ -110,4 +110,15 @@ Written 2026-12-07 before Colab preflight or training launch:
 
 ## Colab CUDA preflight & training results
 
-*To be filled in as Colab preflight and training complete.*
+### Colab L4 CUDA preflight receipt (completed 2026-12-07)
+
+- **Receipt path:** `~/vgc-data/ettin_17m_644_wsd/cuda_preflight_17m.json` (`passed = true`, `NVIDIA L4`, `22,563 MiB`, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`).
+- **All-global attention & `amp_bf16` parity:** `global_attn_every_n_layers = 1`, `layer_types = ['full_attention'] * 7`, `bf16_parity.passed = true` (`max_logit_diff = 0.2718 < 0.5`, `mean_logit_diff = 0.0333`).
+- **Ordering bias & separation:** `ordering_bias_check.passed = true` (`empty_move_not_at_tail_count = 0` on both stochastic train and deterministic val), `0` held-out overlap, table SHA-256 `91908441...`.
+- **CUDA VRAM batch auto-tuning (`target_vram_frac = 0.85`):** `micro_batch = 64` (exact divisor of `global_batch = 128`, `10,924 MiB` alloc / `12,496 MiB` reserved = `55.4%` VRAM; `micro_batch = 128` probed at `94.4% > 85%` ceiling), `val_batch = 96` (`67.1%` VRAM), `legality_batch = 48` (`84.4%` VRAM).
+- **324-pass decode benchmark:** `B = 16`: `58.2s` (`3.64s/team`, `233s` / 64-team epoch, `6,058 MiB`); `B = 48`: `184.1s` (`3.84s/team`, `245s` / 64-team epoch, `18,012 MiB`).
+- **Mandatory CUDA eye-read confirmation (`--confirm-eye-read 1278bae23488`):** All 3 un-fine-tuned `amp_bf16` 324-pass previews (`asks = 0.33, 0.53, 0.67`) verified intact `644`-token JSON scaffolding, exact header alignment, and `slot_special = {'cls': 0, 'sep': 0, 'pad': 0, 'mask': 0}` (zero leaked `[MASK]`/`[CLS]`/`[SEP]` tokens).
+
+### Stage 1 training & WSD cooldown
+
+*Training launched on Google Colab L4 via `code/scripts/colab_ettin_supervisor.py` (`enc_mdlm_full_17m_allglobal_wsd` → `enc_mdlm_full_17m_allglobal_wsd_cooldown`); results to be populated on completion.*
