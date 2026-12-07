@@ -27,7 +27,6 @@ import copy
 import hashlib
 import json
 import math
-import os
 import sys
 import time
 from collections import Counter
@@ -44,8 +43,10 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
-import checkpoints as ckpt_io
+import cuda_vram_autotune as vram_tune
+import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
+import ettin_mdlm_objective as eobj
 import ettin_mdlm_sample as esample
 import ettin_mdlm_train as etrain
 import inplace_prompt_grid as ipg
@@ -94,13 +95,6 @@ TASK_FAMILY_LABELS: dict[str, str] = {
 }
 
 
-def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.json.tmp')
-    tmp.write_text(json.dumps(payload, indent=2) + '\n')
-    os.replace(tmp, path)
-
-
 def wilson_ci(successes: int, total: int, z: float = 1.959963984540054) -> dict[str, float | int | None]:
     """95% Wilson score interval for a binomial proportion."""
     if total <= 0:
@@ -136,65 +130,6 @@ def paired_diff_bootstrap(
     means = d[idx].mean(axis=1)
     lo, hi = np.quantile(means, [0.025, 0.975])
     return {'diff': float(d.mean()), 'lo': float(lo), 'hi': float(hi), 'n': len(d)}
-
-
-def _checkpoint_global_attn_every_n(ck: dict[str, Any]) -> int | None:
-    raw = ck.get('global_attn_every_n_layers')
-    if raw is None:
-        cfg = ck.get('config')
-        if isinstance(cfg, dict):
-            raw = cfg.get('global_attn_every_n_layers')
-    return None if raw is None else int(raw)
-
-
-def load_ettin_ema_checkpoint(
-    ckpt_path: Path,
-    *,
-    device: torch.device,
-) -> tuple[torch.nn.Module, dict[str, Any]]:
-    """Load an Ettin MDLM EMA checkpoint into a freshly constructed ModernBertForMaskedLM."""
-    ck = ckpt_io.load_checkpoint(ckpt_path, trusted_objects=True, map_location='cpu')
-    scale = str(ck['scale'])
-    null_ask = str(ck.get('null_ask', edata.NULL_ASK))
-    if null_ask != edata.NULL_ASK:
-        raise ValueError(f'Checkpoint {ckpt_path} used null_ask={null_ask!r}, expected {edata.NULL_ASK!r}')
-    global_attn_n = _checkpoint_global_attn_every_n(ck)
-    model = etrain.build_ettin_model(
-        scale, init_mode='random', seed=0, global_attn_every_n_layers=global_attn_n
-    )
-    saved_layer_types = ck.get('layer_types')
-    if saved_layer_types:
-        actual_layer_types = list(getattr(getattr(model, 'config', None), 'layer_types', ()) or ())
-        if actual_layer_types != list(saved_layer_types):
-            raise ValueError(
-                f'Checkpoint {ckpt_path} layer_types mismatch: expected {saved_layer_types!r}, got {actual_layer_types!r}'
-            )
-    model.load_state_dict(ck['model_state_dict'], strict=True)
-    etrain.clear_embedding_padding_idx(model)
-    if not etrain.verify_tied_embeddings(model):
-        model.tie_weights()
-    model.to(device).eval()
-    mcfg = getattr(model, 'config', None)
-    ck_cfg = ck.get('config') if isinstance(ck.get('config'), dict) else {}
-    meta = {
-        'checkpoint_path': str(ckpt_path),
-        'checkpoint_sha256': hashlib.sha256(ckpt_path.read_bytes()).hexdigest(),
-        'scale': scale,
-        'init_mode': str(ck.get('init_mode', 'unknown')),
-        'repo': str(ck.get('repo', edata.ETTIN_SCALES[scale].repo)),
-        'revision': str(ck.get('revision', edata.ETTIN_SCALES[scale].revision)),
-        'global_attn_every_n_layers': getattr(mcfg, 'global_attn_every_n_layers', global_attn_n),
-        'layer_types': list(getattr(mcfg, 'layer_types', ()) or ()) or None,
-        'epoch': int(ck.get('epoch', -1)),
-        'step': int(ck.get('step', -1)),
-        'best_val_loss': ck.get('best_val_loss'),
-        'best_metric': ck.get('best_metric', 'val_loss'),
-        'best_metric_value': ck.get('best_metric_value', ck.get('best_val_loss')),
-        'null_ask': null_ask,
-        'shuffle_moves': bool(ck_cfg['shuffle_moves']) if 'shuffle_moves' in ck_cfg else None,
-        'val_shuffle_slots': bool(ck_cfg['val_shuffle_slots']) if 'val_shuffle_slots' in ck_cfg else None,
-    }
-    return model, meta
 
 
 def load_heldout_48_keys(path: Path = edata.EXCLUDED_TEAMS_FILE) -> frozenset[str]:
@@ -356,7 +291,7 @@ def run_stage2_ettin(
     val_batch: int = 32,
     sample_batch: int = 16,
     auto_batch: bool = False,
-    target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
+    target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
     tune_fields: Sequence[str] = ('val_batch', 'legality_batch'),
     shuffle_heldout_order: bool | None = None,
     showdown_dir: str | None = None,
@@ -365,11 +300,12 @@ def run_stage2_ettin(
     tokenizer: Any = None,
 ) -> dict[str, Any]:
     """Run Stage 2 on one Ettin checkpoint: 1,024 held-out diffusion bound + 256-team legality + Gate A."""
-    model, ckpt_meta = load_ettin_ema_checkpoint(ckpt_path, device=device) if model_and_meta is None else model_and_meta
+    model, ckpt_meta = eckpt.load_ema_checkpoint(ckpt_path, device=device) if model_and_meta is None else model_and_meta
     scale = ckpt_meta['scale']
-    tok = etrain.load_ettin_tokenizer(scale) if tokenizer is None else tokenizer
+    tok = eckpt.load_tokenizer(scale) if tokenizer is None else tokenizer
     batcher = edata.EttinFastBatcher(tok)
-    use_amp = etrain.resolve_amp_bf16(use_amp_bf16, device)
+    use_amp = eckpt.resolve_amp_bf16(use_amp_bf16, device)
+    objective = eobj.EttinMdlmObjective(batcher, device=device, use_amp_bf16=use_amp)
 
     nats_rows, nats_sha = edata.load_nats_check_1024()
     if nats_sha != edata.NATS_CHECK_1024_SHA256:
@@ -393,28 +329,32 @@ def run_stage2_ettin(
     uncond_w = np.full(len(nats_rows), np.nan, dtype=np.float32)
     vram_autotune: dict[str, Any] | None = None
     if auto_batch and device.type == 'cuda' and tune_fields:
-        vram_autotune = etrain.autotune_cuda_batch_sizes(
+        knobs = etrain.make_cuda_vram_knobs(
             model,
             batcher,
+            None,
+            None,
             nats_rows,
             uncond_w,
-            nats_rows,
-            uncond_w,
-            device=device,
+            objective=objective,
             base_val_batch=val_batch,
             base_legality_batch=sample_batch,
             legality_teams=n_teams,
             legality_ask=ask,
             legality_guidance=guidance,
-            use_amp_bf16=use_amp,
-            target_vram_frac=target_vram_frac,
             tune_fields=tune_fields,
             include_ema_overhead=False,
             include_optim_overhead=False,
         )
-        val_batch = int(vram_autotune['val_batch'])
-        sample_batch = int(vram_autotune['legality_batch'])
-        if not vram_autotune.get('passed', True):
+        report = vram_tune.autotune_cuda_batches(
+            knobs,
+            device=device,
+            target_vram_frac=target_vram_frac,
+        )
+        vram_autotune = report.to_receipt_dict()
+        val_batch = report.batch_for('val_batch')
+        sample_batch = report.batch_for('legality_batch')
+        if not report.passed:
             print(
                 f'[stage2] WARNING: smallest candidate batch exceeded target VRAM ceiling '
                 f'({target_vram_frac:.0%}); peak={vram_autotune["peak_vram_pct"]:.1f}% '
@@ -426,15 +366,12 @@ def run_stage2_ettin(
 
     eff_shuffle_slots, eff_shuffle_moves = _resolve_stage2_shuffle_flags(ckpt_meta, shuffle_heldout_order)
     t0 = time.perf_counter()
-    diffusion_bound = etrain.evaluate_deterministic_val(
+    diffusion_bound = objective.evaluate_val(
         model,
-        batcher,
         nats_rows,
         uncond_w,
-        device=device,
         batch_size=val_batch,
         strata_t=edata.VAL_STRATA_T,
-        use_amp_bf16=use_amp,
         base_seed=20261114,
         shuffle_slots=eff_shuffle_slots,
         shuffle_moves=eff_shuffle_moves,
@@ -636,41 +573,6 @@ def summarize_mask_lab_rows(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def build_fixed_infill_canvas(
-    batcher: edata.EttinFastBatcher,
-    task: dict[str, Any],
-) -> tuple[list[int], list[list[int]], list[Any]]:
-    """Build Ettin's exact training-layout 644-token `[PAD]`-padded infill canvas for a Mask Lab task.
-
-    Every visible field is right-padded with `[PAD]` to its exact fixed slot width (matching
-    `EttinFastBatcher.assemble`), while every slot under `task['masked_paths']` stays `[MASK]`.
-    Returns `(input_ids, masked_spans, masked_slot_objs)`.
-    """
-    ids = list(batcher.blank_ids)
-    masked_paths = set(task['masked_paths'])
-    masked_slots: list[Any] = []
-    tok = batcher.tokenizer
-    pad_id = int(batcher.pad_id)
-    for slot in batcher.slots:
-        if any(slot.path == p or slot.path.startswith(p + '.') for p in masked_paths):
-            masked_slots.append(slot)
-            continue
-        p_idx = int(slot.path.split('[')[1].split(']')[0])
-        mon = task['original'][p_idx]
-        rest = slot.path.split('.', 1)[1]
-        if rest.startswith('moves['):
-            j = int(rest.split('[')[1].split(']')[0])
-            toks = edata._tokenize_value_in_context(tok, 'moves', mon['moves'][j], j, slot.length, pad_id)
-        elif rest.startswith('statPoints.'):
-            st = rest.split('.')[1]
-            toks = edata._tokenize_value_in_context(tok, 'statPoints', int(mon['statPoints'][st]), st, slot.length, pad_id)
-        else:
-            toks = edata._tokenize_value_in_context(tok, rest, mon[rest], None, slot.length, pad_id)
-        ids[slot.first_token:slot.first_token + slot.length] = toks
-    spans = [list(range(s.first_token, s.first_token + s.length)) for s in masked_slots]
-    return ids, spans, masked_slots
-
-
 def sort_task_moves_alphabetically(task: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of a Mask Lab task with each Pokémon's 4 moves sorted alphabetically (matching training)."""
     out = copy.deepcopy(task)
@@ -707,7 +609,7 @@ def _check_or_write_stage3_meta(meta_path: Path, expected: dict[str, Any]) -> No
         if mismatches:
             raise ValueError(f'Stage 3 resume metadata mismatch at {meta_path}: {mismatches}')
     else:
-        atomic_write_json(meta_path, expected)
+        eckpt.atomic_write_json(meta_path, expected)
 
 
 def _fill_one_mask_lab_task(
@@ -728,7 +630,7 @@ def _fill_one_mask_lab_task(
     built = diffusion_text.in_place_text(
         task, None, tokenizer, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK
     )
-    ids, spans, mslots = build_fixed_infill_canvas(batcher, task)
+    ids, spans, mslots = batcher.infill_canvas(task)
     if [s.path for s in mslots] != [s.path for s in built.slots]:
         raise ValueError(f"{task['id']}: fixed-slot paths do not match in_place_text slots")
     flat_slots = [p for sp in spans for p in sp]
@@ -976,11 +878,10 @@ def _token_distance_fixed_canvas(
 ) -> int:
     """Exact token offset on the 644-token fixed-slot canvas from anchor field start to first masked token."""
     anchor_field = 'item' if probe_mode == 'single_item' else 'species'
-    anchor_path = f'team[{anchor_slot}].{anchor_field}'
-    anchor_tok = next((s.first_token for s in batcher.slots if s.path == anchor_path), None)
-    if anchor_tok is None or not masked_slots:
+    anchor_positions = batcher.slot_positions(mon_indices=(anchor_slot,), field=anchor_field)
+    if not anchor_positions or not masked_slots:
         return abs(target_slot - anchor_slot) * 99
-    return abs(int(masked_slots[0].first_token) - int(anchor_tok))
+    return abs(int(masked_slots[0].first_token) - int(anchor_positions[0]))
 
 
 def _eval_duplicate_probe_task_batch(
@@ -1002,7 +903,7 @@ def _eval_duplicate_probe_task_batch(
     built = diffusion_text.in_place_text(
         task, None, tokenizer, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK
     )
-    ids, spans, mslots = build_fixed_infill_canvas(batcher, task)
+    ids, spans, mslots = batcher.infill_canvas(task)
     if [s.path for s in mslots] != [s.path for s in built.slots]:
         raise ValueError(f"{task['id']}: fixed-slot paths do not match in_place_text slots")
     flat_slots = [p for sp in spans for p in sp]
@@ -1340,15 +1241,15 @@ def run_ettin_grid_sample(
     showdown_dir: str | None = None,
 ) -> dict[str, Any]:
     """Resumably sample Stage 4 (8-ask) or Stage 5 (23-ask) legal candidates for one Ettin checkpoint."""
-    model, ckpt_meta = load_ettin_ema_checkpoint(ckpt_path, device=device)
+    model, ckpt_meta = eckpt.load_ema_checkpoint(ckpt_path, device=device)
     gate_info = check_gate_a(
         stage2_json,
         expected_checkpoint_sha256=ckpt_meta['checkpoint_sha256'],
         ignore_gate=ignore_gate,
     )
-    tok = etrain.load_ettin_tokenizer(ckpt_meta['scale'])
+    tok = eckpt.load_tokenizer(ckpt_meta['scale'])
     batcher = edata.EttinFastBatcher(tok)
-    use_amp = etrain.resolve_amp_bf16(use_amp_bf16, device)
+    use_amp = eckpt.resolve_amp_bf16(use_amp_bf16, device)
     heldout_keys = load_heldout_48_keys()
 
     state = json.loads(state_path.read_text()) if state_path.exists() else {'arms': {}, 'cells': {}}
@@ -1384,7 +1285,7 @@ def run_ettin_grid_sample(
         'steps': int(steps),
         'gate_a': gate_info,
     }
-    atomic_write_json(state_path, state)
+    eckpt.atomic_write_json(state_path, state)
 
     from showdown_validator import Validator
 
@@ -1413,7 +1314,7 @@ def run_ettin_grid_sample(
                     'pastes': pastes,
                     'stat_points': stats,
                 }
-                atomic_write_json(state_path, state)
+                eckpt.atomic_write_json(state_path, state)
                 print(
                     f'  [{stage_name}] {tag:34s} kept {len(pastes):2d}/{keep} | '
                     f'legal {counts["legal"]:5.1%} | cap_hit={counts["cap_hit"]} ({time.perf_counter() - t0:.1f}s)',
@@ -1473,7 +1374,7 @@ def run_ettin_grid_battle(
                 cell['battles'] = 0
                 cell['team_ids'] = []
                 cell['battle_db'] = str(target_db)
-                atomic_write_json(state_path, state)
+                eckpt.atomic_write_json(state_path, state)
                 continue
 
             t0 = time.perf_counter()
@@ -1482,7 +1383,7 @@ def run_ettin_grid_battle(
                     con, pastes, per_cell=1, origin=f'{origin_ns}:{tag}',
                     arm_origin_prefix=arm_prefixes, policy_id=policy_id, training_hashes=training_hashes,
                 )
-                atomic_write_json(state_path, state)
+                eckpt.atomic_write_json(state_path, state)
             scores, cmetrics = mcm.score_pastes_instrumented(
                 con, pastes, per_cell=1, seed=int(cell.get('cell_seed', cell['seed'])),
                 origin=f'{origin_ns}:{tag}', arm_origin_prefix=arm_prefixes,
@@ -1500,7 +1401,7 @@ def run_ettin_grid_battle(
             cell['cache_metrics'] = cmetrics
             cell.pop('cache_plan', None)
             cell['battle_db'] = str(target_db)
-            atomic_write_json(state_path, state)
+            eckpt.atomic_write_json(state_path, state)
             print(
                 f'  [{stage_name}] {tag:34s} win {np.mean(cell["y"]):.3f} ({cell["battles"]} battles, '
                 f'cache {cmetrics["db_cache_hit_rate"]:.1%}, {(time.perf_counter() - t0) / 60:.1f} min)',
@@ -1521,24 +1422,17 @@ def _cmd_stage1(args: argparse.Namespace) -> None:
         key, path_s = spec.split('=', 1)
         runs[key] = json.loads(Path(path_s).read_text())
     summary = summarize_stage1(runs)
-    atomic_write_json(Path(args.out), summary)
+    eckpt.atomic_write_json(Path(args.out), summary)
     print(f'STAGE1_DONE -> {args.out}', flush=True)
 
 
 def _cmd_stage2(args: argparse.Namespace) -> None:
-    device = etrain.resolve_device(args.device)
-    omitted = tuple(
-        name
-        for name, raw in (('val_batch', int(args.val_batch)), ('legality_batch', int(args.sample_batch)))
-        if raw == 0
+    device = eckpt.resolve_device(args.device)
+    auto_batch, tune_fields = vram_tune.resolve_auto_batch(
+        args.auto_batch,
+        device=device,
+        batch_args={'val_batch': int(args.val_batch), 'legality_batch': int(args.sample_batch)},
     )
-    if args.auto_batch is False:
-        auto_batch, tune_fields = False, ()
-    elif args.auto_batch is True:
-        auto_batch, tune_fields = True, (omitted if omitted else ('val_batch', 'legality_batch'))
-    else:
-        auto_batch = bool(device.type == 'cuda' and omitted)
-        tune_fields = omitted if auto_batch else ()
     res = run_stage2_ettin(
         Path(args.checkpoint),
         table_path=Path(args.table),
@@ -1553,7 +1447,7 @@ def _cmd_stage2(args: argparse.Namespace) -> None:
         shuffle_heldout_order=args.shuffle_heldout_order,
         showdown_dir=args.showdown_dir,
     )
-    atomic_write_json(Path(args.out), res)
+    eckpt.atomic_write_json(Path(args.out), res)
     u = res['unconstrained_256']
     b = res['nats_check_1024']['metrics']
     print(
@@ -1565,7 +1459,7 @@ def _cmd_stage2(args: argparse.Namespace) -> None:
 
 def _cmd_stage2_net84(args: argparse.Namespace) -> None:
     res = run_stage2_net84(n_teams=int(args.n_teams), batch_size=int(args.sample_batch))
-    atomic_write_json(Path(args.out), res)
+    eckpt.atomic_write_json(Path(args.out), res)
     print(
         f"STAGE2_NET84_DONE | first_try_legal={res['first_try_legal']['rate']:.1%} | "
         f"gate_a={res['gate_a_passed']} | copied={res['copied_share']:.2%}",
@@ -1574,10 +1468,10 @@ def _cmd_stage2_net84(args: argparse.Namespace) -> None:
 
 
 def _cmd_stage3(args: argparse.Namespace) -> None:
-    device = etrain.resolve_device(args.device)
-    model, ckpt_meta = load_ettin_ema_checkpoint(Path(args.checkpoint), device=device)
-    tok = etrain.load_ettin_tokenizer(ckpt_meta['scale'])
-    use_amp = etrain.resolve_amp_bf16(bool(args.amp_bf16), device)
+    device = eckpt.resolve_device(args.device)
+    model, ckpt_meta = eckpt.load_ema_checkpoint(Path(args.checkpoint), device=device)
+    tok = eckpt.load_tokenizer(ckpt_meta['scale'])
+    use_amp = eckpt.resolve_amp_bf16(bool(args.amp_bf16), device)
     out_dir = Path(args.out_dir)
     ml = run_stage3_mask_lab(
         model, tok, out_dir=out_dir, device=device, use_amp_bf16=use_amp,
@@ -1598,7 +1492,7 @@ def _cmd_stage3(args: argparse.Namespace) -> None:
         'mask_lab_270': ml,
         'duplicate_probe': probe,
     }
-    atomic_write_json(out_dir / 'stage3_summary.json', payload)
+    eckpt.atomic_write_json(out_dir / 'stage3_summary.json', payload)
     print(
         f"STAGE3_DONE | mask_lab_270 legal={ml['summary']['overall']['legal']['rate']:.1%} | "
         f"probe_draws={probe['n_draws']}",
@@ -1607,7 +1501,7 @@ def _cmd_stage3(args: argparse.Namespace) -> None:
 
 
 def _cmd_stage4_sample(args: argparse.Namespace) -> None:
-    device = etrain.resolve_device(args.device)
+    device = eckpt.resolve_device(args.device)
     asks = (4, 12) if args.smoke else STAGE4_ASKS
     seeds = (1,) if args.smoke else DEFAULT_SEEDS
     keep = 2 if args.smoke else STAGE4_KEEP
@@ -1633,7 +1527,7 @@ def _cmd_stage4_battle(args: argparse.Namespace) -> None:
 
 
 def _cmd_stage5_sample(args: argparse.Namespace) -> None:
-    device = etrain.resolve_device(args.device)
+    device = eckpt.resolve_device(args.device)
     asks = (12,) if args.smoke else STAGE5_ASKS
     seeds = (1,) if args.smoke else DEFAULT_SEEDS
     keep = 4 if args.smoke else STAGE5_KEEP
@@ -1677,7 +1571,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     s2.add_argument('--val-batch', type=int, default=0, help='0 uses default (32) or CUDA --auto-batch')
     s2.add_argument('--sample-batch', type=int, default=0, help='0 uses default (16) or CUDA --auto-batch')
     s2.add_argument('--auto-batch', action=argparse.BooleanOptionalAction, default=None)
-    s2.add_argument('--target-vram-frac', type=float, default=etrain.DEFAULT_TARGET_VRAM_FRAC)
+    s2.add_argument('--target-vram-frac', type=float, default=vram_tune.DEFAULT_TARGET_VRAM_FRAC)
     s2.add_argument(
         '--shuffle-heldout-order',
         action=argparse.BooleanOptionalAction,

@@ -333,50 +333,55 @@ class EttinEvalHarnessTests(unittest.TestCase):
     def test_stage2_checkpoint_metadata_and_shuffle_wiring_end_to_end(self) -> None:
         from unittest import mock
 
+        import ettin_mdlm_checkpoint as eckpt
         import ettin_mdlm_data as edata
-        import ettin_mdlm_train as etrain
+        import ettin_mdlm_objective as eobj
         import numpy as np
         import torch
-        from test_ettin_mdlm import FakeEttinTokenizer, TinyModernBertForMaskedLM
+        from test_ettin_mdlm import FakeEttinTokenizer
+        from test_ettin_mdlm_checkpoint import FakeHubModelAdapter
 
         tok = FakeEttinTokenizer()
-        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id)
+        hub = FakeHubModelAdapter(vocab_size=2048, dim=8)
+        model = eckpt.build_model('17m', init_mode='random', seed=0, hub=hub)
 
         with tempfile.TemporaryDirectory() as td:
             new_ckpt = Path(td) / 'new.pt'
             legacy_ckpt = Path(td) / 'legacy.pt'
-            torch.save({
-                'scale': '17m',
-                'init_mode': 'pretrained',
-                'null_ask': edata.NULL_ASK,
-                'epoch': 5,
-                'step': 100,
-                'model_state_dict': model.state_dict(),
-                'config': {'shuffle_slots': True, 'shuffle_moves': True, 'val_shuffle_slots': True},
-            }, new_ckpt)
-            torch.save({
-                'scale': '17m',
-                'init_mode': 'pretrained',
-                'null_ask': edata.NULL_ASK,
-                'epoch': 5,
-                'step': 100,
-                'model_state_dict': model.state_dict(),
-                'config': {'shuffle_slots': True},
-            }, legacy_ckpt)
+            eckpt.atomic_save_torch(
+                new_ckpt,
+                {
+                    'scale': '17m',
+                    'init_mode': 'pretrained',
+                    'null_ask': edata.NULL_ASK,
+                    'epoch': 5,
+                    'step': 100,
+                    'model_state_dict': model.state_dict(),
+                    'config': {'shuffle_slots': True, 'shuffle_moves': True, 'val_shuffle_slots': True},
+                },
+            )
+            eckpt.atomic_save_torch(
+                legacy_ckpt,
+                {
+                    'scale': '17m',
+                    'init_mode': 'pretrained',
+                    'null_ask': edata.NULL_ASK,
+                    'epoch': 5,
+                    'step': 100,
+                    'model_state_dict': model.state_dict(),
+                    'config': {'shuffle_slots': True},
+                },
+            )
 
-            with mock.patch.object(
-                etrain, 'build_ettin_model',
-                side_effect=lambda *_a, **_k: TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id),
-            ):
-                _, new_meta = eeval.load_ettin_ema_checkpoint(new_ckpt, device=torch.device('cpu'))
-                _, legacy_meta = eeval.load_ettin_ema_checkpoint(legacy_ckpt, device=torch.device('cpu'))
+            _, new_meta = eckpt.load_ema_checkpoint(new_ckpt, device=torch.device('cpu'), hub=hub)
+            _, legacy_meta = eckpt.load_ema_checkpoint(legacy_ckpt, device=torch.device('cpu'), hub=hub)
 
             self.assertIs(new_meta['shuffle_moves'], True)
             self.assertIs(new_meta['val_shuffle_slots'], True)
             self.assertIsNone(legacy_meta['shuffle_moves'])
             self.assertIsNone(legacy_meta['val_shuffle_slots'])
 
-            # Verify run_stage2_ettin actually forwards resolved shuffle flags into evaluate_deterministic_val.
+            # Verify run_stage2_ettin actually forwards resolved shuffle flags into EttinMdlmObjective.evaluate_val.
             fake_data = {
                 'sha256': edata.EXPECTED_TABLE_SHA256,
                 'train_x': np.zeros((2, 84), dtype=np.int16),
@@ -393,7 +398,7 @@ class EttinEvalHarnessTests(unittest.TestCase):
                 mock.patch.object(edata, 'load_214k_npz', return_value=fake_data),
                 mock.patch.object(edata, 'canonical_team_keys_from_npz', return_value=set()),
                 mock.patch.object(edata, 'canonical_lineups_from_npz', return_value={('a', 'b', 'c', 'd', 'e', 'f')}),
-                mock.patch.object(etrain, 'evaluate_deterministic_val', side_effect=_spy_det_val),
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=_spy_det_val),
                 mock.patch.object(eeval.esample, 'evaluate_epoch_legality', return_value=fake_legality) as spy_leg,
             ):
                 res = eeval.run_stage2_ettin(
@@ -450,7 +455,7 @@ class EttinEvalHarnessTests(unittest.TestCase):
             else:
                 masked_team[3]['statPoints'] = None
             task = {'id': 'test', 'masked_paths': masked_paths, 'masked_team': masked_team, 'original': team}
-            ids, spans, mslots = eeval.build_fixed_infill_canvas(batcher, task)
+            ids, spans, mslots = batcher.infill_canvas(task)
             self.assertEqual(len(ids), batcher.seq_len)
             self.assertEqual(len(mslots), expected_n_slots)
             self.assertGreater(ids.count(batcher.pad_id), 0)
@@ -460,69 +465,12 @@ class EttinEvalHarnessTests(unittest.TestCase):
             built = dt.in_place_text(task, None, tok, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK)
             self.assertEqual([s.path for s in mslots], [s.path for s in built.slots])
 
-
-    def test_load_ettin_ema_checkpoint_restores_all_global_attention_and_layer_types(self) -> None:
-        import types
-        from unittest import mock
-
-        import torch
-        from test_ettin_mdlm import TinyModernBertForMaskedLM
-
-        seen_kwargs: list[dict] = []
-
-        def _fake_build(scale, *, init_mode='pretrained', seed=0, grad_checkpointing=False, global_attn_every_n_layers=None):
-            del grad_checkpointing
-            seen_kwargs.append({
-                'scale': scale,
-                'init_mode': init_mode,
-                'seed': seed,
-                'global_attn_every_n_layers': global_attn_every_n_layers,
-            })
-            m = TinyModernBertForMaskedLM(vocab_size=64, dim=16, pad_id=0)
-            n = 3 if global_attn_every_n_layers is None else int(global_attn_every_n_layers)
-            m.config = types.SimpleNamespace(
-                num_hidden_layers=7,
-                global_attn_every_n_layers=n,
-                layer_types=['full_attention' if i % n == 0 else 'sliding_attention' for i in range(7)],
-            )
-            return m
-
-        base = TinyModernBertForMaskedLM(vocab_size=64, dim=16, pad_id=0)
-        with tempfile.TemporaryDirectory() as td:
-            ckpt_path = Path(td) / 'all_global.pt'
-            torch.save({
-                'model_state_dict': base.state_dict(),
-                'scale': '17m',
-                'init_mode': 'pretrained',
-                'null_ask': 'n/a',
-                'global_attn_every_n_layers': 1,
-                'layer_types': ['full_attention'] * 7,
-                'epoch': 10,
-                'step': 16730,
-                'best_val_loss': 0.31,
-                'best_metric': 'val_unweighted_ce',
-                'best_metric_value': 0.45,
-            }, ckpt_path)
-            with mock.patch.object(eeval.etrain, 'build_ettin_model', side_effect=_fake_build):
-                model, meta = eeval.load_ettin_ema_checkpoint(ckpt_path, device=torch.device('cpu'))
-            self.assertEqual(seen_kwargs[-1]['global_attn_every_n_layers'], 1)
-            self.assertEqual(meta['global_attn_every_n_layers'], 1)
-            self.assertEqual(meta['layer_types'], ['full_attention'] * 7)
-            self.assertEqual(meta['best_metric'], 'val_unweighted_ce')
-            self.assertEqual(model.config.layer_types, ['full_attention'] * 7)
-
-            # Corrupt layer_types in checkpoint must raise loudly rather than silently fall back.
-            bad_path = Path(td) / 'bad_layer_types.pt'
-            torch.save({
-                'model_state_dict': base.state_dict(),
-                'scale': '17m',
-                'null_ask': 'n/a',
-                'global_attn_every_n_layers': 1,
-                'layer_types': ['sliding_attention'] * 7,
-            }, bad_path)
-            with mock.patch.object(eeval.etrain, 'build_ettin_model', side_effect=_fake_build):
-                with self.assertRaisesRegex(ValueError, 'layer_types mismatch'):
-                    eeval.load_ettin_ema_checkpoint(bad_path, device=torch.device('cpu'))
+            # Numeric ask preserves identical slot length and mask positions with numeric header.
+            ids_ask, spans_ask, _ = batcher.infill_canvas(task, ask=0.53)
+            self.assertEqual(len(ids_ask), batcher.seq_len)
+            self.assertEqual(spans_ask, spans)
+            self.assertEqual(ids_ask[batcher.prefix_end:], ids[batcher.prefix_end:])
+            self.assertNotEqual(ids_ask[:batcher.prefix_end], ids[:batcher.prefix_end])
 
     def test_324step_audit_helpers(self):
         import ettin_324step_audit as audit
@@ -604,7 +552,7 @@ class EttinEvalHarnessTests(unittest.TestCase):
         }
         known_lu = {('x', 'y', 'z', 'u', 'v', 'w')}
         with (
-            mock.patch.object(audit.eeval, 'load_ettin_ema_checkpoint', return_value=(mock.MagicMock(), fake_meta)),
+            mock.patch.object(audit.eckpt, 'load_ema_checkpoint', return_value=(mock.MagicMock(), fake_meta)),
             mock.patch.object(audit.esample, 'evaluate_epoch_legality', return_value=fake_res) as spy_eval,
         ):
             rec, _, _, out_lu = audit._audit_one_checkpoint(

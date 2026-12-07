@@ -28,6 +28,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
         sys.path.insert(0, _d)
 
 import echarts_chart as ec
+import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_eval as eeval
 
 BOOTSTRAP_N = 10_000
@@ -666,7 +667,7 @@ def build_report(
         'stage5': {'arms': stage5_arms},
         'figures': [str(p) for p in written_figs],
     })
-    eeval.atomic_write_json(out_dir / 'ettin_eval_summary.json', summary)
+    eckpt.atomic_write_json(out_dir / 'ettin_eval_summary.json', summary)
     _write_markdown_report(summary, out_dir / 'ettin_eval_report.md')
     return summary
 

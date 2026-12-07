@@ -20,7 +20,7 @@ import tempfile
 import time
 import types
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -37,8 +37,11 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
         sys.path.insert(0, _d)
 
 import build_ettin_colab_bundle as colab_bundle
+import checkpoints as ckpt_io
 import colab_ettin_supervisor as colab_sup
+import cuda_vram_autotune as vram_tune
 import ettin_mdlm_data as edata
+import ettin_mdlm_objective as eobj
 import ettin_mdlm_sample as esample
 import ettin_mdlm_train as etrain
 import inplace_prompt_grid as ipg
@@ -373,59 +376,53 @@ class FastBatcherAndHeaderTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             edata.assert_no_ordering_bias(pinned, vocab)
 
+    def test_public_batch_slice_slot_positions_readonly_tables_and_group_tensors(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        rows_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(6)], axis=0)
+        rows_w = np.linspace(0.2, 0.8, 6, dtype=np.float32)
+        batch, _, _ = batcher.assemble(rows_x, rows_w)
 
-class PlantedBugAndLossParityTest(unittest.TestCase):
-    def test_planted_bug_right_shift_breaks_zero_shift_parity(self):
-        torch.manual_seed(0)
-        model = TinyModernBertForMaskedLM(vocab_size=64, dim=16, pad_id=0)
-        etrain.clear_embedding_padding_idx(model)
-        ids = torch.randint(2, 64, (4, 16))
-        labels = torch.full_like(ids, -100)
-        labels[:, 4:12] = ids[:, 4:12]
-        attn = torch.ones_like(ids)
-        pad_mask = (labels != -100) & (ids == 0)
-        batch = edata.EttinBatch(ids, labels, attn, pad_mask)
-        t = torch.tensor([0.2, 0.4, 0.6, 0.8])
-        u = torch.rand(ids.shape, generator=torch.Generator().manual_seed(7))
+        sliced = batch.slice(2, 5, device='cpu')
+        self.assertEqual(tuple(sliced.input_ids.shape), (3, batcher.seq_len))
+        self.assertTrue(torch.equal(sliced.input_ids, batch.input_ids[2:5]))
+        self.assertTrue(torch.equal(sliced.labels, batch.labels[2:5]))
+        self.assertTrue(torch.equal(sliced.attention_mask, batch.attention_mask[2:5]))
+        self.assertTrue(torch.equal(sliced.slot_pad_mask, batch.slot_pad_mask[2:5]))
 
-        out = etrain.ettin_mdlm_loss(model, batch, mask_id=1, t_values=t, u_mask=u)
+        # slot_positions queries structured slot records without path string parsing.
+        mon0_pos = batcher.slot_positions(mon_indices=(0,))
+        self.assertEqual(len(mon0_pos) * 6, batcher.num_slot_tokens)
+        self.assertEqual(set(batcher.mon_group_ids[mon0_pos].tolist()), {0})
+        sp_pos = batcher.slot_positions(field='statPoints', subfields=('SpA', 'SpD', 'Spe'))
+        self.assertEqual(len(sp_pos), 18)
+        item_pos_345 = batcher.slot_positions(mon_indices=(3, 4, 5), field='item')
+        self.assertEqual(len(item_pos_345), 3 * int(batcher.slot_lens['item']))
+        with self.assertRaises(ValueError):
+            batcher.slot_positions(field='not_a_field')
+        with self.assertRaises(ValueError):
+            batcher.slot_positions(mon_indices=(6,))
 
-        # Verbatim full-sequence zero-shift reference
-        masked = (u < t.unsqueeze(1)) & (labels != -100)
-        noised = torch.where(masked, torch.full_like(ids, 1), ids)
-        full_logits = model(noised, attn).logits
-        ref_ce = F.cross_entropy(full_logits.transpose(1, 2), ids, reduction='none')
-        w = (1.0 / (t + edata.WEIGHT_EPS)).unsqueeze(1)
-        ref_loss = (ref_ce * w * masked.float()).sum() / (labels != -100).sum()
-        self.assertAlmostEqual(float(out.loss.item()), float(ref_loss.item()), places=5)
+        # field_token_table returns read-only views (writes must fail loudly).
+        item_tbl = batcher.field_token_table('item')
+        self.assertFalse(item_tbl.flags.writeable)
+        self.assertEqual(item_tbl.shape[0], len(vocab.itos['item']) - 1)
+        with self.assertRaises(ValueError):
+            item_tbl[0, 0] = 999
+        sp_tbl = batcher.field_token_table('statPoints', subfield='SpA')
+        self.assertEqual(sp_tbl.shape[0], 33)
+        self.assertEqual(batcher.field_token_table('item', include_empty=True).shape[0], len(vocab.itos['item']))
 
-        # Planted bug: shifting logits right must NOT match zero-shift loss
-        shifted = torch.cat([full_logits[:, :1], full_logits[:, :-1]], dim=1)
-        buggy_ce = F.cross_entropy(shifted.transpose(1, 2), ids, reduction='none')
-        buggy_loss = (buggy_ce * w * masked.float()).sum() / (labels != -100).sum()
-        self.assertGreater(abs(float(out.loss.item()) - float(buggy_loss.item())), 1e-2)
+        # slot_group_tensors returns 54 semantic groups, 6 mon groups, and 6 field types on device.
+        sem_t, mon_t, ft_t = batcher.slot_group_tensors('cpu')
+        self.assertEqual(sem_t.dtype, torch.long)
+        self.assertEqual(len(set(sem_t[batcher.slot_indices].tolist())), 54)
+        self.assertEqual(len(set(mon_t[batcher.slot_indices].tolist())), 6)
+        self.assertEqual(set(ft_t[batcher.slot_indices].tolist()), set(range(len(edata.FIELD_TYPES))))
 
-    def test_planted_bug_padding_idx_kills_pad_input_grad_until_cleared(self):
-        torch.manual_seed(1)
-        model = TinyModernBertForMaskedLM(vocab_size=32, dim=8, pad_id=0)
-        with torch.no_grad():
-            model.model.embeddings.tok_embeddings.weight[0].fill_(0.25)
-        # Input contains [PAD]=0; isolate input-side embedding gradient via backbone hidden states
-        inp = torch.tensor([[0, 0, 1, 2]])
-        attn = torch.ones_like(inp)
-        weights = torch.linspace(1.0, 2.0, 8)
-        h_bug = model.model(inp, attn).last_hidden_state
-        (h_bug[:, 0] * weights).sum().backward()
-        bug_pad_grad = float(model.model.embeddings.tok_embeddings.weight.grad[0].abs().sum().item())
-        self.assertEqual(bug_pad_grad, 0.0)
 
-        model.zero_grad()
-        etrain.clear_embedding_padding_idx(model)
-        h_fix = model.model(inp, attn).last_hidden_state
-        (h_fix[:, 0] * weights).sum().backward()
-        fix_pad_grad = float(model.model.embeddings.tok_embeddings.weight.grad[0].abs().sum().item())
-        self.assertGreater(fix_pad_grad, 0.0)
-
+class SamplerContractTest(unittest.TestCase):
     def test_planted_bug_mask_forbid_before_cfg_causes_nan_but_after_cfg_is_finite(self):
         cond = torch.tensor([[[1.0, 2.0, 3.0, 4.0]]])
         uncond = torch.tensor([[[0.5, 1.5, 2.5, 3.5]]])
@@ -441,228 +438,6 @@ class PlantedBugAndLossParityTest(unittest.TestCase):
         fixed = esample.apply_cfg_and_forbid_mask(cond, uncond, guidance=2.0, mask_id=1)
         self.assertFalse(torch.isnan(fixed).any())
         self.assertEqual(float(fixed[0, 0, 1].item()), -math.inf)
-
-    def test_planted_bug_4d_attention_mask_rejected_and_mps_bf16_forbidden(self):
-        model = TinyModernBertForMaskedLM(vocab_size=32, dim=8, pad_id=0)
-        ids = torch.zeros((2, 6), dtype=torch.long)
-        mask_4d = torch.zeros((2, 1, 6, 6))
-        with self.assertRaises(ValueError):
-            esample.slot_logits(model, ids, mask_4d, torch.tensor([1, 2]))
-        with self.assertRaises(ValueError):
-            etrain._sparse_masked_logits(model, ids, mask_4d, torch.ones((2, 6), dtype=torch.bool))
-        with self.assertRaises(ValueError):
-            etrain.resolve_amp_bf16(True, torch.device('mps'))
-        self.assertFalse(etrain.resolve_amp_bf16(False, torch.device('mps')))
-
-    def test_sparse_head_matches_full_gradients_and_splits_value_vs_pad_loss(self):
-        torch.manual_seed(2)
-        m1 = TinyModernBertForMaskedLM(vocab_size=48, dim=12, pad_id=0)
-        etrain.clear_embedding_padding_idx(m1)
-        m2 = TinyModernBertForMaskedLM(vocab_size=48, dim=12, pad_id=0)
-        etrain.clear_embedding_padding_idx(m2)
-        m2.load_state_dict(m1.state_dict())
-
-        ids = torch.tensor([[3, 4, 0, 5, 0, 6, 7, 8], [9, 0, 10, 0, 11, 12, 0, 13]])
-        labels = torch.full_like(ids, -100)
-        labels[:, 1:7] = ids[:, 1:7]
-        attn = torch.ones_like(ids)
-        pad_mask = (labels != -100) & (ids == 0)
-        batch = edata.EttinBatch(ids, labels, attn, pad_mask)
-        t = torch.tensor([0.5, 0.7])
-        u = torch.full_like(ids, 0.1, dtype=torch.float32)
-
-        out = etrain.ettin_mdlm_loss(m1, batch, mask_id=1, t_values=t, u_mask=u)
-        out.loss.backward()
-
-        # Verify value + pad loss components sum cleanly to total
-        self.assertAlmostEqual(out.value_weighted_nll_sum + out.pad_weighted_nll_sum, out.weighted_nll_sum, delta=1e-4)
-        self.assertEqual(out.value_masked_count + out.pad_masked_count, out.masked_count)
-        self.assertGreater(out.pad_masked_count, 0)
-        self.assertGreater(out.value_masked_count, 0)
-
-        # Full-forward gradient parity check
-        masked = (u < t.unsqueeze(1)) & (labels != -100)
-        noised = torch.where(masked, torch.full_like(ids, 1), ids)
-        full_logits = m2(noised, attn).logits
-        ce = F.cross_entropy(full_logits.transpose(1, 2), ids, reduction='none')
-        full_loss = (ce * (1.0 / (t + edata.WEIGHT_EPS)).unsqueeze(1) * masked.float()).sum() / (labels != -100).sum()
-        full_loss.backward()
-        for p1, p2 in zip(m1.parameters(), m2.parameters(), strict=True):
-            self.assertLess(float((p1.grad - p2.grad).abs().max().item()), 1e-5)
-
-
-class DeterministicValAndSamplerTest(unittest.TestCase):
-    def test_deterministic_fixed_t_val_invariant_to_batch_size_and_sensitive_to_weights(self):
-        tok = FakeEttinTokenizer()
-        vocab = edata.load_regmb_vocab(VOCAB_PATH)
-        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
-        val_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(5)], axis=0)
-        val_w = np.linspace(0.2, 0.8, 5, dtype=np.float32)
-
-        torch.manual_seed(3)
-        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
-        etrain.clear_embedding_padding_idx(model)
-
-        r1 = etrain.evaluate_deterministic_val(
-            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=1, strata_t=(0.25, 0.75)
-        )
-        r3 = etrain.evaluate_deterministic_val(
-            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=3, strata_t=(0.25, 0.75)
-        )
-        self.assertAlmostEqual(r1['loss'], r3['loss'], places=5)
-        self.assertAlmostEqual(r1['value_ce'], r3['value_ce'], places=5)
-        self.assertAlmostEqual(r1['pad_ce'], r3['pad_ce'], places=5)
-
-        with torch.no_grad():
-            model.decoder.bias[0].add_(2.0)
-        r_perturbed = etrain.evaluate_deterministic_val(
-            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=3, strata_t=(0.25, 0.75)
-        )
-        self.assertGreater(abs(r_perturbed['loss'] - r3['loss']), 1e-3)
-
-    def test_deterministic_val_shuffles_slots_and_moves_by_default_and_guards_resume(self):
-        tok = FakeEttinTokenizer()
-        vocab = edata.load_regmb_vocab(VOCAB_PATH)
-        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
-        val_x = np.stack([_synthetic_row(vocab, offset=i * 3) for i in range(6)], axis=0)
-        val_w = np.linspace(0.2, 0.8, 6, dtype=np.float32)
-
-        class PositionSensitiveModel(nn.Module):
-            """Tiny model whose logits depend strictly on sequence position so slot/move order changes loss."""
-
-            def __init__(self, seq_len: int, vocab_size: int) -> None:
-                super().__init__()
-                gen = torch.Generator().manual_seed(17)
-                self.pos_logits = nn.Parameter(torch.randn(seq_len, vocab_size, generator=gen) * 0.5)
-
-            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
-                del attention_mask
-                b, seq_len = input_ids.shape
-                return types.SimpleNamespace(logits=self.pos_logits[:seq_len].unsqueeze(0).expand(b, -1, -1))
-
-        model = PositionSensitiveModel(batcher.seq_len, len(tok))
-        base_seed = 20261130
-
-        # Default (shuffle_slots=True) must match pre-shuffled rows evaluated with shuffle_slots=False,
-        # stay invariant to batch_size, and differ from raw unshuffled order.
-        r_default_b1 = etrain.evaluate_deterministic_val(
-            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=1,
-            strata_t=(0.25, 0.75), base_seed=base_seed,
-        )
-        r_default_b4 = etrain.evaluate_deterministic_val(
-            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=4,
-            strata_t=(0.25, 0.75), base_seed=base_seed,
-        )
-        r_unshuffled = etrain.evaluate_deterministic_val(
-            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=4,
-            strata_t=(0.25, 0.75), base_seed=base_seed, shuffle_slots=False,
-        )
-        pre_shuffled_x = edata.deterministic_shuffle_rows_84(
-            val_x, empty_move_id=batcher.empty_move_id, base_seed=base_seed
-        )
-        r_explicit_preshuf = etrain.evaluate_deterministic_val(
-            model, batcher, pre_shuffled_x, val_w, device=torch.device('cpu'), batch_size=4,
-            strata_t=(0.25, 0.75), base_seed=base_seed, shuffle_slots=False,
-        )
-
-        self.assertAlmostEqual(r_default_b1['loss'], r_default_b4['loss'], places=6)
-        self.assertAlmostEqual(r_default_b4['loss'], r_explicit_preshuf['loss'], places=6)
-        self.assertAlmostEqual(r_default_b4['value_ce'], r_explicit_preshuf['value_ce'], places=6)
-        self.assertGreater(abs(r_default_b4['loss'] - r_unshuffled['loss']), 1e-4)
-
-        # Resume provenance must guard shuffle_slots / shuffle_moves / val_shuffle_slots independently.
-        spec = edata.ETTIN_SCALES['17m']
-        prov_on = etrain._resume_provenance(etrain.TrainConfig(), spec, 'sha-test')
-        prov_legacy_547 = etrain._resume_provenance(
-            etrain.TrainConfig(shuffle_slots=True, shuffle_moves=False, val_shuffle_slots=False), spec, 'sha-test'
-        )
-        self.assertTrue(prov_on['shuffle_slots'])
-        self.assertTrue(prov_on['shuffle_moves'])
-        self.assertTrue(prov_on['val_shuffle_slots'])
-        self.assertTrue(prov_legacy_547['shuffle_slots'])
-        self.assertFalse(prov_legacy_547['shuffle_moves'])
-        self.assertFalse(prov_legacy_547['val_shuffle_slots'])
-        legacy_prov = {k: v for k, v in prov_on.items() if k not in ('shuffle_slots', 'shuffle_moves', 'val_shuffle_slots')}
-        with self.assertRaises(ValueError):
-            etrain._verify_resume_provenance(legacy_prov, prov_on, Path('legacy_resume.pt'))
-
-        # CLI defaults to shuffling moves and validation slots while allowing opt-out for legacy controls.
-        parser = etrain.build_arg_parser()
-        cfg_def = etrain.config_from_args(parser.parse_args(['--table', 't.npz', '--out-dir', 'o']))
-        self.assertTrue(cfg_def.shuffle_moves)
-        self.assertTrue(cfg_def.val_shuffle_slots)
-        cfg_opt_out = etrain.config_from_args(
-            parser.parse_args(['--table', 't.npz', '--out-dir', 'o', '--no-shuffle-moves', '--no-val-shuffle-slots'])
-        )
-        self.assertFalse(cfg_opt_out.shuffle_moves)
-        self.assertFalse(cfg_opt_out.val_shuffle_slots)
-
-    def test_trainer_and_eval_wiring_actually_shuffle_slots_and_moves_end_to_end(self):
-        tok = FakeEttinTokenizer()
-        vocab = edata.load_regmb_vocab(VOCAB_PATH)
-        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
-        nats_rows, _ = edata.load_nats_check_1024()
-        alpha_x = nats_rows[:256].copy()
-        alpha_w = np.linspace(0.2, 0.8, 256, dtype=np.float32)
-
-        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id)
-        etrain.clear_embedding_padding_idx(model)
-        ema_model = TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id)
-        ema_model.load_state_dict(model.state_dict())
-        opt = etrain.build_optimizer(model, lr=1e-4, weight_decay=0.0)
-        cfg = etrain.TrainConfig(
-            scale='17m', init_mode='random', out_dir='/tmp', run_name='wiring_test',
-            epochs=1, global_batch=128, micro_batch=128, val_batch=128, device='cpu',
-            legality_teams=1, legality_steps=2, legality_batch=1, val_strata_t=(0.5,),
-            constraint_probe_teams=0,
-        )
-
-        # Capture the actual rows assembled inside `_train_one_epoch` and `_run_eval_and_legality`.
-        captured_train: list[np.ndarray] = []
-        captured_val: list[np.ndarray] = []
-        real_assemble = batcher.assemble
-
-        def _spy_assemble(*args, **kwargs):
-            batch, out_rows, asks = real_assemble(*args, **kwargs)
-            if kwargs.get('shuffle_slots') or kwargs.get('shuffle_moves'):
-                captured_train.append(out_rows.copy())
-            else:
-                captured_val.append(out_rows.copy())
-            return batch, out_rows, asks
-
-        with mock.patch.object(batcher, 'assemble', side_effect=_spy_assemble):
-            etrain._train_one_epoch(
-                model, ema_model, opt, batcher, alpha_x, alpha_w,
-                cfg=cfg, device=torch.device('cpu'), use_amp_bf16=False,
-                lr_at=lambda _s: 1e-4, step=0,
-                epoch_rng=np.random.default_rng(7),
-                mask_gen=torch.Generator().manual_seed(7),
-            )
-            with mock.patch.object(
-                esample, 'evaluate_epoch_legality',
-                return_value={'illegal_share': 1.0, 'legal_count': 0, 'legality_teams': 1, 'rule_shares': {}},
-            ):
-                etrain._run_eval_and_legality(
-                    ema_model, batcher, alpha_x, alpha_w, lambda _p: None,
-                    cfg=cfg, device=torch.device('cpu'), use_amp_bf16=False,
-                    known_train_keys=set(), train_name_lengths={},
-                )
-
-        train_seen = np.concatenate(captured_train, axis=0)
-        val_seen = np.concatenate(captured_val, axis=0)
-        self.assertEqual(len(train_seen), 256)
-        self.assertEqual(len(val_seen), 256)
-        edata.assert_no_ordering_bias(train_seen, vocab)
-        edata.assert_no_ordering_bias(val_seen, vocab)
-
-        # Runtime ordering guard inside train_ettin_mdlm passes on real shuffled rows and catches a broken shuffle.
-        fake_ctx = types.SimpleNamespace(
-            cfg=cfg, display_name='test', batcher=batcher, train_x=alpha_x, train_w=alpha_w, val_x=alpha_x
-        )
-        etrain._assert_runtime_ordering_contract(fake_ctx)
-        with mock.patch.object(edata, 'shuffle_rows_84', side_effect=lambda x, *_a, **_k: np.asarray(x).copy()):
-            with self.assertRaises(AssertionError):
-                etrain._assert_runtime_ordering_contract(fake_ctx)
 
     def test_sampler_never_emits_mask_tracks_commit_ranks_and_mid_slot_pad(self):
         self.assertTrue(esample.has_mid_slot_pad([5, 0, 7], pad_id=0))
@@ -743,7 +518,8 @@ class TrainerAndResumeTest(unittest.TestCase):
                 init_mode='random',
                 out_dir=tmp,
                 run_name='unit_ettin',
-                epochs=1,
+                epochs=2,
+                stop_after_epoch=1,
                 global_batch=4,
                 micro_batch=4,
                 val_batch=4,
@@ -773,20 +549,14 @@ class TrainerAndResumeTest(unittest.TestCase):
             self.assertTrue((Path(tmp) / 'unit_ettin' / 'unit_ettin_ep01.pt').exists())
             self.assertTrue(any(any(k.startswith('rule_shares/') for k in row) for row in logged_steps))
             self.assertTrue(any(any(k.startswith('val_stratum/') for k in row) for row in logged_steps))
+            self.assertTrue(any(any(k.startswith('pad_diag/') for k in row) for row in logged_steps))
             # One W&B log call per epoch (never a duplicate second log call at the same epoch)
             self.assertEqual(len(logged_steps), 2)
 
-            # Simulate an interrupted 2-epoch run that finished epoch 1, then resume cleanly to epoch 2
-            cfg2 = etrain.TrainConfig(**{**cfg.__dict__, 'epochs': 2, 'resume': True})
-            resume_ckpt = etrain.ckpt_io.load_checkpoint(
-                Path(tmp) / 'unit_ettin_resume.pt', trusted_objects=True, map_location='cpu'
-            )
-            resume_ckpt['provenance'] = etrain._resume_provenance(cfg2, edata.ETTIN_SCALES['17m'], dataset['sha256'])
-            etrain._atomic_save_torch(Path(tmp) / 'unit_ettin_resume.pt', resume_ckpt)
-
+            cfg2 = replace(cfg, stop_after_epoch=2, resume=True)
             # Resuming with changed init_mode or epochs must be refused (no silent splicing)
             other_init = 'pretrained' if cfg2.init_mode == 'random' else 'random'
-            bad_cfg_init = etrain.TrainConfig(**{**cfg2.__dict__, 'init_mode': other_init})
+            bad_cfg_init = replace(cfg2, init_mode=other_init)
             with self.assertRaises(ValueError):
                 etrain.train_ettin_mdlm(
                     bad_cfg_init,
@@ -795,7 +565,7 @@ class TrainerAndResumeTest(unittest.TestCase):
                     dataset=dataset,
                     validate_fn=lambda _p: None,
                 )
-            bad_cfg_ep = etrain.TrainConfig(**{**cfg2.__dict__, 'epochs': 3})
+            bad_cfg_ep = replace(cfg2, epochs=3)
             with self.assertRaises(ValueError):
                 etrain.train_ettin_mdlm(
                     bad_cfg_ep,
@@ -820,7 +590,7 @@ class TrainerAndResumeTest(unittest.TestCase):
             self.assertEqual(len(rec2_again['curves']), 3)
             self.assertEqual(rec2_again['stopped_epoch'], 2)
 
-    def test_refuses_zero_or_negative_legality_teams_and_missing_validator(self):
+    def test_refuses_zero_or_negative_legality_teams_and_cli_shuffle_defaults(self):
         for bad_n in (0, -4):
             with self.assertRaises(ValueError):
                 etrain.TrainConfig(legality_teams=bad_n)
@@ -829,21 +599,17 @@ class TrainerAndResumeTest(unittest.TestCase):
                     ['--table', 'dummy.npz', '--out-dir', 'out', '--legality-teams', str(bad_n)]
                 )
 
-        tok = FakeEttinTokenizer()
-        vocab = edata.load_regmb_vocab(VOCAB_PATH)
-        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
-        val_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(2)], axis=0)
-        val_w = np.array([0.4, 0.6], dtype=np.float32)
-        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
-        cfg = etrain.TrainConfig(legality_teams=2, device='cpu')
-        with self.assertRaises(ValueError):
-            etrain._run_eval_and_legality(
-                model, batcher, val_x, val_w, None,  # type: ignore[arg-type]
-                cfg=cfg, device=torch.device('cpu'), use_amp_bf16=False,
-                known_train_keys=None, train_name_lengths=None,
-            )
+        parser = etrain.build_arg_parser()
+        cfg_def = etrain.config_from_args(parser.parse_args(['--table', 't.npz', '--out-dir', 'o']))
+        self.assertTrue(cfg_def.shuffle_moves)
+        self.assertTrue(cfg_def.val_shuffle_slots)
+        cfg_opt_out = etrain.config_from_args(
+            parser.parse_args(['--table', 't.npz', '--out-dir', 'o', '--no-shuffle-moves', '--no-val-shuffle-slots'])
+        )
+        self.assertFalse(cfg_opt_out.shuffle_moves)
+        self.assertFalse(cfg_opt_out.val_shuffle_slots)
 
-    def test_epoch_cap_wandb_pad_diag_and_resume_crash_finalization(self):
+    def test_epoch_cap_and_resume_crash_finalization(self):
         for bad_ep in (0, -5):
             with self.assertRaises(ValueError):
                 etrain.TrainConfig(epochs=bad_ep)
@@ -862,18 +628,6 @@ class TrainerAndResumeTest(unittest.TestCase):
             etrain.reader_run_name('17m', 'random', 'enc_mdlm_rand_17m'),
             'Random-init Ettin 17M masked diffusion (enc_mdlm_rand_17m)',
         )
-
-        # Nested pad_diagnostics must flatten into finite scalars for W&B
-        flat = etrain._wandb_pad_diag_scalars({
-            'pad_diagnostics': {
-                'mean_commit_rank_by_field_offset': {'species': [0.2, 0.8]},
-                'generated_name_lengths': {'species': {'mean': 1.5, 'p50': 1.0, 'p90': 2.0, 'mean_delta_vs_train': -0.1}},
-            },
-        })
-        self.assertAlmostEqual(flat['pad_diag/commit_rank_species_off0'], 0.2)
-        self.assertAlmostEqual(flat['pad_diag/commit_rank_species_off1'], 0.8)
-        self.assertAlmostEqual(flat['pad_diag/name_len_species_mean'], 1.5)
-        self.assertAlmostEqual(flat['pad_diag/name_len_species_mean_delta_vs_train'], -0.1)
 
         # Simulate Drive disconnect after writing _resume.pt at epoch cap before _final.pt / finalized JSON
         tok = FakeEttinTokenizer()
@@ -1237,144 +991,14 @@ class RegressionSafetyTest(unittest.TestCase):
         self.assertEqual(sha, edata.NATS_CHECK_1024_SHA256)
 
 
-class CudaVramAutotuneTest(unittest.TestCase):
-    def _dummy_arrays(self, n_train: int = 256, n_val: int = 3344):
-        return (
-            np.zeros((n_train, 84), dtype=np.int16),
-            np.zeros(n_train, dtype=np.float32),
-            np.zeros((n_val, 84), dtype=np.int16),
-            np.zeros(n_val, dtype=np.float32),
-        )
-
-    def test_autotune_scales_up_batches_on_l4_24gb_without_changing_global_batch(self):
-        gib = 1024 ** 3
-        total_bytes = int(22.5 * gib)
-        tx, tw, vx, vw = self._dummy_arrays()
-        # Simulate L4 memory scaling: base 32 uses ~10.5 GiB (47%), 64 uses ~18.0 GiB (80%), 128 OOMs.
-        # Validation: 32 -> 6.0 GiB, 64 -> 11.5 GiB, 96 -> 17.5 GiB (78%), 128 -> 21.0 GiB (>85%).
-        # Legality CFG: 16 -> 6.0 GiB, 32 -> 12.0 GiB, 48 -> 18.0 GiB (80%), 64 -> OOM.
-        probes = {
-            'micro_batch': lambda b: None if b >= 128 else int((0.28 * b + 1.2) * gib),
-            'val_batch': lambda b: int((0.175 * b + 0.5) * gib),
-            'legality_batch': lambda b: None if b >= 64 else int((0.375 * b + 0.2) * gib),
-        }
-        res = etrain.autotune_cuda_batch_sizes(
-            TinyModernBertForMaskedLM(),
-            None,
-            tx,
-            tw,
-            vx,
-            vw,
-            device=torch.device('cpu'),
-            global_batch=128,
-            base_micro_batch=32,
-            base_val_batch=32,
-            base_legality_batch=16,
-            legality_teams=64,
-            target_vram_frac=0.85,
-            _total_bytes=total_bytes,
-            _gpu_name='NVIDIA L4',
-            _probes=probes,
-        )
-        self.assertTrue(res['passed'])
-        self.assertTrue(res['micro_batch_fits_target'])
-        self.assertTrue(res['val_batch_fits_target'])
-        self.assertTrue(res['legality_batch_fits_target'])
-        self.assertEqual(res['global_batch'], 128)
-        self.assertEqual(res['micro_batch'], 64)
-        self.assertEqual(128 % res['micro_batch'], 0)
-        self.assertEqual(res['val_batch'], 96)
-        self.assertEqual(res['legality_batch'], 48)
-        self.assertGreaterEqual(res['peak_vram_pct'], 75.0)
-        self.assertLessEqual(res['peak_vram_pct'], 85.0)
-
-    def test_autotune_caps_at_global_batch_and_legality_teams_on_a100_80gb(self):
-        gib = 1024 ** 3
-        total_bytes = 80 * gib
-        tx, tw, vx, vw = self._dummy_arrays()
-        probes = {
-            'micro_batch': lambda b: (int((0.20 * b + 1.0) * gib), int((0.25 * b + 1.0) * gib)),
-            'val_batch': lambda b: int((0.15 * b + 1.0) * gib),
-            'legality_batch': lambda b: int((0.35 * b + 1.0) * gib),
-        }
-        res = etrain.autotune_cuda_batch_sizes(
-            TinyModernBertForMaskedLM(),
-            None,
-            tx,
-            tw,
-            vx,
-            vw,
-            device=torch.device('cpu'),
-            global_batch=128,
-            base_micro_batch=32,
-            base_val_batch=32,
-            base_legality_batch=16,
-            legality_teams=64,
-            target_vram_frac=0.85,
-            _total_bytes=total_bytes,
-            _gpu_name='NVIDIA A100-SXM4-80GB',
-            _probes=probes,
-        )
-        self.assertTrue(res['passed'])
-        self.assertEqual(res['micro_batch'], 128)
-        self.assertEqual(res['val_batch'], 256)
-        self.assertEqual(res['legality_batch'], 64)
-        self.assertLess(res['micro_batch_peak_alloc_mib'], res['micro_batch_peak_reserved_mib'])
-
-    def test_autotune_steps_down_when_base_batch_ooms_and_flags_over_target_and_all_oom(self):
-        gib = 1024 ** 3
-        total_bytes = 16 * gib
-        tx, tw, vx, vw = self._dummy_arrays()
-        probes = {
-            'micro_batch': lambda b: None if b >= 8 else int((2.5 * b + 2.0) * gib),
-            'val_batch': lambda _b: int(15.0 * gib),  # even batch 1 exceeds 85% without OOM
-            'legality_batch': lambda b: None if b >= 8 else int((2.0 * b + 1.0) * gib),
-        }
-        res = etrain.autotune_cuda_batch_sizes(
-            TinyModernBertForMaskedLM(),
-            None,
-            tx,
-            tw,
-            vx,
-            vw,
-            device=torch.device('cpu'),
-            global_batch=128,
-            base_micro_batch=8,
-            base_val_batch=32,
-            base_legality_batch=16,
-            legality_teams=64,
-            target_vram_frac=0.85,
-            _total_bytes=total_bytes,
-            _gpu_name='Tesla T4',
-            _probes=probes,
-        )
-        self.assertEqual(res['micro_batch'], 4)
-        self.assertEqual(res['val_batch'], 1)
-        self.assertEqual(res['legality_batch'], 4)
-        self.assertTrue(res['micro_batch_fits_target'])
-        self.assertFalse(res['val_batch_fits_target'])
-        self.assertFalse(res['passed'])
-
-        # If every candidate OOMs, autotune must fail loudly instead of returning 0%.
-        all_oom = {
-            'micro_batch': lambda _b: None,
-            'val_batch': lambda _b: int(2.0 * gib),
-            'legality_batch': lambda _b: int(2.0 * gib),
-        }
-        with self.assertRaises(RuntimeError):
-            etrain.autotune_cuda_batch_sizes(
-                TinyModernBertForMaskedLM(), None, tx, tw, vx, vw,
-                device=torch.device('cpu'), global_batch=128, base_micro_batch=8,
-                _total_bytes=total_bytes, _gpu_name='Tesla T4', _probes=all_oom,
-            )
-
+class TrainerCliAndColabSupervisorTest(unittest.TestCase):
     def test_cli_auto_batch_defaults_and_preserves_explicit_eval_batch_sizes(self):
         parser = etrain.build_arg_parser()
         base_argv = ['--table', 'dummy.npz', '--out-dir', 'out']
         cfg_cuda_default = etrain.config_from_args(parser.parse_args([*base_argv, '--device', 'cuda']))
         self.assertTrue(cfg_cuda_default.auto_batch)
         self.assertEqual(cfg_cuda_default.auto_batch_fields, ('micro_batch', 'val_batch', 'legality_batch'))
-        self.assertAlmostEqual(cfg_cuda_default.target_vram_frac, etrain.DEFAULT_TARGET_VRAM_FRAC)
+        self.assertAlmostEqual(cfg_cuda_default.target_vram_frac, vram_tune.DEFAULT_TARGET_VRAM_FRAC)
 
         # Explicit --val-batch 8 with --micro-batch omitted preserves val_batch=8 and tunes only omitted fields.
         cfg_cuda_pin_val = etrain.config_from_args(
@@ -1411,76 +1035,6 @@ class CudaVramAutotuneTest(unittest.TestCase):
         cfg_cpu = etrain.config_from_args(parser.parse_args([*base_argv, '--device', 'cpu']))
         self.assertFalse(cfg_cpu.auto_batch)
 
-    def test_unallocated_training_overhead_accounts_for_ema_adamw_and_grads(self):
-        model = TinyModernBertForMaskedLM(vocab_size=128, dim=16)
-        param_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
-        opt = etrain.build_optimizer(model, lr=1e-3, weight_decay=0.01)
-        self.assertEqual(
-            etrain._estimate_unallocated_training_overhead_bytes(
-                model, optimizer=opt, include_ema=True, include_optim=True, include_grad=True
-            ),
-            4 * param_bytes,
-        )
-        self.assertEqual(
-            etrain._estimate_unallocated_training_overhead_bytes(
-                model, optimizer=opt, include_ema=False, include_optim=True, include_grad=False
-            ),
-            2 * param_bytes,
-        )
-        # Once backward + step allocate grads and AdamW state, unallocated overhead drops to 0.
-        loss = model(torch.ones((1, 4), dtype=torch.long), torch.ones((1, 4), dtype=torch.long)).logits.sum()
-        loss.backward()
-        opt.step()
-        self.assertEqual(
-            etrain._estimate_unallocated_training_overhead_bytes(
-                model, optimizer=opt, include_ema=False, include_optim=True, include_grad=True
-            ),
-            0,
-        )
-
-    def test_micro_batch_size_invariance_gives_identical_losses_and_weights(self):
-        tok = FakeEttinTokenizer()
-        vocab = edata.load_regmb_vocab(VOCAB_PATH)
-        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
-        rows_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(16)], axis=0)
-        rows_w = np.linspace(0.2, 0.8, 16, dtype=np.float32)
-
-        torch.manual_seed(7)
-        base_model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
-        etrain.clear_embedding_padding_idx(base_model)
-        base_state = {k: v.clone() for k, v in base_model.state_dict().items()}
-
-        outputs = {}
-        for mb in (2, 4, 8):
-            m = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
-            etrain.clear_embedding_padding_idx(m)
-            m.load_state_dict(base_state)
-            ema = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
-            ema.load_state_dict(base_state)
-            opt = etrain.build_optimizer(m, lr=1e-3, weight_decay=0.01)
-            cfg = etrain.TrainConfig(
-                epochs=1, global_batch=8, micro_batch=mb, val_batch=4, legality_teams=2, legality_batch=2,
-            )
-            metrics, step, _, grad_norm = etrain._train_one_epoch(
-                m, ema, opt, batcher, rows_x, rows_w,
-                cfg=cfg, device=torch.device('cpu'), use_amp_bf16=False,
-                lr_at=lambda _s: 1e-3, step=0,
-                epoch_rng=np.random.default_rng(100_004),
-                mask_gen=torch.Generator(device='cpu').manual_seed(1_000_004),
-            )
-            outputs[mb] = (metrics['loss'], grad_norm, step, {k: v.clone() for k, v in m.state_dict().items()})
-            # Stale gradients must be cleared after optimizer.step()
-            self.assertTrue(all(p.grad is None for p in m.parameters()))
-
-        ref_loss, ref_gn, ref_step, ref_state = outputs[2]
-        for mb in (4, 8):
-            loss, gn, step, st = outputs[mb]
-            self.assertEqual(step, ref_step)
-            self.assertAlmostEqual(loss, ref_loss, delta=1e-5 * max(1.0, abs(ref_loss)))
-            self.assertAlmostEqual(gn, ref_gn, delta=1e-5 * max(1.0, abs(ref_gn)))
-            for k in ref_state:
-                self.assertTrue(torch.allclose(st[k], ref_state[k], atol=1e-5), f'weight mismatch at micro_batch={mb} ({k})')
-
     def test_legality_sampling_is_invariant_to_legality_batch_size(self):
         tok = FakeEttinTokenizer()
         vocab = edata.load_regmb_vocab(VOCAB_PATH)
@@ -1500,7 +1054,7 @@ class CudaVramAutotuneTest(unittest.TestCase):
         self.assertEqual(previews_by_bsz[1], previews_by_bsz[2])
         self.assertEqual(previews_by_bsz[1], previews_by_bsz[4])
 
-    def test_real_cuda_probes_leave_state_untouched_and_recover_from_backward_oom(self):
+    def test_make_cuda_vram_knobs_leaves_model_weights_grads_and_rng_untouched(self):
         tok = FakeEttinTokenizer()
         vocab = edata.load_regmb_vocab(VOCAB_PATH)
         batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
@@ -1508,49 +1062,34 @@ class CudaVramAutotuneTest(unittest.TestCase):
         rows_w = np.linspace(0.2, 0.8, 8, dtype=np.float32)
 
         torch.manual_seed(99)
-        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
-        etrain.clear_embedding_padding_idx(model)
-        model.train()
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id).train()
         before_weights = {k: v.clone() for k, v in model.state_dict().items()}
         rng_before = torch.get_rng_state()
+        objective = eobj.EttinMdlmObjective(batcher, device='cpu')
 
-        # Run real _make_cuda_batch_probes on CPU by mocking torch.cuda memory stats & fork_rng
-        # and injecting an OOM during backward when batch_size >= 4.
-        orig_loss_fn = etrain.ettin_mdlm_loss
-        seen_train_bsz: list[int] = []
+        knobs = etrain.make_cuda_vram_knobs(
+            model, batcher, rows_x, rows_w, rows_x, rows_w,
+            objective=objective, global_batch=4, base_micro_batch=2, base_val_batch=2,
+            base_legality_batch=2, legality_teams=2, val_strata_t=(0.5,),
+        )
+        gib = 1024 ** 3
 
-        def fake_loss(m, batch, **kw):
-            if m.training:
-                seen_train_bsz.append(int(batch.input_ids.shape[0]))
-                if int(batch.input_ids.shape[0]) >= 4:
-                    raise RuntimeError('CUDA out of memory while trying to allocate 2.00 GiB')
-            return orig_loss_fn(m, batch, **kw)
+        class _InMemoryAdapter:
+            def gpu_name(self) -> str:
+                return 'FakeGPU'
 
-        orig_fork_rng = torch.random.fork_rng
+            def total_bytes(self) -> int:
+                return 24 * gib
 
-        with (
-            mock.patch.object(etrain, 'ettin_mdlm_loss', side_effect=fake_loss),
-            mock.patch.object(torch.random, 'fork_rng', side_effect=lambda **_kw: orig_fork_rng(devices=[])),
-            mock.patch.object(torch.cuda, 'empty_cache', return_value=None),
-            mock.patch.object(torch.cuda, 'reset_peak_memory_stats', return_value=None),
-            mock.patch.object(torch.cuda, 'synchronize', return_value=None),
-            mock.patch.object(torch.cuda, 'max_memory_allocated', return_value=4 * 1024 ** 3),
-            mock.patch.object(torch.cuda, 'max_memory_reserved', return_value=5 * 1024 ** 3),
-        ):
-            probes = etrain._make_cuda_batch_probes(
-                model, batcher, rows_x, rows_w, rows_x, rows_w,
-                device=torch.device('cpu'), use_amp_bf16=False, val_strata_t=(0.5, 0.9375),
-                legality_ask=0.53, legality_guidance=2.0,
-                eval_overhead_bytes=128 * 1024 ** 2, train_overhead_bytes=256 * 1024 ** 2,
-            )
-            self.assertIsNone(probes['micro_batch'](4))
-            pair = probes['micro_batch'](2)
-            self.assertIsNotNone(pair)
-            self.assertLess(pair[0], pair[1])
-            self.assertIsNotNone(probes['val_batch'](2))
-            self.assertIsNotNone(probes['legality_batch'](2))
+            def measure_step(self, workload):
+                workload()
+                return 4 * gib, 5 * gib
 
-        self.assertEqual(seen_train_bsz, [4, 2])
+            def release_cache(self) -> None:
+                return None
+
+        report = vram_tune.autotune_cuda_batches(knobs, adapter=_InMemoryAdapter())
+        self.assertTrue(report.passed)
         self.assertTrue(model.training)
         self.assertTrue(all(p.grad is None for p in model.parameters()))
         for k, v in before_weights.items():
@@ -1663,36 +1202,6 @@ class CudaVramAutotuneTest(unittest.TestCase):
         s2_cmd = colab_sup.build_stage2_cmd(arm='enc_mdlm_full_17m')
         self.assertIn('--auto-batch', s2_cmd)
         self.assertIn('80.0% VRAM', colab_sup.format_heartbeat_vram('98 %, 18427 MiB, 23034 MiB'))
-
-    def test_train_probe_t_bounds_sliced_global_antithetic_draws(self):
-        gen = torch.Generator(device='cpu').manual_seed(2026)
-        gb = 128
-        for mb in (8, 16, 32, 64, 128):
-            probe_t = etrain._train_probe_t(mb, gb)
-            max_slice_mean = 0.0
-            for _ in range(1500):
-                t_full = etrain.antithetic_t(gb, torch.device('cpu'), gen)
-                for start in range(0, gb, mb):
-                    m = float(t_full[start:start + mb].mean().item())
-                    if m > max_slice_mean:
-                        max_slice_mean = m
-            self.assertGreaterEqual(
-                probe_t,
-                max_slice_mean,
-                f'probe_t={probe_t:.4f} did not bound max_slice_mean={max_slice_mean:.4f} at mb={mb}, gb={gb}',
-            )
-
-    def test_strict_vram_receipt_rejects_missing_or_mismatched_batches(self):
-        cfg = etrain.TrainConfig(micro_batch=64, val_batch=96, legality_batch=48)
-        with self.assertRaises(FileNotFoundError):
-            etrain._load_vram_receipt('/nonexistent/cuda_preflight_17m.json', cfg=cfg, strict=True)
-        with tempfile.TemporaryDirectory() as tmp:
-            bad = Path(tmp) / 'bad.json'
-            bad.write_text(json.dumps({
-                'recommended_batches': {'micro_batch': 32, 'val_batch': 96, 'legality_batch': 48}
-            }))
-            with self.assertRaises(ValueError):
-                etrain._load_vram_receipt(str(bad), cfg=cfg, strict=True)
 
     def test_colab_supervisor_vm_recycle_and_unknown_heartbeat_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2000,8 +1509,11 @@ class ColabBundleBuilderTest(unittest.TestCase):
                 names = set(tf.getnames())
                 tf.extractall(extract_dir, filter='data')
             self.assertIn('repo/code/scripts/ettin_mdlm_train.py', names)
+            self.assertIn('repo/code/scripts/ettin_mdlm_checkpoint.py', names)
+            self.assertIn('repo/code/scripts/ettin_mdlm_objective.py', names)
             self.assertIn('repo/code/scripts/ettin_mdlm_sample.py', names)
             self.assertIn('repo/code/scripts/ettin_mdlm_preflight.py', names)
+            self.assertIn('repo/code/src/cuda_vram_autotune.py', names)
             self.assertIn('repo/code/data/nats_check_1024.npz', names)
             self.assertIn('repo/code/data/ettin_17m_control_curve.json', names)
             self.assertIn('repo/code/src/wandb_tracking.py', names)
@@ -2011,7 +1523,11 @@ class ColabBundleBuilderTest(unittest.TestCase):
             import subprocess
 
             proc = subprocess.run(
-                [sys.executable, '-c', 'import sys; sys.path.insert(0, "scripts"); import ettin_mdlm_train, ettin_mdlm_preflight'],
+                [
+                    sys.executable, '-c',
+                    'import sys; sys.path.insert(0, "scripts"); sys.path.insert(0, "src"); '
+                    'import cuda_vram_autotune, ettin_mdlm_checkpoint, ettin_mdlm_objective, ettin_mdlm_train, ettin_mdlm_preflight, ettin_mdlm_eval',
+                ],
                 cwd=str(extract_dir / 'repo/code'),
                 capture_output=True,
                 text=True,
@@ -2019,47 +1535,10 @@ class ColabBundleBuilderTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f'Bundle import failed: {proc.stderr}')
 
 
-class PhaseChange559GuardrailsTest(unittest.TestCase):
-    """Unit tests covering all four `#559` implementation guardrails."""
+class PhaseChange559EndToEndTest(unittest.TestCase):
+    """End-to-end training-run tests for `#559` WSD trunk/cooldown and mixed-granularity masking."""
 
-    def test_guardrail1_all_global_attention_rebuilds_layer_types_and_guards_rope(self):
-        cfg = types.SimpleNamespace(
-            num_hidden_layers=7,
-            global_attn_every_n_layers=3,
-            local_rope_theta=160000.0,
-            global_rope_theta=160000.0,
-            layer_types=None,
-        )
-        lt = etrain.apply_attention_config(cfg, 1)
-        self.assertEqual(cfg.global_attn_every_n_layers, 1)
-        self.assertEqual(lt, ['full_attention'] * 7)
-        self.assertEqual(cfg.layer_types, ['full_attention'] * 7)
-
-        # Mismatched local/global RoPE theta must fail loudly when enabling all-global attention.
-        bad_rope = types.SimpleNamespace(
-            num_hidden_layers=7,
-            global_attn_every_n_layers=3,
-            local_rope_theta=10000.0,
-            global_rope_theta=160000.0,
-        )
-        with self.assertRaises(ValueError):
-            etrain.apply_attention_config(bad_rope, 1)
-
-        # verify_attention_config must catch a planted sliding-window layer under n=1.
-        good_model = types.SimpleNamespace(
-            config=cfg,
-            model=types.SimpleNamespace(
-                layers=[types.SimpleNamespace(attn=types.SimpleNamespace(local_attention=(-1, -1))) for _ in range(7)]
-            ),
-        )
-        etrain.verify_attention_config(good_model, 1)
-        bad_layers = [types.SimpleNamespace(attn=types.SimpleNamespace(local_attention=(-1, -1))) for _ in range(7)]
-        bad_layers[2].attn.local_attention = (64, 64)
-        bad_model = types.SimpleNamespace(config=cfg, model=types.SimpleNamespace(layers=bad_layers))
-        with self.assertRaises(RuntimeError):
-            etrain.verify_attention_config(bad_model, 1)
-
-    def test_guardrail2_wsd_cli_patience_zero_val_unweighted_ce_and_cooldown_branch(self):
+    def test_wsd_cli_patience_zero_val_unweighted_ce_and_cooldown_branch(self):
         args = etrain.build_arg_parser().parse_args([
             '--table', 'dummy.npz',
             '--out-dir', 'out',
@@ -2089,7 +1568,6 @@ class PhaseChange559GuardrailsTest(unittest.TestCase):
         self.assertEqual(parsed.loss_weighting, 'uniform')
         self.assertEqual(parsed.matched_epochs, (1, 10, 20, 30))
 
-        # Test patience=0 does not early-stop AND best_metric='val_unweighted_ce' selects best checkpoint.
         tok = FakeEttinTokenizer()
         vocab = edata.load_regmb_vocab(VOCAB_PATH)
         train_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(4)], axis=0)
@@ -2105,7 +1583,7 @@ class PhaseChange559GuardrailsTest(unittest.TestCase):
                 run_name='phase_trunk',
                 epochs=2,
                 global_batch=4,
-                micro_batch=4,
+                micro_batch=2,
                 val_batch=2,
                 peak_lr=3e-4,
                 min_lr=3e-4,
@@ -2126,7 +1604,6 @@ class PhaseChange559GuardrailsTest(unittest.TestCase):
                 val_strata_t=(0.0625, 0.9375),
                 smoke=True,
             )
-            # Diverging val_loss (ep0: 1.0, ep1: 2.0, ep2: 3.0) vs improving val_unweighted_ce (ep0: 5.0, ep1: 3.0, ep2: 4.0)
             fake_vals = iter([
                 {'loss': 1.0, 'unweighted_ce': 5.0, 'value_ce': 5.0, 'pad_ce': 1.0, 'value_weighted_loss': 0.8,
                  'pad_weighted_loss': 0.2, 'by_stratum': {}, 'by_t_band_field_value_ce': {'high_t': {'item': 4.0, 'statPoints': 3.5}},
@@ -2140,7 +1617,7 @@ class PhaseChange559GuardrailsTest(unittest.TestCase):
             ])
             m_trunk = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
             m_trunk.config = types.SimpleNamespace(global_attn_every_n_layers=1, layer_types=['full_attention'] * 7)
-            with mock.patch.object(etrain, 'evaluate_deterministic_val', side_effect=lambda *_a, **_k: next(fake_vals)):
+            with mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(fake_vals)):
                 rec = etrain.train_ettin_mdlm(
                     trunk_cfg, model=m_trunk, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None
                 )
@@ -2151,7 +1628,7 @@ class PhaseChange559GuardrailsTest(unittest.TestCase):
             self.assertAlmostEqual(rec['best_metric_value'], 3.0)
             self.assertAlmostEqual(rec['best_val_loss'], 2.0)
 
-            ckpt = etrain.ckpt_io.load_checkpoint(trunk_dir / 'phase_trunk.pt', trusted_objects=True, map_location='cpu')
+            ckpt = ckpt_io.load_checkpoint(trunk_dir / 'phase_trunk.pt', trusted_objects=True, map_location='cpu')
             self.assertEqual(ckpt['global_attn_every_n_layers'], 1)
             self.assertEqual(ckpt['layer_types'], ['full_attention'] * 7)
 
@@ -2164,7 +1641,7 @@ class PhaseChange559GuardrailsTest(unittest.TestCase):
                 run_name='phase_cd',
                 epochs=1,
                 global_batch=4,
-                micro_batch=4,
+                micro_batch=2,
                 val_batch=2,
                 peak_lr=3e-4,
                 min_lr=0.0,
@@ -2188,17 +1665,11 @@ class PhaseChange559GuardrailsTest(unittest.TestCase):
             )
             m_cd = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
             m_cd.config = types.SimpleNamespace(global_attn_every_n_layers=1, layer_types=['full_attention'] * 7)
-            # Zero out m_cd before loading so we prove init_from_checkpoint actually copied trunk weights.
             with torch.no_grad():
                 for p in m_cd.parameters():
                     p.zero_()
             first_key = next(iter(ckpt['model_state_dict']))
             expected_w = ckpt['model_state_dict'][first_key].clone()
-            loaded_cd, _ = etrain._build_or_load_model(cd_cfg, m_cd)
-            self.assertTrue(torch.allclose(loaded_cd.state_dict()[first_key].detach().cpu(), expected_w))
-            with torch.no_grad():
-                for p in m_cd.parameters():
-                    p.zero_()
             cd_rec = etrain.train_ettin_mdlm(
                 cd_cfg, model=m_cd, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None
             )
@@ -2208,305 +1679,92 @@ class PhaseChange559GuardrailsTest(unittest.TestCase):
             self.assertIn('high_t_statPoints_value_ce', cd_rec['curves'][-1])
             self.assertIn('constraint_probe', cd_rec['curves'][-1])
 
-    def test_init_from_checkpoint_inherits_and_guards_attention_mismatch(self):
-        tok = FakeEttinTokenizer()
-        with tempfile.TemporaryDirectory() as tmp:
-            ckpt_path = Path(tmp) / 'allglobal.pt'
-            m_src = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
-            m_src.config = types.SimpleNamespace(global_attn_every_n_layers=1, layer_types=['full_attention'] * 7)
-            payload = etrain._ema_checkpoint_payload(
-                m_src,
-                etrain.TrainConfig(scale='17m', global_attn_every_n_layers=1),
-                edata.ETTIN_SCALES['17m'],
-                epoch=5,
-                step=10,
-                best_val_loss=0.4,
-            )
-            etrain._atomic_save_torch(ckpt_path, payload)
-
-            # 1. Omitting --global-attn-every-n-layers inherits n=1 when building from checkpoint.
-            seen_attn: list[int | None] = []
-
-            def _fake_build(_scale, *, init_mode, seed, grad_checkpointing, global_attn_every_n_layers):
-                _ = (init_mode, seed, grad_checkpointing)
-                seen_attn.append(global_attn_every_n_layers)
-                m = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
-                m.config = types.SimpleNamespace(
-                    global_attn_every_n_layers=global_attn_every_n_layers,
-                    layer_types=['full_attention'] * 7 if global_attn_every_n_layers == 1 else ['full_attention', 'sliding_attention'] * 3 + ['full_attention'],
-                )
-                return m
-
-            cd_omit_cfg = etrain.TrainConfig(scale='17m', init_from_checkpoint=str(ckpt_path))
-            with mock.patch.object(etrain, 'build_ettin_model', side_effect=_fake_build):
-                _, eff_cfg = etrain._build_or_load_model(cd_omit_cfg, None)
-            self.assertEqual(seen_attn, [1])
-            self.assertEqual(eff_cfg.global_attn_every_n_layers, 1)
-
-            # 2. Passing a pre-built default n=3 model against an n=1 checkpoint must fail loudly.
-            m_bad = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
-            m_bad.config = types.SimpleNamespace(
-                global_attn_every_n_layers=3,
-                layer_types=['full_attention', 'sliding_attention', 'sliding_attention', 'full_attention', 'sliding_attention', 'sliding_attention', 'full_attention'],
-            )
-            with self.assertRaises(ValueError):
-                etrain._build_or_load_model(cd_omit_cfg, m_bad)
-
-    def test_resume_provenance_legacy_defaults_and_wsd_constant_extension(self):
-        spec = edata.ETTIN_SCALES['17m']
-        # Legacy pre-#559 provenance (missing the 6 new #559 keys) must resume cleanly with default config.
-        default_cfg = etrain.TrainConfig(scale='17m', epochs=80)
-        cur_default = etrain._resume_provenance(default_cfg, spec, 'sha-legacy')
-        legacy_saved = {
-            k: v for k, v in cur_default.items()
-            if k not in etrain._LEGACY_PROVENANCE_DEFAULTS
-        }
-        etrain._verify_resume_provenance(legacy_saved, cur_default, Path('legacy_resume.pt'))
-
-        # Non-default #559 flag against legacy checkpoint must still fail loudly.
-        cur_phase = etrain._resume_provenance(
-            etrain.TrainConfig(scale='17m', epochs=80, loss_weighting='uniform'), spec, 'sha-legacy'
-        )
-        with self.assertRaises(ValueError):
-            etrain._verify_resume_provenance(legacy_saved, cur_phase, Path('legacy_resume.pt'))
-
-        # wsd_constant permits extending epochs on resume (80 -> 100), forbids shrinking (80 -> 60).
-        wsd_80 = etrain._resume_provenance(
-            etrain.TrainConfig(scale='17m', epochs=80, lr_schedule='wsd_constant', min_lr=3e-4), spec, 'sha-wsd'
-        )
-        wsd_100 = etrain._resume_provenance(
-            etrain.TrainConfig(scale='17m', epochs=100, lr_schedule='wsd_constant', min_lr=3e-4), spec, 'sha-wsd'
-        )
-        wsd_60 = etrain._resume_provenance(
-            etrain.TrainConfig(scale='17m', epochs=60, lr_schedule='wsd_constant', min_lr=3e-4), spec, 'sha-wsd'
-        )
-        etrain._verify_resume_provenance(wsd_80, wsd_100, Path('wsd_resume.pt'))
-        with self.assertRaises(ValueError):
-            etrain._verify_resume_provenance(wsd_80, wsd_60, Path('wsd_resume.pt'))
-
-        # gidd_cosine must still reject changing epochs (80 -> 100) because the cosine horizon changes.
-        cos_100 = etrain._resume_provenance(etrain.TrainConfig(scale='17m', epochs=100), spec, 'sha-legacy')
-        with self.assertRaises(ValueError):
-            etrain._verify_resume_provenance(cur_default, cos_100, Path('cos_resume.pt'))
-
-    def test_mask_mix_list_rng_parity_and_50_20_30_marginal_rate(self):
+    def test_train_ettin_mdlm_applies_mask_mix_end_to_end_under_micro_batch_accumulation(self):
         tok = FakeEttinTokenizer()
         vocab = edata.load_regmb_vocab(VOCAB_PATH)
         batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
-        g1 = torch.Generator().manual_seed(99)
-        g2 = torch.Generator().manual_seed(99)
-        u_tuple = etrain._sample_mixed_u_mask(
-            16, batcher.seq_len, device=torch.device('cpu'), generator=g1,
-            mask_mix=(0.0, 0.0, 1.0), semantic_group_ids=None, mon_group_ids=None,
-        )
-        u_list = etrain._sample_mixed_u_mask(
-            16, batcher.seq_len, device=torch.device('cpu'), generator=g2,
-            mask_mix=[0.0, 0.0, 1.0], semantic_group_ids=None, mon_group_ids=None,
-        )
-        self.assertTrue(torch.equal(u_tuple, u_list))
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(16)], axis=0)
+        ws = np.linspace(0.2, 0.8, 16, dtype=np.float32)
+        dataset = {'sha256': 'mix-sha', 'train_x': rows, 'train_w': ws, 'val_x': rows[:2], 'val_w': ws[:2]}
 
-        sem = torch.from_numpy(batcher.semantic_group_ids)
-        mon = torch.from_numpy(batcher.mon_group_ids)
-        u_mix = etrain._sample_mixed_u_mask(
-            4000, batcher.seq_len, device=torch.device('cpu'), generator=torch.Generator().manual_seed(123),
-            mask_mix=(0.5, 0.2, 0.3), semantic_group_ids=sem, mon_group_ids=mon,
-        )
-        slot_mask = torch.from_numpy(batcher.slot_mask)
-        emp_rates = (u_mix[:, slot_mask] < 0.35).float().mean(dim=0)
-        self.assertAlmostEqual(float(emp_rates.mean().item()), 0.35, delta=0.015)
-        self.assertLess(float((emp_rates - 0.35).abs().max().item()), 0.03)
-
-    def test_stat_points_convolution_matches_bruteforce_non_point_mass(self):
-        tok = FakeEttinTokenizer()
-        vocab = edata.load_regmb_vocab(VOCAB_PATH)
-        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
-        row = _synthetic_row(vocab, offset=0)
-        # Set HP=20, Atk=10, Def=5 -> visible sum = 35 -> remaining budget = 31 for (SpA, SpD, Spe)
-        for s in range(6):
-            base = 48 + s * 6
-            row[base : base + 3] = [21, 11, 6]  # 1-based tokens -> values 20, 10, 5
-        batch, _, _ = batcher.assemble(row[None, :], np.array([0.5], dtype=np.float32))
-        int_ids = batcher._tables['statPoints.SpA'][1:34, 0]
-
-        # Build a non-point-mass categorical distribution over 0..32 (plus off-integer leakage mass).
-        logits_row = torch.full((2048,), -30.0)
-        support_vals = {0: 0.0, 5: 0.5, 10: 1.0, 15: 0.8, 25: 0.3, 32: -0.2}
-        for v, lv in support_vals.items():
-            logits_row[int(int_ids[v])] = lv
-        logits_row[7] = 0.2  # non-integer token mass
-        probs_full = torch.softmax(logits_row, dim=-1)
-        p_int = probs_full[torch.as_tensor(int_ids, dtype=torch.long)].numpy()
-
-        # Brute-force exact P(a + b + c <= 31) over 33^3 triples
-        brute_legal = 0.0
-        for a in range(33):
-            for b in range(33):
-                for c in range(33):
-                    if a + b + c <= 31:
-                        brute_legal += float(p_int[a] * p_int[b] * p_int[c])
-        brute_valid = float(p_int.sum() ** 3)
-
-        class _ConstDistModel(torch.nn.Module):
-            def forward(self, input_ids, attention_mask=None):
-                _ = attention_mask
-                b, seq_len = input_ids.shape
-                return types.SimpleNamespace(logits=logits_row.view(1, 1, -1).expand(b, seq_len, -1).clone())
-
-        out = etrain._stat_points_3masked_probe(
-            _ConstDistModel(),
-            batcher,
-            batch.input_ids,
-            row[None, :],
-            device=torch.device('cpu'),
-            batch_size=4,
-            use_amp_bf16=False,
-        )
-        self.assertAlmostEqual(out['stat_points_legal_mass'], brute_legal, places=5)
-        self.assertAlmostEqual(out['stat_points_valid_int_mass'], brute_valid, places=5)
-        self.assertAlmostEqual(out['stat_points_legal_given_valid'], brute_legal / brute_valid, places=5)
-
-    def test_guardrail3_54_semantic_groups_6_mon_groups_mask_mix_and_uniform_weight(self):
-        tok = FakeEttinTokenizer()
-        vocab = edata.load_regmb_vocab(VOCAB_PATH)
-        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
-        self.assertEqual(batcher.num_semantic_groups, 54)
-        self.assertEqual(batcher.num_mon_groups, 6)
-        self.assertTrue((batcher.semantic_group_ids[~batcher.slot_mask] == -1).all())
-        self.assertTrue((batcher.mon_group_ids[~batcher.slot_mask] == -1).all())
-
-        # Verify all 6 statPoints of each Pokémon share one semantic group ID (s * 9 + 8).
-        for s in range(6):
-            sp_groups = {
-                int(batcher.semantic_group_ids[batcher._slot_lookup[f'team[{s}].statPoints.{st}'].first_token])
-                for st in ('HP', 'Atk', 'Def', 'SpA', 'SpD', 'Spe')
-            }
-            self.assertEqual(sp_groups, {s * 9 + 8})
-            mon_slot_positions = [
-                p for sl in batcher.slots if sl.path.startswith(f'team[{s}].') for p in range(sl.first_token, sl.first_token + sl.length)
-            ]
-            self.assertEqual(set(batcher.mon_group_ids[mon_slot_positions].tolist()), {s})
-
-        sem_t = torch.from_numpy(batcher.semantic_group_ids)
-        mon_t = torch.from_numpy(batcher.mon_group_ids)
-        gen = torch.Generator().manual_seed(42)
-
-        # 100% field-span mode: all tokens in the same semantic group share identical u values.
-        u_field = etrain._sample_mixed_u_mask(
-            8, batcher.seq_len, device=torch.device('cpu'), generator=gen,
-            mask_mix=(1.0, 0.0, 0.0), semantic_group_ids=sem_t, mon_group_ids=mon_t,
-        )
-        for g in range(54):
-            pos = np.flatnonzero(batcher.semantic_group_ids == g)
-            self.assertTrue(torch.allclose(u_field[:, pos], u_field[:, pos[:1]].expand(-1, len(pos))))
-
-        # 100% whole-Pokémon mode: all tokens in the same Pokémon share identical u values, and P(all 6 masked) ~ 1/7.
-        u_mon = etrain._sample_mixed_u_mask(
-            2000, batcher.seq_len, device=torch.device('cpu'), generator=gen,
-            mask_mix=(0.0, 1.0, 0.0), semantic_group_ids=sem_t, mon_group_ids=mon_t,
-        )
-        for s in range(6):
-            pos = np.flatnonzero(batcher.mon_group_ids == s)
-            self.assertTrue(torch.allclose(u_mon[:8, pos], u_mon[:8, pos[:1]].expand(-1, len(pos))))
-        t_rand = etrain.antithetic_t(2000, torch.device('cpu'), gen)
-        all_blank_rate = float(((u_mon[:, batcher.slot_indices] < t_rand.unsqueeze(1)).all(dim=1)).float().mean().item())
-        self.assertGreater(all_blank_rate, 0.11)
-        self.assertLess(all_blank_rate, 0.18)
-
-        # Uniform weighting w(t) = 2.0 / eligible_count matches exact formula.
-        torch.manual_seed(5)
-        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
-        etrain.clear_embedding_padding_idx(model)
-        rows_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(4)], axis=0)
-        rows_w = np.linspace(0.2, 0.8, 4, dtype=np.float32)
-        batch, _, _ = batcher.assemble(rows_x, rows_w)
-        t_vec = torch.tensor([0.2, 0.4, 0.6, 0.8])
-        u_fixed = torch.rand(batch.input_ids.shape, generator=torch.Generator().manual_seed(11))
-        out_unif = etrain.ettin_mdlm_loss(
-            model, batch, mask_id=batcher.mask_id, t_values=t_vec, u_mask=u_fixed, loss_weighting='uniform'
-        )
-        out_inv = etrain.ettin_mdlm_loss(
-            model, batch, mask_id=batcher.mask_id, t_values=t_vec, u_mask=u_fixed, loss_weighting='inv_t'
-        )
-        expected_unif = 2.0 * out_unif.unweighted_ce_sum / float(out_unif.eligible_count)
-        self.assertAlmostEqual(float(out_unif.loss.item()), expected_unif, places=5)
-        self.assertGreater(abs(float(out_unif.loss.item()) - float(out_inv.loss.item())), 1e-2)
-
-    def test_guardrail4_t_band_field_ce_and_constraint_mass_probes_exact(self):
-        tok = FakeEttinTokenizer()
-        vocab = edata.load_regmb_vocab(VOCAB_PATH)
-        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
-        val_x = np.stack([_synthetic_row(vocab, offset=i) for i in range(4)], axis=0)
-        val_w = np.linspace(0.2, 0.8, 4, dtype=np.float32)
-
-        torch.manual_seed(6)
-        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
-        val_m = etrain.evaluate_deterministic_val(
-            model, batcher, val_x, val_w, device=torch.device('cpu'), batch_size=2, strata_t=(0.0625, 0.8125, 0.9375)
-        )
-        self.assertIn('by_t_band_field_value_ce', val_m)
-        self.assertIn('low_t', val_m['by_t_band_field_value_ce'])
-        self.assertIn('high_t', val_m['by_t_band_field_value_ce'])
-        self.assertIsNotNone(val_m['high_t_item_value_ce'])
-        self.assertIsNotNone(val_m['high_t_statPoints_value_ce'])
-
-        # Deterministic planted-logit model verifying exact Stat Points sum <= 66 and duplicate-item mass math.
-        class PlantedProbeModel(nn.Module):
-            def __init__(self, target_sp_val: int, target_item_npz_id: int) -> None:
+        class _SpyBackbone(nn.Module):
+            def __init__(self, inner: nn.Module) -> None:
                 super().__init__()
-                self.target_sp_val = target_sp_val
-                self.target_item_npz_id = target_item_npz_id
+                self.inner = inner
+                self.train_masks: list[torch.Tensor] = []
 
             def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
-                del attention_mask
-                b, seq_len = input_ids.shape
-                logits = torch.full((b, seq_len, 2048), -30.0)
-                for s in range(6):
-                    for st in ('SpA', 'SpD', 'Spe'):
-                        pos = batcher._slot_lookup[f'team[{s}].statPoints.{st}'].first_token
-                        tid = int(batcher._tables[f'statPoints.{st}'][self.target_sp_val + 1, 0])
-                        logits[:, pos, tid] = 30.0
-                    item_span = batcher._slot_lookup[f'team[{s}].item']
-                    item_toks = batcher._tables['item'][self.target_item_npz_id]
-                    for off, tid in enumerate(item_toks):
-                        logits[:, item_span.first_token + off, int(tid)] = 30.0
-                return types.SimpleNamespace(logits=logits)
+                if self.training:
+                    self.train_masks.append((input_ids == tok.mask_token_id).detach().cpu())
+                return self.inner(input_ids, attention_mask)
 
-        # Every synthetic row has HP=10, Atk=10, Def=10 -> vis_sum=30 -> remaining budget = 36.
-        # Case A: predict SpA=SpD=Spe=12 (sum=36 <= 36 -> legal_mass == 1.0) and a visible teammate's item.
-        rng_check = np.random.default_rng(20261203)
-        _, probe_x, _ = batcher.assemble(val_x[:2], val_w[:2], shuffle_slots=True, rng=rng_check)
-        vis_item_row0 = int(probe_x[0, 0 * 8 + 2])
-        all_vis_items = {int(probe_x[i, s * 8 + 2]) for i in range(2) for s in (0, 1, 2)}
-        unused_item = next(idx for idx in range(1, len(vocab.itos['item'])) if idx not in all_vis_items)
+        # Wrap backbone in an nn.Module so copy.deepcopy(model) for EMA gets its own .training flag.
+        def _run_with_mix(mask_mix: tuple[float, float, float]) -> torch.Tensor:
+            m = TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id)
+            spy = _SpyBackbone(m.model)
+            m.model = spy  # type: ignore[assignment]
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg = etrain.TrainConfig(
+                    scale='17m', init_mode='random', out_dir=tmp, run_name='mix_e2e',
+                    epochs=1, global_batch=8, micro_batch=4, val_batch=2,
+                    warmup_steps=1, patience=0, mask_mix=mask_mix,
+                    loss_weighting='uniform', constraint_probe_teams=0, device='cpu',
+                    legality_teams=2, legality_steps=2, legality_batch=2, val_strata_t=(0.5,),
+                    matched_epochs=(), smoke=True,
+                )
+                etrain.train_ettin_mdlm(cfg, model=m, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            self.assertGreater(len(spy.train_masks), 0)
+            return torch.cat(spy.train_masks, dim=0)
 
-        legal_model = PlantedProbeModel(target_sp_val=12, target_item_npz_id=unused_item)
-        p_legal = etrain.evaluate_constraint_mass_probes(
-            legal_model, batcher, val_x[:2], val_w[:2], device=torch.device('cpu'), max_teams=2
+        masks_field = _run_with_mix((1.0, 0.0, 0.0))
+        # Every semantic group in every training row must be 100% masked or 100% unmasked.
+        for g in range(54):
+            pos = np.flatnonzero(batcher.semantic_group_ids == g)
+            if len(pos) <= 1:
+                continue
+            grp = masks_field[:, pos]
+            self.assertTrue(((grp.all(dim=1)) | (~grp.any(dim=1))).all())
+
+    def test_val_vram_probe_knob_uses_token_masking_and_allows_no_train_data(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(8)], axis=0)
+        ws = np.linspace(0.2, 0.8, 8, dtype=np.float32)
+
+        probe_model = TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id)
+        eval_masks: list[torch.Tensor] = []
+        orig_bb = probe_model.model.forward
+
+        def _rec_eval(input_ids: torch.Tensor, attention_mask: torch.Tensor):
+            eval_masks.append((input_ids == tok.mask_token_id).detach().cpu())
+            return orig_bb(input_ids, attention_mask)
+
+        probe_model.model.forward = _rec_eval  # type: ignore[method-assign]
+        val_obj = eobj.EttinMdlmObjective(batcher, device='cpu', mask_mix=(1.0, 0.0, 0.0))
+        knobs = etrain.make_cuda_vram_knobs(
+            probe_model,
+            batcher,
+            None,
+            None,
+            rows,
+            ws,
+            objective=val_obj,
+            base_val_batch=8,
+            val_strata_t=(0.5,),
+            tune_fields=('val_batch',),
         )
-        self.assertAlmostEqual(p_legal['stat_points_legal_mass'], 1.0, places=4)
-        self.assertAlmostEqual(p_legal['stat_points_legal_given_valid'], 1.0, places=4)
-        self.assertAlmostEqual(p_legal['dup_item_forbidden_mass'], 0.0, places=4)
-        self.assertAlmostEqual(p_legal['dup_item_forbidden_valid_share'], 0.0, places=4)
-
-        # Case B: predict SpA=SpD=Spe=13 (sum=39 > 36 -> legal_mass == 0.0) and row 0's visible item (dup share == 1.0 on row 0).
-        illegal_model = PlantedProbeModel(target_sp_val=13, target_item_npz_id=vis_item_row0)
-        p_illegal = etrain.evaluate_constraint_mass_probes(
-            illegal_model, batcher, val_x[:1], val_w[:1], device=torch.device('cpu'), max_teams=1
+        val_knob = next(k for k in knobs if k.name == 'val_batch')
+        assert val_knob.workload is not None
+        val_knob.workload(8)
+        vm = torch.cat(eval_masks, dim=0)
+        partial_groups = sum(
+            1
+            for g in range(54)
+            if len(pos := np.flatnonzero(batcher.semantic_group_ids == g)) > 1
+            and not bool(((vm[:, pos].all(dim=1)) | (~vm[:, pos].any(dim=1))).all())
         )
-        self.assertAlmostEqual(p_illegal['stat_points_legal_mass'], 0.0, places=4)
-        self.assertAlmostEqual(p_illegal['stat_points_valid_int_mass'], 1.0, places=4)
-        self.assertAlmostEqual(p_illegal['dup_item_forbidden_mass'], 1.0, places=4)
-        self.assertAlmostEqual(p_illegal['dup_item_forbidden_valid_share'], 1.0, places=4)
-
-        # Verify W&B probe scalar flattening.
-        flat_probe = etrain._wandb_probe_scalars({
-            'val_by_t_band_field_value_ce': val_m['by_t_band_field_value_ce'],
-            'constraint_probe': p_legal,
-        })
-        self.assertIn('probe/high_t_item_value_ce', flat_probe)
-        self.assertIn('probe/high_t_statPoints_value_ce', flat_probe)
-        self.assertIn('probe/stat_points_legal_mass', flat_probe)
-        self.assertIn('probe/dup_item_forbidden_valid_share', flat_probe)
+        self.assertGreater(partial_groups, 0)
 
 
 class LrSweepControlsTest(unittest.TestCase):
@@ -2558,7 +1816,7 @@ class LrSweepControlsTest(unittest.TestCase):
             self.assertNotAlmostEqual(rec1['curves'][-1]['learning_rate'], wrong_2ep, places=6)
 
             # Seamless continuation to epoch 4 with the same provenance (only stop_after_epoch changed)
-            cfg_cont = etrain.TrainConfig(**{**etrain.asdict(cfg_screen), 'stop_after_epoch': 4})
+            cfg_cont = etrain.TrainConfig(**{**asdict(cfg_screen), 'stop_after_epoch': 4})
             m2 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
             rec2 = etrain.train_ettin_mdlm(cfg_cont, model=m2, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             self.assertEqual(rec2['stop_reason'], 'scheduled_stop')
@@ -2625,26 +1883,21 @@ class LrSweepControlsTest(unittest.TestCase):
                 val_batch=2, peak_lr=1e-3, min_lr=1e-4, warmup_steps=1, patience=5, seed=0, device='cpu',
                 legality_teams=2, legality_steps=4, legality_batch=2, val_strata_t=(0.5,), matched_epochs=(1,),
             )
+
+            class _NanOnTrainBackbone(nn.Module):
+                def __init__(self, inner: nn.Module) -> None:
+                    super().__init__()
+                    self.inner = inner
+
+                def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                    res = self.inner(input_ids, attention_mask)
+                    if self.training:
+                        return types.SimpleNamespace(last_hidden_state=res.last_hidden_state * float('nan'))
+                    return res
+
             m_nan = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
-            nan_out = etrain.EttinLossOutput(
-                loss=torch.tensor(float('nan'), requires_grad=True),
-                weighted_nll_sum=float('nan'), eligible_count=4, masked_count=2,
-                unweighted_ce_sum=float('nan'), value_ce_sum=float('nan'), value_masked_count=1,
-                value_weighted_nll_sum=float('nan'), pad_ce_sum=float('nan'), pad_masked_count=1,
-                pad_weighted_nll_sum=float('nan'),
-            )
-            real_loss = etrain.ettin_mdlm_loss
-            calls = {'n': 0}
-
-            def _flaky_loss(*args, **kwargs):
-                calls['n'] += 1
-                # Epoch 0 val uses 1 call; first training step is call 2 -> return NaN
-                if calls['n'] >= 2:
-                    return nan_out
-                return real_loss(*args, **kwargs)
-
-            with mock.patch.object(etrain, 'ettin_mdlm_loss', side_effect=_flaky_loss):
-                rec_nan = etrain.train_ettin_mdlm(cfg_nan, model=m_nan, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            m_nan.model = _NanOnTrainBackbone(m_nan.model)  # type: ignore[assignment]
+            rec_nan = etrain.train_ettin_mdlm(cfg_nan, model=m_nan, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             self.assertEqual(rec_nan['stop_reason'], 'non_finite_loss')
             self.assertEqual(rec_nan['stopped_epoch'], 1)
             self.assertEqual(rec_nan['best_epoch'], 0)
@@ -2680,7 +1933,7 @@ class LrSweepControlsTest(unittest.TestCase):
             etrain.train_ettin_mdlm(cfg1, model=m1, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             # Save the epoch-1 _final.pt bytes, then continue to epoch 2 and restore stale epoch-1 _final.pt
             stale_final_bytes = (out_dir / 'cont_crash_final.pt').read_bytes()
-            cfg2 = etrain.TrainConfig(**{**etrain.asdict(cfg1), 'stop_after_epoch': 2})
+            cfg2 = etrain.TrainConfig(**{**asdict(cfg1), 'stop_after_epoch': 2})
             m2 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
             etrain.train_ettin_mdlm(cfg2, model=m2, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             (out_dir / 'cont_crash_final.pt').write_bytes(stale_final_bytes)
@@ -2711,17 +1964,17 @@ class LrSweepControlsTest(unittest.TestCase):
                 legality_teams=2, legality_steps=4, legality_batch=2, val_strata_t=(0.5,), matched_epochs=(1,),
             )
             m = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
-            real_eval = etrain.evaluate_deterministic_val
+            real_eval = eobj.EttinMdlmObjective.evaluate_val
             eval_calls = {'n': 0}
 
-            def _nan_on_ep1(*args, **kwargs):
+            def _nan_on_ep1(self_obj, *args, **kwargs):
                 eval_calls['n'] += 1
-                res = real_eval(*args, **kwargs)
+                res = real_eval(self_obj, *args, **kwargs)
                 if eval_calls['n'] == 2:
                     res['loss'] = float('nan')
                 return res
 
-            with mock.patch.object(etrain, 'evaluate_deterministic_val', side_effect=_nan_on_ep1):
+            with mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', autospec=True, side_effect=_nan_on_ep1):
                 rec = etrain.train_ettin_mdlm(
                     cfg, model=m, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None, tracker=fake_tracker,
                 )
@@ -2917,45 +2170,38 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
                 '--unguided-legality-teams', '-2',
             ])
 
-    def test_run_eval_and_legality_passes_exact_guided_and_unguided_arguments(self):
+    def test_train_passes_exact_guided_and_unguided_legality_arguments(self):
         tok = FakeEttinTokenizer()
         vocab = edata.load_regmb_vocab(VOCAB_PATH)
-        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
         rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(4)], axis=0)
         ws = np.linspace(0.3, 0.7, 4, dtype=np.float32)
-        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id).eval()
-        cfg = etrain.TrainConfig(
-            scale='17m', init_mode='random', table_path='in_memory', out_dir='/tmp',
-            val_batch=2, legality_teams=8, legality_steps=12, legality_batch=4,
-            legality_ask=0.61, legality_guidance=2.5, legality_seed=54321,
-            unguided_legality_teams=3, constraint_probe_teams=0, val_strata_t=(0.5,), device='cpu',
-        )
-        known_lu = {('a', 'b', 'c', 'd', 'e', 'f')}
+        dataset = {'sha256': 'leg_arg_sha', 'train_x': rows, 'train_w': ws, 'val_x': rows[:2], 'val_w': ws[:2]}
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
         calls: list[dict[str, Any]] = []
 
         def _spy_legality(*_a, **kw):
             calls.append(dict(kw))
             return {'illegal_share': 1.0, 'legal_count': 0, 'legality_teams': kw['n_teams'], 'rule_shares': {}}
 
-        with (
-            mock.patch.object(etrain, 'evaluate_deterministic_val', return_value={'loss': 1.0, 'unweighted_ce': 1.0, 'value_ce': 1.0, 'pad_ce': 0.1, 'value_weighted_loss': 0.9, 'pad_weighted_loss': 0.1, 'by_stratum': {}}),
-            mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_spy_legality),
-        ):
-            _, leg, _ = etrain._run_eval_and_legality(
-                model, batcher, rows, ws, lambda _p: None,
-                cfg=cfg, device=torch.device('cpu'), use_amp_bf16=False,
-                known_train_keys=set(), known_train_lineups=known_lu, train_name_lengths={},
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp, run_name='leg_args',
+                epochs=1, global_batch=4, micro_batch=4, val_batch=2, legality_teams=8, legality_steps=12,
+                legality_batch=4, legality_ask=0.61, legality_guidance=2.5, legality_seed=54321,
+                unguided_legality_teams=3, constraint_probe_teams=0, val_strata_t=(0.5,), device='cpu',
             )
+            with mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_spy_legality):
+                etrain.train_ettin_mdlm(cfg, model=model, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
 
-        self.assertEqual(len(calls), 2)
-        guided_kw, unguided_kw = calls
+        # Epoch 0 + Epoch 1 = 4 calls (guided, unguided) x 2; check the epoch-0 pair.
+        self.assertEqual(len(calls), 4)
+        guided_kw, unguided_kw = calls[0], calls[1]
         self.assertEqual(guided_kw['n_teams'], 8)
         self.assertAlmostEqual(guided_kw['ask'], 0.61)
         self.assertAlmostEqual(guided_kw['guidance'], 2.5)
         self.assertEqual(guided_kw['steps'], 12)
         self.assertEqual(guided_kw['seed'], 54321)
         self.assertEqual(guided_kw['batch_size'], 4)
-        self.assertEqual(guided_kw['known_train_lineups'], known_lu)
 
         self.assertEqual(unguided_kw['n_teams'], 3)
         self.assertIsNone(unguided_kw['ask'])
@@ -2963,8 +2209,6 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
         self.assertEqual(unguided_kw['steps'], 12)
         self.assertEqual(unguided_kw['seed'], 54321)
         self.assertEqual(unguided_kw['batch_size'], 3)
-        self.assertEqual(unguided_kw['known_train_lineups'], known_lu)
-        self.assertIn('unguided_legality', leg)
 
     def test_decode_and_judge_samples_guards_incomplete_team_without_raising(self):
         tok = FakeEttinTokenizer()
@@ -3112,29 +2356,6 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
             self.assertEqual([c['epoch'] for c in rec_res['curves']], [0, 1, 2])
             self.assertNotIn('unguided_legality', rec_res['curves'][1])
             self.assertIn('unguided_legality', rec_res['curves'][2])
-
-    def test_format_epoch_log_line_handles_diversity_unguided_and_legacy_entries(self):
-        base = {
-            'train_loss': 1.2, 'train_value_ce': 1.1, 'train_pad_ce': 0.1,
-            'val_loss': 1.0, 'val_unweighted_ce': 1.05, 'val_value_ce': 0.9, 'val_pad_ce': 0.1,
-            'illegal_share': 0.25, 'epoch_seconds': 3.5,
-        }
-        legacy_line = etrain._format_epoch_log_line('Arm', 1, 10, 100, base)
-        self.assertIn('illegal 25.0%', legacy_line)
-        self.assertNotIn('unguided', legacy_line)
-
-        rich = {
-            **base,
-            'legality_teams': 64, 'distinct_lineups': 42, 'effective_species': 26.4,
-            'distinct_novel_lineups_legal': 31,
-            'unguided_legality': {
-                'legality_teams': 32, 'illegal_share': 0.5,
-                'distinct_lineups': 29, 'effective_species': 33.2, 'distinct_novel_lineups_legal': 15,
-            },
-        }
-        rich_line = etrain._format_epoch_log_line('Arm', 1, 10, 100, rich)
-        self.assertIn('lu=42/64 eff_sp=26.4 novel_lu=31', rich_line)
-        self.assertIn('unguided illegal 50.0% (lu=29/32 eff_sp=33.2 novel_lu=15)', rich_line)
 
 
 if __name__ == '__main__':
