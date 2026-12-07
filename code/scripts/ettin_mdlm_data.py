@@ -152,6 +152,16 @@ class EttinBatch:
             self.slot_pad_mask.to(device),
         )
 
+    def slice(self, start: int, end: int, *, device: str | torch.device | None = None) -> EttinBatch:
+        """Return rows `[start:end]` of this batch, optionally moved to `device`."""
+        sliced = EttinBatch(
+            self.input_ids[start:end],
+            self.labels[start:end],
+            self.attention_mask[start:end],
+            self.slot_pad_mask[start:end],
+        )
+        return sliced.to(device) if device is not None else sliced
+
 
 def load_regmb_vocab(path: Path = VOCAB_FILE) -> RegMBVocab:
     raw = json.loads(path.read_text())
@@ -296,6 +306,63 @@ def _verify_fixed_width_headers(
     return ref_built, ref_ids, ref_ids[:prefix_end].copy(), ask_prefixes, prefix_end
 
 
+@dataclass(frozen=True)
+class _SlotRecord:
+    """Parsed slot metadata built once per `EttinFastBatcher` so callers never parse slot-path strings."""
+
+    slot: diffusion_text.SlotSpan
+    mon_idx: int
+    field: str
+    subfield: str | int | None
+    table_key: str
+    semantic_group_id: int
+    positions: tuple[int, ...]
+
+
+def _parse_slot_record(slot: diffusion_text.SlotSpan) -> _SlotRecord:
+    mon_idx = int(slot.path.split('[', 1)[1].split(']', 1)[0])
+    rest = slot.path.split('.', 1)[1]
+    if rest.startswith('moves['):
+        subfield: str | int | None = int(rest.split('[', 1)[1].split(']', 1)[0])
+        table_key = f'moves[{subfield}]'
+        sub_idx = _SEMANTIC_SUBGROUP_MAP[table_key]
+    elif rest.startswith('statPoints.'):
+        subfield = rest.split('.', 1)[1]
+        table_key = f'statPoints.{subfield}'
+        sub_idx = 8
+    else:
+        subfield = None
+        table_key = rest
+        sub_idx = _SEMANTIC_SUBGROUP_MAP[rest]
+    positions = tuple(range(slot.first_token, slot.first_token + slot.length))
+    return _SlotRecord(
+        slot=slot,
+        mon_idx=mon_idx,
+        field=slot.field,
+        subfield=subfield,
+        table_key=table_key,
+        semantic_group_id=mon_idx * 9 + sub_idx,
+        positions=positions,
+    )
+
+
+def _resolve_table_key(field: str, subfield: str | int | None) -> str:
+    if field in ('species', 'item', 'ability', 'nature'):
+        if subfield is not None:
+            raise ValueError(f'field={field!r} does not accept subfield={subfield!r}')
+        return field
+    if field == 'moves':
+        idx = 0 if subfield is None else int(subfield)
+        if not (0 <= idx <= 3):
+            raise ValueError(f'moves subfield must be in 0..3, got {subfield!r}')
+        return f'moves[{idx}]'
+    if field == 'statPoints':
+        if subfield not in mask_paste.STATS:
+            raise ValueError(f'statPoints subfield must be one of {mask_paste.STATS}, got {subfield!r}')
+        return f'statPoints.{subfield}'
+    raise ValueError(f'Unknown field {field!r}; choose from {FIELD_TYPES}')
+
+
 class EttinFastBatcher:
     """Pre-tokenized vectorized batch assembler matching `masked_diffusion_text.training_target` bit-for-bit."""
 
@@ -326,8 +393,12 @@ class EttinFastBatcher:
         self.seq_len = len(blank_ids)
 
         self.slots = built.slots
+        self._slot_records: tuple[_SlotRecord, ...] = tuple(_parse_slot_record(s) for s in self.slots)
+        self._slot_by_key: dict[tuple[int, str, str | int | None], _SlotRecord] = {
+            (r.mon_idx, r.field, r.subfield): r for r in self._slot_records
+        }
         self.slot_indices = np.array(
-            [pos for s in self.slots for pos in range(s.first_token, s.first_token + s.length)],
+            [pos for r in self._slot_records for pos in r.positions],
             dtype=np.int64,
         )
         self.num_slot_tokens = len(self.slot_indices)
@@ -335,24 +406,25 @@ class EttinFastBatcher:
         self.slot_mask[self.slot_indices] = True
 
         self._tables = self._build_all_tables()
-        self._slot_lookup = {s.path: s for s in self.slots}
         self.semantic_group_ids, self.mon_group_ids, self.slot_field_type_ids = self._build_group_maps()
         self.num_semantic_groups = NUM_SEMANTIC_GROUPS
         self.num_mon_groups = NUM_MON_GROUPS
+        self._group_tensors_cpu: tuple[torch.Tensor, torch.Tensor, torch.Tensor] = (
+            torch.from_numpy(self.semantic_group_ids).to(dtype=torch.long),
+            torch.from_numpy(self.mon_group_ids).to(dtype=torch.long),
+            torch.from_numpy(self.slot_field_type_ids).to(dtype=torch.long),
+        )
 
     def _build_group_maps(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Precompute 54-group semantic-field IDs, 6-group whole-Pokémon IDs, and 6-type field IDs (#559)."""
         sem_ids = np.full(self.seq_len, -1, dtype=np.int64)
         mon_ids = np.full(self.seq_len, -1, dtype=np.int64)
         ft_ids = np.full(self.seq_len, -1, dtype=np.int64)
-        for slot in self.slots:
-            mon_idx = int(slot.path.split('[')[1].split(']')[0])
-            rest = slot.path.split('.', 1)[1]
-            sub_idx = 8 if rest.startswith('statPoints.') else _SEMANTIC_SUBGROUP_MAP[rest]
-            sl = slice(slot.first_token, slot.first_token + slot.length)
-            sem_ids[sl] = mon_idx * 9 + sub_idx
-            mon_ids[sl] = mon_idx
-            ft_ids[sl] = FIELD_TYPE_TO_ID[slot.field]
+        for rec in self._slot_records:
+            sl = slice(rec.slot.first_token, rec.slot.first_token + rec.slot.length)
+            sem_ids[sl] = rec.semantic_group_id
+            mon_ids[sl] = rec.mon_idx
+            ft_ids[sl] = FIELD_TYPE_TO_ID[rec.field]
         if len(set(sem_ids[self.slot_indices].tolist())) != NUM_SEMANTIC_GROUPS:
             raise ValueError(f'Expected {NUM_SEMANTIC_GROUPS} semantic groups across slots')
         if len(set(mon_ids[self.slot_indices].tolist())) != NUM_MON_GROUPS:
@@ -373,7 +445,91 @@ class EttinFastBatcher:
             tables[f'statPoints.{stat}'] = _build_stat_table(
                 self.tokenizer, stat, self.slot_lens['statPoints'], self.pad_id
             )
+        for arr in tables.values():
+            arr.setflags(write=False)
         return tables
+
+    def slot_positions(
+        self,
+        *,
+        mon_indices: Sequence[int] | None = None,
+        field: str | None = None,
+        subfields: Sequence[str | int] | None = None,
+    ) -> list[int]:
+        """Return ordered token positions matching optional `(mon_indices, field, subfields)` filters."""
+        if field is not None and field not in FIELD_TYPES:
+            raise ValueError(f'Unknown field {field!r}; choose from {FIELD_TYPES}')
+        mon_filter: set[int] | None = None
+        if mon_indices is not None:
+            mon_filter = {int(m) for m in mon_indices}
+            if any(not (0 <= m < NUM_MON_GROUPS) for m in mon_filter):
+                raise ValueError(f'mon_indices must be in 0..{NUM_MON_GROUPS - 1}, got {mon_indices!r}')
+        sub_filter = None if subfields is None else set(subfields)
+        out: list[int] = []
+        for rec in self._slot_records:
+            if mon_filter is not None and rec.mon_idx not in mon_filter:
+                continue
+            if field is not None and rec.field != field:
+                continue
+            if sub_filter is not None and rec.subfield not in sub_filter:
+                continue
+            out.extend(rec.positions)
+        return out
+
+    def field_token_table(
+        self,
+        field: str,
+        *,
+        subfield: str | int | None = None,
+        include_empty: bool = False,
+    ) -> np.ndarray:
+        """Return a read-only `[N, slot_len]` token-ID table for `(field, subfield)`."""
+        key = _resolve_table_key(field, subfield)
+        arr = self._tables[key]
+        view = (arr if include_empty else arr[1:]).view()
+        view.setflags(write=False)
+        return view
+
+    def slot_group_tensors(self, device: str | torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return `(semantic_group_ids, mon_group_ids, slot_field_type_ids)` as `int64` tensors on `device`."""
+        dev = torch.device(device)
+        sem, mon, ft = self._group_tensors_cpu
+        return sem.to(device=dev), mon.to(device=dev), ft.to(device=dev)
+
+    def infill_canvas(
+        self,
+        task: dict[str, Any],
+        *,
+        ask: float | None = None,
+    ) -> tuple[list[int], list[list[int]], list[diffusion_text.SlotSpan]]:
+        """Assemble the fixed-width 644-token `[PAD]`-padded infill canvas for a Mask Lab task.
+
+        Visible fields are right-padded with `[PAD]` to match training layout, while every slot
+        covered by `task['masked_paths']` remains `[MASK]`. Returns `(ids, masked_spans, masked_slots)`.
+        """
+        ids = self.blank_canvas_ids(ask).tolist()
+        masked_paths = set(task['masked_paths'])
+        masked_slots: list[diffusion_text.SlotSpan] = []
+        for rec in self._slot_records:
+            if any(rec.slot.path == p or rec.slot.path.startswith(p + '.') for p in masked_paths):
+                masked_slots.append(rec.slot)
+                continue
+            mon = task['original'][rec.mon_idx]
+            if rec.field == 'moves':
+                pos: Any = int(rec.subfield)
+                val: Any = mon['moves'][pos]
+            elif rec.field == 'statPoints':
+                pos = str(rec.subfield)
+                val = int(mon['statPoints'][pos])
+            else:
+                pos = None
+                val = mon[rec.field]
+            toks = _tokenize_value_in_context(
+                self.tokenizer, rec.field, val, pos, rec.slot.length, self.pad_id
+            )
+            ids[rec.slot.first_token:rec.slot.first_token + rec.slot.length] = toks
+        spans = [list(range(s.first_token, s.first_token + s.length)) for s in masked_slots]
+        return ids, spans, masked_slots
 
     @staticmethod
     def _ask_bucket_index(ask: float) -> int:
@@ -422,13 +578,13 @@ class EttinFastBatcher:
         for s in range(6):
             base = s * 8
             for json_field, col_off, _ in _NPZ_COL_MAP:
-                span = self._slot_lookup[f'team[{s}].{json_field}']
+                span = self._slot_by_key[(s, json_field, None)].slot
                 out[:, span.first_token:span.first_token + span.length] = self._tables[json_field][rows_x[:, base + col_off]]
             for j in range(4):
-                span = self._slot_lookup[f'team[{s}].moves[{j}]']
+                span = self._slot_by_key[(s, 'moves', j)].slot
                 out[:, span.first_token:span.first_token + span.length] = self._tables[f'moves[{j}]'][rows_x[:, base + 3 + j]]
             for k, stat in enumerate(mask_paste.STATS):
-                span = self._slot_lookup[f'team[{s}].statPoints.{stat}']
+                span = self._slot_by_key[(s, 'statPoints', stat)].slot
                 out[:, span.first_token:span.first_token + span.length] = self._tables[f'statPoints.{stat}'][rows_x[:, 48 + s * 6 + k]]
 
     def training_name_length_reference(self, rows_x: np.ndarray) -> dict[str, dict[str, float]]:

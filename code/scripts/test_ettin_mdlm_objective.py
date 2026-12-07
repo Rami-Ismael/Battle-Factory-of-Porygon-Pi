@@ -1,0 +1,461 @@
+"""Interface-level CPU-only tests for `EttinMdlmObjective`, `compute_mdlm_loss`, and `#559` probes."""
+from __future__ import annotations
+
+import inspect
+import re
+import sys
+import types
+import unittest
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+import ettin_mdlm_checkpoint as eckpt
+import ettin_mdlm_data as edata
+import ettin_mdlm_objective as eobj
+
+VOCAB_PATH = Path(__file__).resolve().parents[1] / 'data/regmb-vocabulary.json'
+
+
+class _FakeTokenizer:
+    mask_token = '[MASK]'
+    pad_token = '[PAD]'
+    pattern = r'\[MASK\]|\[PAD\]| n| [01]|(?<=\.)\d{2}|[A-Za-z]+|\d+|.'
+
+    def __init__(self, max_vocab: int = 2048) -> None:
+        self._max_vocab = max_vocab
+        self._stoi: dict[str, int] = {self.pad_token: 0, self.mask_token: 1}
+        self._itos: list[str] = [self.pad_token, self.mask_token]
+
+    def __len__(self) -> int:
+        return self._max_vocab
+
+    @property
+    def pad_token_id(self) -> int:
+        return 0
+
+    @property
+    def mask_token_id(self) -> int:
+        return 1
+
+    @property
+    def all_special_ids(self) -> list[int]:
+        return [0, 1]
+
+    def _id(self, piece: str) -> int:
+        if piece not in self._stoi:
+            self._stoi[piece] = len(self._itos)
+            self._itos.append(piece)
+        return self._stoi[piece]
+
+    def __call__(self, text: str, *, add_special_tokens: bool = False, return_offsets_mapping: bool = False):
+        del add_special_tokens
+        matches = list(re.finditer(self.pattern, text, re.S))
+        ids = [self._id(m.group(0)) for m in matches]
+        out: dict[str, Any] = {'input_ids': ids}
+        if return_offsets_mapping:
+            out['offset_mapping'] = [m.span() for m in matches]
+        return out
+
+
+class _TinyModel(nn.Module):
+    def __init__(self, vocab_size: int = 2048, dim: int = 16, pad_id: int = 0) -> None:
+        super().__init__()
+        self.model = nn.Module()
+        self.model.embeddings = nn.Module()
+        self.model.embeddings.tok_embeddings = nn.Embedding(vocab_size, dim, padding_idx=pad_id)
+        self.model.proj = nn.Linear(dim, dim, bias=False)
+        self.model.norm = nn.LayerNorm(dim)
+
+        def _backbone(input_ids: torch.Tensor, attention_mask: torch.Tensor):
+            h = self.model.embeddings.tok_embeddings(input_ids)
+            h = self.model.norm(h + self.model.proj(h)) * attention_mask.unsqueeze(-1).to(h.dtype)
+            return types.SimpleNamespace(last_hidden_state=h)
+
+        self.model.forward = _backbone  # type: ignore[method-assign]
+        self.head = nn.Sequential(nn.Linear(dim, dim, bias=False), nn.GELU(), nn.LayerNorm(dim))
+        self.decoder = nn.Linear(dim, vocab_size, bias=True)
+        self.decoder.weight = self.model.embeddings.tok_embeddings.weight
+
+    def tie_weights(self) -> None:
+        self.decoder.weight = self.model.embeddings.tok_embeddings.weight
+
+    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+        h = self.model(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
+        return types.SimpleNamespace(logits=self.decoder(self.head(h)))
+
+
+def _synthetic_row(vocab: edata.RegMBVocab, offset: int = 0) -> np.ndarray:
+    row = np.zeros(84, dtype=np.int16)
+    for s in range(6):
+        row[s * 8 + 0] = 1 + (s + offset) % (len(vocab.itos['species']) - 1)
+        row[s * 8 + 1] = 1 + (s + offset) % (len(vocab.itos['ability']) - 1)
+        row[s * 8 + 2] = 1 + (s + offset) % (len(vocab.itos['item']) - 1)
+        for m in range(4):
+            row[s * 8 + 3 + m] = 1 + (s * 4 + m + offset) % (len(vocab.itos['move']) - 1)
+        row[s * 8 + 7] = 1 + (s + offset) % (len(vocab.itos['nature']) - 1)
+        for j, sp in enumerate((10, 10, 10, 10, 10, 16)):
+            row[48 + s * 6 + j] = sp + 1
+    return row
+
+
+class _MaskRecordingModel(nn.Module):
+    """Records exact `[MASK]` boolean tensors fed into forward during `accumulate_step`."""
+
+    def __init__(self, vocab_size: int, mask_id: int) -> None:
+        super().__init__()
+        self.vocab_size = vocab_size
+        self.mask_id = mask_id
+        self.bias = nn.Parameter(torch.zeros(vocab_size))
+        self.seen_masks: list[torch.Tensor] = []
+
+    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+        del attention_mask
+        self.seen_masks.append((input_ids == self.mask_id).detach().cpu())
+        b, seq_len = input_ids.shape
+        return types.SimpleNamespace(logits=self.bias.view(1, 1, -1).expand(b, seq_len, -1))
+
+
+class EttinMdlmObjectiveTest(unittest.TestCase):
+    tok: _FakeTokenizer
+    vocab: edata.RegMBVocab
+    batcher: edata.EttinFastBatcher
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tok = _FakeTokenizer()
+        cls.vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        cls.batcher = edata.EttinFastBatcher(cls.tok, cls.vocab, null_ask='n/a')
+
+    def test_compute_mdlm_loss_has_no_mask_mix_param_and_matches_zero_shift_reference(self) -> None:
+        # Structural guard: no public entry point accepts raw external u_mask alongside mask_mix.
+        sig = inspect.signature(eobj.compute_mdlm_loss)
+        self.assertNotIn('mask_mix', sig.parameters)
+
+        torch.manual_seed(0)
+        m1 = _TinyModel(vocab_size=64, dim=16, pad_id=0)
+        eckpt.enforce_model_invariants(m1)
+        m2 = _TinyModel(vocab_size=64, dim=16, pad_id=0)
+        eckpt.enforce_model_invariants(m2)
+        m2.load_state_dict(m1.state_dict())
+
+        ids = torch.tensor([[3, 4, 0, 5, 0, 6, 7, 8], [9, 0, 10, 0, 11, 12, 0, 13]])
+        labels = torch.full_like(ids, -100)
+        labels[:, 1:7] = ids[:, 1:7]
+        attn = torch.ones_like(ids)
+        pad_mask = (labels != -100) & (ids == 0)
+        batch = edata.EttinBatch(ids, labels, attn, pad_mask)
+        t = torch.tensor([0.5, 0.7])
+        u = torch.full_like(ids, 0.1, dtype=torch.float32)
+
+        out = eobj.compute_mdlm_loss(m1, batch, mask_id=1, t_values=t, u_mask=u)
+        out.loss.backward()
+
+        masked = (u < t.unsqueeze(1)) & (labels != -100)
+        noised = torch.where(masked, torch.full_like(ids, 1), ids)
+        full_logits = m2(noised, attn).logits
+        ce = F.cross_entropy(full_logits.transpose(1, 2), ids, reduction='none')
+        full_loss = (ce * (1.0 / (t + edata.WEIGHT_EPS)).unsqueeze(1) * masked.float()).sum() / (labels != -100).sum()
+        full_loss.backward()
+
+        self.assertAlmostEqual(float(out.loss.item()), float(full_loss.item()), places=5)
+        self.assertAlmostEqual(out.value_weighted_nll_sum + out.pad_weighted_nll_sum, out.weighted_nll_sum, delta=1e-4)
+        self.assertEqual(out.value_masked_count + out.pad_masked_count, out.masked_count)
+        for p1, p2 in zip(m1.parameters(), m2.parameters(), strict=True):
+            self.assertLess(float((p1.grad - p2.grad).abs().max().item()), 1e-5)
+
+        # Planted bug: shifting logits right must NOT match zero-shift loss.
+        shifted = torch.cat([full_logits[:, :1], full_logits[:, :-1]], dim=1)
+        buggy_ce = F.cross_entropy(shifted.transpose(1, 2), ids, reduction='none')
+        buggy_loss = (buggy_ce * (1.0 / (t + edata.WEIGHT_EPS)).unsqueeze(1) * masked.float()).sum() / (labels != -100).sum()
+        self.assertGreater(abs(float(out.loss.item()) - float(buggy_loss.item())), 1e-2)
+
+        # Uniform weighting w(t) = 2.0 matches exact formula and differs from inv_t.
+        out_unif = eobj.compute_mdlm_loss(m1, batch, mask_id=1, t_values=t, u_mask=u, loss_weighting='uniform')
+        expected_unif = 2.0 * out_unif.unweighted_ce_sum / float(out_unif.eligible_count)
+        self.assertAlmostEqual(float(out_unif.loss.item()), expected_unif, places=5)
+        self.assertGreater(abs(float(out_unif.loss.item()) - float(out.loss.item())), 1e-2)
+
+    def test_accumulate_step_applies_mixed_granularity_masking_and_never_bypasses_mask_mix(self) -> None:
+        rows_x = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(64)], axis=0)
+        rows_w = np.linspace(0.2, 0.8, 64, dtype=np.float32)
+        step_batch, _, _ = self.batcher.assemble(rows_x, rows_w)
+
+        def _row_group_uniform_fraction(masks: torch.Tensor, group_ids: np.ndarray, n_groups: int) -> float:
+            aligned_rows = 0
+            for r in range(len(masks)):
+                row_ok = True
+                for g in range(n_groups):
+                    pos = np.flatnonzero(group_ids == g)
+                    if len(pos) <= 1:
+                        continue
+                    vals = masks[r, pos]
+                    if bool(vals.any()) and not bool(vals.all()):
+                        row_ok = False
+                        break
+                if row_ok:
+                    aligned_rows += 1
+            return aligned_rows / max(len(masks), 1)
+
+        # 1. Pure field-span (1, 0, 0): 100% of rows are strictly semantic-group aligned.
+        rec_field = _MaskRecordingModel(len(self.tok), self.batcher.mask_id)
+        obj_field = eobj.EttinMdlmObjective(self.batcher, device='cpu', mask_mix=(1.0, 0.0, 0.0))
+        obj_field.accumulate_step(
+            rec_field, step_batch, micro_batch=16, generator=torch.Generator().manual_seed(11),
+            backward=False, fixed_t=0.5,
+        )
+        field_masks = torch.cat(rec_field.seen_masks, dim=0)
+        self.assertEqual(_row_group_uniform_fraction(field_masks, self.batcher.semantic_group_ids, 54), 1.0)
+
+        # 2. Pure whole-Pokemon (0, 1, 0): 100% of rows are strictly whole-Pokemon aligned.
+        rec_mon = _MaskRecordingModel(len(self.tok), self.batcher.mask_id)
+        obj_mon = eobj.EttinMdlmObjective(self.batcher, device='cpu', mask_mix=(0.0, 1.0, 0.0))
+        obj_mon.accumulate_step(
+            rec_mon, step_batch, micro_batch=16, generator=torch.Generator().manual_seed(12),
+            backward=False, fixed_t=0.5,
+        )
+        mon_masks = torch.cat(rec_mon.seen_masks, dim=0)
+        self.assertEqual(_row_group_uniform_fraction(mon_masks, self.batcher.mon_group_ids, 6), 1.0)
+
+        # 3. Phase-bundle mix (0.5, 0.2, 0.3) vs token-only (0, 0, 1): proves mask_mix is active in accumulate_step!
+        rec_mix = _MaskRecordingModel(len(self.tok), self.batcher.mask_id)
+        obj_mix = eobj.EttinMdlmObjective(self.batcher, device='cpu', mask_mix=eobj.PHASE_BUNDLE_MASK_MIX)
+        obj_mix.accumulate_step(
+            rec_mix, step_batch, micro_batch=16, generator=torch.Generator().manual_seed(13),
+            backward=False, fixed_t=0.5,
+        )
+        mix_masks = torch.cat(rec_mix.seen_masks, dim=0)
+
+        rec_tok = _MaskRecordingModel(len(self.tok), self.batcher.mask_id)
+        obj_tok = eobj.EttinMdlmObjective(self.batcher, device='cpu', mask_mix=eobj.DEFAULT_MASK_MIX)
+        obj_tok.accumulate_step(
+            rec_tok, step_batch, micro_batch=16, generator=torch.Generator().manual_seed(13),
+            backward=False, fixed_t=0.5,
+        )
+        tok_masks = torch.cat(rec_tok.seen_masks, dim=0)
+
+        mix_field_aligned = _row_group_uniform_fraction(mix_masks, self.batcher.semantic_group_ids, 54)
+        tok_field_aligned = _row_group_uniform_fraction(tok_masks, self.batcher.semantic_group_ids, 54)
+        self.assertGreater(mix_field_aligned, 0.5)
+        self.assertLess(tok_field_aligned, 0.05)
+
+        # Marginal per-slot masking rate at fixed_t=0.5 stays ~0.5 under 50/20/30 mix.
+        emp_rate = float(mix_masks[:, self.batcher.slot_indices].float().mean().item())
+        self.assertAlmostEqual(emp_rate, 0.5, delta=0.10)
+
+    def test_accumulate_step_gradient_invariance_across_micro_batches_for_both_token_and_mixed_masking(self) -> None:
+        rows_x = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(8)], axis=0)
+        rows_w = np.linspace(0.2, 0.8, 8, dtype=np.float32)
+        step_batch, _, _ = self.batcher.assemble(rows_x, rows_w)
+
+        torch.manual_seed(7)
+        base = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
+        eckpt.enforce_model_invariants(base)
+        base_state = {k: v.clone() for k, v in base.state_dict().items()}
+
+        for mask_mix, weighting in (
+            (eobj.DEFAULT_MASK_MIX, 'inv_t'),
+            (eobj.PHASE_BUNDLE_MASK_MIX, 'uniform'),
+        ):
+            objective = eobj.EttinMdlmObjective(
+                self.batcher, device='cpu', mask_mix=mask_mix, loss_weighting=weighting
+            )
+            results: dict[int, tuple[float, dict[str, torch.Tensor]]] = {}
+            for mb in (2, 4, 8):
+                m = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
+                eckpt.enforce_model_invariants(m)
+                m.load_state_dict(base_state)
+                m.zero_grad(set_to_none=True)
+                acc = eobj.LossAccumulator()
+                res = objective.accumulate_step(
+                    m, step_batch, micro_batch=mb,
+                    generator=torch.Generator(device='cpu').manual_seed(4242),
+                    acc=acc, backward=True,
+                )
+                self.assertTrue(res.finite)
+                grads = {n: p.grad.clone() for n, p in m.named_parameters() if p.grad is not None}
+                results[mb] = (res.loss, grads)
+
+            ref_loss, ref_grads = results[2]
+            for mb in (4, 8):
+                loss_val, grads = results[mb]
+                self.assertAlmostEqual(loss_val, ref_loss, delta=1e-5 * max(1.0, abs(ref_loss)))
+                self.assertEqual(set(grads), set(ref_grads))
+                for name, ref_g in ref_grads.items():
+                    self.assertTrue(
+                        torch.allclose(grads[name], ref_g, atol=1e-5),
+                        f'grad mismatch for {name} under mask_mix={mask_mix} micro_batch={mb}',
+                    )
+
+    def test_accumulate_step_aborts_cleanly_and_clears_grads_on_non_finite_loss(self) -> None:
+        rows_x = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(4)], axis=0)
+        rows_w = np.linspace(0.2, 0.8, 4, dtype=np.float32)
+        step_batch, _, _ = self.batcher.assemble(rows_x, rows_w)
+
+        class _NanOnSecondChunkModel(nn.Module):
+            def __init__(self, vocab_size: int) -> None:
+                super().__init__()
+                self.bias = nn.Parameter(torch.zeros(vocab_size))
+                self.calls = 0
+
+            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                del attention_mask
+                self.calls += 1
+                b, seq_len = input_ids.shape
+                val = self.bias * float('nan') if self.calls == 2 else self.bias
+                return types.SimpleNamespace(logits=val.view(1, 1, -1).expand(b, seq_len, -1))
+
+        m = _NanOnSecondChunkModel(len(self.tok))
+        objective = eobj.EttinMdlmObjective(self.batcher, device='cpu')
+        res = objective.accumulate_step(
+            m, step_batch, micro_batch=2, generator=torch.Generator().manual_seed(9), backward=True, fixed_t=0.5
+        )
+        self.assertFalse(res.finite)
+        self.assertTrue(all(p.grad is None for p in m.parameters()))
+
+    def test_evaluate_val_is_batch_size_invariant_tracks_t_band_fields_and_shuffles_deterministically(self) -> None:
+        val_x = np.stack([_synthetic_row(self.vocab, offset=i * 3) for i in range(6)], axis=0)
+        val_w = np.linspace(0.2, 0.8, 6, dtype=np.float32)
+
+        class _PositionSensitiveModel(nn.Module):
+            def __init__(self, seq_len: int, vocab_size: int) -> None:
+                super().__init__()
+                gen = torch.Generator().manual_seed(17)
+                self.pos_logits = nn.Parameter(torch.randn(seq_len, vocab_size, generator=gen) * 0.5)
+
+            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                del attention_mask
+                b, seq_len = input_ids.shape
+                return types.SimpleNamespace(logits=self.pos_logits[:seq_len].unsqueeze(0).expand(b, -1, -1))
+
+        model = _PositionSensitiveModel(self.batcher.seq_len, len(self.tok))
+        objective = eobj.EttinMdlmObjective(self.batcher, device='cpu')
+
+        r_b1 = objective.evaluate_val(model, val_x, val_w, batch_size=1, strata_t=(0.0625, 0.8125, 0.9375))
+        r_b4 = objective.evaluate_val(model, val_x, val_w, batch_size=4, strata_t=(0.0625, 0.8125, 0.9375))
+        r_unshuf = objective.evaluate_val(
+            model, val_x, val_w, batch_size=4, strata_t=(0.0625, 0.8125, 0.9375), shuffle_slots=False
+        )
+        self.assertAlmostEqual(r_b1['loss'], r_b4['loss'], places=5)
+        self.assertAlmostEqual(r_b1['value_ce'], r_b4['value_ce'], places=5)
+        self.assertAlmostEqual(r_b1['pad_ce'], r_b4['pad_ce'], places=5)
+        self.assertGreater(abs(r_b4['loss'] - r_unshuf['loss']), 1e-4)
+        self.assertIn('by_t_band_field_value_ce', r_b4)
+        self.assertIsNotNone(r_b4['high_t_item_value_ce'])
+        self.assertIsNotNone(r_b4['high_t_statPoints_value_ce'])
+
+        with torch.no_grad():
+            model.pos_logits[:, 0].add_(2.0)
+        r_pert = objective.evaluate_val(model, val_x, val_w, batch_size=4, strata_t=(0.0625, 0.8125, 0.9375))
+        self.assertGreater(abs(r_pert['loss'] - r_b4['loss']), 1e-3)
+
+    def test_constraint_mass_probes_exact_stat_points_convolution_and_duplicate_item_mass(self) -> None:
+        objective = eobj.EttinMdlmObjective(self.batcher, device='cpu')
+
+        # 1. Exact convolution match against 33^3 brute force for a non-point-mass distribution.
+        row = _synthetic_row(self.vocab, offset=0)
+        for s in range(6):
+            base = 48 + s * 6
+            row[base:base + 3] = [21, 11, 6]  # HP=20, Atk=10, Def=5 -> budget = 31 for (SpA, SpD, Spe)
+        int_ids = self.batcher.field_token_table('statPoints', subfield='SpA')[:, 0]
+        logits_row = torch.full((len(self.tok),), -30.0)
+        for v, lv in {0: 0.0, 5: 0.5, 10: 1.0, 15: 0.8, 25: 0.3, 32: -0.2}.items():
+            logits_row[int(int_ids[v])] = lv
+        logits_row[7] = 0.2  # off-integer token mass
+        probs_full = torch.softmax(logits_row, dim=-1)
+        p_int = probs_full[torch.tensor(int_ids, dtype=torch.long)].numpy()
+        brute_legal = sum(
+            float(p_int[a] * p_int[b] * p_int[c])
+            for a in range(33)
+            for b in range(33)
+            for c in range(33)
+            if a + b + c <= 31
+        )
+        brute_valid = float(p_int.sum() ** 3)
+
+        class _ConstDistModel(nn.Module):
+            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                del attention_mask
+                b, seq_len = input_ids.shape
+                return types.SimpleNamespace(logits=logits_row.view(1, 1, -1).expand(b, seq_len, -1).clone())
+
+        probe_conv = objective.evaluate_constraint_probes(
+            _ConstDistModel(), row[None, :], np.array([0.5], dtype=np.float32), max_teams=1, batch_size=4
+        )
+        self.assertAlmostEqual(probe_conv['stat_points_legal_mass'], brute_legal, places=5)
+        self.assertAlmostEqual(probe_conv['stat_points_valid_int_mass'], brute_valid, places=5)
+        self.assertAlmostEqual(probe_conv['stat_points_legal_given_valid'], brute_legal / brute_valid, places=5)
+
+        # 2. Planted legal vs illegal models using ONLY public EttinFastBatcher APIs.
+        batcher = self.batcher
+        sp_pos = batcher.slot_positions(field='statPoints', subfields=('SpA', 'SpD', 'Spe'))
+        sp_tables = [batcher.field_token_table('statPoints', subfield=st)[:, 0] for st in ('SpA', 'SpD', 'Spe')]
+        item_pos = batcher.slot_positions(field='item')
+        item_table = batcher.field_token_table('item', include_empty=True)
+        item_len = int(batcher.slot_lens['item'])
+
+        class _PlantedModel(nn.Module):
+            def __init__(self, target_sp: int, target_item_npz_id: int) -> None:
+                super().__init__()
+                self.target_sp = target_sp
+                self.target_item_npz_id = target_item_npz_id
+
+            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                del attention_mask
+                b, seq_len = input_ids.shape
+                logits = torch.full((b, seq_len, len(batcher.tokenizer)), -30.0)
+                for idx_p, pos in enumerate(sp_pos):
+                    tid = int(sp_tables[idx_p % 3][self.target_sp])
+                    logits[:, pos, tid] = 30.0
+                it_toks = item_table[self.target_item_npz_id]
+                for idx_p, pos in enumerate(item_pos):
+                    logits[:, pos, int(it_toks[idx_p % item_len])] = 30.0
+                return types.SimpleNamespace(logits=logits)
+
+        val_x = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(2)], axis=0)
+        val_w = np.linspace(0.3, 0.7, 2, dtype=np.float32)
+        _, probe_x, _ = batcher.assemble(val_x, val_w, shuffle_slots=True, rng=np.random.default_rng(20261203))
+        vis_item_row0 = int(probe_x[0, 0 * 8 + 2])
+        all_vis_items = {int(probe_x[i, s * 8 + 2]) for i in range(2) for s in (0, 1, 2)}
+        unused_item = next(idx for idx in range(1, len(self.vocab.itos['item'])) if idx not in all_vis_items)
+
+        p_legal = objective.evaluate_constraint_probes(_PlantedModel(12, unused_item), val_x, val_w, max_teams=2)
+        self.assertAlmostEqual(p_legal['stat_points_legal_mass'], 1.0, places=4)
+        self.assertAlmostEqual(p_legal['dup_item_forbidden_mass'], 0.0, places=4)
+        self.assertAlmostEqual(p_legal['dup_item_forbidden_valid_share'], 0.0, places=4)
+
+        p_illegal = objective.evaluate_constraint_probes(
+            _PlantedModel(13, vis_item_row0), val_x[:1], val_w[:1], max_teams=1
+        )
+        self.assertAlmostEqual(p_illegal['stat_points_legal_mass'], 0.0, places=4)
+        self.assertAlmostEqual(p_illegal['stat_points_valid_int_mass'], 1.0, places=4)
+        self.assertAlmostEqual(p_illegal['dup_item_forbidden_mass'], 1.0, places=4)
+        self.assertAlmostEqual(p_illegal['dup_item_forbidden_valid_share'], 1.0, places=4)
+
+    def test_train_probe_t_bounds_sliced_global_antithetic_draws(self) -> None:
+        gen = torch.Generator(device='cpu').manual_seed(2026)
+        gb = 128
+        for mb in (8, 16, 32, 64, 128):
+            probe_t = eobj.train_probe_t(mb, gb)
+            max_slice_mean = 0.0
+            for _ in range(1500):
+                t_full = eobj.antithetic_t(gb, torch.device('cpu'), gen)
+                for start in range(0, gb, mb):
+                    m = float(t_full[start:start + mb].mean().item())
+                    if m > max_slice_mean:
+                        max_slice_mean = m
+            self.assertGreaterEqual(probe_t, max_slice_mean)
+
+
+if __name__ == '__main__':
+    unittest.main()

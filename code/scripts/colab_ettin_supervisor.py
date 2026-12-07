@@ -33,11 +33,13 @@ from pathlib import Path
 from typing import Any
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
+import cuda_vram_autotune as vram_tune
 import ettin_mdlm_data as edata
-import ettin_mdlm_train as etrain
 
 COLAB_BIN = os.environ.get('COLAB_CLI_BIN', '/Users/ramiismael/.local/bin/colab')
 WANDB_BIN = os.environ.get('WANDB_CLI_BIN', '/tmp/vgc-pilot/.venv/bin/wandb')
@@ -169,7 +171,7 @@ def preflight_receipt_matches(
 def build_preflight_cmd(
     *,
     scale: str,
-    target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
+    target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
     global_batch: int = 128,
     legality_teams: int = 64,
     python_bin: str = '/usr/bin/python3',
@@ -203,7 +205,7 @@ def build_train_cmd(
     legality_steps: int = 128,
     unguided_legality_teams: int = 0,
     wandb_group: str | None = None,
-    target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
+    target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
     preflight_receipt: dict[str, Any] | None = None,
     live_gpu_name: str | None = None,
     remote_receipt_path: str | None = None,
@@ -265,7 +267,7 @@ def build_train_cmd(
 def build_stage2_cmd(
     *,
     arm: str,
-    target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
+    target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
     python_bin: str = '/usr/bin/python3',
 ) -> list[str]:
     return [
@@ -813,6 +815,13 @@ def _run_verified_stage2(
     return s2_local
 
 
+def _nonneg_int(value: str) -> int:
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError(f'must be >= 0, got {n}')
+    return n
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description='Self-healing Google Colab GPU supervisor for Ettin MDLM.')
     p.add_argument('--session', required=True, help='Colab session name')
@@ -831,10 +840,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--legality-teams', type=int, default=64)
     p.add_argument('--legality-steps', type=int, default=128)
-    p.add_argument('--unguided-legality-teams', type=etrain._nonneg_int, default=0)
+    p.add_argument('--unguided-legality-teams', type=_nonneg_int, default=0)
     p.add_argument('--matched-epochs', default=','.join(str(e) for e in edata.MATCHED_EPOCHS))
     p.add_argument('--wandb-group', default=None)
-    p.add_argument('--target-vram-frac', type=float, default=etrain.DEFAULT_TARGET_VRAM_FRAC)
+    p.add_argument('--target-vram-frac', type=float, default=vram_tune.DEFAULT_TARGET_VRAM_FRAC)
     p.add_argument('--confirm-eye-read', default=None, help='12-char preview SHA confirming manual CUDA eye-read')
     p.add_argument('--max-active-sessions', type=int, default=2)
     p.add_argument('--heartbeat-sec', type=float, default=240.0)

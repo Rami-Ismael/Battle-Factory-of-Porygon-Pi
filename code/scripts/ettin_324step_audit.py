@@ -20,10 +20,9 @@ for _p in (_SCRIPTS_DIR, _SRC_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
-import ettin_mdlm_eval as eeval
 import ettin_mdlm_sample as esample
-import ettin_mdlm_train as etrain
 
 _SPECIES_RE = re.compile(r'"species":"([^"]+)"')
 
@@ -112,11 +111,9 @@ def _audit_one_checkpoint(
     set[tuple[tuple[Any, ...], ...]] | None,
     set[tuple[str, ...]] | None,
 ]:
-    model, meta = eeval.load_ettin_ema_checkpoint(ckpt_path, device=device)
+    model, meta = eckpt.load_ema_checkpoint(ckpt_path, device=device)
     if batcher is None:
-        from transformers import AutoTokenizer
-
-        tok = AutoTokenizer.from_pretrained(meta['repo'], revision=meta['revision'])
+        tok = eckpt.load_tokenizer(meta['scale'])
         batcher = edata.EttinFastBatcher(tok)
         if train_x is not None and known_keys is None:
             known_keys = edata.canonical_team_keys_from_npz(train_x, batcher.vocab)
@@ -210,8 +207,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     from showdown_validator import Validator
 
     args = build_arg_parser().parse_args(argv)
-    device = etrain.resolve_device(args.device)
-    use_amp = etrain.resolve_amp_bf16(bool(args.amp_bf16), device)
+    device = eckpt.resolve_device(args.device)
+    use_amp = eckpt.resolve_amp_bf16(bool(args.amp_bf16), device)
     mode_list = [m.strip() for m in args.modes.split(',') if m.strip()]
     specs = _mode_specs(mode_list, ask=args.ask, guidance=args.guidance, steps=args.steps, n_teams=args.n_teams)
     ckpts = parse_checkpoint_args(args.checkpoint)
@@ -225,7 +222,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     val = Validator(showdown=Path(args.showdown_dir) if args.showdown_dir else None)
     results: dict[str, Any] = {
-        'git_commit': etrain._git_head_sha(),
+        'git_commit': eckpt.collect_provenance()['git_commit'],
         'device': device.type,
         'amp_dtype': 'bfloat16' if use_amp else 'float32',
         'table_path': str(args.table) if args.table else None,
@@ -263,7 +260,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    etrain._atomic_write_json(out_path, results)
+    eckpt.atomic_write_json(out_path, results)
     print(f'Wrote {out_path}', flush=True)
 
 

@@ -49,11 +49,12 @@ def default_notebook_out(scale: str) -> Path:
 
 REPO_SCRIPT_FILES: tuple[str, ...] = (
     'ettin_mdlm_data.py',
+    'ettin_mdlm_checkpoint.py',
+    'ettin_mdlm_objective.py',
     'ettin_mdlm_sample.py',
     'ettin_mdlm_train.py',
     'ettin_mdlm_eval.py',
     'ettin_mdlm_preflight.py',
-    'ettin_mdlm_eval.py',
     'masked_diffusion_text.py',
     'masked_diffusion_sampler.py',
     'masked_diffusion_memory_bench.py',
@@ -62,13 +63,13 @@ REPO_SCRIPT_FILES: tuple[str, ...] = (
     'masked_lora_trainer.py',
 )
 REPO_SRC_FILES: tuple[str, ...] = (
+    'cuda_vram_autotune.py',
     'lr_schedule84.py',
     'early_stopping.py',
     'wandb_tracking.py',
     'checkpoints.py',
     'matchup_cache_metrics.py',
     'showdown_validator.py',
-    'matchup_cache_metrics.py',
 )
 REPO_DATA_FILES: tuple[str, ...] = (
     'regmb-vocabulary.json',

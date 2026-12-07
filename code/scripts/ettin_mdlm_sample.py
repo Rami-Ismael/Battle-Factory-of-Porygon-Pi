@@ -34,6 +34,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
 import inplace_prompt_grid as ipg
 import masked_diffusion_memory_bench as memory_bench
@@ -56,23 +57,6 @@ class SampleResult:
     commit_rank: torch.Tensor     # [B, S] int64 commit order rank 0..S-1
     commit_step: torch.Tensor     # [B, S] int64 pass index 0..steps-1
     steps_run: int
-
-
-def slot_logits(
-    model: torch.nn.Module,
-    input_ids: torch.Tensor,
-    attention_mask: torch.Tensor,
-    slot_indices: torch.Tensor,
-) -> torch.Tensor:
-    """Project logits strictly at `slot_indices` using ModernBERT's sparse head when available."""
-    if attention_mask.ndim != 2:
-        raise ValueError(f'ModernBERT requires a 2D (B, L) attention_mask, got shape {tuple(attention_mask.shape)}')
-    if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
-        hidden = model.model(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
-        slot_hidden = hidden.index_select(1, slot_indices)
-        return model.decoder(model.head(slot_hidden))
-    full_logits = model(input_ids=input_ids, attention_mask=attention_mask).logits
-    return full_logits.index_select(1, slot_indices)
 
 
 def apply_cfg_and_forbid_mask(
@@ -116,11 +100,11 @@ def _step_guided_logits(
         if x_uncond is not None:
             both = torch.cat([x_cond, x_uncond], dim=0)
             attn = torch.ones((2 * batch_size, seq_len), dtype=torch.long, device=device)
-            both_logits = slot_logits(model, both, attn, slot_idx)
+            both_logits = eckpt.sparse_slot_logits(model, both, attn, slot_idx)
             logits_cond, logits_uncond = both_logits[:batch_size], both_logits[batch_size:]
         else:
             attn = torch.ones((batch_size, seq_len), dtype=torch.long, device=device)
-            logits_cond = slot_logits(model, x_cond, attn, slot_idx)
+            logits_cond = eckpt.sparse_slot_logits(model, x_cond, attn, slot_idx)
             logits_uncond = None
     return apply_cfg_and_forbid_mask(logits_cond, logits_uncond, guidance=guidance, mask_id=mask_id)
 
