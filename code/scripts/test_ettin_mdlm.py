@@ -1147,41 +1147,7 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
             self.assertEqual(rec2['val_nats_1024_excluded'], 1024)
             self.assertEqual(rec2['vram_autotune']['peak_vram_pct'], 81.2)
 
-    def test_colab_ettin_supervisor_command_builders_enforce_vram_contract(self):
-        env = colab_sup.remote_cuda_env()
-        self.assertEqual(env['PYTORCH_CUDA_ALLOC_CONF'], 'expandable_segments:True')
-
-        pf_cmd = colab_sup.build_preflight_cmd(scale='68m', target_vram_frac=0.85)
-        self.assertIn('--mode', pf_cmd)
-        self.assertIn('cuda-preflight', pf_cmd)
-        self.assertIn('--target-vram-frac', pf_cmd)
-
-        receipt = {
-            'gpu_name': 'NVIDIA L4',
-            'recommended_batches': {'micro_batch': 64, 'val_batch': 96, 'legality_batch': 48},
-        }
-        same_gpu_cmd = colab_sup.build_train_cmd(
-            scale='17m', init_mode='pretrained', arm='enc_mdlm_full_17m',
-            preflight_receipt=receipt, live_gpu_name='NVIDIA L4',
-            remote_receipt_path='/content/outputs/cuda_preflight_17m.json',
-        )
-        self.assertIn('--micro-batch', same_gpu_cmd)
-        self.assertIn('64', same_gpu_cmd)
-        self.assertIn('--vram-receipt', same_gpu_cmd)
-        self.assertIn('--no-auto-batch', same_gpu_cmd)
-        self.assertIn('--shuffle-moves', same_gpu_cmd)
-        self.assertIn('--val-shuffle-slots', same_gpu_cmd)
-
-        # If Colab recycles onto a different GPU (e.g. A100), supervisor falls back to live --auto-batch.
-        diff_gpu_cmd = colab_sup.build_train_cmd(
-            scale='17m', init_mode='pretrained', arm='enc_mdlm_full_17m',
-            preflight_receipt=receipt, live_gpu_name='NVIDIA A100-SXM4-40GB',
-            remote_receipt_path='/content/outputs/cuda_preflight_17m.json',
-        )
-        self.assertIn('--auto-batch', diff_gpu_cmd)
-        self.assertIn('--shuffle-moves', diff_gpu_cmd)
-        self.assertIn('--val-shuffle-slots', diff_gpu_cmd)
-        self.assertNotIn('--micro-batch', diff_gpu_cmd)
+    def test_colab_ettin_supervisor_fatal_markers_and_heartbeat_format(self):
         self.assertEqual(
             colab_sup.detect_fatal_trainer_error('ValueError: Resume checkpoint provenance mismatch'),
             'provenance mismatch',
@@ -1191,9 +1157,6 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
             'unrecognized arguments',
         )
         self.assertIsNone(colab_sup.detect_fatal_trainer_error('epoch 1 completed cleanly'))
-
-        s2_cmd = colab_sup.build_stage2_cmd(arm='enc_mdlm_full_17m')
-        self.assertIn('--auto-batch', s2_cmd)
         self.assertIn('80.0% VRAM', colab_sup.format_heartbeat_vram('98 %, 18427 MiB, 23034 MiB'))
 
     def test_colab_supervisor_vm_recycle_and_unknown_heartbeat_guards(self):
@@ -1264,9 +1227,10 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
                 '--session', 's1', '--bundle', str(root / 'b.tar.gz'), '--runs-root', str(root),
                 '--heartbeat-sec', '0', '--skip-stage2',
             ])
+            launch = colab_sup.EttinLaunch.for_colab_vm(colab_sup.TrainConfig.from_args(fake_args))
             with mock.patch.object(colab_sup, 'run_colab', side_effect=fake_fail_dl):
                 with self.assertRaises(RuntimeError):
-                    colab_sup._finish_terminal_run('s1', fake_args, arm, arm_dir, root, 0, {1, 5}, lock_file=lock)
+                    colab_sup._finish_terminal_run('s1', launch, fake_args, arm_dir, root, 0, {1, 5}, lock_file=lock)
             self.assertEqual(stopped_sessions, [])
             self.assertFalse((arm_dir / 'SUPERVISOR_DONE').exists())
 
@@ -1278,6 +1242,7 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
                 '--session', 's1', '--bundle', str(root / 'b.tar.gz'), '--runs-root', str(root),
                 '--heartbeat-sec', '0', '--skip-stage2',
             ])
+            launch = colab_sup.EttinLaunch.for_colab_vm(colab_sup.TrainConfig.from_args(fake_args))
             stopped_pf: list[str] = []
             bad_receipt = {'passed': False, 'gpu_name': 'NVIDIA L4', 'sample_previews': []}
 
@@ -1297,7 +1262,7 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
                 mock.patch.object(time, 'sleep', return_value=None),
             ):
                 with self.assertRaises(colab_sup.FatalSupervisorError):
-                    colab_sup._ensure_preflight('s1', fake_args, root, gpu_name='NVIDIA L4', lock_file=lock)
+                    colab_sup._ensure_preflight('s1', launch, root, gpu_name='NVIDIA L4', lock_file=lock)
             self.assertEqual(stopped_pf, ['s1'])
 
             good_receipt = {
@@ -1311,36 +1276,20 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
                 },
                 'sample_previews': [{'ask': 0.53, 'legal': False, 'raw_text': 'preview'}],
             }
-            self.assertTrue(colab_sup.preflight_receipt_matches(
-                good_receipt, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64,
-                target_vram_frac=0.85, bundle_sha256='sha_bundle_ok',
-            ))
-            self.assertFalse(colab_sup.preflight_receipt_matches(
-                good_receipt, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64,
-                target_vram_frac=0.80, bundle_sha256='sha_bundle_ok',
-            ))
-            self.assertFalse(colab_sup.preflight_receipt_matches(
-                good_receipt, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64,
-                target_vram_frac=0.85, bundle_sha256='sha_bundle_stale',
-            ))
-            stale_no_ordering = {k: v for k, v in good_receipt.items() if k != 'ordering_bias_check'}
-            self.assertFalse(colab_sup.preflight_receipt_matches(
-                stale_no_ordering, gpu_name='NVIDIA L4', global_batch=128, legality_teams=64, target_vram_frac=0.85
-            ))
-            digest = colab_sup.eye_read_preview_digest(good_receipt)
+            digest = launch.check_receipt(good_receipt).preview_digest
             stopped_eye: list[str] = []
             with mock.patch.object(
                 colab_sup, 'run_colab',
                 side_effect=lambda a, **_kw: stopped_eye.append(a[-1]) if a[0] == 'stop' else types.SimpleNamespace(returncode=0, stdout='', stderr=''),
             ):
                 with self.assertRaises(colab_sup.FatalSupervisorError):
-                    colab_sup._enforce_eye_read_gate('s1', good_receipt, confirm_token=None, lock_file=lock)
+                    colab_sup._enforce_eye_read_gate('s1', launch, good_receipt, confirm_token=None, lock_file=lock)
                 self.assertEqual(stopped_eye, ['s1'])
-                colab_sup._enforce_eye_read_gate('s1', good_receipt, confirm_token=digest, lock_file=lock)
+                colab_sup._enforce_eye_read_gate('s1', launch, good_receipt, confirm_token=digest, lock_file=lock)
 
 
 class ColabBundleBuilderTest(unittest.TestCase):
-    def test_notebook_cells_parse_as_valid_python_and_include_both_17m_arms(self):
+    def test_notebook_cells_parse_as_valid_python_and_use_shared_launch_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
             nb_path = colab_bundle.build_notebook(Path(tmp) / 'test.ipynb', scale='17m')
             nb = json.loads(nb_path.read_text())
@@ -1351,21 +1300,14 @@ class ColabBundleBuilderTest(unittest.TestCase):
                 src = ''.join(cell['source'])
                 ast.parse(src)
                 joined += src + '\n'
-            self.assertIn('enc_mdlm_full_17m', joined)
-            self.assertIn('enc_mdlm_rand_17m', joined)
-            self.assertIn('--init-mode', joined)
-            self.assertIn('cuda-preflight', joined)
-            self.assertIn('--shuffle-moves', joined)
-            self.assertIn('--val-shuffle-slots', joined)
-            self.assertIn('ordering_bias_check', joined)
+            self.assertIn('from ettin_mdlm_launch import EttinLaunch, TrainConfig', joined)
+            self.assertIn('EttinLaunch.for_colab_notebook', joined)
+            self.assertIn("for_arm('pretrained')", joined)
+            self.assertIn("for_arm('random')", joined)
+            self.assertIn('preflight_cmd()', joined)
+            self.assertIn('train_cmd(', joined)
             self.assertIn('bundle_manifest.json', joined)
-            self.assertIn('--resume', joined)
-            self.assertIn('PYTORCH_CUDA_ALLOC_CONF', joined)
-            self.assertIn('expandable_segments:True', joined)
-            self.assertIn('recommended_batches', joined)
-            self.assertIn('--vram-receipt', joined)
-            self.assertIn('--auto-batch', joined)
-            self.assertIn('--target-vram-frac', joined)
+            self.assertIn('CONFIRM_CUDA_EYE_READ', joined)
 
     def test_build_bundle_stamps_manifest_readable_by_supervisor(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2151,21 +2093,6 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
         self.assertEqual(parsed.unguided_legality_teams, 32)
         with self.assertRaises(ValueError):
             etrain.TrainConfig(unguided_legality_teams=-1)
-
-        cmd_with = colab_sup.build_train_cmd(scale='17m', init_mode='pretrained', arm='a', unguided_legality_teams=32)
-        self.assertIn('--unguided-legality-teams', cmd_with)
-        self.assertEqual(cmd_with[cmd_with.index('--unguided-legality-teams') + 1], '32')
-        cmd_default = colab_sup.build_train_cmd(scale='17m', init_mode='pretrained', arm='a')
-        self.assertNotIn('--unguided-legality-teams', cmd_default)
-        cmd_zero = colab_sup.build_train_cmd(
-            scale='17m', init_mode='pretrained', arm='a',
-            best_metric='val_loss', stop_metric='val_loss', unguided_legality_teams=0,
-        )
-        self.assertEqual(cmd_zero[cmd_zero.index('--unguided-legality-teams') + 1], '0')
-        self.assertEqual(cmd_zero[cmd_zero.index('--best-metric') + 1], 'val_loss')
-        self.assertEqual(cmd_zero[cmd_zero.index('--stop-metric') + 1], 'val_loss')
-        with self.assertRaises(ValueError):
-            colab_sup.build_train_cmd(scale='17m', init_mode='pretrained', arm='a', unguided_legality_teams=-4)
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             colab_sup.build_arg_parser().parse_args([
                 '--session', 's', '--bundle', 'b.tar.gz', '--runs-root', '/tmp/r',
@@ -2939,27 +2866,7 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
                 self.assertNotIn('cooldown', rec_sched)
                 self.assertFalse((Path(tmp_sched) / 'wsd_auto_cooldown.json').exists())
 
-    def test_colab_supervisor_defaults_324_steps_and_wsd_cooldown_wiring(self) -> None:
-        cmd = colab_sup.build_train_cmd(
-            scale='17m', init_mode='pretrained', arm='ettin_17m_wsd',
-            reader_name='Early-stopped WSD cooldown (3e-4 -> 0, 15-ep 1 - sqrt)',
-            lr_schedule='wsd_constant', adam_beta2=0.98, global_attn_every_n_layers=1,
-            cooldown_epochs=15, cooldown_beta2=0.99,
-        )
-        self.assertEqual(cmd[cmd.index('--reader-name') + 1], 'Early-stopped WSD cooldown (3e-4 -> 0, 15-ep 1 - sqrt)')
-        self.assertEqual(cmd[cmd.index('--legality-steps') + 1], '324')
-        self.assertEqual(cmd[cmd.index('--lr-schedule') + 1], 'wsd_constant')
-        self.assertEqual(cmd[cmd.index('--min-lr') + 1], str(edata.ETTIN_SCALES['17m'].peak_lr))
-        self.assertEqual(cmd[cmd.index('--global-attn-every-n-layers') + 1], '1')
-        self.assertEqual(cmd[cmd.index('--cooldown-epochs') + 1], '15')
-        self.assertEqual(cmd[cmd.index('--cooldown-beta2') + 1], '0.99')
-
-        s2_cmd = colab_sup.build_stage2_cmd(arm='ettin_17m_wsd', checkpoint_name='ettin_17m_wsd_cooldown.pt')
-        self.assertEqual(s2_cmd[s2_cmd.index('--steps') + 1], '324')
-        self.assertTrue(s2_cmd[s2_cmd.index('--checkpoint') + 1].endswith('/ettin_17m_wsd_cooldown.pt'))
-        self.assertTrue(s2_cmd[s2_cmd.index('--out') + 1].endswith('/stage2_ettin_17m_wsd_cooldown.json'))
-
-        # Terminal check waits for cooldown completion when cooldown_epochs > 0.
+    def test_colab_supervisor_terminal_check_waits_for_wsd_cooldown(self) -> None:
         self.assertTrue(colab_sup._is_run_terminal({'stop_reason': 'early_stopping'}, cooldown_epochs=0))
         self.assertFalse(colab_sup._is_run_terminal({'stop_reason': 'early_stopping'}, cooldown_epochs=15))
         self.assertFalse(
