@@ -18,6 +18,7 @@ import math
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -39,11 +40,13 @@ _LEGACY_PROVENANCE_DEFAULTS: dict[str, Any] = {
     'lr_schedule': 'gidd_cosine',
     'adam_beta2': 0.98,
     'best_metric': 'val_loss',
+    'stop_metric': 'val_loss',
     'global_attn_every_n_layers': None,
     'mask_mix': [0.0, 0.0, 1.0],
     'loss_weighting': 'inv_t',
     'init_from_checkpoint': None,
 }
+_SCALAR_STOP_METRICS = frozenset({'val_loss', 'val_unweighted_ce'})
 
 
 class HubModelAdapter(Protocol):
@@ -408,8 +411,14 @@ def save_ema_checkpoint(
     epoch: int,
     step: int,
     best_val_loss: float,
+    best_epoch: int | None = None,
     best_metric: str = 'val_loss',
     best_metric_value: float | None = None,
+    best_selection_key: Sequence[float] | None = None,
+    best_illegal_share: float | None = None,
+    best_unreadable_share: float | None = None,
+    best_errors_per_team: float | None = None,
+    best_val_loss_at_best_epoch: float | None = None,
     config: dict[str, Any] | None = None,
     global_attn_every_n_layers: int | None = None,
 ) -> Path:
@@ -429,9 +438,17 @@ def save_ema_checkpoint(
         'layer_types': layer_types,
         'epoch': int(epoch),
         'step': int(step),
+        'best_epoch': int(epoch if best_epoch is None else best_epoch),
         'best_val_loss': float(best_val_loss),
+        'best_val_loss_at_best_epoch': (
+            None if best_val_loss_at_best_epoch is None else float(best_val_loss_at_best_epoch)
+        ),
         'best_metric': best_metric,
         'best_metric_value': float(best_val_loss if best_metric_value is None else best_metric_value),
+        'best_selection_key': None if best_selection_key is None else [float(x) for x in best_selection_key],
+        'best_illegal_share': None if best_illegal_share is None else float(best_illegal_share),
+        'best_unreadable_share': None if best_unreadable_share is None else float(best_unreadable_share),
+        'best_errors_per_team': None if best_errors_per_team is None else float(best_errors_per_team),
         'config': dict(config) if config is not None else {},
     }
     return atomic_save_torch(path, payload)
@@ -516,9 +533,15 @@ def _build_checkpoint_meta(
         'layer_types': list(getattr(mcfg, 'layer_types', ()) or ()) or None,
         'epoch': int(ck.get('epoch', -1)),
         'step': int(ck.get('step', -1)),
+        'best_epoch': int(ck.get('best_epoch', ck.get('epoch', -1))),
         'best_val_loss': ck.get('best_val_loss'),
+        'best_val_loss_at_best_epoch': ck.get('best_val_loss_at_best_epoch'),
         'best_metric': ck.get('best_metric', 'val_loss'),
         'best_metric_value': ck.get('best_metric_value', ck.get('best_val_loss')),
+        'best_selection_key': ck.get('best_selection_key'),
+        'best_illegal_share': ck.get('best_illegal_share'),
+        'best_unreadable_share': ck.get('best_unreadable_share'),
+        'best_errors_per_team': ck.get('best_errors_per_team'),
         'null_ask': null_ask,
         'shuffle_moves': bool(ck_cfg['shuffle_moves']) if 'shuffle_moves' in ck_cfg else None,
         'val_shuffle_slots': bool(ck_cfg['val_shuffle_slots']) if 'val_shuffle_slots' in ck_cfg else None,
@@ -584,6 +607,15 @@ def peek_checkpoint_epoch(path: str | Path) -> int | None:
         return None
 
 
+def _saved_provenance_value(key: str, saved: dict[str, Any]) -> Any:
+    if key in saved:
+        return saved[key]
+    if key == 'stop_metric':
+        legacy_best = saved.get('best_metric')
+        return legacy_best if legacy_best in _SCALAR_STOP_METRICS else 'val_loss'
+    return _LEGACY_PROVENANCE_DEFAULTS.get(key)
+
+
 def _provenance_value_matches(
     key: str,
     saved: dict[str, Any],
@@ -591,7 +623,7 @@ def _provenance_value_matches(
     *,
     is_wsd_constant: bool,
 ) -> bool:
-    saved_val = saved[key] if key in saved else _LEGACY_PROVENANCE_DEFAULTS.get(key)
+    saved_val = _saved_provenance_value(key, saved)
     cur_val = current.get(key)
     if key == 'epochs' and is_wsd_constant and saved_val is not None and cur_val is not None:
         return int(cur_val) >= int(saved_val)
@@ -607,7 +639,7 @@ def _verify_resume_provenance(saved: dict[str, Any] | None, current: dict[str, A
     saved_sched = saved.get('lr_schedule', _LEGACY_PROVENANCE_DEFAULTS['lr_schedule'])
     is_wsd_constant = saved_sched == 'wsd_constant' and current.get('lr_schedule') == 'wsd_constant'
     mismatches = [
-        f'{k}: saved={saved.get(k, _LEGACY_PROVENANCE_DEFAULTS.get(k))!r} vs current={current.get(k)!r}'
+        f'{k}: saved={_saved_provenance_value(k, saved)!r} vs current={current.get(k)!r}'
         for k in current
         if not _provenance_value_matches(k, saved, current, is_wsd_constant=is_wsd_constant)
     ]
@@ -633,7 +665,8 @@ def save_resume_state(
     control_guard: Any | None = None,
     terminal_stop_reason: str | None = None,
 ) -> Path:
-    """Persist full training resume state atomically."""
+    """Persist full training resume state atomically (`stopper` may be `TrainingSelection` or `EarlyStopper`)."""
+    is_selection = hasattr(stopper, 'stopper') and hasattr(stopper, 'selector')
     return atomic_save_torch(
         resume_path,
         {
@@ -644,7 +677,8 @@ def save_resume_state(
             'model_state_dict': _cpu_state_dict(model),
             'ema_state_dict': _cpu_state_dict(ema_model),
             'optimizer_state_dict': optimizer.state_dict(),
-            'stopper_state': stopper.state_dict(),
+            'stopper_state': stopper.stopper.state_dict() if is_selection else stopper.state_dict(),
+            'selection_state': stopper.state_dict() if is_selection else None,
             'control_guard_state': control_guard.state_dict() if control_guard is not None else None,
             'terminal_stop_reason': terminal_stop_reason,
             'curves': curves,
@@ -675,7 +709,13 @@ def load_resume_state(
     model.to(dev)
     ema_model.to(dev)
     optimizer.load_state_dict(ck['optimizer_state_dict'])
-    stopper.load_state_dict(ck['stopper_state'])
+    if hasattr(stopper, 'load_legacy_stopper_state'):
+        if isinstance(ck.get('selection_state'), dict):
+            stopper.load_state_dict(ck['selection_state'])
+        else:
+            stopper.load_legacy_stopper_state(ck['stopper_state'])
+    else:
+        stopper.load_state_dict(ck['stopper_state'])
     if control_guard is not None:
         control_guard.load_state_dict(ck.get('control_guard_state'))
     term_reason = ck.get('terminal_stop_reason')

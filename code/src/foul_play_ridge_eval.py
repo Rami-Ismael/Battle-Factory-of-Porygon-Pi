@@ -321,9 +321,8 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=Tru
         iterations=30_000,
         workers=workers,
         flush_every=100,
-        evidence=None,
+        evidence_root=ev_root,
     )
-    RMR.EVIDENCE = ev_root
     pid = runner.register(con)
     state["battle_policy"] = dict(
         policy_id=pid,

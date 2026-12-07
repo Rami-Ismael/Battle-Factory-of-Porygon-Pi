@@ -293,9 +293,12 @@ class RustMatchupRunner:
     streams = True
 
     def __init__(self, policy=DEFAULT_POLICY, samples=1, iterations=30000, workers=8, concurrency=1,
-                 ms=1000, preview_ms=1000, flush_every=100, timeout=1800, evidence=None, allow_errors=False,
-                 check_spreads=None, play=None, prov=None, format_id=REGMB_FORMAT, dex=None, spreads=None):
+                 ms=1000, preview_ms=1000, flush_every=100, timeout=1800, evidence=None, evidence_root=None,
+                 allow_errors=False, check_spreads=None, play=None, prov=None, format_id=REGMB_FORMAT,
+                 dex=None, spreads=None):
         if policy not in POLICIES: raise ValueError(f"policy must be one of {POLICIES}, not {policy!r}")
+        if evidence is not None and evidence_root is not None:
+            raise ValueError("pass either evidence or evidence_root, not both")
         self.format_id = format_id or REGMB_FORMAT
         defs = format_defaults(self.format_id)
         self.dex = Path(dex) if dex is not None else None
@@ -304,6 +307,7 @@ class RustMatchupRunner:
         self.workers, self.concurrency, self.ms, self.preview_ms = workers, concurrency, ms, preview_ms
         self.flush_every, self.timeout, self.allow_errors = flush_every, timeout, allow_errors
         self.evidence = evidence
+        self.evidence_root = Path(evidence_root) if evidence_root is not None else None
         self.check_spreads = defs["check_spreads"] if check_spreads is None else check_spreads
         self._play = play
         self._prov = prov                    # tests pass fixed hashes; otherwise hashed afresh on every call
@@ -360,7 +364,8 @@ class RustMatchupRunner:
         db_fmt = M.db_format(con)
         if db_fmt != self.format_id:
             raise ValueError(f"RustMatchupRunner format {self.format_id!r} does not match database format {db_fmt!r}; refusing to mix regulations")
-        folder = Path(self.evidence or EVIDENCE / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{uuid.uuid4().hex[:6]}")
+        root = self.evidence_root if self.evidence_root is not None else EVIDENCE
+        folder = Path(self.evidence) if self.evidence is not None else root / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
         folder.mkdir(parents=True, exist_ok=True)
         inputs = None if self._play else self.snapshot(folder)
         prov = self.preflight(inputs)

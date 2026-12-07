@@ -286,12 +286,9 @@ def rust_runner(out=OUT, workers=8):
 
 
 def bc_policy_id(con):
-    import matchup_db as M
-    pid = M.get_policy(con, note="issue 448 behaviour cloning, slots shuffled")
-    row, col = con.execute("SELECT row_policy, col_policy FROM policy WHERE policy_id=?", (pid,)).fetchone()
-    if not row.startswith("bc_100.zip:") or "+slots-shuffled" not in row or row != col:
-        raise ValueError(f"policy {pid} ({row}, {col}) is not shuffled-slot behaviour cloning")
-    return pid
+    import matchup_db
+    policy_id = matchup_db.get_policy(con, note="issue 448 behaviour cloning, slots shuffled")
+    return matchup_db.verify_policy(con, policy_id, kind="bc_shuffled")
 
 
 def battle_spec(con, spec, policy_id, runner=None, label="", log=print):
@@ -356,43 +353,6 @@ def smoke(out=OUT, workers=2):
 
 
 # ---------------------------------------------------------------- analysis & reporting
-def directed_cells(con, policy_id, rows, cols):
-    out = {}
-    for r in rows:
-        for c in cols:
-            if r == c:
-                continue
-            lo, hi = (r, c) if r < c else (c, r)
-            got = con.execute(
-                "SELECT lo_wins, hi_wins, ties FROM cell WHERE policy_id=? AND lo=? AND hi=?",
-                (policy_id, lo, hi),
-            ).fetchone()
-            if got and sum(got):
-                out[(r, c)] = (got[0], got[1], got[2]) if r == lo else (got[1], got[0], got[2])
-    return out
-
-
-def weighted_win_rate(cells, team_id, opp_weights):
-    """Meta-weighted win rate and unbiased within-cell battle-noise SE over `opp_weights`."""
-    total_w = sum(opp_weights.values())
-    mean = 0.0
-    var_sum = 0.0
-    for opp_id, w in opp_weights.items():
-        rec = cells.get((team_id, opp_id))
-        if rec is None:
-            raise KeyError(f"missing cell ({team_id}, {opp_id})")
-        wins, losses, ties = rec
-        n = wins + losses + ties
-        p = (wins + 0.5 * ties) / n
-        mean += w * p
-        if n > 1:
-            s2 = (wins * (1.0 - p) ** 2 + losses * (0.0 - p) ** 2 + ties * (0.5 - p) ** 2) / (n - 1)
-            var_sum += (w ** 2) * (s2 / n)
-        else:
-            var_sum += (w ** 2) * (p * (1.0 - p))
-    return mean / total_w, math.sqrt(var_sum) / total_w
-
-
 def paired_bootstrap_ci(values, seed=SEED, boot=BOOTSTRAP):
     xs = list(values)
     n = len(xs)
@@ -417,18 +377,6 @@ def pearson(xs, ys):
     return sxy / math.sqrt(sxx * syy) if sxx > 0 and syy > 0 else None
 
 
-def held_out_battled(con, policy_id):
-    import heldout as H
-    held = sorted(H.team_ids(con))
-    if not held:
-        return 0
-    ph = ",".join("?" * len(held))
-    return con.execute(
-        f"SELECT COUNT(*) FROM cell WHERE policy_id=? AND (lo IN ({ph}) OR hi IN ({ph}))",
-        [policy_id, *held, *held],
-    ).fetchone()[0]
-
-
 def _mean_sd(xs):
     m = sum(xs) / len(xs)
     sd = math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) if len(xs) > 1 else 0.0
@@ -450,12 +398,13 @@ def _incomplete_cells(cells_by_lab, spec, meta_weights, per_cell):
     return incomplete
 
 
-def _team_arm_scores(cells, base, opps):
+def _team_arm_scores(records, base, opponents):
+    import matchup_db
     arm_scores = {}
     for arm in ARMS:
-        tid = base["arms"][arm]["team_id"]
-        wr, se = weighted_win_rate(cells, tid, opps)
-        arm_scores[arm] = {"win_rate": wr, "battle_noise_se": se}
+        team_id = base["arms"][arm]["team_id"]
+        result = matchup_db.score_records(records, team_id, opponents, require_complete=True)
+        arm_scores[arm] = {"win_rate": result["score"], "battle_noise_se": result["se"]}
     stored_wr = arm_scores["stored"]["win_rate"]
     stored_se = arm_scores["stored"]["battle_noise_se"]
     for arm in ARMS:
@@ -511,18 +460,22 @@ def _labeler_gap(per_team, arm, boot):
 
 
 def build_report(con, spec, fp_pid, bc_pid, boot=BOOTSTRAP):
+    import matchup_db
     meta_weights = {int(k): float(v) for k, v in spec["meta_weights"].items()}
     per_cell = spec["per_cell"]
     all_meta = sorted(meta_weights)
     all_variants = [b["arms"][arm]["team_id"] for b in spec["bases"] for arm in ARMS]
 
     policies = {"foul_play": fp_pid, "behaviour_cloning": bc_pid}
-    cells_by_lab = {lab: directed_cells(con, pid, all_variants, all_meta) for lab, pid in policies.items()}
-    incomplete = _incomplete_cells(cells_by_lab, spec, meta_weights, per_cell)
+    records_by_labeler = {
+        labeler: matchup_db.battle_records(con, policy_id, all_variants, all_meta)
+        for labeler, policy_id in policies.items()
+    }
+    incomplete = _incomplete_cells(records_by_labeler, spec, meta_weights, per_cell)
 
     per_team = []
     for b in spec["bases"]:
-        opps = opponents_for_base(b["base_team_id"], meta_weights)
+        opponents = opponents_for_base(b["base_team_id"], meta_weights)
         row = {
             "mb_id": b["mb_id"],
             "base_team_id": b["base_team_id"],
@@ -530,8 +483,8 @@ def build_report(con, spec, fp_pid, bc_pid, boot=BOOTSTRAP):
             "l1_distance": {arm: b["arms"][arm]["l1_distance"] for arm in ARMS},
             "total_sp": {arm: b["arms"][arm]["total_sp"] for arm in ARMS},
         }
-        for lab, cells in cells_by_lab.items():
-            row[lab] = _team_arm_scores(cells, b, opps)
+        for labeler, records in records_by_labeler.items():
+            row[labeler] = _team_arm_scores(records, b, opponents)
         per_team.append(row)
 
     arms_summary = {
@@ -544,7 +497,7 @@ def build_report(con, spec, fp_pid, bc_pid, boot=BOOTSTRAP):
     for arm in EDITED_ARMS:
         labeler_gap[arm], team_drop_corr[arm] = _labeler_gap(per_team, arm, boot)
 
-    held = held_out_battled(con, fp_pid) + held_out_battled(con, bc_pid)
+    held = matchup_db.held_out_cell_count(con, fp_pid) + matchup_db.held_out_cell_count(con, bc_pid)
     battles_total = {
         lab: con.execute("SELECT COALESCE(SUM(battles), 0) FROM cell WHERE policy_id=?", (pid,)).fetchone()[0]
         for lab, pid in policies.items()

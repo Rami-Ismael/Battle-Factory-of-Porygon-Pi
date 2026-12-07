@@ -3,7 +3,8 @@ and per-epoch unconstrained `rule_shares` logger for Ettin MDLM (#502, #503).
 
 Sampling invariants (`code/docs/ettin-encoder-diffusion.md`):
   - `right_shift = False`, `start_token = False`, `block_length = None`, `temperature = 1.0`,
-    `steps = 128`, confidence-order fill, monotonic carry-over.
+    `steps = 324` (`1` token per pass across all `324` maskable value slots), confidence-order
+    fill, monotonic carry-over.
   - Ask-only Classifier-Free Guidance (`guidance = 2.0`) between
     `Target win rate vs top meta teams: <ask:.2f>.` and `Target win rate vs top meta teams: n/a.`
     — exact 644-token alignment and identical slot indices `0..643` (zero `-2` shift).
@@ -47,7 +48,7 @@ DEFAULT_LEGALITY_TEAMS = 64
 DEFAULT_LEGALITY_ASK = 0.53
 DEFAULT_GUIDANCE = 2.0
 DEFAULT_TEMPERATURE = 1.0
-DEFAULT_STEPS = 128
+DEFAULT_STEPS = 324
 DEFAULT_LEGALITY_SEED = 12345
 
 
@@ -605,7 +606,7 @@ def aggregate_legality_verdicts(
         if v['legal']:
             continue
         if v['showdown_errors'] is not None:
-            total_errors += len(v['showdown_errors'])
+            total_errors += max(1, len(v['showdown_errors']))
         else:
             total_errors += 1
         for reason in v.get('reasons') or ():

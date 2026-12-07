@@ -598,7 +598,7 @@ def aggregate_legality(verdicts: Sequence[dict[str, Any]]) -> dict[str, Any]:
         if v['legal']:
             continue
         if v['showdown_errors'] is not None:
-            total_errors += len(v['showdown_errors'])
+            total_errors += max(1, len(v['showdown_errors']))
         else:
             total_errors += 1
         for reason in v.get('reasons') or ():

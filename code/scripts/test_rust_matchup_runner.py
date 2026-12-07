@@ -251,6 +251,24 @@ class RustRunner(unittest.TestCase):
         with self.assertRaises(ValueError):
             B.check_regf_spreads(bad_spreads)
 
+    def test_evidence_root_creates_isolated_run_folders_without_mutating_global(self):
+        orig_global = R.EVIDENCE
+        root = Path(self.d.name) / "isolated_ev_root"
+        with self.assertRaises(ValueError):
+            R.RustMatchupRunner(evidence=root / "fixed", evidence_root=root, play=FakePlay(), prov=PROV)
+        runner = R.RustMatchupRunner(evidence_root=root, play=FakePlay(), prov=PROV)
+        pid = runner.register(self.con)
+        M.ensure(self.con, pid, self.ids[:1], self.ids[2:3], 1, seed=1, runner=runner)
+        first_folder = Path(runner.last["evidence"])
+        M.ensure(self.con, pid, self.ids[:1], self.ids[2:3], 2, seed=2, runner=runner)
+        second_folder = Path(runner.last["evidence"])
+        self.assertEqual(R.EVIDENCE, orig_global)
+        self.assertEqual(first_folder.parent, root)
+        self.assertEqual(second_folder.parent, root)
+        self.assertNotEqual(first_folder, second_folder)
+        self.assertTrue((first_folder / "config.json").exists())
+        self.assertTrue((second_folder / "config.json").exists())
+
 
 FAKE_WORKER = r"""
 import json, os, sys, time

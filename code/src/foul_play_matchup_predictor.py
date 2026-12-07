@@ -702,6 +702,7 @@ def _parse_paste(paste):
 def load_pilot_dataset(con, pilot_dir=PILOT_DIR):
     """Load the 500 pilot teams, parsed teams, labels (FP policy_id & BC policy 8), and split-half noise floor."""
     import foul_play_label_pilot as FP
+    import matchup_db
 
     saved = json.loads((pilot_dir / "pilot_teams.json").read_text())
     pid = int((pilot_dir / "policy_id").read_text().strip())
@@ -718,11 +719,11 @@ def load_pilot_dataset(con, pilot_dir=PILOT_DIR):
     grid_hashes = {int(r[0]): r[3] for r in rows}
     teams = {tid: _parse_paste(pastes[tid]) for tid in team_ids}
 
-    fp_cells = FP.directed_cells(con, pid, team_ids, meta_opps)
-    bc_cells = FP.directed_cells(con, FP.BC_POLICY, team_ids, meta_opps)
-    fp_train = FP.labels(fp_cells, team_ids, train_opps)
-    bc_train = FP.labels(bc_cells, team_ids, train_opps)
-    fp_val = FP.labels(fp_cells, team_ids, val_opps)
+    foul_play_records = matchup_db.battle_records(con, pid, team_ids, meta_opps)
+    behaviour_cloning_records = matchup_db.battle_records(con, FP.BC_POLICY, team_ids, meta_opps)
+    fp_train = FP.labels(foul_play_records, team_ids, train_opps)
+    bc_train = FP.labels(behaviour_cloning_records, team_ids, train_opps)
+    fp_val = FP.labels(foul_play_records, team_ids, val_opps)
 
     h_fp = report["halves"]["foul_play"]
     h_bc = report["halves"]["behaviour_cloning"]
@@ -741,8 +742,8 @@ def load_pilot_dataset(con, pilot_dir=PILOT_DIR):
         "species_keys": species_keys,
         "grid_hashes": grid_hashes,
         "teams": teams,
-        "fp_cells": fp_cells,
-        "bc_cells": bc_cells,
+        "fp_cells": foul_play_records,
+        "bc_cells": behaviour_cloning_records,
         "fp_train": fp_train,
         "bc_train": bc_train,
         "fp_val": fp_val,
@@ -1494,32 +1495,21 @@ def load_corpus_bc_stats(con, bc_policy_id, train_opps, *, excluded_ids=()):
     Matches foul_play_label_pilot.labels: pooled (wins + 0.5 * ties) / battles. Excludes `excluded_ids`
     (held-out ranks 51-100) and requires full coverage of `train_opps` (skipping self for training meta teams).
     """
-    train_opps = [int(o) for o in train_opps]
-    train_set = set(train_opps)
-    excluded = {int(t) for t in excluded_ids}
-    ph = ",".join("?" * len(train_opps))
-    q = (
-        f"SELECT t, SUM(w) AS wins, SUM(ti) AS ties, SUM(n) AS battles, COUNT(DISTINCT m) AS n_opp FROM ("
-        f"  SELECT hi AS t, lo AS m, hi_wins AS w, ties AS ti, battles AS n FROM cell WHERE policy_id=? AND lo IN ({ph})"
-        f"  UNION ALL "
-        f"  SELECT lo AS t, hi AS m, lo_wins AS w, ties AS ti, battles AS n FROM cell WHERE policy_id=? AND hi IN ({ph})"
-        f") GROUP BY t"
+    import matchup_db
+
+    opp_weights = {int(opp_id): 1.0 for opp_id in train_opps}
+    excluded = frozenset(int(team_id) for team_id in excluded_ids)
+    panel = matchup_db.score_panel(
+        con, bc_policy_id, None, opp_weights, held=excluded, require_complete=True, pooled=True
     )
-    agg = {}
-    for tid, wins, ties, battles, n_opp in con.execute(q, [bc_policy_id, *train_opps, bc_policy_id, *train_opps]):
-        tid = int(tid)
-        need = len(train_opps) - (1 if tid in train_set else 0)
-        if tid in excluded or int(battles) <= 0 or int(n_opp) != need:
-            continue
-        agg[tid] = ((float(wins) + 0.5 * float(ties)) / float(battles), int(n_opp), int(battles))
 
     entries = []
     for tid, legal, origin, paste in con.execute("SELECT team_id, legal, origin, paste FROM team ORDER BY team_id"):
         tid = int(tid)
-        stat = agg.get(tid)
+        stat = panel.get(tid)
         if stat is None or legal != 1:
             continue
-        entries.append((tid, origin, paste, stat[0], stat[1], stat[2]))
+        entries.append((tid, origin, paste, float(stat["score"]), int(stat["coverage"]), int(stat["battles"])))
     return entries
 
 

@@ -645,11 +645,11 @@ def benchmark_decode_throughput(
     *,
     device: torch.device,
     batch_sizes: Sequence[int] = (8, 16),
-    steps: int = 128,
+    steps: int = esample.DEFAULT_STEPS,
     guidance: float = 2.0,
     use_amp_bf16: bool = False,
 ) -> dict[str, Any]:
-    """Synchronized end-to-end 128-pass ask-only CFG decode throughput benchmark."""
+    """Synchronized end-to-end 324-pass (1 token/pass) ask-only CFG decode throughput benchmark."""
     model.eval()
     cond_row = torch.from_numpy(batcher.blank_canvas_ids(0.53)).to(device)
     uncond_row = torch.from_numpy(batcher.blank_canvas_ids(None)).to(device)
@@ -852,7 +852,8 @@ def run_phase_bundle_smoke(
             warmup_steps=4,
             adam_beta2=0.98,
             patience=0,
-            best_metric='val_unweighted_ce',
+            best_metric='unguided_illegal_share',
+            stop_metric='val_unweighted_ce',
             global_attn_every_n_layers=1,
             mask_mix=eobj.PHASE_BUNDLE_MASK_MIX,
             loss_weighting='uniform',
@@ -861,6 +862,7 @@ def run_phase_bundle_smoke(
             device=device.type,
             amp_bf16=False,
             legality_teams=legality_teams,
+            unguided_legality_teams=legality_teams,
             legality_steps=legality_steps,
             legality_batch=min(8, legality_teams),
             max_train_rows=train_rows,
@@ -909,7 +911,8 @@ def run_phase_bundle_smoke(
             warmup_steps=0,
             adam_beta2=0.99,
             patience=0,
-            best_metric='val_unweighted_ce',
+            best_metric='unguided_illegal_share',
+            stop_metric='val_unweighted_ce',
             global_attn_every_n_layers=1,
             mask_mix=eobj.PHASE_BUNDLE_MASK_MIX,
             loss_weighting='uniform',
@@ -919,6 +922,7 @@ def run_phase_bundle_smoke(
             device=device.type,
             amp_bf16=False,
             legality_teams=legality_teams,
+            unguided_legality_teams=legality_teams,
             legality_steps=legality_steps,
             legality_batch=min(8, legality_teams),
             max_train_rows=train_rows,
@@ -1088,7 +1092,8 @@ def run_cuda_preflight(
     rec_leg = int(recommended_batches['legality_batch'])
     decode_batch_sizes = tuple(sorted({min(16, rec_leg), rec_leg}))
     bench = benchmark_decode_throughput(
-        model, batcher, device=device, batch_sizes=decode_batch_sizes, steps=128, guidance=2.0, use_amp_bf16=True
+        model, batcher, device=device, batch_sizes=decode_batch_sizes,
+        steps=esample.DEFAULT_STEPS, guidance=2.0, use_amp_bf16=True,
     )
     probe_bench = objective.evaluate_constraint_probes(model, data['val_x'], data['val_w'], max_teams=64)
     val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
@@ -1275,9 +1280,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         flush=True,
     )
 
-    print('[6/7] Synchronized end-to-end 128-pass CFG decode throughput benchmark...', flush=True)
+    print(f'[6/7] Synchronized end-to-end {esample.DEFAULT_STEPS}-pass CFG decode throughput benchmark...', flush=True)
     bench_model = eckpt.build_model(args.scale, init_mode='pretrained', seed=0).to(device)
-    bench = benchmark_decode_throughput(bench_model, batcher, device=device, batch_sizes=(8, 16), steps=128)
+    bench = benchmark_decode_throughput(
+        bench_model, batcher, device=device, batch_sizes=(8, 16), steps=esample.DEFAULT_STEPS,
+    )
     for row in bench['benchmarks']:
         print(
             f'      B={row["batch_size"]:2d}: {row["seconds"]:.2f}s ({row["sec_per_team"]:.3f}s/team, '

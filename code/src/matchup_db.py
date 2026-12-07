@@ -35,6 +35,8 @@ FAST_RUNNER_DIR = Path(os.environ.get("MATCHUP_FAST_RUNNER_DIR", Path.home() / "
 FAST_EVIDENCE = Path(os.environ.get("MATCHUP_FAST_EVIDENCE", Path.home() / "vgc-data" / "battle-evaluations"))
 STATS = list(team_codec.STATS)
 NEUTRAL = set(team_codec.NEUTRAL_NATURES)
+SQL_CHUNK = 400
+_POLICY_KINDS = ("bc_shuffled", "rust_shuffled")
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -88,10 +90,10 @@ CREATE TABLE IF NOT EXISTS contribution ( -- what each batch added to each cell 
 ) WITHOUT ROWID;
 CREATE VIEW IF NOT EXISTS matchup AS      -- directed view: row team's record against column team
   SELECT policy_id, lo AS row_team, hi AS col_team, lo_wins AS wins, hi_wins AS losses, ties, battles,
-         CAST(lo_wins AS REAL) / battles AS win_rate FROM cell WHERE battles > 0
+         (lo_wins + 0.5 * ties) / battles AS win_rate FROM cell WHERE battles > 0
   UNION ALL
   SELECT policy_id, hi, lo, hi_wins, lo_wins, ties, battles,
-         CAST(hi_wins AS REAL) / battles FROM cell WHERE battles > 0;
+         (hi_wins + 0.5 * ties) / battles FROM cell WHERE battles > 0;
 """
 
 # ---------------------------------------------------------------- canonical team identity
@@ -138,6 +140,17 @@ def connect(path=DEFAULT_DB, format_id=None):
     con = sqlite3.connect(path, timeout=60)
     con.execute("PRAGMA journal_mode = WAL"); con.execute("PRAGMA synchronous = NORMAL")
     con.executescript(SCHEMA)
+    view_row = con.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='matchup'").fetchone()
+    if view_row and "0.5" not in (view_row[0] or ""):
+        con.executescript(
+            "DROP VIEW IF EXISTS matchup;\n"
+            "CREATE VIEW matchup AS\n"
+            "  SELECT policy_id, lo AS row_team, hi AS col_team, lo_wins AS wins, hi_wins AS losses, ties, battles,\n"
+            "         (lo_wins + 0.5 * ties) / battles AS win_rate FROM cell WHERE battles > 0\n"
+            "  UNION ALL\n"
+            "  SELECT policy_id, hi, lo, hi_wins, lo_wins, ties, battles,\n"
+            "         (hi_wins + 0.5 * ties) / battles FROM cell WHERE battles > 0;\n"
+        )
     fmt = format_id or FORMAT
     con.execute("INSERT OR IGNORE INTO meta VALUES ('format_id', ?)", (fmt,))
     con.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', '1')")
@@ -179,6 +192,46 @@ def get_policy(con, row_policy=None, col_policy=None, simulator=None, note=None,
                     (fmt, row_policy, col_policy, simulator, note))
     return con.execute("SELECT policy_id FROM policy WHERE format_id=? AND row_policy=? AND col_policy=? AND simulator=?",
                        (fmt, row_policy, col_policy, simulator)).fetchone()[0]
+
+def _policy_matches_kind(row_policy, col_policy, kind):
+    if kind not in _POLICY_KINDS:
+        raise ValueError(f"unknown policy kind {kind!r}; expected one of {_POLICY_KINDS}")
+    if not row_policy or row_policy != col_policy or POLICY_TAG not in row_policy:
+        return False
+    if kind == "bc_shuffled":
+        return row_policy.startswith("bc_100.zip:")
+    return row_policy.startswith("rust_")
+
+def verify_policy(con, policy_id, *, kind="bc_shuffled", format_id=None):
+    """Verify `policy_id` exists in the expected format and matches `kind` (symmetric shuffled-slot policy)."""
+    expected_format = format_id or db_format(con)
+    row = con.execute(
+        "SELECT format_id, row_policy, col_policy FROM policy WHERE policy_id=?", (int(policy_id),)
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"policy {policy_id} not found")
+    policy_format, row_policy, col_policy = row
+    if policy_format != expected_format:
+        raise ValueError(f"policy {policy_id} has format_id={policy_format!r}, expected {expected_format!r}")
+    if not _policy_matches_kind(row_policy, col_policy, kind):
+        raise ValueError(f"policy {policy_id} ({row_policy!r}, {col_policy!r}) does not match kind {kind!r}")
+    return int(policy_id)
+
+def find_policy(con, *, kind="bc_shuffled", format_id=None):
+    """Find the single policy_id in `format_id` (default DB format) matching `kind`."""
+    if kind not in _POLICY_KINDS:
+        raise ValueError(f"unknown policy kind {kind!r}; expected one of {_POLICY_KINDS}")
+    expected_format = format_id or db_format(con)
+    rows = con.execute(
+        "SELECT policy_id, row_policy, col_policy FROM policy WHERE format_id=? ORDER BY policy_id",
+        (expected_format,),
+    ).fetchall()
+    matches = [int(pid) for pid, row_policy, col_policy in rows if _policy_matches_kind(row_policy, col_policy, kind)]
+    if len(matches) != 1:
+        raise ValueError(
+            f"expected 1 policy matching kind {kind!r} in format {expected_format!r}, found {len(matches)}: {matches}"
+        )
+    return matches[0]
 
 def add_team(con, paste, origin, validator=None, format_id=None):
     """Insert a team by its canonical form; returns (team_id, created)."""
@@ -435,57 +488,252 @@ def score_pastes(con, pastes, per_cell=8, set_name="top50", seed=None, origin="s
             else {"team_id": t, "score": None, "illegal": True} for t in ids]
 
 # ---------------------------------------------------------------- reading: scores and labels
+def _id_chunks(ids):
+    sorted_ids = sorted({int(team_id) for team_id in ids})
+    return [sorted_ids[start : start + SQL_CHUNK] for start in range(0, len(sorted_ids), SQL_CHUNK)]
+
+def cell_battles(con, policy_id, teams, opponents):
+    """{(lo, hi): battles} for unordered battled pairs (battles > 0) between `teams` and `opponents`.
+    Chunked by SQL_CHUNK to stay below SQLite's bind-parameter ceiling."""
+    team_chunks = _id_chunks(teams)
+    opp_chunks = _id_chunks(opponents)
+    if not team_chunks or not opp_chunks:
+        return {}
+    pid = int(policy_id)
+    found = {}
+    for team_chunk in team_chunks:
+        team_placeholders = ",".join("?" * len(team_chunk))
+        for opp_chunk in opp_chunks:
+            opp_placeholders = ",".join("?" * len(opp_chunk))
+            for lo_vals, hi_vals, lo_ph, hi_ph in (
+                (team_chunk, opp_chunk, team_placeholders, opp_placeholders),
+                (opp_chunk, team_chunk, opp_placeholders, team_placeholders),
+            ):
+                for lo, hi, battles in con.execute(
+                    f"SELECT lo, hi, battles FROM cell "
+                    f"WHERE policy_id=? AND battles > 0 AND lo IN ({lo_ph}) AND hi IN ({hi_ph})",
+                    [pid, *lo_vals, *hi_vals],
+                ):
+                    found[(int(lo), int(hi))] = int(battles)
+    return found
+
+def _battle_records_all_teams(con, policy_id, opp_chunks):
+    records = {}
+    pid = int(policy_id)
+    for chunk in opp_chunks:
+        placeholders = ",".join("?" * len(chunk))
+        for lo, hi, lo_wins, hi_wins, ties in con.execute(
+            f"SELECT lo, hi, lo_wins, hi_wins, ties FROM cell WHERE policy_id=? AND battles > 0 AND hi IN ({placeholders})",
+            [pid, *chunk],
+        ):
+            records[(int(lo), int(hi))] = (int(lo_wins), int(hi_wins), int(ties))
+        for lo, hi, lo_wins, hi_wins, ties in con.execute(
+            f"SELECT lo, hi, lo_wins, hi_wins, ties FROM cell WHERE policy_id=? AND battles > 0 AND lo IN ({placeholders})",
+            [pid, *chunk],
+        ):
+            records[(int(hi), int(lo))] = (int(hi_wins), int(lo_wins), int(ties))
+    return records
+
+def battle_records(con, policy_id, teams, opponents):
+    """{(team_id, opponent_id): (wins, losses, ties)} from `team_id`'s side for battled pairs (battles > 0).
+    Chunked by SQL_CHUNK to stay below SQLite's bind-parameter ceiling. Pass `teams=None` for all teams vs `opponents`."""
+    opp_chunks = _id_chunks(opponents)
+    if not opp_chunks:
+        return {}
+    if teams is None:
+        return _battle_records_all_teams(con, policy_id, opp_chunks)
+    team_chunks = _id_chunks(teams)
+    if not team_chunks:
+        return {}
+    pid = int(policy_id)
+    records = {}
+    for team_chunk in team_chunks:
+        team_placeholders = ",".join("?" * len(team_chunk))
+        for opp_chunk in opp_chunks:
+            opp_placeholders = ",".join("?" * len(opp_chunk))
+            for lo, hi, lo_wins, hi_wins, ties in con.execute(
+                f"SELECT lo, hi, lo_wins, hi_wins, ties FROM cell "
+                f"WHERE policy_id=? AND battles > 0 AND lo IN ({team_placeholders}) AND hi IN ({opp_placeholders})",
+                [pid, *team_chunk, *opp_chunk],
+            ):
+                records[(int(lo), int(hi))] = (int(lo_wins), int(hi_wins), int(ties))
+            for lo, hi, lo_wins, hi_wins, ties in con.execute(
+                f"SELECT lo, hi, lo_wins, hi_wins, ties FROM cell "
+                f"WHERE policy_id=? AND battles > 0 AND hi IN ({team_placeholders}) AND lo IN ({opp_placeholders})",
+                [pid, *team_chunk, *opp_chunk],
+            ):
+                records[(int(hi), int(lo))] = (int(hi_wins), int(lo_wins), int(ties))
+    return records
+
+def _cell_mean_var(wins, losses, ties, win_rate):
+    """Unbiased within-cell sample variance of the mean over {1.0, 0.5, 0.0} outcomes (p*(1-p) at n=1)."""
+    battles = wins + losses + ties
+    if battles > 1:
+        sample_var = (
+            wins * (1.0 - win_rate) ** 2 + losses * (0.0 - win_rate) ** 2 + ties * (0.5 - win_rate) ** 2
+        ) / (battles - 1)
+        return sample_var / battles
+    return win_rate * (1.0 - win_rate)
+
+def score_records(records, team_id, opp_weights, *, require_complete=False, pooled=False):
+    """Score one team from pre-fetched `(wins, losses, ties)` battle records over `opp_weights`.
+    Ties count as 0.5 wins; SE is unbiased within-cell sample variance over {1.0, 0.5, 0.0} outcomes."""
+    opponents = {int(opp_id): float(weight) for opp_id, weight in opp_weights.items() if int(opp_id) != int(team_id)}
+    mean_num = weight_sum = var_sum = pooled_points = 0.0
+    coverage = total_battles = 0
+    for opp_id, weight in opponents.items():
+        record = records.get((int(team_id), opp_id))
+        if record is None:
+            if require_complete:
+                raise KeyError(f"missing cell ({team_id}, {opp_id})")
+            continue
+        wins, losses, ties = record
+        battles = wins + losses + ties
+        if battles <= 0:
+            if require_complete:
+                raise KeyError(f"missing cell ({team_id}, {opp_id})")
+            continue
+        win_rate = (wins + 0.5 * ties) / battles
+        mean_num += weight * win_rate
+        weight_sum += weight
+        var_sum += (weight ** 2) * _cell_mean_var(wins, losses, ties, win_rate)
+        pooled_points += wins + 0.5 * ties
+        total_battles += battles
+        coverage += 1
+    if coverage == 0 or weight_sum <= 0.0:
+        return {"team_id": int(team_id), "score": None, "coverage": 0, "columns": len(opponents), "battles": 0, "se": None}
+    team_score = (pooled_points / total_battles) if pooled else (mean_num / weight_sum)
+    standard_error = None if pooled else (math.sqrt(var_sum) / weight_sum)
+    return {
+        "team_id": int(team_id), "score": team_score, "coverage": coverage,
+        "columns": len(opponents), "battles": total_battles, "se": standard_error,
+    }
+
 def row_cells(con, policy_id, team, cols):
     """{col: (wins, battles)} for the tested cells of one row; untested columns are absent."""
-    out = {}
-    for c in cols:
-        if c == team: continue
-        lo, hi = (team, c) if team < c else (c, team)
-        r = con.execute("SELECT lo_wins, hi_wins, battles FROM cell WHERE policy_id=? AND lo=? AND hi=?",
-                        (policy_id, lo, hi)).fetchone()
-        if r and r[2] > 0: out[c] = (r[0] if team == lo else r[1], r[2])
-    return out
+    records = battle_records(con, policy_id, [team], cols)
+    return {opp_id: (wins, wins + losses + ties) for (_, opp_id), (wins, losses, ties) in records.items()}
 
 def _no_heldout_set(set_name, evaluation):
     if set_name == H.SET_NAME and not evaluation:
         raise H.HeldoutLeak(f"column set {set_name!r} is the held-out evaluation set; use evaluate_final")
 
-def score(con, policy_id, team, set_name="top50", evaluation=False, held=None):
+def _pooled_panel_all_rows(con, policy_id, cols, excluded, require_complete):
+    """Chunked SQL pooled-score aggregation over all teams battled against `cols`."""
+    c_sorted = sorted(cols)
+    c_set = set(c_sorted)
+    pid = int(policy_id)
+    acc = {}
+    for start in range(0, len(c_sorted), SQL_CHUNK):
+        chunk = c_sorted[start : start + SQL_CHUNK]
+        ph = ",".join("?" * len(chunk))
+        q = (
+            f"SELECT t, SUM(w), SUM(ti), SUM(n), COUNT(DISTINCT m) FROM ("
+            f"  SELECT hi AS t, lo AS m, hi_wins AS w, ties AS ti, battles AS n "
+            f"  FROM cell WHERE policy_id=? AND battles > 0 AND lo IN ({ph})"
+            f"  UNION ALL "
+            f"  SELECT lo AS t, hi AS m, lo_wins AS w, ties AS ti, battles AS n "
+            f"  FROM cell WHERE policy_id=? AND battles > 0 AND hi IN ({ph})"
+            f") GROUP BY t"
+        )
+        for tid, w, ti, n, n_opp in con.execute(q, [pid, *chunk, pid, *chunk]):
+            tid = int(tid)
+            if tid in excluded:
+                continue
+            prev = acc.get(tid)
+            if prev is None:
+                acc[tid] = [int(w), int(ti), int(n), int(n_opp)]
+            else:
+                prev[0] += int(w); prev[1] += int(ti); prev[2] += int(n); prev[3] += int(n_opp)
+    out = {}
+    for tid, (w, ti, n, n_opp) in acc.items():
+        need = len(c_sorted) - (1 if tid in c_set else 0)
+        if n <= 0 or (require_complete and n_opp != need):
+            continue
+        out[tid] = {"team_id": tid, "score": (w + 0.5 * ti) / n, "coverage": n_opp,
+                    "columns": need, "battles": n, "se": None}
+    return out
+
+def score_panel(con, policy_id, teams, opp_weights, *, evaluation=False, held=None,
+                require_complete=False, pooled=False):
+    """Batch-score `teams` (or all battled teams when `teams is None`) against `opp_weights` in chunked queries.
+    Enforces held-out contamination isolation unless `evaluation=True`."""
+    held_set = frozenset() if evaluation else (heldout_ids(con) if held is None else frozenset(held))
+    cols = {int(c): float(w) for c, w in opp_weights.items() if evaluation or int(c) not in held_set}
+    if not cols:
+        return {}
+    if teams is None:
+        if pooled:
+            return _pooled_panel_all_rows(con, policy_id, cols, held_set, require_complete)
+        records = battle_records(con, policy_id, None, cols)
+        team_ids = sorted({r for r, _ in records if r not in held_set})
+    else:
+        team_ids = [int(t) for t in teams]
+        if not evaluation:
+            bad = held_set & set(team_ids)
+            if bad:
+                raise H.HeldoutLeak(f"team {sorted(bad)[0]} is a held-out team; it has no search fitness")
+        records = battle_records(con, policy_id, team_ids, cols)
+    out = {}
+    for tid in team_ids:
+        if require_complete:
+            need = {c: w for c, w in cols.items() if c != tid}
+            if any((tid, c) not in records for c in need):
+                continue
+        out[tid] = score_records(records, tid, cols, require_complete=require_complete, pooled=pooled)
+    return out
+
+def score(con, policy_id, team, set_name="top50", evaluation=False, held=None, *, opp_weights=None):
     """A team's objective value: its row averaged over the set's columns (set weights,
-    equal by default), with coverage and standard error. The team's own column is skipped.
-    Search fitness never sees ranks 51-100: held-out columns are dropped from any set, and
-    scoring a held-out team or the held-out set raises (evaluation=True is evaluate_final's)."""
-    _no_heldout_set(set_name, evaluation)
+    equal by default), crediting ties as 0.5 with unbiased within-cell sample standard error.
+    The team's own column is skipped. Search fitness never sees ranks 51-100: held-out columns
+    are dropped from any set, and scoring a held-out team or the held-out set raises
+    (evaluation=True is evaluate_final's)."""
+    if opp_weights is None:
+        _no_heldout_set(set_name, evaluation)
     if not evaluation:
         held = heldout_ids(con) if held is None else held
         if team in held: raise H.HeldoutLeak(f"team {team} is a held-out team; it has no search fitness")
-    members = con.execute("SELECT team_id, weight FROM team_set WHERE set_name=?", (set_name,)).fetchall()
-    cols = {c: w for c, w in members if c != team and (evaluation or c not in held)}
-    cells = row_cells(con, policy_id, team, cols)
-    if not cells:
-        return {"team_id": team, "score": None, "coverage": 0, "columns": len(cols), "battles": 0, "se": None}
-    W = sum(cols[c] for c in cells)
-    s = sum(cols[c] * w / n for c, (w, n) in cells.items()) / W
-    var = sum((cols[c] / W) ** 2 * (w / n) * (1 - w / n) / n for c, (w, n) in cells.items())
-    return {"team_id": team, "score": s, "coverage": len(cells), "columns": len(cols),
-            "battles": sum(n for _, n in cells.values()), "se": math.sqrt(var)}
+    if opp_weights is None:
+        members = con.execute("SELECT team_id, weight FROM team_set WHERE set_name=?", (set_name,)).fetchall()
+    else:
+        members = opp_weights.items()
+    cols = {int(c): float(w) for c, w in members if int(c) != int(team) and (evaluation or int(c) not in held)}
+    records = battle_records(con, policy_id, [team], cols)
+    return score_records(records, team, cols)
 
 def labels(con, policy_id, set_name="top50", min_coverage=None):
     """Team-level surrogate labels: every team with at least one cell against the set.
     Held-out teams (ranks 51-100) are never labelled: they are not training data."""
     _no_heldout_set(set_name, False)
     held = heldout_ids(con)
-    members = [m for m in set_members(con, set_name) if m not in held]
-    min_coverage = len(members) - 1 if min_coverage is None else min_coverage
-    rows = [r[0] for r in con.execute(
-        "SELECT DISTINCT t FROM (SELECT lo AS t FROM cell WHERE policy_id=? UNION SELECT hi FROM cell WHERE policy_id=?)",
-        (policy_id, policy_id))]
-    out = []
-    for t in rows:
-        if t in held: continue
-        s = score(con, policy_id, t, set_name, held=held)
-        if s["score"] is not None and s["coverage"] >= min_coverage: out.append(s)
-    return out
+    members = con.execute("SELECT team_id, weight FROM team_set WHERE set_name=?", (set_name,)).fetchall()
+    opp_weights = {int(c): float(w) for c, w in members if int(c) not in held}
+    min_coverage = len(opp_weights) - 1 if min_coverage is None else min_coverage
+    panel = score_panel(con, policy_id, None, opp_weights, held=held)
+    return [s for s in panel.values() if s["score"] is not None and s["coverage"] >= min_coverage]
+
+def held_out_cell_count(con, policy_id):
+    """Count `cell` rows for `policy_id` touching any held-out team (0 on non-Reg-M-B databases)."""
+    held = sorted(heldout_ids(con))
+    if not held:
+        return 0
+    pid = int(policy_id)
+    if len(held) <= SQL_CHUNK:
+        ph = ",".join("?" * len(held))
+        return int(con.execute(
+            f"SELECT COUNT(*) FROM cell WHERE policy_id=? AND (lo IN ({ph}) OR hi IN ({ph}))",
+            [pid, *held, *held],
+        ).fetchone()[0])
+    pairs = set()
+    for start in range(0, len(held), SQL_CHUNK):
+        chunk = held[start : start + SQL_CHUNK]
+        ph = ",".join("?" * len(chunk))
+        pairs.update(con.execute(
+            f"SELECT lo, hi FROM cell WHERE policy_id=? AND (lo IN ({ph}) OR hi IN ({ph}))",
+            [pid, *chunk, *chunk],
+        ).fetchall())
+    return len(pairs)
 
 def purge_heldout(con, dry_run=False):
     """Delete every matrix entry that involves a held-out team (48-field identity), as row or column:
