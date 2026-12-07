@@ -266,7 +266,8 @@ def _field_values() -> dict[str, list[Any]]:
     return {**named, 'statPoints': list(STAT_POINT_VALUES)}
 
 
-def _probe(field: str, value: Any, position: Any) -> list[Piece]:
+def probe_pieces(field: str, value: Any, position: Any) -> list[Piece]:
+    """Build compact JSON pieces for one probe Pokémon with `field` set to `value`."""
     mon = json.loads(json.dumps(PROBE))
     if field == 'moves':
         mon['moves'][position] = value
@@ -287,7 +288,7 @@ def slot_lengths(tokenizer: Tokenizer) -> dict[str, int]:
         longest = 0
         for value in values:
             for position in positions.get(field, [None]):
-                counts = value_tokens(tokenizer, _probe(field, value, position))
+                counts = value_tokens(tokenizer, probe_pieces(field, value, position))
                 place = (0, field) if position is None else (0, field, position)
                 longest = max(longest, counts[place])
         lengths[field] = longest

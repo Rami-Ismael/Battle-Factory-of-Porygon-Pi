@@ -16,7 +16,6 @@ Key contract invariants (`code/docs/ettin-encoder-diffusion.md`):
 from __future__ import annotations
 
 import hashlib
-import json
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -27,11 +26,28 @@ import numpy as np
 import torch
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
 import mask_paste
 import masked_diffusion_text as diffusion_text
+import team_codec
+from team_codec import (
+    EXCLUDED_TEAMS_FILE as EXCLUDED_TEAMS_FILE,
+    VOCAB_FILE,
+    RegMBVocab,
+    canonical_lineup_from_team as canonical_lineup_from_team,
+    canonical_lineups_from_npz as canonical_lineups_from_npz,
+    canonical_team_key_84,
+    canonical_team_key_from_team as canonical_team_key_from_team,
+    canonical_team_keys_from_npz as canonical_team_keys_from_npz,
+    decode_team_84 as decode_team_84,
+    display_name,
+    empty_move_token_id,
+    load_regmb_vocab,
+)
 
 NULL_ASK = 'n/a'
 TEXT_LIMIT = 1024
@@ -39,8 +55,6 @@ TIME_EPSILON = 1e-3
 WEIGHT_EPS = 1e-6
 LABEL_NOISE_DEFAULT = 1.0 / 48.0
 ASK_DROPOUT_DEFAULT = 0.15
-VOCAB_FILE = Path(__file__).resolve().parents[1] / 'data/regmb-vocabulary.json'
-EXCLUDED_TEAMS_FILE = Path(__file__).resolve().parents[1] / 'data/masked-lora-excluded-teams.json'
 NATS_CHECK_1024_FILE = Path(__file__).resolve().parents[1] / 'data/nats_check_1024.npz'
 NATS_CHECK_1024_SHA256 = '5a0878ed971b0604bc50856c40296d54f3c0dfa780f89913a87d90e2816f0231'
 EXPECTED_TABLE_SHA256 = '91908441ab0d4f524a15369a62a9649b880f7e9434a1fea382d3382dbe8a7e4c'
@@ -128,14 +142,6 @@ ETTIN_SCALES: dict[str, EttinScaleSpec] = {
 
 
 @dataclass(frozen=True)
-class RegMBVocab:
-    """Regulation M-B token-ID to display-name tables from code/data/regmb-vocabulary.json."""
-
-    itos: dict[str, list[str]]
-    names: dict[str, str]
-
-
-@dataclass(frozen=True)
 class EttinBatch:
     """Fixed-width minibatch ready for Ettin MDLM loss."""
 
@@ -152,48 +158,15 @@ class EttinBatch:
             self.slot_pad_mask.to(device),
         )
 
-
-def load_regmb_vocab(path: Path = VOCAB_FILE) -> RegMBVocab:
-    raw = json.loads(path.read_text())
-    itos = {k: ['[MASK]', *sorted(set(v))] for k, v in raw['values'].items()}
-    return RegMBVocab(itos=itos, names=raw['names'])
-
-
-def display_name(vocab: RegMBVocab, field: str, token_id: int) -> str:
-    raw = vocab.itos[field][token_id]
-    if not raw:
-        return ''
-    return vocab.names.get(raw, raw)
-
-
-def empty_move_token_id(vocab: RegMBVocab) -> int:
-    """Return the `.npz` token ID for an empty `""` move slot (`1` in Regulation M-B, `0` if absent)."""
-    moves = vocab.itos.get('move', ())
-    try:
-        return int(moves.index(''))
-    except ValueError:
-        return 0
-
-
-def decode_team_84(row: Sequence[int] | np.ndarray, vocab: RegMBVocab) -> mask_paste.Team:
-    """Decode one 84-field row from an `.npz` table into a Mask Lab Team."""
-    vals = [int(v) for v in row]
-    team: mask_paste.Team = []
-    for s in range(6):
-        base = s * 8
-        stat_points = {stat: vals[48 + s * 6 + j] - 1 for j, stat in enumerate(mask_paste.STATS)}
-        team.append({
-            'slot': s + 1,
-            'species': display_name(vocab, 'species', vals[base + 0]),
-            'ability': display_name(vocab, 'ability', vals[base + 1]),
-            'item': display_name(vocab, 'item', vals[base + 2]),
-            'moves': [display_name(vocab, 'move', vals[base + 3 + j]) for j in range(4)],
-            'nature': display_name(vocab, 'nature', vals[base + 7]),
-            'statPoints': stat_points,
-            'ivs': dict.fromkeys(mask_paste.STATS, 31),
-            'level': 50,
-        })
-    return team
+    def slice(self, start: int, end: int, *, device: str | torch.device | None = None) -> EttinBatch:
+        """Return rows `[start:end]` of this batch, optionally moved to `device`."""
+        sliced = EttinBatch(
+            self.input_ids[start:end],
+            self.labels[start:end],
+            self.attention_mask[start:end],
+            self.slot_pad_mask[start:end],
+        )
+        return sliced.to(device) if device is not None else sliced
 
 
 def make_blank_all6_task(team: mask_paste.Team | None = None) -> dict[str, Any]:
@@ -227,8 +200,8 @@ def _tokenize_value_in_context(
     pad_id: int,
 ) -> list[int]:
     """Tokenize one field value inside its exact JSON context and right-pad with `pad_id`."""
-    pieces = diffusion_text._probe(field, value, position)
-    text, where = diffusion_text.render(pieces, lambda _, val: mask_paste.value_text(val))
+    pieces = diffusion_text.probe_pieces(field, value, position)
+    text, where = diffusion_text.render(pieces, lambda _, val: team_codec.value_text(val))
     encoded = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)
     ids = encoded['input_ids']
     spans = [tuple(o) for o in encoded['offset_mapping']]
@@ -296,6 +269,63 @@ def _verify_fixed_width_headers(
     return ref_built, ref_ids, ref_ids[:prefix_end].copy(), ask_prefixes, prefix_end
 
 
+@dataclass(frozen=True)
+class _SlotRecord:
+    """Parsed slot metadata built once per `EttinFastBatcher` so callers never parse slot-path strings."""
+
+    slot: diffusion_text.SlotSpan
+    mon_idx: int
+    field: str
+    subfield: str | int | None
+    table_key: str
+    semantic_group_id: int
+    positions: tuple[int, ...]
+
+
+def _parse_slot_record(slot: diffusion_text.SlotSpan) -> _SlotRecord:
+    mon_idx = int(slot.path.split('[', 1)[1].split(']', 1)[0])
+    rest = slot.path.split('.', 1)[1]
+    if rest.startswith('moves['):
+        subfield: str | int | None = int(rest.split('[', 1)[1].split(']', 1)[0])
+        table_key = f'moves[{subfield}]'
+        sub_idx = _SEMANTIC_SUBGROUP_MAP[table_key]
+    elif rest.startswith('statPoints.'):
+        subfield = rest.split('.', 1)[1]
+        table_key = f'statPoints.{subfield}'
+        sub_idx = 8
+    else:
+        subfield = None
+        table_key = rest
+        sub_idx = _SEMANTIC_SUBGROUP_MAP[rest]
+    positions = tuple(range(slot.first_token, slot.first_token + slot.length))
+    return _SlotRecord(
+        slot=slot,
+        mon_idx=mon_idx,
+        field=slot.field,
+        subfield=subfield,
+        table_key=table_key,
+        semantic_group_id=mon_idx * 9 + sub_idx,
+        positions=positions,
+    )
+
+
+def _resolve_table_key(field: str, subfield: str | int | None) -> str:
+    if field in ('species', 'item', 'ability', 'nature'):
+        if subfield is not None:
+            raise ValueError(f'field={field!r} does not accept subfield={subfield!r}')
+        return field
+    if field == 'moves':
+        idx = 0 if subfield is None else int(subfield)
+        if not (0 <= idx <= 3):
+            raise ValueError(f'moves subfield must be in 0..3, got {subfield!r}')
+        return f'moves[{idx}]'
+    if field == 'statPoints':
+        if subfield not in mask_paste.STATS:
+            raise ValueError(f'statPoints subfield must be one of {mask_paste.STATS}, got {subfield!r}')
+        return f'statPoints.{subfield}'
+    raise ValueError(f'Unknown field {field!r}; choose from {FIELD_TYPES}')
+
+
 class EttinFastBatcher:
     """Pre-tokenized vectorized batch assembler matching `masked_diffusion_text.training_target` bit-for-bit."""
 
@@ -326,8 +356,12 @@ class EttinFastBatcher:
         self.seq_len = len(blank_ids)
 
         self.slots = built.slots
+        self._slot_records: tuple[_SlotRecord, ...] = tuple(_parse_slot_record(s) for s in self.slots)
+        self._slot_by_key: dict[tuple[int, str, str | int | None], _SlotRecord] = {
+            (r.mon_idx, r.field, r.subfield): r for r in self._slot_records
+        }
         self.slot_indices = np.array(
-            [pos for s in self.slots for pos in range(s.first_token, s.first_token + s.length)],
+            [pos for r in self._slot_records for pos in r.positions],
             dtype=np.int64,
         )
         self.num_slot_tokens = len(self.slot_indices)
@@ -335,24 +369,25 @@ class EttinFastBatcher:
         self.slot_mask[self.slot_indices] = True
 
         self._tables = self._build_all_tables()
-        self._slot_lookup = {s.path: s for s in self.slots}
         self.semantic_group_ids, self.mon_group_ids, self.slot_field_type_ids = self._build_group_maps()
         self.num_semantic_groups = NUM_SEMANTIC_GROUPS
         self.num_mon_groups = NUM_MON_GROUPS
+        self._group_tensors_cpu: tuple[torch.Tensor, torch.Tensor, torch.Tensor] = (
+            torch.from_numpy(self.semantic_group_ids).to(dtype=torch.long),
+            torch.from_numpy(self.mon_group_ids).to(dtype=torch.long),
+            torch.from_numpy(self.slot_field_type_ids).to(dtype=torch.long),
+        )
 
     def _build_group_maps(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Precompute 54-group semantic-field IDs, 6-group whole-Pokémon IDs, and 6-type field IDs (#559)."""
         sem_ids = np.full(self.seq_len, -1, dtype=np.int64)
         mon_ids = np.full(self.seq_len, -1, dtype=np.int64)
         ft_ids = np.full(self.seq_len, -1, dtype=np.int64)
-        for slot in self.slots:
-            mon_idx = int(slot.path.split('[')[1].split(']')[0])
-            rest = slot.path.split('.', 1)[1]
-            sub_idx = 8 if rest.startswith('statPoints.') else _SEMANTIC_SUBGROUP_MAP[rest]
-            sl = slice(slot.first_token, slot.first_token + slot.length)
-            sem_ids[sl] = mon_idx * 9 + sub_idx
-            mon_ids[sl] = mon_idx
-            ft_ids[sl] = FIELD_TYPE_TO_ID[slot.field]
+        for rec in self._slot_records:
+            sl = slice(rec.slot.first_token, rec.slot.first_token + rec.slot.length)
+            sem_ids[sl] = rec.semantic_group_id
+            mon_ids[sl] = rec.mon_idx
+            ft_ids[sl] = FIELD_TYPE_TO_ID[rec.field]
         if len(set(sem_ids[self.slot_indices].tolist())) != NUM_SEMANTIC_GROUPS:
             raise ValueError(f'Expected {NUM_SEMANTIC_GROUPS} semantic groups across slots')
         if len(set(mon_ids[self.slot_indices].tolist())) != NUM_MON_GROUPS:
@@ -373,7 +408,91 @@ class EttinFastBatcher:
             tables[f'statPoints.{stat}'] = _build_stat_table(
                 self.tokenizer, stat, self.slot_lens['statPoints'], self.pad_id
             )
+        for arr in tables.values():
+            arr.setflags(write=False)
         return tables
+
+    def slot_positions(
+        self,
+        *,
+        mon_indices: Sequence[int] | None = None,
+        field: str | None = None,
+        subfields: Sequence[str | int] | None = None,
+    ) -> list[int]:
+        """Return ordered token positions matching optional `(mon_indices, field, subfields)` filters."""
+        if field is not None and field not in FIELD_TYPES:
+            raise ValueError(f'Unknown field {field!r}; choose from {FIELD_TYPES}')
+        mon_filter: set[int] | None = None
+        if mon_indices is not None:
+            mon_filter = {int(m) for m in mon_indices}
+            if any(not (0 <= m < NUM_MON_GROUPS) for m in mon_filter):
+                raise ValueError(f'mon_indices must be in 0..{NUM_MON_GROUPS - 1}, got {mon_indices!r}')
+        sub_filter = None if subfields is None else set(subfields)
+        out: list[int] = []
+        for rec in self._slot_records:
+            if mon_filter is not None and rec.mon_idx not in mon_filter:
+                continue
+            if field is not None and rec.field != field:
+                continue
+            if sub_filter is not None and rec.subfield not in sub_filter:
+                continue
+            out.extend(rec.positions)
+        return out
+
+    def field_token_table(
+        self,
+        field: str,
+        *,
+        subfield: str | int | None = None,
+        include_empty: bool = False,
+    ) -> np.ndarray:
+        """Return a read-only `[N, slot_len]` token-ID table for `(field, subfield)`."""
+        key = _resolve_table_key(field, subfield)
+        arr = self._tables[key]
+        view = (arr if include_empty else arr[1:]).view()
+        view.setflags(write=False)
+        return view
+
+    def slot_group_tensors(self, device: str | torch.device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return `(semantic_group_ids, mon_group_ids, slot_field_type_ids)` as `int64` tensors on `device`."""
+        dev = torch.device(device)
+        sem, mon, ft = self._group_tensors_cpu
+        return sem.to(device=dev), mon.to(device=dev), ft.to(device=dev)
+
+    def infill_canvas(
+        self,
+        task: dict[str, Any],
+        *,
+        ask: float | None = None,
+    ) -> tuple[list[int], list[list[int]], list[diffusion_text.SlotSpan]]:
+        """Assemble the fixed-width 644-token `[PAD]`-padded infill canvas for a Mask Lab task.
+
+        Visible fields are right-padded with `[PAD]` to match training layout, while every slot
+        covered by `task['masked_paths']` remains `[MASK]`. Returns `(ids, masked_spans, masked_slots)`.
+        """
+        ids = self.blank_canvas_ids(ask).tolist()
+        masked_paths = set(task['masked_paths'])
+        masked_slots: list[diffusion_text.SlotSpan] = []
+        for rec in self._slot_records:
+            if any(rec.slot.path == p or rec.slot.path.startswith(p + '.') for p in masked_paths):
+                masked_slots.append(rec.slot)
+                continue
+            mon = task['original'][rec.mon_idx]
+            if rec.field == 'moves':
+                pos: Any = int(rec.subfield)
+                val: Any = mon['moves'][pos]
+            elif rec.field == 'statPoints':
+                pos = str(rec.subfield)
+                val = int(mon['statPoints'][pos])
+            else:
+                pos = None
+                val = mon[rec.field]
+            toks = _tokenize_value_in_context(
+                self.tokenizer, rec.field, val, pos, rec.slot.length, self.pad_id
+            )
+            ids[rec.slot.first_token:rec.slot.first_token + rec.slot.length] = toks
+        spans = [list(range(s.first_token, s.first_token + s.length)) for s in masked_slots]
+        return ids, spans, masked_slots
 
     @staticmethod
     def _ask_bucket_index(ask: float) -> int:
@@ -422,13 +541,13 @@ class EttinFastBatcher:
         for s in range(6):
             base = s * 8
             for json_field, col_off, _ in _NPZ_COL_MAP:
-                span = self._slot_lookup[f'team[{s}].{json_field}']
+                span = self._slot_by_key[(s, json_field, None)].slot
                 out[:, span.first_token:span.first_token + span.length] = self._tables[json_field][rows_x[:, base + col_off]]
             for j in range(4):
-                span = self._slot_lookup[f'team[{s}].moves[{j}]']
+                span = self._slot_by_key[(s, 'moves', j)].slot
                 out[:, span.first_token:span.first_token + span.length] = self._tables[f'moves[{j}]'][rows_x[:, base + 3 + j]]
             for k, stat in enumerate(mask_paste.STATS):
-                span = self._slot_lookup[f'team[{s}].statPoints.{stat}']
+                span = self._slot_by_key[(s, 'statPoints', stat)].slot
                 out[:, span.first_token:span.first_token + span.length] = self._tables[f'statPoints.{stat}'][rows_x[:, 48 + s * 6 + k]]
 
     def training_name_length_reference(self, rows_x: np.ndarray) -> dict[str, dict[str, float]]:
@@ -654,94 +773,6 @@ def load_214k_npz(
         'n_val_nats_excluded': int(n_val_excluded),
         'nats_check_1024_sha256': nats_sha,
     }
-
-
-def canonical_team_key_84(row: Sequence[int] | np.ndarray) -> tuple[tuple[int, ...], ...]:
-    """Canonical 84-field team key ignoring Pokémon slot order and move order (matches epoch_legality.team_key)."""
-    vals = [int(v) for v in row]
-    mons = []
-    for s in range(6):
-        f = vals[s * 8:(s + 1) * 8]
-        mons.append((*f[:3], *sorted(f[3:7]), f[7], *vals[48 + s * 6:48 + (s + 1) * 6]))
-    return tuple(sorted(mons))
-
-
-def canonical_team_key_from_team(team: mask_paste.Team) -> tuple[tuple[Any, ...], ...]:
-    """Canonical 84-field team key from a parsed Mask Lab Team dict (species/ability/item/moves/nature/statPoints)."""
-    mons = []
-    for mon in team:
-        if mon is None:
-            raise ValueError('cannot compute canonical key on an incomplete team')
-        sp = tuple(int(mon['statPoints'][stat]) for stat in mask_paste.STATS)
-        moves = tuple(sorted(_norm_id(m) for m in mon['moves']))
-        mons.append((
-            _norm_id(mon['species']),
-            _norm_id(mon['ability']),
-            _norm_id(mon['item']),
-            moves,
-            _norm_nature(mon['nature']),
-            sp,
-        ))
-    return tuple(sorted(mons))
-
-
-_NEUTRAL_NATURES = frozenset({'bashful', 'docile', 'hardy', 'quirky', 'serious'})
-
-
-def _norm_id(text: str) -> str:
-    return ''.join(ch for ch in (text or '').lower() if ch.isalnum())
-
-
-def _norm_nature(text: str) -> str:
-    n = _norm_id(text)
-    return 'serious' if n in _NEUTRAL_NATURES else n
-
-
-def canonical_lineup_from_team(team: mask_paste.Team) -> tuple[str, ...]:
-    """Canonical six-species line-up key ignoring slot order (sorted normalized species IDs)."""
-    species = []
-    for mon in team:
-        if mon is None:
-            raise ValueError('cannot compute canonical line-up on an incomplete team')
-        species.append(_norm_id(mon['species']))
-    return tuple(sorted(species))
-
-
-def canonical_team_keys_from_npz(rows_x: np.ndarray, vocab: RegMBVocab) -> set[tuple[tuple[Any, ...], ...]]:
-    """Build exact canonical team-key set matching `canonical_team_key_from_team` for fast copy detection."""
-    itos_sp = [_norm_id(v) for v in vocab.itos['species']]
-    itos_ab = [_norm_id(v) for v in vocab.itos['ability']]
-    itos_it = [_norm_id(v) for v in vocab.itos['item']]
-    itos_mv = [_norm_id(v) for v in vocab.itos['move']]
-    itos_nt = [_norm_nature(v) for v in vocab.itos['nature']]
-    keys: set[tuple[tuple[Any, ...], ...]] = set()
-    for row in rows_x:
-        mons = []
-        for s in range(6):
-            b = s * 8
-            moves = tuple(sorted((itos_mv[int(row[b + 3])], itos_mv[int(row[b + 4])],
-                                  itos_mv[int(row[b + 5])], itos_mv[int(row[b + 6])])))
-            sp = tuple(int(row[48 + s * 6 + j]) - 1 for j in range(6))
-            mons.append((
-                itos_sp[int(row[b + 0])],
-                itos_ab[int(row[b + 1])],
-                itos_it[int(row[b + 2])],
-                moves,
-                itos_nt[int(row[b + 7])],
-                sp,
-            ))
-        keys.add(tuple(sorted(mons)))
-    return keys
-
-
-def canonical_lineups_from_npz(rows_x: np.ndarray, vocab: RegMBVocab) -> set[tuple[str, ...]]:
-    """Build exact canonical six-species line-up set matching `canonical_lineup_from_team` for novelty checks."""
-    arr = np.asarray(rows_x, dtype=np.int64)
-    if len(arr) == 0:
-        return set()
-    itos_sp = [_norm_id(v) for v in vocab.itos['species']]
-    unique_sp = np.unique(np.sort(arr[:, 0:48:8], axis=1), axis=0)
-    return {tuple(sorted(itos_sp[int(i)] for i in row)) for row in unique_sp}
 
 
 def training_name_length_reference(batcher: EttinFastBatcher, rows_x: np.ndarray) -> dict[str, dict[str, float]]:

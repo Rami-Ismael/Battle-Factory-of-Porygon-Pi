@@ -67,6 +67,10 @@ test_rust_matchup_runner.py
 test_foul_play_label_pilot.py
 test_foul_play_matchup_predictor.py
 test_foul_play_stat_points.py
+test_cuda_vram_autotune.py
+test_team_codec.py
+test_ettin_mdlm_checkpoint.py
+test_ettin_mdlm_objective.py
 test_ettin_mdlm.py
 test_ettin_mdlm_eval.py
 test_ettin_lr_sweep_report.py

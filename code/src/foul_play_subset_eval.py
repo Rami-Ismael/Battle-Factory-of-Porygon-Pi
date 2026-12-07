@@ -284,9 +284,8 @@ def run_battle(out_dir: Path = OUT_DIR, smoke: bool = False, workers: int = 8, a
         iterations=30_000,
         workers=workers,
         flush_every=100,
-        evidence=None,
+        evidence_root=ev_root,
     )
-    RMR.EVIDENCE = ev_root
     pid = runner.register(con)
     state["battle_policy"] = dict(
         policy_id=pid,
@@ -360,24 +359,16 @@ def _load_split_scores(db_file: str, policy_id: int, team_ids: list[int]) -> dic
     val_set = {meta_ids[m] for m in split["validation"]}
     all_meta = train_set | val_set
     uniq = sorted(set(int(t) for t in team_ids))
-    acc = {t: {"training": [0, 0], "validation": [0, 0], "all49": [0, 0]} for t in uniq}
-    ph_m = ",".join("?" * len(all_meta))
-    meta_list = sorted(all_meta)
-    for start in range(0, len(uniq), 400):
-        chunk = uniq[start : start + 400]
-        ph_t = ",".join("?" * len(chunk))
-        sql = (
-            f"SELECT lo, hi, lo_wins, hi_wins, battles FROM cell WHERE policy_id = ? "
-            f"AND ((lo IN ({ph_t}) AND hi IN ({ph_m})) OR (hi IN ({ph_t}) AND lo IN ({ph_m})))"
-        )
-        for lo, hi, lw, hw, n in con.execute(sql, [policy_id, *chunk, *meta_list, *chunk, *meta_list]):
-            for me, op, w in ((lo, hi, lw), (hi, lo, hw)):
-                if me in acc and op in all_meta:
-                    side = "training" if op in train_set else "validation"
-                    acc[me][side][0] += w
-                    acc[me][side][1] += n
-                    acc[me]["all49"][0] += w
-                    acc[me]["all49"][1] += n
+    acc = {t: {"training": [0.0, 0], "validation": [0.0, 0], "all49": [0.0, 0]} for t in uniq}
+    records = MDB.battle_records(con, policy_id, uniq, all_meta)
+    for (team_id, opponent_id), (wins, losses, ties) in records.items():
+        battles = wins + losses + ties
+        score_points = wins + 0.5 * ties
+        side = "training" if opponent_id in train_set else "validation"
+        acc[team_id][side][0] += score_points
+        acc[team_id][side][1] += battles
+        acc[team_id]["all49"][0] += score_points
+        acc[team_id]["all49"][1] += battles
     out = {}
     for t, sides in acc.items():
         out[t] = {s: (w / n if n else float("nan")) for s, (w, n) in sides.items()}

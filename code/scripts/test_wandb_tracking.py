@@ -214,6 +214,68 @@ class WandbHelpers(unittest.TestCase):
         self.assertEqual(got["checkpoint"], "stat84_test.pt")
         self.assertIn("patience" not in got and "3 epochs", got["stop_reason"])
 
+    def test_epoch_and_summary_metrics_log_decoupled_illegal_share_checkpoint_selection(self):
+        ep1 = {
+            "epoch": 1,
+            "train_loss": 1.8,
+            "val_loss": 1.6,
+            "illegal_share": 0.25,
+            "unreadable_share": 0.0,
+            "errors_per_team": 0.5,
+            "best_illegal_share": 0.375,
+            "unguided_legality": {"illegal_share": 0.375, "unreadable_share": 0.0, "errors_per_team": 0.75, "effective_species": 22.0},
+        }
+        ep3 = {
+            "epoch": 3,
+            "train_loss": 1.1,
+            "val_loss": 1.2,
+            "illegal_share": 0.40,
+            "unreadable_share": 0.0,
+            "errors_per_team": 1.0,
+            "best_illegal_share": 0.375,
+            "unguided_legality": {"illegal_share": 0.625, "unreadable_share": 0.25, "errors_per_team": 1.5, "effective_species": 18.0},
+        }
+        em = WT.epoch_metrics(ep1, best_val_loss=1.6)
+        self.assertAlmostEqual(em["best_illegal_share"], 0.375)
+        self.assertAlmostEqual(em["unguided/illegal_share"], 0.375)
+
+        info = {
+            "best_epoch": 1,
+            "best_metric": "unguided_illegal_share",
+            "best_metric_value": 0.375,
+            "best_selection_key": [0.375, 0.0, 0.75, 1.6],
+            "best_illegal_share": 0.375,
+            "best_unreadable_share": 0.0,
+            "best_errors_per_team": 0.75,
+            "best_val_loss_at_best_epoch": 1.6,
+            "stop_metric": "val_loss",
+            "best_val_loss": 1.2,
+            "best_val_loss_epoch": 3,
+            "stopped_epoch": 3,
+            "curves": [ep1, ep3],
+        }
+        sm = WT.summary_metrics(info, stop_reason="epoch_cap", checkpoint_name="/tmp/run.pt")
+        self.assertEqual(sm["best_epoch"], 1)
+        self.assertEqual(sm["best_metric"], "unguided_illegal_share")
+        self.assertEqual(sm["stop_metric"], "val_loss")
+        self.assertEqual(sm["best_selection_key"], [0.375, 0.0, 0.75, 1.6])
+        self.assertAlmostEqual(sm["best_metric_value"], 0.375)
+        self.assertAlmostEqual(sm["best_illegal_share"], 0.375)
+        self.assertAlmostEqual(sm["best_unreadable_share"], 0.0)
+        self.assertAlmostEqual(sm["best_errors_per_team"], 0.75)
+        self.assertAlmostEqual(sm["best_val_loss_at_best_epoch"], 1.6)
+        self.assertAlmostEqual(sm["best_val_loss"], 1.2)
+        self.assertEqual(sm["best_val_loss_epoch"], 3)
+        self.assertAlmostEqual(sm["best_guided_illegal_share"], 0.25)
+        self.assertAlmostEqual(sm["best_unguided_illegal_share"], 0.375)
+        self.assertAlmostEqual(sm["best_unguided_effective_species"], 22.0)
+        self.assertAlmostEqual(sm["final_unguided_illegal_share"], 0.625)
+
+        # Missing best_val_loss in info must not be silently filled with val_loss at best_epoch (L4).
+        info_no_min = {k: v for k, v in info.items() if k != "best_val_loss"}
+        sm_no_min = WT.summary_metrics(info_no_min)
+        self.assertNotIn("best_val_loss", sm_no_min)
+
     def test_cli_args_build_tracker_with_tags_and_group(self):
         p = WT.add_cli_args(argparse.ArgumentParser())
         args = p.parse_args(["--wandb-mode", "offline", "--wandb-project", "demo", "--wandb-entity", "org",

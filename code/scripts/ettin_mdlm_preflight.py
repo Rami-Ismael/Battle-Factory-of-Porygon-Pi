@@ -19,6 +19,7 @@ import json
 import sys
 import time
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -31,13 +32,15 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
-import checkpoints as ckpt_io
+import cuda_vram_autotune as vram_tune
+import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
+import ettin_mdlm_objective as eobj
 import ettin_mdlm_sample as esample
 import ettin_mdlm_train as etrain
 import inplace_prompt_grid as ipg
 import masked_diffusion_text as diffusion_text
-import masked_lora_trainer as lora_t
+import team_codec
 import wandb_tracking as wandb_track
 
 NATS_HELD_OUT_COUNT = 1024
@@ -84,25 +87,25 @@ def check_dataset_separation_and_coverage(
 ) -> dict[str, Any]:
     """Verify SHA-256, zero overlap with excluded/held-out sets (train AND val vs nats_check 1,024), and 644-token coverage."""
     sha_ok = data['sha256'] == edata.EXPECTED_TABLE_SHA256
-    excluded = lora_t.load_excluded_groups(edata.EXCLUDED_TEAMS_FILE)
+    excluded = team_codec.load_excluded_groups(team_codec.EXCLUDED_TEAMS_FILE)
     train_x, val_x = data['train_x'], data['val_x']
 
     overlaps = {'top50': 0, 'ranks51_100': 0, 'heldout_grid': 0}
-    vocab = lora_t.load_regmb_vocab(edata.VOCAB_FILE)
+    vocab = batcher.vocab
     all_rows = np.concatenate([train_x, val_x], axis=0)
     for row in all_rows:
-        key = lora_t.row_48_key(row, vocab)
+        key = team_codec.row_48_key(row, vocab)
         for group_name, group_keys in excluded.items():
             if key in group_keys:
                 overlaps[group_name] += 1
 
-    train_keys = {edata.canonical_team_key_84(r) for r in train_x}
-    val_keys = {edata.canonical_team_key_84(r) for r in val_x}
+    train_keys = {team_codec.canonical_team_key_84(r) for r in train_x}
+    val_keys = {team_codec.canonical_team_key_84(r) for r in val_x}
     train_val_overlap = len(train_keys & val_keys)
 
     nats_rows, nats_sha = edata.load_nats_check_1024()
     nats_checked = len(nats_rows)
-    nats_keys = [edata.canonical_team_key_84(r) for r in nats_rows]
+    nats_keys = [team_codec.canonical_team_key_84(r) for r in nats_rows]
     nats_train_overlap = sum(1 for k in nats_keys if k in train_keys)
     nats_val_overlap = sum(1 for k in nats_keys if k in val_keys)
     live_parity_ok = True
@@ -212,7 +215,7 @@ def _offline_tracker(out_dir: Path, run_name: str, cfg: etrain.TrainConfig, *, t
         name=etrain.reader_run_name(cfg.scale, cfg.init_mode, run_name),
         job_type='preflight',
         tags=list(tags),
-        config=etrain.asdict(cfg),
+        config=asdict(cfg),
         mode='offline',
         dir=str(wandb_dir),
     )
@@ -247,7 +250,7 @@ def _decode_overfit_probe(
 
     val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
     names = ipg.vocabulary()
-    mon0_slots = [p for s in batcher.slots if s.path.startswith('team[0].') for p in range(s.first_token, s.first_token + s.length)]
+    mon0_slots = batcher.slot_positions(mon_indices=(0,))
     probe_rng = np.random.default_rng(0)
     try:
         for i in range(4):
@@ -457,10 +460,7 @@ def check_16_team_blank_memorization(
     curves = rec['curves']
     init_ep, final_ep = curves[0], curves[-1]
 
-    final_ckpt = ckpt_io.load_checkpoint(mem_dir / f'overfit_16_blank_{scale}_final.pt', map_location='cpu')
-    eval_model = etrain.build_ettin_model(scale, init_mode='pretrained', seed=seed)
-    eval_model.load_state_dict(final_ckpt['model_state_dict'])
-    eval_model.to(device).eval()
+    eval_model, _ = eckpt.load_ema_checkpoint(mem_dir / f'overfit_16_blank_{scale}_final.pt', device=device)
 
     known_keys = edata.canonical_team_keys_from_npz(sub_x, batcher.vocab)
     decode_probe = _decode_overfit_probe(
@@ -593,10 +593,7 @@ def check_256_team_overfit_and_decode(
     curves = rec['curves']
     init_ep, final_ep = curves[0], curves[-1]
 
-    final_ckpt = ckpt_io.load_checkpoint(overfit_dir / f'overfit_256_{scale}_final.pt', map_location='cpu')
-    eval_model = etrain.build_ettin_model(scale, init_mode='pretrained', seed=seed)
-    eval_model.load_state_dict(final_ckpt['model_state_dict'])
-    eval_model.to(device).eval()
+    eval_model, _ = eckpt.load_ema_checkpoint(overfit_dir / f'overfit_256_{scale}_final.pt', device=device)
 
     known_keys = edata.canonical_team_keys_from_npz(sub_x, batcher.vocab)
     decode_probe = _decode_overfit_probe(
@@ -648,11 +645,11 @@ def benchmark_decode_throughput(
     *,
     device: torch.device,
     batch_sizes: Sequence[int] = (8, 16),
-    steps: int = 128,
+    steps: int = esample.DEFAULT_STEPS,
     guidance: float = 2.0,
     use_amp_bf16: bool = False,
 ) -> dict[str, Any]:
-    """Synchronized end-to-end 128-pass ask-only CFG decode throughput benchmark."""
+    """Synchronized end-to-end 324-pass (1 token/pass) ask-only CFG decode throughput benchmark."""
     model.eval()
     cond_row = torch.from_numpy(batcher.blank_canvas_ids(0.53)).to(device)
     uncond_row = torch.from_numpy(batcher.blank_canvas_ids(None)).to(device)
@@ -737,7 +734,7 @@ def run_mps_smoke_arms(
     """Run local MPS smoke training for both pretrained and random-init Ettin arms + 128-pass eye-read decodes."""
     from showdown_validator import Validator
 
-    tok = etrain.load_ettin_tokenizer(scale)
+    tok = eckpt.load_tokenizer(scale)
     batcher = edata.EttinFastBatcher(tok)
     results: dict[str, Any] = {}
     val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
@@ -773,10 +770,7 @@ def run_mps_smoke_arms(
             )
             with _offline_tracker(out_dir, cfg.run_name, cfg, tags=['ettin', 'preflight', 'smoke', init_mode]) as tracker:
                 rec = etrain.train_ettin_mdlm(cfg, validate_fn=val, tracker=tracker)
-            best_ckpt = ckpt_io.load_checkpoint(arm_dir / f'{arm}_smoke.pt', map_location='cpu')
-            preview_model = etrain.build_ettin_model(scale, init_mode=init_mode, seed=0)
-            preview_model.load_state_dict(best_ckpt['model_state_dict'])
-            preview_model.to(device).eval()
+            preview_model, _ = eckpt.load_ema_checkpoint(arm_dir / f'{arm}_smoke.pt', device=device)
             previews = esample.decode_eye_read_previews(
                 preview_model,
                 batcher,
@@ -829,10 +823,9 @@ def run_phase_bundle_smoke(
     showdown_dir: str | None = None,
 ) -> dict[str, Any]:
     """Local MPS/CPU smoke preflight for `#559` (all-global + 50/20/30 + uniform + WSD trunk & cooldown + eval load)."""
-    import ettin_mdlm_eval as eeval
     from showdown_validator import Validator
 
-    tok = etrain.load_ettin_tokenizer(scale)
+    tok = eckpt.load_tokenizer(scale)
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(table_path)
     sep = check_dataset_separation_and_coverage(data, batcher, table_path=table_path)
@@ -859,15 +852,17 @@ def run_phase_bundle_smoke(
             warmup_steps=4,
             adam_beta2=0.98,
             patience=0,
-            best_metric='val_unweighted_ce',
+            best_metric='unguided_illegal_share',
+            stop_metric='val_unweighted_ce',
             global_attn_every_n_layers=1,
-            mask_mix=etrain.PHASE_BUNDLE_MASK_MIX,
+            mask_mix=eobj.PHASE_BUNDLE_MASK_MIX,
             loss_weighting='uniform',
             constraint_probe_teams=min(64, val_rows),
             seed=0,
             device=device.type,
             amp_bf16=False,
             legality_teams=legality_teams,
+            unguided_legality_teams=legality_teams,
             legality_steps=legality_steps,
             legality_batch=min(8, legality_teams),
             max_train_rows=train_rows,
@@ -880,8 +875,9 @@ def run_phase_bundle_smoke(
             trunk_rec = etrain.train_ettin_mdlm(trunk_cfg, tokenizer=tok, dataset=data, validate_fn=val, tracker=tracker)
 
         best_ckpt_path = arm_dir / f'{trunk_cfg.run_name}.pt'
-        loaded_model, loaded_meta = eeval.load_ettin_ema_checkpoint(best_ckpt_path, device=device)
-        etrain.verify_attention_config(loaded_model, 1)
+        loaded_model, loaded_meta = eckpt.load_ema_checkpoint(
+            best_ckpt_path, device=device, global_attn_every_n_layers=1
+        )
 
         previews = esample.decode_eye_read_previews(
             loaded_model,
@@ -915,9 +911,10 @@ def run_phase_bundle_smoke(
             warmup_steps=0,
             adam_beta2=0.99,
             patience=0,
-            best_metric='val_unweighted_ce',
+            best_metric='unguided_illegal_share',
+            stop_metric='val_unweighted_ce',
             global_attn_every_n_layers=1,
-            mask_mix=etrain.PHASE_BUNDLE_MASK_MIX,
+            mask_mix=eobj.PHASE_BUNDLE_MASK_MIX,
             loss_weighting='uniform',
             init_from_checkpoint=str(best_ckpt_path),
             constraint_probe_teams=min(64, val_rows),
@@ -925,6 +922,7 @@ def run_phase_bundle_smoke(
             device=device.type,
             amp_bf16=False,
             legality_teams=legality_teams,
+            unguided_legality_teams=legality_teams,
             legality_steps=legality_steps,
             legality_batch=min(8, legality_teams),
             max_train_rows=train_rows,
@@ -1031,14 +1029,14 @@ def run_cuda_preflight(
     global_attn_every_n_layers: int | None = None,
     global_batch: int = 128,
     legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS,
-    target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
+    target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
 ) -> dict[str, Any]:
     """Colab CUDA preflight: SHA-256, held-out split, ordering bias, `amp_bf16` parity (<0.5), VRAM batch autotune, 128-pass benchmark, & 3 eye-read decodes."""
     from showdown_validator import Validator
 
     device = torch.device('cuda')
     spec = edata.ETTIN_SCALES[scale]
-    tok = etrain.load_ettin_tokenizer(scale)
+    tok = eckpt.load_tokenizer(scale)
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(table_path)
     sha_ok = data['sha256'] == edata.EXPECTED_TABLE_SHA256
@@ -1049,32 +1047,37 @@ def run_cuda_preflight(
         raise RuntimeError(f'Dataset separation check failed on CUDA preflight: {sep}')
     ordering_check = check_ordering_bias(batcher, data['train_x'], data['train_w'], data['val_x'])
 
-    model = etrain.build_ettin_model(
+    model = eckpt.build_model(
         scale,
         init_mode='pretrained',
         seed=0,
         global_attn_every_n_layers=global_attn_every_n_layers,
     ).to(device)
     batch, _, _ = batcher.assemble(data['train_x'][:8], data['train_w'][:8])
-    bf16_parity = etrain.verify_cuda_bf16_parity(model, batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5)
-    recommended_batches = etrain.autotune_cuda_batch_sizes(
+    bf16_parity = eckpt.verify_cuda_bf16_parity(model, batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5)
+    objective = eobj.EttinMdlmObjective(batcher, device=device, use_amp_bf16=True)
+    knobs = etrain.make_cuda_vram_knobs(
         model,
         batcher,
         data['train_x'],
         data['train_w'],
         data['val_x'],
         data['val_w'],
-        device=device,
+        objective=objective,
         global_batch=global_batch,
         base_micro_batch=spec.default_micro_batch,
         base_val_batch=32,
         base_legality_batch=16,
         legality_teams=legality_teams,
-        use_amp_bf16=True,
-        target_vram_frac=target_vram_frac,
         include_ema_overhead=True,
         include_optim_overhead=True,
     )
+    recommended_batches = vram_tune.autotune_cuda_batches(
+        knobs,
+        device=device,
+        target_vram_frac=target_vram_frac,
+        metadata={'global_batch': int(global_batch)},
+    ).to_receipt_dict()
     print(
         f'[cuda-preflight] VRAM autotune ({recommended_batches["gpu_name"]}, '
         f'{recommended_batches["total_mem_mib"]:.0f} MiB, target {target_vram_frac:.0%}, '
@@ -1089,11 +1092,10 @@ def run_cuda_preflight(
     rec_leg = int(recommended_batches['legality_batch'])
     decode_batch_sizes = tuple(sorted({min(16, rec_leg), rec_leg}))
     bench = benchmark_decode_throughput(
-        model, batcher, device=device, batch_sizes=decode_batch_sizes, steps=128, guidance=2.0, use_amp_bf16=True
+        model, batcher, device=device, batch_sizes=decode_batch_sizes,
+        steps=esample.DEFAULT_STEPS, guidance=2.0, use_amp_bf16=True,
     )
-    probe_bench = etrain.evaluate_constraint_mass_probes(
-        model, batcher, data['val_x'], data['val_w'], device=device, use_amp_bf16=True, max_teams=64
-    )
+    probe_bench = objective.evaluate_constraint_probes(model, data['val_x'], data['val_w'], max_teams=64)
     val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
     try:
         previews = esample.decode_eye_read_previews(
@@ -1114,7 +1116,7 @@ def run_cuda_preflight(
         (p.get('emitted_special_tokens', {}).get('slot_special_counts') or {}).get('mask', 1) == 0
         for p in previews
     )
-    bundle_manifest = etrain._read_bundle_manifest()
+    prov = eckpt.collect_provenance()
     return {
         'passed': bool(
             sha_ok and sep['passed'] and ordering_check['passed'] and bf16_parity.get('passed')
@@ -1124,8 +1126,8 @@ def run_cuda_preflight(
         'gpu_name': torch.cuda.get_device_name(0),
         'global_attn_every_n_layers': getattr(model.config, 'global_attn_every_n_layers', None),
         'layer_types': list(getattr(model.config, 'layer_types', ()) or ()) or None,
-        'git_commit': etrain._git_head_sha(),
-        'bundle_sha256': bundle_manifest.get('bundle_sha256') if bundle_manifest else None,
+        'git_commit': prov['git_commit'],
+        'bundle_sha256': prov['bundle_sha256'],
         'table_sha256': data['sha256'],
         'separation_and_coverage': sep,
         'ordering_bias_check': ordering_check,
@@ -1156,7 +1158,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     p.add_argument('--global-attn-every-n-layers', type=int, default=None)
     p.add_argument('--global-batch', type=int, default=128)
     p.add_argument('--legality-teams', type=int, default=esample.DEFAULT_LEGALITY_TEAMS)
-    p.add_argument('--target-vram-frac', type=float, default=etrain.DEFAULT_TARGET_VRAM_FRAC)
+    p.add_argument('--target-vram-frac', type=float, default=vram_tune.DEFAULT_TARGET_VRAM_FRAC)
     p.add_argument('--showdown-dir', default=None)
     args = p.parse_args(argv)
 
@@ -1177,22 +1179,22 @@ def main(argv: Sequence[str] | None = None) -> None:
                 target_vram_frac=float(args.target_vram_frac),
             )
         except Exception as exc:
-            bundle_manifest = etrain._read_bundle_manifest()
+            prov = eckpt.collect_provenance()
             report = {
                 'passed': False,
                 'scale': args.scale,
-                'git_commit': etrain._git_head_sha(),
-                'bundle_sha256': bundle_manifest.get('bundle_sha256') if bundle_manifest else None,
+                'git_commit': prov['git_commit'],
+                'bundle_sha256': prov['bundle_sha256'],
                 'error': f'{type(exc).__name__}: {exc}',
             }
-        etrain._atomic_write_json(out_path, report)
+        eckpt.atomic_write_json(out_path, report)
         print(json.dumps({k: v for k, v in report.items() if k != 'sample_previews'}, indent=2), flush=True)
         if not report['passed']:
             raise SystemExit(1)
         return
 
     if args.mode == 'phase-bundle-smoke':
-        device = etrain.resolve_device('auto')
+        device = eckpt.resolve_device('auto')
         report = run_phase_bundle_smoke(
             table_path,
             out_dir,
@@ -1202,15 +1204,15 @@ def main(argv: Sequence[str] | None = None) -> None:
             showdown_dir=args.showdown_dir,
         )
         out_path = out_dir / f'phase_bundle_smoke_{args.scale}.json'
-        out_path.write_text(json.dumps(report, indent=2) + '\n')
+        eckpt.atomic_write_json(out_path, report)
         print(json.dumps({k: v for k, v in report.items() if k != 'sample_previews'}, indent=2), flush=True)
         if not report['passed']:
             raise SystemExit(1)
         return
 
-    device = etrain.resolve_device('auto')
+    device = eckpt.resolve_device('auto')
     print(f'[preflight] device={device} scale={args.scale}', flush=True)
-    tok = etrain.load_ettin_tokenizer(args.scale)
+    tok = eckpt.load_tokenizer(args.scale)
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(table_path)
 
@@ -1278,9 +1280,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         flush=True,
     )
 
-    print('[6/7] Synchronized end-to-end 128-pass CFG decode throughput benchmark...', flush=True)
-    bench_model = etrain.build_ettin_model(args.scale, init_mode='pretrained', seed=0).to(device)
-    bench = benchmark_decode_throughput(bench_model, batcher, device=device, batch_sizes=(8, 16), steps=128)
+    print(f'[6/7] Synchronized end-to-end {esample.DEFAULT_STEPS}-pass CFG decode throughput benchmark...', flush=True)
+    bench_model = eckpt.build_model(args.scale, init_mode='pretrained', seed=0).to(device)
+    bench = benchmark_decode_throughput(
+        bench_model, batcher, device=device, batch_sizes=(8, 16), steps=esample.DEFAULT_STEPS,
+    )
     for row in bench['benchmarks']:
         print(
             f'      B={row["batch_size"]:2d}: {row["seconds"]:.2f}s ({row["sec_per_team"]:.3f}s/team, '
@@ -1331,7 +1335,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         },
     }
     report_path = out_dir / f'preflight_{args.scale}.json'
-    report_path.write_text(json.dumps(full_report, indent=2) + '\n')
+    eckpt.atomic_write_json(report_path, full_report)
     print(f'[preflight] DONE passed={all_passed} -> {report_path}', flush=True)
     if not all_passed:
         raise SystemExit(1)

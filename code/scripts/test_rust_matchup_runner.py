@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE / "src"))
 import heldout as H
 import matchup_db as M
 import rust_matchup_runner as R
@@ -179,6 +180,94 @@ class RustRunner(unittest.TestCase):
         rows = [json.loads(x) for x in (Path(self.d.name) / "ev" / "battles.jsonl").read_text().splitlines()]
         self.assertEqual(len(rows), 6)
         self.assertEqual(json.loads((Path(self.d.name) / "ev" / "summary.json").read_text())["battles"], 6)
+
+    def test_regf_database_is_isolated_from_regmb_and_never_mixes(self):
+        regf_path = Path(self.d.name) / "matchup_regf.sqlite"
+        con_f = M.connect(regf_path, format_id=R.REGF_FORMAT)
+        self.addCleanup(con_f.close)
+        self.assertEqual(M.db_format(con_f), R.REGF_FORMAT)
+        # Re-opening a Reg F DB as Reg M-B must fail loudly
+        with self.assertRaises(ValueError):
+            M.connect(regf_path, format_id=R.REGMB_FORMAT)
+        # Registering a Reg F runner against the Reg M-B DB must fail loudly
+        rf_runner = R.RustMatchupRunner(format_id=R.REGF_FORMAT, play=FakePlay(), prov=PROV,
+                                        evidence=Path(self.d.name) / "ev_rf")
+        with self.assertRaises(ValueError):
+            rf_runner.register(self.con)
+        # Registering a Reg M-B runner against the Reg F DB must fail loudly
+        mb_runner = self.runner(FakePlay())
+        with self.assertRaises(ValueError):
+            mb_runner.register(con_f)
+        # Reg F runner registers and plays cleanly on the Reg F DB with format tagged on every game
+        with con_f:
+            rf_ids = [con_f.execute(
+                "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, grid_hash, legal) "
+                "VALUES (?, ?, ?, ?, ?, 'vgc-bench', ?, 1)",
+                (R.REGF_FORMAT, n, paste(n), n, n, f"grid-{n}")).lastrowid for n in "abcd"]
+        play = FakePlay()
+        rf_runner = R.RustMatchupRunner(format_id=R.REGF_FORMAT, play=play, prov=PROV,
+                                        evidence=Path(self.d.name) / "ev_rf2")
+        pid = rf_runner.register(con_f)
+        self.assertEqual(M.ensure(con_f, pid, rf_ids[:2], rf_ids[2:], 2, seed=523, runner=rf_runner), 8)
+        self.assertTrue(all(g.get("format") == R.REGF_FORMAT for g in play.games))
+        self.assertEqual(con_f.execute("SELECT format_id FROM policy WHERE policy_id=?", (pid,)).fetchone()[0], R.REGF_FORMAT)
+        # Reg M-B DB remained untouched
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM cell").fetchone()[0], 0)
+
+    def test_regf_database_rejects_regmb_default_policy_runner_and_heldout_ops(self):
+        regf_path = Path(self.d.name) / "matchup_regf_guards.sqlite"
+        con_f = M.connect(regf_path, format_id=R.REGF_FORMAT)
+        self.addCleanup(con_f.close)
+        with con_f:
+            rf_ids = [con_f.execute(
+                "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, grid_hash, legal) "
+                "VALUES (?, ?, ?, ?, ?, 'vgc-bench', ?, 1)",
+                (R.REGF_FORMAT, n, paste(n), n, n, f"grid-{n}")).lastrowid for n in "abcd"]
+        # Default BC policy, BC runner, Reg M-B runner, and Reg M-B seed/heldout helpers must all refuse a Reg F DB
+        with self.assertRaises(ValueError):
+            M.get_policy(con_f)
+        rf_runner = R.RustMatchupRunner(format_id=R.REGF_FORMAT, play=FakePlay(), prov=PROV,
+                                        evidence=Path(self.d.name) / "ev_rf_guard")
+        pid = rf_runner.register(con_f)
+        with self.assertRaises(ValueError):
+            M.ensure(con_f, pid, rf_ids[:1], rf_ids[2:3], 1, runner=None)
+        mb_runner = self.runner(FakePlay())
+        with self.assertRaises(ValueError):
+            M.ensure(con_f, pid, rf_ids[:1], rf_ids[2:3], 1, runner=mb_runner)
+        for fn in (M.seed, M.seed_heldout, M.purge_heldout):
+            with self.assertRaises(ValueError):
+                fn(con_f)
+        with self.assertRaises(ValueError):
+            M.evaluate_final(con_f, pid, rf_ids[:1], per_cell=1, runner=rf_runner)
+
+    def test_regf_spreads_verifier_checks_meta_exclusion(self):
+        scripts_dir = str(CODE / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import build_regf_matchup_db as B
+        self.assertTrue(B.check_regf_spreads())
+        bad_spreads = Path(self.d.name) / "bad_spreads.json"
+        bad_spreads.write_text(json.dumps({"_format": R.REGF_FORMAT, "_excluded": {"meta50_sample": []}}))
+        with self.assertRaises(ValueError):
+            B.check_regf_spreads(bad_spreads)
+
+    def test_evidence_root_creates_isolated_run_folders_without_mutating_global(self):
+        orig_global = R.EVIDENCE
+        root = Path(self.d.name) / "isolated_ev_root"
+        with self.assertRaises(ValueError):
+            R.RustMatchupRunner(evidence=root / "fixed", evidence_root=root, play=FakePlay(), prov=PROV)
+        runner = R.RustMatchupRunner(evidence_root=root, play=FakePlay(), prov=PROV)
+        pid = runner.register(self.con)
+        M.ensure(self.con, pid, self.ids[:1], self.ids[2:3], 1, seed=1, runner=runner)
+        first_folder = Path(runner.last["evidence"])
+        M.ensure(self.con, pid, self.ids[:1], self.ids[2:3], 2, seed=2, runner=runner)
+        second_folder = Path(runner.last["evidence"])
+        self.assertEqual(R.EVIDENCE, orig_global)
+        self.assertEqual(first_folder.parent, root)
+        self.assertEqual(second_folder.parent, root)
+        self.assertNotEqual(first_folder, second_folder)
+        self.assertTrue((first_folder / "config.json").exists())
+        self.assertTrue((second_folder / "config.json").exists())
 
 
 FAKE_WORKER = r"""

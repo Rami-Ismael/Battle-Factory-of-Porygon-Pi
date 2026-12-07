@@ -1,0 +1,544 @@
+"""Interface-level CPU-only tests for Ettin model lifecycle & checkpoint codec (`ettin_mdlm_checkpoint.py`)."""
+from __future__ import annotations
+
+import json
+import math
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.nn as nn
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+import checkpoints as ckpt_io
+import ettin_mdlm_checkpoint as eckpt
+import ettin_mdlm_data as edata
+from early_stopping import EarlyStopper, TrainingSelection
+
+
+class TinyModernBertLayer(nn.Module):
+    def __init__(self, local_attention: tuple[int, int]) -> None:
+        super().__init__()
+        self.attn = types.SimpleNamespace(local_attention=local_attention)
+
+
+class TinyModernBertForMaskedLM(nn.Module):
+    """Minimal ModernBERT-shaped model implementing tied weights, sparse head, and layer metadata."""
+
+    def __init__(
+        self,
+        *,
+        vocab_size: int = 64,
+        dim: int = 16,
+        pad_id: int | None = 0,
+        config: Any = None,
+        tie_on_init: bool = False,
+        force_bad_local_attn_layer: int | None = None,
+    ) -> None:
+        super().__init__()
+        self.config = config
+        self.grad_checkpointing_enabled = False
+        self.grad_checkpointing_kwargs: dict[str, Any] | None = None
+        self.model = nn.Module()
+        self.model.embeddings = nn.Module()
+        self.model.embeddings.tok_embeddings = nn.Embedding(vocab_size, dim, padding_idx=pad_id)
+        self.model.proj = nn.Linear(dim, dim, bias=False)
+        self.model.norm = nn.LayerNorm(dim)
+        num_layers = int(getattr(config, 'num_hidden_layers', 7)) if config is not None else 7
+        layer_types = list(getattr(config, 'layer_types', ()) or ['full_attention' if i % 3 == 0 else 'sliding_attention' for i in range(num_layers)])
+        layers = []
+        for idx in range(num_layers):
+            la = (-1, -1) if layer_types[idx] == 'full_attention' else (64, 64)
+            if force_bad_local_attn_layer == idx:
+                la = (64, 64)
+            layers.append(TinyModernBertLayer(la))
+        self.model.layers = nn.ModuleList(layers)
+
+        def _backbone_forward(input_ids: torch.Tensor, attention_mask: torch.Tensor):
+            if attention_mask.ndim != 2:
+                raise ValueError('expected 2D attention_mask')
+            h = self.model.embeddings.tok_embeddings(input_ids)
+            h = self.model.norm(h + self.model.proj(h)) * attention_mask.unsqueeze(-1).to(h.dtype)
+            return types.SimpleNamespace(last_hidden_state=h)
+
+        self.model.forward = _backbone_forward  # type: ignore[method-assign]
+        self.head = nn.Sequential(nn.Linear(dim, dim, bias=False), nn.GELU(), nn.LayerNorm(dim))
+        self.decoder = nn.Linear(dim, vocab_size, bias=True)
+        if tie_on_init:
+            self.tie_weights()
+
+    def tie_weights(self) -> None:
+        self.decoder.weight = self.model.embeddings.tok_embeddings.weight
+
+    def gradient_checkpointing_enable(self, gradient_checkpointing_kwargs: dict[str, Any] | None = None) -> None:
+        self.grad_checkpointing_enabled = True
+        self.grad_checkpointing_kwargs = dict(gradient_checkpointing_kwargs or {})
+
+    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+        h = self.model(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
+        return types.SimpleNamespace(logits=self.decoder(self.head(h)))
+
+
+class FakeHubModelAdapter:
+    """Deterministic ModernBERT-shaped `HubModelAdapter` requiring zero HF network or `transformers`."""
+
+    def __init__(
+        self,
+        *,
+        local_rope_theta: float = 160000.0,
+        global_rope_theta: float = 160000.0,
+        num_hidden_layers: int = 7,
+        vocab_size: int = 64,
+        dim: int = 16,
+        force_bad_local_attn_layer: int | None = None,
+    ) -> None:
+        self.local_rope_theta = local_rope_theta
+        self.global_rope_theta = global_rope_theta
+        self.num_hidden_layers = num_hidden_layers
+        self.vocab_size = vocab_size
+        self.dim = dim
+        self.force_bad_local_attn_layer = force_bad_local_attn_layer
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def load_tokenizer(self, repo: str, *, revision: str) -> Any:
+        self.calls.append(('load_tokenizer', {'repo': repo, 'revision': revision}))
+        return types.SimpleNamespace(repo=repo, revision=revision, mask_token_id=1, pad_token_id=0)
+
+    def load_config(self, repo: str, *, revision: str) -> Any:
+        self.calls.append(('load_config', {'repo': repo, 'revision': revision}))
+        n = 3
+        return types.SimpleNamespace(
+            num_hidden_layers=self.num_hidden_layers,
+            global_attn_every_n_layers=n,
+            local_rope_theta=self.local_rope_theta,
+            global_rope_theta=self.global_rope_theta,
+            layer_types=['full_attention' if i % n == 0 else 'sliding_attention' for i in range(self.num_hidden_layers)],
+            reference_compile=True,
+            _attn_implementation='eager',
+        )
+
+    def load_pretrained_model(self, repo: str, *, revision: str, config: Any, dtype: torch.dtype) -> nn.Module:
+        self.calls.append(('load_pretrained_model', {'repo': repo, 'revision': revision, 'dtype': dtype, 'config': config}))
+        torch.manual_seed(101)
+        return TinyModernBertForMaskedLM(
+            vocab_size=self.vocab_size,
+            dim=self.dim,
+            pad_id=0,
+            config=config,
+            tie_on_init=False,
+            force_bad_local_attn_layer=self.force_bad_local_attn_layer,
+        ).to(dtype=dtype)
+
+    def build_random_model(self, config: Any, *, attn_implementation: str) -> nn.Module:
+        self.calls.append(('build_random_model', {'attn_implementation': attn_implementation, 'config': config}))
+        return TinyModernBertForMaskedLM(
+            vocab_size=self.vocab_size,
+            dim=self.dim,
+            pad_id=0,
+            config=config,
+            tie_on_init=False,
+            force_bad_local_attn_layer=self.force_bad_local_attn_layer,
+        )
+
+
+class EttinCheckpointCodecTest(unittest.TestCase):
+    def test_build_model_enforces_sdpa_compile_padding_tied_weights_and_all_global_rope(self) -> None:
+        hub = FakeHubModelAdapter()
+        tok = eckpt.load_tokenizer('17m', hub=hub)
+        self.assertEqual(tok.repo, edata.ETTIN_SCALES['17m'].repo)
+        self.assertEqual(tok.revision, edata.ETTIN_SCALES['17m'].revision)
+
+        model = eckpt.build_model(
+            '17m',
+            init_mode='pretrained',
+            grad_checkpointing=True,
+            global_attn_every_n_layers=1,
+            hub=hub,
+        )
+        self.assertFalse(model.config.reference_compile)
+        self.assertEqual(model.config._attn_implementation, 'sdpa')
+        self.assertEqual(model.config.global_attn_every_n_layers, 1)
+        self.assertEqual(model.config.layer_types, ['full_attention'] * 7)
+        self.assertIsNone(model.model.embeddings.tok_embeddings.padding_idx)
+        self.assertEqual(
+            model.model.embeddings.tok_embeddings.weight.data_ptr(),
+            model.decoder.weight.data_ptr(),
+        )
+        self.assertTrue(model.grad_checkpointing_enabled)
+        self.assertEqual(model.grad_checkpointing_kwargs, {'use_reentrant': False})
+
+        # Confirm [PAD]=0 receives non-zero input embedding gradient after build_model clears padding_idx.
+        inp = torch.tensor([[0, 0, 1, 2]])
+        h = model.model(inp, torch.ones_like(inp)).last_hidden_state
+        (h[:, 0] * torch.linspace(1.0, 2.0, h.shape[-1])).sum().backward()
+        self.assertGreater(float(model.model.embeddings.tok_embeddings.weight.grad[0].abs().sum().item()), 0.0)
+
+        # Random-init builds with sdpa and respects seed deterministically.
+        r1 = eckpt.build_model('17m', init_mode='random', seed=7, hub=hub)
+        r2 = eckpt.build_model('17m', init_mode='random', seed=7, hub=hub)
+        for k, v in r1.state_dict().items():
+            self.assertTrue(torch.equal(v, r2.state_dict()[k]), k)
+
+        with self.assertRaises(ValueError):
+            eckpt.build_model('17m', init_mode='unknown', hub=hub)
+
+    def test_build_model_rejects_rope_theta_mismatch_and_planted_sliding_layer(self) -> None:
+        bad_rope_hub = FakeHubModelAdapter(local_rope_theta=10000.0, global_rope_theta=160000.0)
+        with self.assertRaises(ValueError):
+            eckpt.build_model('17m', init_mode='pretrained', global_attn_every_n_layers=1, hub=bad_rope_hub)
+        with self.assertRaises(ValueError):
+            eckpt.build_model('17m', init_mode='pretrained', global_attn_every_n_layers=2, hub=bad_rope_hub)
+
+        bad_layer_hub = FakeHubModelAdapter(force_bad_local_attn_layer=2)
+        with self.assertRaises(RuntimeError):
+            eckpt.build_model('17m', init_mode='pretrained', global_attn_every_n_layers=1, hub=bad_layer_hub)
+
+    def test_resolve_amp_bf16_forbids_mps_bf16(self) -> None:
+        with self.assertRaises(ValueError):
+            eckpt.resolve_amp_bf16(True, torch.device('mps'))
+        self.assertFalse(eckpt.resolve_amp_bf16(False, torch.device('mps')))
+        self.assertFalse(eckpt.resolve_amp_bf16(True, torch.device('cpu')))
+
+    def test_sparse_slot_logits_matches_full_forward_for_bool_mask_1d_and_2d_indices(self) -> None:
+        hub = FakeHubModelAdapter()
+        model = eckpt.build_model('17m', init_mode='random', seed=3, hub=hub)
+        ids = torch.randint(2, 64, (3, 10))
+        attn = torch.ones_like(ids)
+        full_logits = model(ids, attn).logits
+
+        # 2D boolean mask [B, L] -> [N_masked, V]
+        mask = torch.zeros((3, 10), dtype=torch.bool)
+        mask[0, [1, 4]] = True
+        mask[1, [2, 3, 7]] = True
+        mask[2, [0]] = True
+        out_bool = eckpt.sparse_slot_logits(model, ids, attn, mask)
+        self.assertEqual(tuple(out_bool.shape), (6, 64))
+        self.assertTrue(torch.allclose(out_bool, full_logits[mask], atol=1e-5))
+
+        # 1D integer slot indices [S] -> [B, S, V]
+        idx_1d = torch.tensor([1, 4, 8], dtype=torch.long)
+        out_1d = eckpt.sparse_slot_logits(model, ids, attn, idx_1d)
+        self.assertEqual(tuple(out_1d.shape), (3, 3, 64))
+        self.assertTrue(torch.allclose(out_1d, full_logits.index_select(1, idx_1d), atol=1e-5))
+
+        # 2D integer slot indices [B, S] -> [B, S, V]
+        idx_2d = torch.tensor([[0, 2], [3, 5], [1, 9]], dtype=torch.long)
+        out_2d = eckpt.sparse_slot_logits(model, ids, attn, idx_2d)
+        self.assertEqual(tuple(out_2d.shape), (3, 2, 64))
+        b_idx = torch.arange(3).unsqueeze(1)
+        self.assertTrue(torch.allclose(out_2d, full_logits[b_idx, idx_2d], atol=1e-5))
+
+        # 4D attention mask must be rejected
+        with self.assertRaises(ValueError):
+            eckpt.sparse_slot_logits(model, ids, torch.zeros((3, 1, 10, 10)), idx_1d)
+
+    def test_ema_checkpoint_roundtrip_legacy_compat_and_mismatch_rejection(self) -> None:
+        hub = FakeHubModelAdapter()
+        model = eckpt.build_model('17m', init_mode='random', seed=5, global_attn_every_n_layers=1, hub=hub)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ckpt_path = root / 'all_global.pt'
+            eckpt.save_ema_checkpoint(
+                ckpt_path,
+                model,
+                scale='17m',
+                init_mode='pretrained',
+                epoch=12,
+                step=400,
+                best_val_loss=0.31,
+                best_metric='val_unweighted_ce',
+                best_metric_value=0.42,
+                config={'shuffle_moves': True, 'val_shuffle_slots': True},
+            )
+            self.assertEqual(eckpt.peek_checkpoint_epoch(ckpt_path), 12)
+            self.assertIsNone(eckpt.peek_checkpoint_epoch(root / 'missing.pt'))
+
+            loaded, meta = eckpt.load_ema_checkpoint(ckpt_path, device='cpu', hub=hub)
+            self.assertEqual(meta['global_attn_every_n_layers'], 1)
+            self.assertEqual(meta['layer_types'], ['full_attention'] * 7)
+            self.assertEqual(meta['best_metric'], 'val_unweighted_ce')
+            self.assertAlmostEqual(meta['best_metric_value'], 0.42)
+            self.assertIs(meta['shuffle_moves'], True)
+            self.assertIs(meta['val_shuffle_slots'], True)
+            self.assertFalse(loaded.training)
+            for k, v in model.state_dict().items():
+                self.assertTrue(torch.equal(v, loaded.state_dict()[k]), k)
+
+            # Read-only legacy #504/#547 checkpoint omitting newer metadata fields loads cleanly.
+            base_default = eckpt.build_model('17m', init_mode='random', seed=9, hub=hub)
+            legacy_path = root / 'legacy_504.pt'
+            eckpt.atomic_save_torch(
+                legacy_path,
+                {
+                    'scale': '17m',
+                    'init_mode': 'pretrained',
+                    'null_ask': edata.NULL_ASK,
+                    'epoch': 33,
+                    'step': 55000,
+                    'best_val_loss': 0.29,
+                    'model_state_dict': base_default.state_dict(),
+                    'config': {'shuffle_slots': True},
+                },
+            )
+            _, legacy_meta = eckpt.load_ema_checkpoint(legacy_path, device='cpu', hub=hub)
+            self.assertEqual(legacy_meta['epoch'], 33)
+            self.assertEqual(legacy_meta['best_metric'], 'val_loss')
+            self.assertAlmostEqual(legacy_meta['best_metric_value'], 0.29)
+            self.assertIsNone(legacy_meta['shuffle_moves'])
+            self.assertIsNone(legacy_meta['val_shuffle_slots'])
+
+            # Reject bad null_ask, bad scale, bad layer_types, and attention mismatch.
+            bad_null = root / 'bad_null.pt'
+            eckpt.atomic_save_torch(bad_null, {'scale': '17m', 'null_ask': 'none', 'model_state_dict': base_default.state_dict()})
+            with self.assertRaisesRegex(ValueError, 'null_ask'):
+                eckpt.load_ema_checkpoint(bad_null, device='cpu', hub=hub)
+
+            with self.assertRaisesRegex(ValueError, 'scale'):
+                eckpt.load_ema_checkpoint(ckpt_path, device='cpu', expected_scale='68m', hub=hub)
+
+            with self.assertRaisesRegex(ValueError, 'global_attn_every_n_layers'):
+                eckpt.load_ema_checkpoint(ckpt_path, device='cpu', global_attn_every_n_layers=3, hub=hub)
+
+            # Reject loading a legacy checkpoint (omitting global_attn_every_n_layers) with an explicit override.
+            with self.assertRaisesRegex(ValueError, 'Legacy checkpoint'):
+                eckpt.load_ema_checkpoint(legacy_path, device='cpu', global_attn_every_n_layers=1, hub=hub)
+
+            # Reject injected models that violate sdpa or reference_compile=False invariants on load.
+            bad_compile = eckpt.build_model('17m', init_mode='random', seed=9, hub=hub)
+            bad_compile.config.reference_compile = True
+            with self.assertRaisesRegex(RuntimeError, 'reference_compile'):
+                eckpt.load_ema_checkpoint(legacy_path, device='cpu', model=bad_compile)
+
+            bad_sdpa = eckpt.build_model('17m', init_mode='random', seed=9, hub=hub)
+            bad_sdpa.config._attn_implementation = 'eager'
+            with self.assertRaisesRegex(RuntimeError, 'sdpa'):
+                eckpt.load_ema_checkpoint(legacy_path, device='cpu', model=bad_sdpa)
+
+            bad_lt = root / 'bad_lt.pt'
+            eckpt.atomic_save_torch(
+                bad_lt,
+                {
+                    'scale': '17m',
+                    'null_ask': edata.NULL_ASK,
+                    'global_attn_every_n_layers': 1,
+                    'layer_types': ['sliding_attention'] * 7,
+                    'model_state_dict': model.state_dict(),
+                },
+            )
+            with self.assertRaisesRegex(ValueError, 'layer_types'):
+                eckpt.load_ema_checkpoint(bad_lt, device='cpu', hub=hub)
+
+    def test_resume_state_roundtrip_legacy_provenance_and_wsd_extension(self) -> None:
+        hub = FakeHubModelAdapter()
+        m1 = eckpt.build_model('17m', init_mode='random', seed=1, hub=hub)
+        ema1 = eckpt.build_model('17m', init_mode='random', seed=2, hub=hub)
+        opt1 = torch.optim.AdamW(m1.parameters(), lr=1e-3)
+        stopper1 = EarlyStopper(patience=3)
+        stopper1.observe(1, 0.50)
+
+        prov = {
+            'scale': '17m',
+            'init_mode': 'random',
+            'epochs': 80,
+            'lr_schedule': 'gidd_cosine',
+            'adam_beta2': 0.98,
+            'best_metric': 'val_loss',
+            'global_attn_every_n_layers': None,
+            'mask_mix': [0.0, 0.0, 1.0],
+            'loss_weighting': 'inv_t',
+            'init_from_checkpoint': None,
+            'shuffle_slots': True,
+            'shuffle_moves': True,
+            'val_shuffle_slots': True,
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res_path = Path(tmp) / 'resume.pt'
+            eckpt.save_resume_state(
+                res_path, m1, ema1, opt1, stopper1,
+                epoch=5, step=50, curves=[{'epoch': 1}], provenance=prov, terminal_stop_reason=None,
+            )
+
+            m2 = eckpt.build_model('17m', init_mode='random', seed=99, hub=hub)
+            ema2 = eckpt.build_model('17m', init_mode='random', seed=98, hub=hub)
+            opt2 = torch.optim.AdamW(m2.parameters(), lr=1e-3)
+            stopper2 = EarlyStopper(patience=3)
+            state = eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, stopper2, device='cpu', expected_provenance=prov
+            )
+            self.assertTrue(state.resumed)
+            self.assertEqual(state.epoch, 5)
+            self.assertEqual(state.step, 50)
+            self.assertEqual(state.curves, [{'epoch': 1}])
+            self.assertIsNone(state.terminal_stop_reason)
+            self.assertAlmostEqual(stopper2.best, 0.50)
+
+            # Changed epoch horizon on gidd_cosine must fail loudly.
+            with self.assertRaises(ValueError):
+                eckpt.load_resume_state(
+                    res_path, m2, ema2, opt2, stopper2,
+                    device='cpu', expected_provenance={**prov, 'epochs': 100},
+                )
+
+            # Legacy pre-#559 resume checkpoint (missing the 6 newer #559 keys) resumes under default config.
+            legacy_ck = ckpt_io.load_checkpoint(res_path, trusted_objects=True, map_location='cpu')
+            for k in ('lr_schedule', 'adam_beta2', 'best_metric', 'global_attn_every_n_layers', 'mask_mix', 'loss_weighting', 'init_from_checkpoint'):
+                legacy_ck['provenance'].pop(k, None)
+            eckpt.atomic_save_torch(res_path, legacy_ck)
+            state_leg = eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, stopper2, device='cpu', expected_provenance=prov
+            )
+            self.assertEqual(state_leg.epoch, 5)
+            with self.assertRaises(ValueError):
+                eckpt.load_resume_state(
+                    res_path, m2, ema2, opt2, stopper2,
+                    device='cpu', expected_provenance={**prov, 'loss_weighting': 'uniform'},
+                )
+
+            # wsd_constant permits extending epochs (80 -> 100) and rejects shrinking (80 -> 60).
+            wsd_prov = {**prov, 'lr_schedule': 'wsd_constant', 'epochs': 80}
+            eckpt.save_resume_state(
+                res_path, m1, ema1, opt1, stopper1, epoch=5, step=50, curves=[], provenance=wsd_prov,
+            )
+            state_ext = eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, stopper2,
+                device='cpu', expected_provenance={**wsd_prov, 'epochs': 100},
+            )
+            self.assertEqual(state_ext.epoch, 5)
+            with self.assertRaises(ValueError):
+                eckpt.load_resume_state(
+                    res_path, m2, ema2, opt2, stopper2,
+                    device='cpu', expected_provenance={**wsd_prov, 'epochs': 60},
+                )
+
+    def test_ema_and_resume_persist_training_selection_and_legacy_stop_metric(self) -> None:
+        hub = FakeHubModelAdapter()
+        m1 = eckpt.build_model('17m', init_mode='random', seed=3, hub=hub)
+        ema1 = eckpt.build_model('17m', init_mode='random', seed=4, hub=hub)
+        opt1 = torch.optim.AdamW(m1.parameters(), lr=1e-3)
+        ts1 = TrainingSelection(best_metric='unguided_illegal_share', stop_metric='val_loss', patience=3)
+        ts1.observe_entry(2, {
+            'val_loss': 0.38,
+            'unguided_legality': {'illegal_share': 0.25, 'unreadable_share': 0.0, 'errors_per_team': 0.5},
+        }, step=200)
+        ts1.observe_entry(4, {
+            'val_loss': 0.31,
+            'unguided_legality': {'illegal_share': 0.50, 'unreadable_share': 0.0, 'errors_per_team': 1.0},
+        }, step=400)
+        prov = {
+            'scale': '17m',
+            'init_mode': 'random',
+            'epochs': 80,
+            'lr_schedule': 'gidd_cosine',
+            'adam_beta2': 0.98,
+            'best_metric': 'unguided_illegal_share',
+            'stop_metric': 'val_loss',
+            'unguided_legality_teams': 64,
+            'legality_seed': 12345,
+            'legality_steps': 128,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt_path = Path(tmp) / 'final.pt'
+            eckpt.save_ema_checkpoint(
+                ckpt_path,
+                ema1,
+                scale='17m',
+                init_mode='random',
+                epoch=4,
+                step=400,
+                best_epoch=2,
+                best_val_loss=0.31,
+                best_val_loss_at_best_epoch=0.38,
+                best_metric='unguided_illegal_share',
+                best_metric_value=0.25,
+                best_selection_key=[0.25, 0.0, 0.5, 0.38],
+                best_illegal_share=0.25,
+                best_unreadable_share=0.0,
+                best_errors_per_team=0.5,
+            )
+            _, meta = eckpt.load_ema_checkpoint(ckpt_path, device='cpu', hub=hub)
+            self.assertEqual(meta['epoch'], 4)
+            self.assertEqual(meta['best_epoch'], 2)
+            self.assertEqual(meta['best_metric'], 'unguided_illegal_share')
+            self.assertAlmostEqual(meta['best_metric_value'], 0.25)
+            self.assertEqual(meta['best_selection_key'], [0.25, 0.0, 0.5, 0.38])
+            self.assertAlmostEqual(meta['best_illegal_share'], 0.25)
+            self.assertAlmostEqual(meta['best_unreadable_share'], 0.0)
+            self.assertAlmostEqual(meta['best_errors_per_team'], 0.5)
+            self.assertAlmostEqual(meta['best_val_loss'], 0.31)
+            self.assertAlmostEqual(meta['best_val_loss_at_best_epoch'], 0.38)
+
+            res_path = Path(tmp) / 'resume.pt'
+            eckpt.save_resume_state(
+                res_path, m1, ema1, opt1, ts1,
+                epoch=4, step=400, curves=[], provenance=prov,
+            )
+            m2 = eckpt.build_model('17m', init_mode='random', seed=9, hub=hub)
+            ema2 = eckpt.build_model('17m', init_mode='random', seed=10, hub=hub)
+            opt2 = torch.optim.AdamW(m2.parameters(), lr=1e-3)
+            ts2 = TrainingSelection(best_metric='unguided_illegal_share', stop_metric='val_loss', patience=3)
+            eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, ts2,
+                device='cpu', expected_provenance=prov,
+            )
+            self.assertEqual(ts2.state_dict(), ts1.state_dict())
+            self.assertEqual(ts2.summary()['best_epoch'], 2)
+            self.assertEqual(ts2.summary()['best_val_loss_epoch'], 4)
+
+            # M1 regression: legacy #559 resume with best_metric='val_unweighted_ce' and omitted stop_metric
+            # derives stop_metric='val_unweighted_ce' and rejects mixing val_loss into EarlyStopper.
+            raw = ckpt_io.load_checkpoint(res_path, trusted_objects=True, map_location='cpu')
+            raw.pop('selection_state', None)
+            raw['provenance'] = {
+                'scale': '17m', 'init_mode': 'random', 'epochs': 80,
+                'lr_schedule': 'wsd_constant', 'adam_beta2': 0.98, 'best_metric': 'val_unweighted_ce',
+            }
+            eckpt.atomic_save_torch(res_path, raw)
+            ts_wrong = TrainingSelection(best_metric='val_unweighted_ce', stop_metric='val_loss', patience=3)
+            with self.assertRaisesRegex(ValueError, 'stop_metric'):
+                eckpt.load_resume_state(
+                    res_path, m2, ema2, opt2, ts_wrong,
+                    device='cpu',
+                    expected_provenance={**raw['provenance'], 'stop_metric': 'val_loss'},
+                )
+            ts_ok = TrainingSelection(best_metric='val_unweighted_ce', stop_metric='val_unweighted_ce', patience=3)
+            eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, ts_ok,
+                device='cpu',
+                expected_provenance={**raw['provenance'], 'stop_metric': 'val_unweighted_ce'},
+            )
+            self.assertEqual(ts_ok.summary()['best_epoch'], 4)
+            self.assertAlmostEqual(ts_ok.summary()['best_metric_value'], 0.31)
+
+    def test_atomic_write_json_sanitizes_non_finite_floats_and_collect_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / 'sub/out.json'
+            eckpt.atomic_write_json(
+                out_path,
+                {'a': float('nan'), 'b': [1.5, math.inf, -math.inf], 'c': {'ok': 2.0}},
+            )
+            raw = out_path.read_text()
+            self.assertNotIn('NaN', raw)
+            self.assertNotIn('Infinity', raw)
+            parsed = json.loads(raw)
+            self.assertEqual(parsed, {'a': None, 'b': [1.5, None, None], 'c': {'ok': 2.0}})
+
+            manifest = Path(tmp) / 'bundle_manifest.json'
+            manifest.write_text(json.dumps({'git_commit': 'abc123456789', 'bundle_sha256': 'deadbeef'}))
+            prov = eckpt.collect_provenance(manifest_path=manifest, repo_dir=Path(tmp))
+            self.assertEqual(prov['git_commit'], 'abc123456789')
+            self.assertEqual(prov['bundle_sha256'], 'deadbeef')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -19,16 +19,18 @@ const {TeamValidator} = require(path.join(RT, 'dist/sim/team-validator'));
 const MAX_TURNS = 150;
 const battles = new Map();
 const send = x => process.stdout.write(JSON.stringify(x) + '\n');
-const spreads = process.env.FOUL_PLAY_SPREADS ? require(process.env.FOUL_PLAY_SPREADS) : {};
+const spreads = process.env.FOUL_PLAY_SPREADS ? require(path.resolve(process.env.FOUL_PLAY_SPREADS)) : {};
 function seed(n) {
   const bytes = crypto.createHash('sha256').update(String(n)).digest();
   return [0, 2, 4, 6].map(i => bytes.readUInt16BE(i));
 }
 
 async function start(job) {
+  const format = job.format || FORMAT;
+  const dexPath = job.dex || null;
   const parsed = [Teams.import(job.a), Teams.import(job.b)];
   for (const team of parsed) {
-    const errors = new TeamValidator(FORMAT).validateTeam(team);
+    const errors = new TeamValidator(format).validateTeam(team);
     if (errors) throw new Error(errors.join('; '));
   }
   const t0 = performance.now();
@@ -47,7 +49,7 @@ async function start(job) {
       send({kind: 'end', id: job.id, side});
       return;
     }
-    const agent = new Agent({...spec, side, paste: pastes[side], spreads, seed: (job.seed * 2 + k) >>> 0});
+    const agent = new Agent({...spec, side, paste: pastes[side], spreads, format, dex: dexPath, seed: (job.seed * 2 + k) >>> 0});
     state.agents[side] = agent;
     for await (const chunk of streams[side]) {
       // An unavailable choice (a move the agent could not know was disabled) is followed by a fresh
@@ -82,7 +84,7 @@ async function start(job) {
     const stats = Object.fromEntries(Object.entries(state.agents).map(([s, a]) => [s, a.stats]));
     send({kind: 'result', id: job.id, winner: state.winner, turns: state.turns, ms: performance.now() - t0, stats});
   }).catch(e => send({kind: 'error', id: job.id, error: e.stack}));
-  await streams.omniscient.write(`>start ${JSON.stringify({formatid: FORMAT, seed: seed(job.seed)})}\n` +
+  await streams.omniscient.write(`>start ${JSON.stringify({formatid: format, seed: seed(job.seed)})}\n` +
     `>player p1 ${JSON.stringify({name: 'Candidate', team: Teams.pack(parsed[0])})}\n` +
     `>player p2 ${JSON.stringify({name: 'Opponent', team: Teams.pack(parsed[1])})}`);
   await streams.omniscient.write('>show-openteamsheets');

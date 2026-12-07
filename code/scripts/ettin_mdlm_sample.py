@@ -3,7 +3,8 @@ and per-epoch unconstrained `rule_shares` logger for Ettin MDLM (#502, #503).
 
 Sampling invariants (`code/docs/ettin-encoder-diffusion.md`):
   - `right_shift = False`, `start_token = False`, `block_length = None`, `temperature = 1.0`,
-    `steps = 128`, confidence-order fill, monotonic carry-over.
+    `steps = 324` (`1` token per pass across all `324` maskable value slots), confidence-order
+    fill, monotonic carry-over.
   - Ask-only Classifier-Free Guidance (`guidance = 2.0`) between
     `Target win rate vs top meta teams: <ask:.2f>.` and `Target win rate vs top meta teams: n/a.`
     — exact 644-token alignment and identical slot indices `0..643` (zero `-2` shift).
@@ -31,19 +32,23 @@ import torch
 import torch.nn.functional as F
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
+import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
 import inplace_prompt_grid as ipg
 import masked_diffusion_memory_bench as memory_bench
 import masked_diffusion_text as diffusion_text
+import team_codec
 
 DEFAULT_LEGALITY_TEAMS = 64
 DEFAULT_LEGALITY_ASK = 0.53
 DEFAULT_GUIDANCE = 2.0
 DEFAULT_TEMPERATURE = 1.0
-DEFAULT_STEPS = 128
+DEFAULT_STEPS = 324
 DEFAULT_LEGALITY_SEED = 12345
 
 
@@ -56,23 +61,6 @@ class SampleResult:
     commit_rank: torch.Tensor     # [B, S] int64 commit order rank 0..S-1
     commit_step: torch.Tensor     # [B, S] int64 pass index 0..steps-1
     steps_run: int
-
-
-def slot_logits(
-    model: torch.nn.Module,
-    input_ids: torch.Tensor,
-    attention_mask: torch.Tensor,
-    slot_indices: torch.Tensor,
-) -> torch.Tensor:
-    """Project logits strictly at `slot_indices` using ModernBERT's sparse head when available."""
-    if attention_mask.ndim != 2:
-        raise ValueError(f'ModernBERT requires a 2D (B, L) attention_mask, got shape {tuple(attention_mask.shape)}')
-    if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
-        hidden = model.model(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
-        slot_hidden = hidden.index_select(1, slot_indices)
-        return model.decoder(model.head(slot_hidden))
-    full_logits = model(input_ids=input_ids, attention_mask=attention_mask).logits
-    return full_logits.index_select(1, slot_indices)
 
 
 def apply_cfg_and_forbid_mask(
@@ -116,11 +104,11 @@ def _step_guided_logits(
         if x_uncond is not None:
             both = torch.cat([x_cond, x_uncond], dim=0)
             attn = torch.ones((2 * batch_size, seq_len), dtype=torch.long, device=device)
-            both_logits = slot_logits(model, both, attn, slot_idx)
+            both_logits = eckpt.sparse_slot_logits(model, both, attn, slot_idx)
             logits_cond, logits_uncond = both_logits[:batch_size], both_logits[batch_size:]
         else:
             attn = torch.ones((batch_size, seq_len), dtype=torch.long, device=device)
-            logits_cond = slot_logits(model, x_cond, attn, slot_idx)
+            logits_cond = eckpt.sparse_slot_logits(model, x_cond, attn, slot_idx)
             logits_uncond = None
     return apply_cfg_and_forbid_mask(logits_cond, logits_uncond, guidance=guidance, mask_id=mask_id)
 
@@ -474,7 +462,7 @@ def _verdict_lineup(verdict: dict[str, Any]) -> tuple[str, ...] | None:
     team = verdict.get('team')
     if team is None or len(team) != 6 or any(mon is None for mon in team):
         return None
-    return edata.canonical_lineup_from_team(team)
+    return team_codec.canonical_lineup_from_team(team)
 
 
 def summarize_diversity_and_novelty(
@@ -583,10 +571,10 @@ def decode_and_judge_samples(
         team = verdict.get('team')
         complete_team = team is not None and len(team) == 6 and all(mon is not None for mon in team)
         if complete_team:
-            lineup = edata.canonical_lineup_from_team(team)
+            lineup = team_codec.canonical_lineup_from_team(team)
             verdict['lineup'] = lineup
             if known_train_keys is not None:
-                verdict['copied_train'] = edata.canonical_team_key_from_team(team) in known_train_keys
+                verdict['copied_train'] = team_codec.canonical_team_key_from_team(team) in known_train_keys
             else:
                 verdict['copied_train'] = False
             if eff_lineups is not None:
@@ -618,7 +606,7 @@ def aggregate_legality_verdicts(
         if v['legal']:
             continue
         if v['showdown_errors'] is not None:
-            total_errors += len(v['showdown_errors'])
+            total_errors += max(1, len(v['showdown_errors']))
         else:
             total_errors += 1
         for reason in v.get('reasons') or ():

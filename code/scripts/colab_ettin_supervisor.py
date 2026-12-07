@@ -33,11 +33,16 @@ from pathlib import Path
 from typing import Any
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
+import cuda_vram_autotune as vram_tune
 import ettin_mdlm_data as edata
-import ettin_mdlm_train as etrain
+import ettin_mdlm_sample as esample
+import lr_schedule84 as lr_sched
+from early_stopping import BEST_METRICS, STOP_METRICS
 
 COLAB_BIN = os.environ.get('COLAB_CLI_BIN', '/Users/ramiismael/.local/bin/colab')
 WANDB_BIN = os.environ.get('WANDB_CLI_BIN', '/tmp/vgc-pilot/.venv/bin/wandb')
@@ -147,12 +152,16 @@ def preflight_receipt_matches(
     legality_teams: int,
     target_vram_frac: float,
     bundle_sha256: str | None = None,
+    global_attn_every_n_layers: int | None = None,
 ) -> bool:
     """True only when a cached preflight receipt passed on the same GPU, bundle, ordering audit, and tuning settings."""
     if receipt.get('passed') is not True or receipt.get('gpu_name') != gpu_name:
         return False
     if not _receipt_ordering_and_bundle_ok(receipt, bundle_sha256):
         return False
+    if global_attn_every_n_layers is not None:
+        if receipt.get('global_attn_every_n_layers') != int(global_attn_every_n_layers):
+            return False
     rec = receipt.get('recommended_batches')
     if not isinstance(rec, dict) or rec.get('passed') is not True:
         return False
@@ -169,12 +178,13 @@ def preflight_receipt_matches(
 def build_preflight_cmd(
     *,
     scale: str,
-    target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
+    target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
     global_batch: int = 128,
     legality_teams: int = 64,
+    global_attn_every_n_layers: int | None = None,
     python_bin: str = '/usr/bin/python3',
 ) -> list[str]:
-    return [
+    cmd = [
         python_bin, '-u', '/content/ettin_work/repo/code/scripts/ettin_mdlm_preflight.py',
         '--mode', 'cuda-preflight',
         '--scale', scale,
@@ -185,6 +195,59 @@ def build_preflight_cmd(
         '--target-vram-frac', str(float(target_vram_frac)),
         '--showdown-dir', '/content/ettin_work/runtime/validator-913da36',
     ]
+    if global_attn_every_n_layers is not None:
+        cmd.extend(['--global-attn-every-n-layers', str(int(global_attn_every_n_layers))])
+    return cmd
+
+
+def _optional_selection_flags(
+    *,
+    best_metric: str | None,
+    stop_metric: str | None,
+    unguided_legality_teams: int | None,
+) -> list[str]:
+    flags: list[str] = []
+    if best_metric is not None:
+        flags.extend(['--best-metric', str(best_metric)])
+    if stop_metric is not None:
+        flags.extend(['--stop-metric', str(stop_metric)])
+    if unguided_legality_teams is not None:
+        if int(unguided_legality_teams) < 0:
+            raise ValueError(f'unguided_legality_teams must be >= 0, got {unguided_legality_teams}')
+        flags.extend(['--unguided-legality-teams', str(int(unguided_legality_teams))])
+    return flags
+
+
+def _resolve_min_lr(lr_schedule: str, peak_lr: float, min_lr: float | None) -> float:
+    if min_lr is not None:
+        return float(min_lr)
+    if lr_schedule in ('wsd_sqrt', 'cosine'):
+        return 0.0
+    if lr_schedule == 'wsd_constant':
+        return float(peak_lr)
+    return float(peak_lr) * 0.1
+
+
+def _optional_schedule_and_cooldown_flags(
+    *,
+    lr_schedule: str,
+    adam_beta2: float,
+    global_attn_every_n_layers: int | None,
+    cooldown_epochs: int,
+    cooldown_beta2: float,
+) -> list[str]:
+    flags = [
+        '--lr-schedule', str(lr_schedule),
+        '--adam-beta2', str(float(adam_beta2)),
+    ]
+    if global_attn_every_n_layers is not None:
+        flags.extend(['--global-attn-every-n-layers', str(int(global_attn_every_n_layers))])
+    if int(cooldown_epochs) > 0:
+        flags.extend([
+            '--cooldown-epochs', str(int(cooldown_epochs)),
+            '--cooldown-beta2', str(float(cooldown_beta2)),
+        ])
+    return flags
 
 
 def build_train_cmd(
@@ -196,14 +259,21 @@ def build_train_cmd(
     global_batch: int = 128,
     peak_lr: float | None = None,
     min_lr: float | None = None,
+    lr_schedule: str = 'gidd_cosine',
+    adam_beta2: float = 0.98,
+    global_attn_every_n_layers: int | None = None,
+    cooldown_epochs: int = 0,
+    cooldown_beta2: float = 0.99,
     warmup_steps: int = 1000,
     patience: int = 3,
+    best_metric: str | None = None,
+    stop_metric: str | None = None,
     seed: int = 0,
     legality_teams: int = 64,
-    legality_steps: int = 128,
-    unguided_legality_teams: int = 0,
+    legality_steps: int = esample.DEFAULT_STEPS,
+    unguided_legality_teams: int | None = None,
     wandb_group: str | None = None,
-    target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
+    target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
     preflight_receipt: dict[str, Any] | None = None,
     live_gpu_name: str | None = None,
     remote_receipt_path: str | None = None,
@@ -212,11 +282,21 @@ def build_train_cmd(
     python_bin: str = '/usr/bin/python3',
 ) -> list[str]:
     """Build the remote `ettin_mdlm_train.py` command using preflight batches or live `--auto-batch`."""
-    if int(unguided_legality_teams) < 0:
-        raise ValueError(f'unguided_legality_teams must be >= 0, got {unguided_legality_teams}')
+    selection_flags = _optional_selection_flags(
+        best_metric=best_metric,
+        stop_metric=stop_metric,
+        unguided_legality_teams=unguided_legality_teams,
+    )
+    sched_flags = _optional_schedule_and_cooldown_flags(
+        lr_schedule=lr_schedule,
+        adam_beta2=adam_beta2,
+        global_attn_every_n_layers=global_attn_every_n_layers,
+        cooldown_epochs=cooldown_epochs,
+        cooldown_beta2=cooldown_beta2,
+    )
     spec = edata.ETTIN_SCALES[scale]
     eff_peak_lr = spec.peak_lr if peak_lr is None else float(peak_lr)
-    eff_min_lr = eff_peak_lr * 0.1 if min_lr is None else float(min_lr)
+    eff_min_lr = _resolve_min_lr(lr_schedule, eff_peak_lr, min_lr)
     cmd = [
         python_bin, '-u', '/content/ettin_work/repo/code/scripts/ettin_mdlm_train.py',
         '--scale', scale,
@@ -230,6 +310,7 @@ def build_train_cmd(
         '--min-lr', str(eff_min_lr),
         '--warmup-steps', str(int(warmup_steps)),
         '--patience', str(int(patience)),
+        *sched_flags,
         '--shuffle-moves' if shuffle_moves else '--no-shuffle-moves',
         '--val-shuffle-slots' if val_shuffle_slots else '--no-val-shuffle-slots',
         '--seed', str(int(seed)),
@@ -237,11 +318,7 @@ def build_train_cmd(
         '--amp-bf16',
         '--legality-teams', str(int(legality_teams)),
         '--legality-steps', str(int(legality_steps)),
-        *(
-            ['--unguided-legality-teams', str(int(unguided_legality_teams))]
-            if int(unguided_legality_teams) > 0
-            else []
-        ),
+        *selection_flags,
         '--showdown-dir', '/content/ettin_work/runtime/validator-913da36',
         '--wandb-group', wandb_group or f'ettin-{scale}-mdlm',
         '--resume',
@@ -265,15 +342,20 @@ def build_train_cmd(
 def build_stage2_cmd(
     *,
     arm: str,
-    target_vram_frac: float = etrain.DEFAULT_TARGET_VRAM_FRAC,
+    checkpoint_name: str | None = None,
+    steps: int = esample.DEFAULT_STEPS,
+    target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
     python_bin: str = '/usr/bin/python3',
 ) -> list[str]:
+    ckpt_file = checkpoint_name or f'{arm}.pt'
+    out_stem = Path(ckpt_file).stem
     return [
         python_bin, '-u', '/content/ettin_work/repo/code/scripts/ettin_mdlm_eval.py',
         'stage2',
-        '--checkpoint', f'/content/outputs/{arm}/{arm}.pt',
+        '--checkpoint', f'/content/outputs/{arm}/{ckpt_file}',
         '--table', '/content/ettin_work/results/lossdata84_foul_play_ridge_214k.npz',
-        '--out', f'/content/outputs/eval/stage2_{arm}.json',
+        '--out', f'/content/outputs/eval/stage2_{out_stem}.json',
+        '--steps', str(int(steps)),
         '--device', 'cuda',
         '--amp-bf16',
         '--auto-batch',
@@ -407,12 +489,36 @@ def _local_last_epoch(local_arm_dir: Path, arm: str) -> int:
         return -1
 
 
-def ensure_remote_resume_state(session: str, arm: str, local_arm_dir: Path, *, lock_file: Path) -> bool:
+def _upload_arm_resume_files(
+    session: str,
+    arm: str,
+    run_stem: str,
+    local_arm_dir: Path,
+    *,
+    lock_file: Path,
+) -> None:
+    for fname in (f'{run_stem}_resume.pt', f'{run_stem}.pt', f'{run_stem}.json', f'{run_stem}_wandb_id.txt'):
+        fpath = local_arm_dir / fname
+        if fpath.exists():
+            upload_file_chunked(session, fpath, f'/content/outputs/{arm}/{fname}', lock_file=lock_file)
+
+
+def ensure_remote_resume_state(
+    session: str,
+    arm: str,
+    local_arm_dir: Path,
+    *,
+    lock_file: Path,
+    cooldown_epochs: int = 0,
+) -> bool:
     """Upload local resume checkpoint & metadata when local state is ahead of a recycled VM."""
-    resume_local = local_arm_dir / f'{arm}_resume.pt'
-    if not resume_local.exists():
+    cd_stem = f'{arm}_cooldown'
+    has_local_trunk = (local_arm_dir / f'{arm}_resume.pt').exists()
+    has_local_cd = int(cooldown_epochs) > 0 and (local_arm_dir / f'{cd_stem}_resume.pt').exists()
+    if not (has_local_trunk or has_local_cd):
         return False
     local_ep = _local_last_epoch(local_arm_dir, arm)
+    local_cd_ep = _local_last_epoch(local_arm_dir, cd_stem) if has_local_cd else -1
     probe_py = f"""
 import json, subprocess
 from pathlib import Path
@@ -420,41 +526,39 @@ ps = subprocess.check_output(['bash', '-c', 'ps aux | grep ettin_mdlm_train | gr
 if ps:
     print('SKIP_RUNNING', flush=True)
 else:
-    r_res = Path('/content/outputs/{arm}/{arm}_resume.pt').exists()
-    r_ep = -1
-    jp = Path('/content/outputs/{arm}/{arm}.json')
-    if jp.exists():
+    def _last_ep(stem):
+        jp = Path(f'/content/outputs/{arm}/{{stem}}.json')
+        if not jp.exists():
+            return -1
         try:
             c = json.loads(jp.read_text()).get('curves') or []
-            if c:
-                r_ep = int(c[-1].get('epoch', -1))
+            return int(c[-1].get('epoch', -1)) if c else -1
         except Exception:
-            pass
-    print(f'REMOTE_STATE has_resume={{int(r_res)}} ep={{r_ep}}', flush=True)
+            return -1
+    r_res = Path('/content/outputs/{arm}/{arm}_resume.pt').exists()
+    r_cd_res = Path('/content/outputs/{arm}/{cd_stem}_resume.pt').exists()
+    print(f'REMOTE_STATE has_resume={{int(r_res)}} ep={{_last_ep({arm!r})}} has_cd={{int(r_cd_res)}} cd_ep={{_last_ep({cd_stem!r})}}', flush=True)
 """
     res = run_colab(['exec', '-s', session, '--timeout', '30'], lock_file=lock_file, stdin_text=probe_py, timeout=60)
     out = res.stdout.strip()
     if 'SKIP_RUNNING' in out:
         return False
-    has_remote = 'has_resume=1' in out
-    remote_ep = -1
-    for tok in out.split():
-        if tok.startswith('ep='):
-            with contextlib.suppress(ValueError):
-                remote_ep = int(tok.split('=', 1)[1])
-    if has_remote and remote_ep >= local_ep:
+    kv = dict(tok.split('=', 1) for tok in out.split() if '=' in tok)
+    trunk_ok = (not has_local_trunk) or (kv.get('has_resume') == '1' and int(kv.get('ep', -1)) >= local_ep)
+    cd_ok = (not has_local_cd) or (kv.get('has_cd') == '1' and int(kv.get('cd_ep', -1)) >= local_cd_ep)
+    if trunk_ok and cd_ok:
         return False
-    log(f'[{arm}] Uploading local resume state (local ep {local_ep} > remote ep {remote_ep})...')
+    log(f'[{arm}] Uploading local resume state (trunk ep {local_ep}, cooldown ep {local_cd_ep})...')
     run_colab(
         ['exec', '-s', session, '--timeout', '30'],
         lock_file=lock_file,
         stdin_text=f"from pathlib import Path; Path('/content/outputs/{arm}').mkdir(parents=True, exist_ok=True)",
         timeout=60,
     )
-    for fname in (f'{arm}_resume.pt', f'{arm}.pt', f'{arm}.json', f'{arm}_wandb_id.txt'):
-        fpath = local_arm_dir / fname
-        if fpath.exists():
-            upload_file_chunked(session, fpath, f'/content/outputs/{arm}/{fname}', lock_file=lock_file)
+    if has_local_trunk:
+        _upload_arm_resume_files(session, arm, arm, local_arm_dir, lock_file=lock_file)
+    if has_local_cd:
+        _upload_arm_resume_files(session, arm, cd_stem, local_arm_dir, lock_file=lock_file)
     log(f'[{arm}] Uploaded local resume state.')
     return True
 
@@ -546,7 +650,9 @@ def sync_epoch_files(
             if not dst.exists():
                 _download_verified(session, f'/content/outputs/{arm}/{arm}/{ep_name}', dst, lock_file=lock_file, timeout=300)
     sync_wandb_to_cloud(session, arm, local_arm_dir, lock_file=lock_file)
-    log(f'[{arm}] local backup synced at ep {ep:02d} (stop_reason={stop_reason}).')
+    best_ill = data.get('best_illegal_share')
+    best_note = f', best_ep={data.get("best_epoch")}' + (f' best_illegal={float(best_ill):.1%}' if best_ill is not None else '')
+    log(f'[{arm}] local backup synced at ep {ep:02d} (stop_reason={stop_reason}{best_note}).')
     return ep, data
 
 
@@ -726,6 +832,7 @@ def _run_fresh_preflight(
         target_vram_frac=args.target_vram_frac,
         global_batch=args.global_batch,
         legality_teams=args.legality_teams,
+        global_attn_every_n_layers=args.global_attn_every_n_layers,
     )
     log_remote = f'/content/outputs/logs/cuda_preflight_{args.scale}.log'
     out = _launch_remote_detached(session, cmd, log_remote, lock_file=lock_file, extra_env=remote_cuda_env())
@@ -764,6 +871,7 @@ def _ensure_preflight(
             legality_teams=args.legality_teams,
             target_vram_frac=args.target_vram_frac,
             bundle_sha256=bundle_sha256,
+            global_attn_every_n_layers=args.global_attn_every_n_layers,
         )
     )
     if reuse:
@@ -793,24 +901,76 @@ def _enforce_eye_read_gate(session: str, receipt: dict[str, Any], confirm_token:
     )
 
 
+def _sync_cooldown_files(
+    session: str,
+    arm: str,
+    local_arm_dir: Path,
+    *,
+    lock_file: Path,
+    require_terminal: bool = False,
+) -> dict[str, Any] | None:
+    cd_stem = f'{arm}_cooldown'
+    json_local = local_arm_dir / f'{cd_stem}.json'
+    res = run_colab(
+        ['download', '-s', session, f'/content/outputs/{arm}/{cd_stem}.json', str(json_local)],
+        lock_file=lock_file, timeout=60, check=require_terminal,
+    )
+    if res.returncode != 0 or not json_local.exists():
+        return None
+    cd_data = json.loads(json_local.read_text())
+    dl = _download_verified if require_terminal else (
+        lambda s, r, dst, **kw: run_colab(['download', '-s', s, r, str(dst)], check=False, **kw)
+    )
+    dl(session, f'/content/outputs/{arm}/{cd_stem}.pt', local_arm_dir / f'{cd_stem}.pt', lock_file=lock_file, timeout=300)
+    dl(session, f'/content/outputs/{arm}/{cd_stem}_resume.pt', local_arm_dir / f'{cd_stem}_resume.pt', lock_file=lock_file, timeout=420)
+    if require_terminal:
+        _download_verified(
+            session, f'/content/outputs/{arm}/{cd_stem}_final.pt', local_arm_dir / f'{cd_stem}_final.pt',
+            lock_file=lock_file, timeout=300,
+        )
+    return cd_data
+
+
+def _is_run_terminal(data: dict[str, Any] | None, *, cooldown_epochs: int) -> bool:
+    if not isinstance(data, dict):
+        return False
+    if str(data.get('stop_reason', 'running')) not in TERMINAL_REASONS:
+        return False
+    if int(cooldown_epochs) <= 0:
+        return True
+    cd = data.get('cooldown')
+    return isinstance(cd, dict) and str(cd.get('stop_reason', 'running')) in TERMINAL_REASONS
+
+
 def _run_verified_stage2(
     session: str,
     arm: str,
     runs_root: Path,
     *,
+    checkpoint_name: str | None = None,
+    steps: int = esample.DEFAULT_STEPS,
     target_vram_frac: float,
     lock_file: Path,
 ) -> Path:
-    s2_cmd = build_stage2_cmd(arm=arm, target_vram_frac=target_vram_frac)
-    s2_log = f'/content/outputs/logs/stage2_{arm}.log'
+    ckpt_file = checkpoint_name or f'{arm}.pt'
+    out_stem = Path(ckpt_file).stem
+    s2_cmd = build_stage2_cmd(arm=arm, checkpoint_name=ckpt_file, steps=steps, target_vram_frac=target_vram_frac)
+    s2_log = f'/content/outputs/logs/stage2_{out_stem}.log'
     s2_out = _launch_remote_detached(session, s2_cmd, s2_log, lock_file=lock_file, extra_env=remote_cuda_env())
-    _wait_remote_pid(session, f'stage2:{arm}', s2_out.split()[-1], s2_log, lock_file=lock_file, timeout_sec=7200.0)
-    s2_local = runs_root / f'stage2_{arm}.json'
-    _download_verified(session, f'/content/outputs/eval/stage2_{arm}.json', s2_local, lock_file=lock_file, timeout=120)
+    _wait_remote_pid(session, f'stage2:{out_stem}', s2_out.split()[-1], s2_log, lock_file=lock_file, timeout_sec=7200.0)
+    s2_local = runs_root / f'stage2_{out_stem}.json'
+    _download_verified(session, f'/content/outputs/eval/stage2_{out_stem}.json', s2_local, lock_file=lock_file, timeout=120)
     parsed = json.loads(s2_local.read_text())
     if 'unconstrained_256' not in parsed or 'nats_check_1024' not in parsed:
         raise RuntimeError(f'Stage 2 JSON incomplete: {s2_local}')
     return s2_local
+
+
+def _nonneg_int(value: str) -> int:
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError(f'must be >= 0, got {n}')
+    return n
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -826,15 +986,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--global-batch', type=int, default=128)
     p.add_argument('--peak-lr', type=float, default=None)
     p.add_argument('--min-lr', type=float, default=None)
+    p.add_argument('--lr-schedule', choices=lr_sched.SCHEDULES, default='gidd_cosine')
+    p.add_argument('--adam-beta2', type=float, default=0.98)
+    p.add_argument('--global-attn-every-n-layers', type=int, default=None)
+    p.add_argument('--cooldown-epochs', type=_nonneg_int, default=0)
+    p.add_argument('--cooldown-beta2', type=float, default=0.99)
     p.add_argument('--warmup-steps', type=int, default=1000)
     p.add_argument('--patience', type=int, default=3)
+    p.add_argument('--best-metric', choices=BEST_METRICS, default=None)
+    p.add_argument('--stop-metric', choices=STOP_METRICS, default=None)
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--legality-teams', type=int, default=64)
-    p.add_argument('--legality-steps', type=int, default=128)
-    p.add_argument('--unguided-legality-teams', type=etrain._nonneg_int, default=0)
+    p.add_argument('--legality-steps', type=int, default=esample.DEFAULT_STEPS)
+    p.add_argument('--unguided-legality-teams', type=_nonneg_int, default=None)
     p.add_argument('--matched-epochs', default=','.join(str(e) for e in edata.MATCHED_EPOCHS))
     p.add_argument('--wandb-group', default=None)
-    p.add_argument('--target-vram-frac', type=float, default=etrain.DEFAULT_TARGET_VRAM_FRAC)
+    p.add_argument('--target-vram-frac', type=float, default=vram_tune.DEFAULT_TARGET_VRAM_FRAC)
     p.add_argument('--confirm-eye-read', default=None, help='12-char preview SHA confirming manual CUDA eye-read')
     p.add_argument('--max-active-sessions', type=int, default=2)
     p.add_argument('--heartbeat-sec', type=float, default=240.0)
@@ -860,11 +1027,22 @@ def _finish_terminal_run(
     )
     if not final_data:
         raise RuntimeError(f'[{arm}] terminal run JSON missing after trainer exit')
+    deliverable_ckpt = f'{arm}.pt'
+    if int(args.cooldown_epochs) > 0:
+        cd_data = _sync_cooldown_files(session, arm, local_arm_dir, lock_file=lock_file, require_terminal=True)
+        if not cd_data or str(cd_data.get('stop_reason', '')) not in TERMINAL_REASONS:
+            raise RuntimeError(f'[{arm}] WSD cooldown did not finish cleanly')
+        deliverable_ckpt = f'{arm}_cooldown.pt'
     if not args.skip_stage2:
-        _run_verified_stage2(session, arm, runs_root, target_vram_frac=args.target_vram_frac, lock_file=lock_file)
+        _run_verified_stage2(
+            session, arm, runs_root, checkpoint_name=deliverable_ckpt,
+            steps=args.legality_steps, target_vram_frac=args.target_vram_frac, lock_file=lock_file,
+        )
     run_colab(['stop', '-s', session], lock_file=lock_file, timeout=60, check=False)
+    best_ill = final_data.get('best_illegal_share')
+    ill_note = f' best_illegal={float(best_ill):.4f}' if best_ill is not None else ''
     (local_arm_dir / 'SUPERVISOR_DONE').write_text(
-        f'{final_data.get("stop_reason")} ep={final_data.get("stopped_epoch")} best={final_data.get("best_epoch")}\n'
+        f'{final_data.get("stop_reason")} ep={final_data.get("stopped_epoch")} best={final_data.get("best_epoch")}{ill_note}\n'
     )
     log(f'[{arm}] COMPLETE and Colab VM stopped.')
     return final_data
@@ -924,7 +1102,9 @@ def _monitor_training_loop(
         last_synced_ep, data = sync_epoch_files(
             session, arm, local_arm_dir, runs_root, last_synced_ep, matched_set, lock_file=lock_file,
         )
-        if str((data or {}).get('stop_reason', 'running')) in TERMINAL_REASONS:
+        if int(args.cooldown_epochs) > 0 and str((data or {}).get('stop_reason', 'running')) in TERMINAL_REASONS:
+            _sync_cooldown_files(session, arm, local_arm_dir, lock_file=lock_file, require_terminal=False)
+        if _is_run_terminal(data, cooldown_epochs=args.cooldown_epochs):
             _finish_terminal_run(
                 session, args, arm, local_arm_dir, runs_root, last_synced_ep, matched_set, lock_file=lock_file,
             )
@@ -963,7 +1143,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 bundle_sha256=bundle_sha256,
             )
             _enforce_eye_read_gate(args.session, receipt, args.confirm_eye_read, lock_file=lock_file)
-            ensure_remote_resume_state(args.session, arm, local_arm_dir, lock_file=lock_file)
+            ensure_remote_resume_state(
+                args.session, arm, local_arm_dir, lock_file=lock_file, cooldown_epochs=args.cooldown_epochs,
+            )
             state, hb_line = heartbeat(args.session, arm, lock_file=lock_file)
             if state == 'unknown':
                 raise RuntimeError(f'[{arm}] refusing to launch trainer on unknown heartbeat: {hb_line}')
@@ -971,8 +1153,13 @@ def main(argv: Sequence[str] | None = None) -> None:
                 cmd = build_train_cmd(
                     scale=args.scale, init_mode=args.init_mode, arm=arm,
                     epochs=args.epochs, global_batch=args.global_batch,
-                    peak_lr=args.peak_lr, min_lr=args.min_lr, warmup_steps=args.warmup_steps,
-                    patience=args.patience, seed=args.seed,
+                    peak_lr=args.peak_lr, min_lr=args.min_lr,
+                    lr_schedule=args.lr_schedule, adam_beta2=args.adam_beta2,
+                    global_attn_every_n_layers=args.global_attn_every_n_layers,
+                    cooldown_epochs=args.cooldown_epochs, cooldown_beta2=args.cooldown_beta2,
+                    warmup_steps=args.warmup_steps,
+                    patience=args.patience, best_metric=args.best_metric, stop_metric=args.stop_metric,
+                    seed=args.seed,
                     legality_teams=args.legality_teams, legality_steps=args.legality_steps,
                     unguided_legality_teams=args.unguided_legality_teams,
                     wandb_group=args.wandb_group, target_vram_frac=args.target_vram_frac,

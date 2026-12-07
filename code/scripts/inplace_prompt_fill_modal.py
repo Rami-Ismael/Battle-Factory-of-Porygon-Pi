@@ -71,6 +71,7 @@ IMAGE_PACKAGES = ('torch==2.15.0', 'transformers==4.57.3', 'accelerate==1.15.0',
 PACKAGED_FILES = ('scripts/inplace_prompt_grid.py', 'scripts/masked_diffusion_text.py',
                   'scripts/masked_diffusion_memory_bench.py', 'scripts/count_masked_diffusion_text.py',
                   'scripts/masked_diffusion_sampler.py', 'scripts/jev_fill.py', 'scripts/mask_paste.py',
+                  'src/team_codec.py',
                   'data/regmb-vocabulary.json', 'data/pokedex.json', 'data/inplace-example-team.json')
 VERDICT_KEYS = frozenset({'json_parses', 'json_parses_strict', 'had_code_fence', 'reads_as_team', 'visible_kept',
                           'regmb_names', 'showdown_errors', 'showdown_accepts', 'legal', 'failed', 'reasons',

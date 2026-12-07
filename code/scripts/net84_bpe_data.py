@@ -603,7 +603,7 @@ def aggregate_legality(
         if v['legal']:
             continue
         if v['showdown_errors'] is not None:
-            total_errors += len(v['showdown_errors'])
+            total_errors += max(1, len(v['showdown_errors']))
         else:
             total_errors += 1
         for reason in v.get('reasons') or ():

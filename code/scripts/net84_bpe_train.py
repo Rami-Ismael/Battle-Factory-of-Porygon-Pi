@@ -52,7 +52,13 @@ import net84_bpe_data as bdata
 import net84_bpe_models as bmodels
 import showdown_validator as sv
 import wandb_tracking as wandb_track
-from early_stopping import EarlyStopper
+from early_stopping import (
+    BEST_METRICS,
+    ILLEGAL_SHARE_METRICS,
+    STOP_METRICS,
+    TrainingSelection,
+    selection_key_from_entry,
+)
 
 ARM_READER_NAMES: dict[str, str] = {
     'net84_atomic_shuffled_moves': 'Atomic 84-field, 6 typed heads, shuffled moves',
@@ -111,6 +117,8 @@ class RunConfig:
     ema_decay: float = DEFAULT_EMA_DECAY
     patience: int = DEFAULT_PATIENCE
     early_stopping_threshold: float = 0.0
+    best_metric: str = 'unguided_illegal_share'
+    stop_metric: str = 'val_loss'
     label_noise: float = edata.LABEL_NOISE_DEFAULT
     ask_dropout: float = edata.ASK_DROPOUT_DEFAULT
     shuffle_slots: bool = True
@@ -155,8 +163,7 @@ class RunConfig:
         return ('issue-566', self.arm, 'phase-change')
 
 
-def validate_run_config(cfg: RunConfig) -> None:
-    """Reject inconsistent learning-rate schedule or WSD cooldown settings before compute."""
+def _validate_wsd_config(cfg: RunConfig) -> None:
     if cfg.lr_schedule not in lr_sched.SCHEDULES:
         raise ValueError(f'lr_schedule must be one of {lr_sched.SCHEDULES}, got {cfg.lr_schedule!r}')
     if not (0.0 < float(cfg.adam_beta2) < 1.0):
@@ -176,6 +183,17 @@ def validate_run_config(cfg: RunConfig) -> None:
             f'cooldown_min_lr must satisfy 0 <= cooldown_min_lr <= peak_lr, '
             f'got cooldown_min_lr={cfg.cooldown_min_lr}, peak_lr={cfg.peak_lr}'
         )
+
+
+def validate_run_config(cfg: RunConfig) -> None:
+    """Reject inconsistent learning-rate schedule, WSD cooldown, or checkpoint-selection settings."""
+    if cfg.best_metric not in BEST_METRICS:
+        raise ValueError(f'best_metric must be one of {BEST_METRICS}, got {cfg.best_metric!r}')
+    if cfg.stop_metric not in STOP_METRICS:
+        raise ValueError(f'stop_metric must be one of {STOP_METRICS}, got {cfg.stop_metric!r}')
+    if int(cfg.legality_teams) < 1:
+        raise ValueError(f'legality_teams must be >= 1, got {cfg.legality_teams}')
+    _validate_wsd_config(cfg)
 
 
 def resolve_device(requested: str = 'auto') -> torch.device:
@@ -1534,8 +1552,9 @@ def _save_resume_state(
     model: nn.Module,
     ema_model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    stopper: EarlyStopper,
-    cooldown_stopper: EarlyStopper,
+    selection: TrainingSelection,
+    cooldown_selection: TrainingSelection,
+    provenance: dict[str, Any] | None = None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + '.tmp')
@@ -1551,13 +1570,13 @@ def _save_resume_state(
         'trunk_stopped_epoch': state.trunk_stopped_epoch,
         'trunk_best_epoch': state.trunk_best_epoch,
         'trunk_best_val_loss': state.trunk_best_val_loss,
-        'overall_best_val_loss': None if state.overall_best_val_loss == math.inf else float(state.overall_best_val_loss),
-        'overall_best_epoch': state.overall_best_epoch,
         'model_sd': {k: v.detach().cpu() for k, v in model.state_dict().items()},
         'ema_sd': {k: v.detach().cpu() for k, v in ema_model.state_dict().items()},
         'opt_sd': optimizer.state_dict(),
-        'stopper': stopper.state_dict(),
-        'cooldown_stopper': cooldown_stopper.state_dict(),
+        'stopper': selection.stopper.state_dict(),
+        'selection_state': selection.state_dict(),
+        'cooldown_selection_state': cooldown_selection.state_dict(),
+        'provenance': provenance,
         'curves': state.curves,
         'prior_minutes': float(state.prior_minutes),
         'wandb_run_id': state.wandb_run_id,
@@ -1668,6 +1687,38 @@ def _maybe_init_from_checkpoint(cfg: RunConfig, model: nn.Module, ema_model: nn.
     _retie_single_head_if_needed(ema_model)
 
 
+def _resume_provenance(cfg: RunConfig) -> dict[str, Any]:
+    prov: dict[str, Any] = {
+        'arm': cfg.arm,
+        'best_metric': cfg.best_metric,
+        'stop_metric': cfg.stop_metric,
+    }
+    if cfg.best_metric in ILLEGAL_SHARE_METRICS:
+        prov['legality_teams'] = int(cfg.legality_teams)
+        prov['legality_seed'] = int(cfg.legality_seed)
+    return prov
+
+
+def _verify_resume_provenance(saved: Any, expected: dict[str, Any], resume_path: Path) -> None:
+    if not isinstance(saved, dict):
+        legacy = {'best_metric': 'val_loss', 'stop_metric': 'val_loss'}
+        mismatches = [
+            f'{k}: legacy={legacy[k]!r} vs current={expected[k]!r}'
+            for k in legacy
+            if expected.get(k) != legacy[k]
+        ]
+        if mismatches:
+            raise ValueError(f'Legacy resume checkpoint {resume_path} metric mismatch: ' + '; '.join(mismatches))
+        return
+    mismatches = [
+        f'{k}: saved={saved.get(k)!r} vs current={expected.get(k)!r}'
+        for k in expected
+        if saved.get(k) != expected.get(k)
+    ]
+    if mismatches:
+        raise ValueError(f'Resume checkpoint {resume_path} provenance mismatch: ' + '; '.join(mismatches))
+
+
 def _maybe_load_resume(
     cfg: RunConfig,
     run_name: str,
@@ -1675,27 +1726,28 @@ def _maybe_load_resume(
     model: nn.Module,
     ema_model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    stopper: EarlyStopper,
-    cooldown_stopper: EarlyStopper,
+    selection: TrainingSelection,
+    cooldown_selection: TrainingSelection,
 ) -> TrainState:
     if not (cfg.resume and resume_path.exists()):
         _maybe_init_from_checkpoint(cfg, model, ema_model)
         return TrainState()
     st = ckpt_io.load_checkpoint(resume_path, map_location='cpu')
+    _verify_resume_provenance(st.get('provenance'), _resume_provenance(cfg), resume_path)
     model.load_state_dict(st['model_sd'])
     ema_model.load_state_dict(st['ema_sd'])
     _retie_single_head_if_needed(model)
     _retie_single_head_if_needed(ema_model)
     optimizer.load_state_dict(st['opt_sd'])
-    if isinstance(st.get('stopper'), dict):
-        stopper.load_state_dict(st['stopper'])
-    if isinstance(st.get('cooldown_stopper'), dict):
-        cooldown_stopper.load_state_dict(st['cooldown_stopper'])
+    if isinstance(st.get('selection_state'), dict):
+        selection.load_state_dict(st['selection_state'])
+    elif isinstance(st.get('stopper'), dict):
+        selection.load_legacy_stopper_state(st['stopper'])
+    if isinstance(st.get('cooldown_selection_state'), dict):
+        cooldown_selection.load_state_dict(st['cooldown_selection_state'])
     phase = str(st.get('phase', 'trunk'))
     _set_optimizer_beta2(optimizer, cfg.cooldown_beta2 if phase == 'cooldown' else cfg.adam_beta2)
-    overall_best = st.get('overall_best_val_loss')
-    if overall_best is None:
-        overall_best = stopper.best
+    sel_sum = selection.summary()
     state = TrainState(
         phase=phase,
         global_epoch=int(st['epoch']),
@@ -1705,17 +1757,16 @@ def _maybe_load_resume(
         cooldown_step=int(st.get('cooldown_step', 0)),
         trunk_stop_reason=st.get('trunk_stop_reason'),
         trunk_stopped_epoch=st.get('trunk_stopped_epoch'),
-        trunk_best_epoch=st.get('trunk_best_epoch', stopper.best_index),
-        trunk_best_val_loss=st.get('trunk_best_val_loss', None if stopper.best == math.inf else stopper.best),
-        overall_best_val_loss=float(overall_best),
-        overall_best_epoch=st.get('overall_best_epoch', stopper.best_index),
+        trunk_best_epoch=st.get('trunk_best_epoch', sel_sum['best_epoch']),
+        trunk_best_val_loss=st.get('trunk_best_val_loss', sel_sum['best_val_loss']),
         curves=list(st.get('curves') or []),
         prior_minutes=float(st.get('prior_minutes', 0.0)),
         wandb_run_id=st.get('wandb_run_id'),
     )
     print(
         f'[{run_name}] resumed from {resume_path} at epoch {state.global_epoch} '
-        f'(phase={state.phase}, cd_ep={state.cooldown_epoch}, step={state.step}, best_ep={state.overall_best_epoch})',
+        f'(phase={state.phase}, cd_ep={state.cooldown_epoch}, step={state.step}, '
+        f'best_ep={sel_sum["best_epoch"]}, best_val_ep={sel_sum["best_val_loss_epoch"]})',
         flush=True,
     )
     return state
@@ -1873,14 +1924,16 @@ def _build_result_doc(
     reader_name: str,
     run_config_dict: dict[str, Any],
     state: TrainState,
-    stopper: EarlyStopper,
-    cooldown_stopper: EarlyStopper,
+    selection: TrainingSelection,
+    cooldown_selection: TrainingSelection,
     tracker: wandb_track.WandbTracker,
     *,
     status: str,
     stop_reason: str | None,
     minutes: float,
 ) -> dict[str, Any]:
+    sel_sum = selection.summary()
+    cd_sum = cooldown_selection.summary()
     doc: dict[str, Any] = {
         'arm': cfg.arm,
         'run_name': run_name,
@@ -1889,19 +1942,15 @@ def _build_result_doc(
         'status': status,
         'phase': state.phase,
         'stop_reason': stop_reason,
-        'best_epoch': state.overall_best_epoch,
-        'best_val_loss': None if state.overall_best_val_loss == math.inf else state.overall_best_val_loss,
+        **sel_sum,
         'stopped_epoch': state.global_epoch,
         'trunk_stop_reason': state.trunk_stop_reason,
         'trunk_stopped_epoch': state.trunk_stopped_epoch,
-        'trunk_best_epoch': state.trunk_best_epoch if state.trunk_best_epoch is not None else stopper.best_index,
-        'trunk_best_val_loss': (
-            state.trunk_best_val_loss if state.trunk_best_val_loss is not None
-            else (None if stopper.best == math.inf else stopper.best)
-        ),
+        'trunk_best_epoch': state.trunk_best_epoch if state.trunk_best_epoch is not None else sel_sum['best_epoch'],
+        'trunk_best_val_loss': state.trunk_best_val_loss if state.trunk_best_val_loss is not None else sel_sum['best_val_loss'],
         'cooldown_epochs_completed': state.cooldown_epoch,
-        'cooldown_best_epoch': cooldown_stopper.best_index,
-        'cooldown_best_val_loss': None if cooldown_stopper.best == math.inf else cooldown_stopper.best,
+        'cooldown_best_epoch': cd_sum['best_epoch'],
+        'cooldown_best_val_loss': cd_sum['best_val_loss'],
         'minutes': minutes,
         'curves': state.curves,
     }
@@ -1999,6 +2048,22 @@ def _evaluate_epoch_metrics(
     return val_metrics, leg_guided, leg_unguided
 
 
+def _observe_cooldown_overall(
+    selection: TrainingSelection,
+    epoch: int,
+    entry: dict[str, Any],
+    *,
+    step: int,
+) -> bool:
+    """Update overall best checkpoint selector & min val_loss during cooldown without triggering trunk early stopping."""
+    val_loss = float(entry['val_loss'])
+    if math.isfinite(val_loss) and val_loss < selection.min_val_loss:
+        selection.min_val_loss = val_loss
+        selection.min_val_loss_epoch = int(epoch)
+    sel_key = selection_key_from_entry(entry, selection.best_metric)
+    return selection.selector.observe(epoch, sel_key, meta={'val_loss': val_loss, 'step': int(step)})
+
+
 def _update_best_checkpoints(
     cfg: RunConfig,
     state: TrainState,
@@ -2006,20 +2071,25 @@ def _update_best_checkpoints(
     model: nn.Module,
     ema_model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    stopper: EarlyStopper,
-    cooldown_stopper: EarlyStopper,
-    val_loss: float,
+    selection: TrainingSelection,
+    cooldown_selection: TrainingSelection,
+    entry: dict[str, Any],
+    train_loss: float,
     run_config_dict: dict[str, Any],
-) -> bool:
-    """Observe val_loss on the active phase stopper, save checkpoints, and return trunk `stop_now`."""
+) -> tuple[bool, bool]:
+    """Observe metrics on decoupled checkpoint selector + early stopper, save checkpoints, return `(trunk_stop_now, non_finite)`."""
     run_name = cfg.effective_run_name()
     if state.phase == 'trunk':
-        is_best, stop_now = stopper.observe(state.trunk_epoch, val_loss)
-        if is_best:
+        decision = selection.observe_entry(state.trunk_epoch, entry, step=state.step, train_loss=train_loss)
+        is_overall_best = decision.is_best
+        trunk_stop_now = decision.should_stop
+        non_finite = decision.non_finite
+        ckpt_meta = {**run_config_dict, **selection.summary()}
+        if decision.is_best:
             state.trunk_best_epoch = state.trunk_epoch
-            state.trunk_best_val_loss = float(val_loss)
+            state.trunk_best_val_loss = float(entry['val_loss'])
             if cfg.cooldown_epochs > 0:
-                _save_model_checkpoint(paths.trunk_best_path, ema_model, arm=cfg.arm, epoch=state.trunk_epoch, meta=run_config_dict)
+                _save_model_checkpoint(paths.trunk_best_path, ema_model, arm=cfg.arm, epoch=state.trunk_epoch, meta=ckpt_meta)
                 _save_trunk_best_state(
                     paths.trunk_best_state_path, arm=cfg.arm, epoch=state.trunk_epoch, step=state.step,
                     model=model, ema_model=ema_model, optimizer=optimizer,
@@ -2027,21 +2097,22 @@ def _update_best_checkpoints(
         if state.trunk_epoch in set(cfg.matched_epochs):
             _save_model_checkpoint(
                 paths.matched_dir / f'{run_name}_ep{state.trunk_epoch:02d}.pt',
-                ema_model, arm=cfg.arm, epoch=state.trunk_epoch, meta=run_config_dict,
+                ema_model, arm=cfg.arm, epoch=state.trunk_epoch, meta=ckpt_meta,
             )
     else:
-        is_cd_best, _ = cooldown_stopper.observe(state.cooldown_epoch, val_loss)
-        stop_now = False
-        if is_cd_best:
-            _save_model_checkpoint(paths.cooldown_best_path, ema_model, arm=cfg.arm, epoch=state.global_epoch, meta=run_config_dict)
+        cd_decision = cooldown_selection.observe_entry(state.global_epoch, entry, step=state.step, train_loss=train_loss)
+        non_finite = cd_decision.non_finite
+        trunk_stop_now = False
+        is_overall_best = False if non_finite else _observe_cooldown_overall(selection, state.global_epoch, entry, step=state.step)
+        ckpt_meta = {**run_config_dict, **selection.summary()}
+        if cd_decision.is_best:
+            _save_model_checkpoint(paths.cooldown_best_path, ema_model, arm=cfg.arm, epoch=state.global_epoch, meta=ckpt_meta)
         if state.cooldown_epoch >= cfg.cooldown_epochs:
-            _save_model_checkpoint(paths.cooldown_final_path, ema_model, arm=cfg.arm, epoch=state.global_epoch, meta=run_config_dict)
+            _save_model_checkpoint(paths.cooldown_final_path, ema_model, arm=cfg.arm, epoch=state.global_epoch, meta=ckpt_meta)
 
-    if val_loss < state.overall_best_val_loss:
-        state.overall_best_val_loss = float(val_loss)
-        state.overall_best_epoch = state.global_epoch
-        _save_model_checkpoint(paths.best_path, ema_model, arm=cfg.arm, epoch=state.global_epoch, meta=run_config_dict)
-    return stop_now
+    if is_overall_best:
+        _save_model_checkpoint(paths.best_path, ema_model, arm=cfg.arm, epoch=state.global_epoch, meta=ckpt_meta)
+    return trunk_stop_now, non_finite
 
 
 def _decide_post_epoch_transition(
@@ -2090,8 +2161,8 @@ def _run_training_loop(
     ema_model: nn.Module,
     encoder: ArmDataEncoder,
     optimizer: torch.optim.Optimizer,
-    stopper: EarlyStopper,
-    cooldown_stopper: EarlyStopper,
+    selection: TrainingSelection,
+    cooldown_selection: TrainingSelection,
     tracker: wandb_track.WandbTracker,
     validator: Any,
     train_x: np.ndarray,
@@ -2156,10 +2227,6 @@ def _run_training_loop(
             regmb_names=regmb_names, known_train_keys=known_train_keys,
             known_train_lineups=known_train_lineups,
         )
-        trunk_stop_now = _update_best_checkpoints(
-            cfg, state, paths, model, ema_model, optimizer, stopper, cooldown_stopper,
-            val_metrics['val_loss'], run_config_dict,
-        )
         elapsed_min = round(prior_minutes_base + (time.perf_counter() - t_start) / 60.0, 3)
         entry: dict[str, Any] = {
             'epoch': state.global_epoch, 'phase': phase_now,
@@ -2170,13 +2237,24 @@ def _run_training_loop(
             'beta2': float(active_beta2), 'step': state.step,
             'lr': float(optimizer.param_groups[0]['lr']), 'grad_norm': grad_norm, 'train_loss': train_loss,
             **val_metrics, **leg_guided, 'unguided': leg_unguided,
-            'best_epoch': state.overall_best_epoch, 'best_val_loss': state.overall_best_val_loss,
             'minutes': elapsed_min,
         }
+        trunk_stop_now, non_finite = _update_best_checkpoints(
+            cfg, state, paths, model, ema_model, optimizer, selection, cooldown_selection,
+            entry, train_loss, run_config_dict,
+        )
+        sel_fields = selection.summary()
+        entry.update({
+            'best_epoch': sel_fields['best_epoch'],
+            'best_metric': sel_fields['best_metric'],
+            'best_metric_value': sel_fields['best_metric_value'],
+            'best_illegal_share': sel_fields['best_illegal_share'],
+            'best_val_loss': sel_fields['best_val_loss'],
+            'best_val_loss_epoch': sel_fields['best_val_loss_epoch'],
+        })
         _attach_cuda_peak_stats(entry, device)
         state.curves.append(entry)
 
-        non_finite = not math.isfinite(train_loss) or not math.isfinite(val_metrics['val_loss'])
         done_now, reason_now = _decide_post_epoch_transition(
             cfg, run_name, state, paths, model, ema_model, optimizer,
             non_finite=non_finite, trunk_stop_now=trunk_stop_now,
@@ -2185,12 +2263,13 @@ def _run_training_loop(
         _save_resume_state(
             paths.resume_path, arm=cfg.arm, state=state,
             model=model, ema_model=ema_model, optimizer=optimizer,
-            stopper=stopper, cooldown_stopper=cooldown_stopper,
+            selection=selection, cooldown_selection=cooldown_selection,
+            provenance=_resume_provenance(cfg),
         )
         _atomic_write_json(
             paths.json_path,
             _build_result_doc(
-                cfg, run_name, reader_name, run_config_dict, state, stopper, cooldown_stopper, tracker,
+                cfg, run_name, reader_name, run_config_dict, state, selection, cooldown_selection, tracker,
                 status='done' if done_now else 'running',
                 stop_reason=reason_now if done_now else None,
                 minutes=elapsed_min,
@@ -2205,7 +2284,7 @@ def _run_training_loop(
 
 
 def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -> dict[str, Any]:
-    """Run full training for one `#566` / `#572` arm (including optional early-stopped WSD cooldown)."""
+    """Run full training for one `#566` / `#572` / `#594` arm (including optional early-stopped WSD cooldown)."""
     validate_run_config(cfg)
     device = resolve_device(cfg.device)
     use_amp = resolve_amp_bf16(cfg.amp_bf16, device)
@@ -2237,10 +2316,20 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
 
     steps_per_epoch = math.ceil(len(train_x) / cfg.global_batch)
     trunk_lr_at, cd_lr_at, trunk_total_steps, cd_total_steps = _build_phase_schedules(cfg, steps_per_epoch)
-    stopper = EarlyStopper(patience=cfg.patience if cfg.patience > 0 else None, threshold=cfg.early_stopping_threshold)
-    cooldown_stopper = EarlyStopper(patience=None, threshold=0.0)
+    selection = TrainingSelection(
+        best_metric=cfg.best_metric,
+        stop_metric=cfg.stop_metric,
+        patience=cfg.patience if cfg.patience > 0 else None,
+        threshold=cfg.early_stopping_threshold,
+    )
+    cooldown_selection = TrainingSelection(
+        best_metric=cfg.best_metric,
+        stop_metric=cfg.stop_metric,
+        patience=None,
+        threshold=0.0,
+    )
     state = _maybe_load_resume(
-        cfg, run_name, paths.resume_path, model, ema_model, optimizer, stopper, cooldown_stopper,
+        cfg, run_name, paths.resume_path, model, ema_model, optimizer, selection, cooldown_selection,
     )
 
     run_config_dict = {
@@ -2275,7 +2364,7 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
             state.wandb_run_id = getattr(getattr(tracker, 'run', None), 'id', None) or state.wandb_run_id
             stop_reason = _run_training_loop(
                 cfg, run_name, reader_name, paths, state, model, ema_model, encoder,
-                optimizer, stopper, cooldown_stopper, tracker, validator,
+                optimizer, selection, cooldown_selection, tracker, validator,
                 train_x, train_w, val_x, val_w,
                 run_config_dict=run_config_dict, trunk_lr_at=trunk_lr_at,
                 cd_lr_at=cd_lr_at, cd_total_steps=cd_total_steps,
@@ -2283,7 +2372,7 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
                 known_train_keys=known_train_keys, known_train_lineups=known_train_lineups,
             )
             final_doc = _build_result_doc(
-                cfg, run_name, reader_name, run_config_dict, state, stopper, cooldown_stopper, tracker,
+                cfg, run_name, reader_name, run_config_dict, state, selection, cooldown_selection, tracker,
                 status='done', stop_reason=stop_reason,
                 minutes=state.curves[-1]['minutes'] if state.curves else state.prior_minutes,
             )
@@ -2327,6 +2416,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--ema-decay', type=float, default=DEFAULT_EMA_DECAY)
     p.add_argument('--patience', type=int, default=DEFAULT_PATIENCE)
     p.add_argument('--early-stopping-threshold', type=float, default=0.0)
+    p.add_argument('--best-metric', choices=BEST_METRICS, default='unguided_illegal_share')
+    p.add_argument('--stop-metric', choices=STOP_METRICS, default=None)
     p.add_argument('--max-seq-len', type=int, default=bdata.MAX_SEQ_LEN)
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--device', default='auto')
@@ -2381,6 +2472,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         ema_decay=args.ema_decay,
         patience=args.patience,
         early_stopping_threshold=args.early_stopping_threshold,
+        best_metric=args.best_metric,
+        stop_metric=(
+            args.stop_metric
+            if args.stop_metric is not None
+            else (args.best_metric if args.best_metric in STOP_METRICS else 'val_loss')
+        ),
         max_seq_len=args.max_seq_len,
         seed=args.seed,
         device=args.device,

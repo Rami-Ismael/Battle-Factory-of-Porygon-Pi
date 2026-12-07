@@ -1,11 +1,42 @@
 // Differential audit: compare Rust poke-engine-doubles single-turn damage & faint outcomes
-// against Pokémon Showdown on real Regulation M-B top-50 doubles turns.
+// against Pokémon Showdown on real doubles turns (default: Reg M-B top-50; supports --format/--dex/--teams-dir).
 'use strict';
+const fs = require('fs');
 const path = require('path');
 const {spawnSync} = require('child_process');
 const {Battle, Teams} = require(path.join(process.env.HOME, 'vgc-data/battle-evaluations/runtime/dist/sim'));
 const {slotOptions, compatible, mulberry, FORMAT} = require('../src/foul_play_doubles.cjs');
-const {RustEngineClient, serializeBattle} = require('../src/rust_engine_client.cjs');
+const {RustEngineClient, serializeBattle, BIN, DEX} = require('../src/rust_engine_client.cjs');
+
+function parseArgs(argv) {
+  const cfg = {format: FORMAT, dex: DEX, teamsDir: null, teamsJson: null, games: 20};
+  for (let i = 2; i < argv.length; i++) {
+    if (argv[i] === '--format' && argv[i + 1]) cfg.format = argv[++i];
+    else if (argv[i] === '--dex' && argv[i + 1]) cfg.dex = path.resolve(argv[++i]);
+    else if (argv[i] === '--teams-dir' && argv[i + 1]) cfg.teamsDir = path.resolve(argv[++i]);
+    else if (argv[i] === '--teams-json' && argv[i + 1]) cfg.teamsJson = path.resolve(argv[++i]);
+    else if (argv[i] === '--games' && argv[i + 1]) cfg.games = Number(argv[++i]);
+  }
+  return cfg;
+}
+
+function loadTeams(cfg) {
+  if (cfg.teamsJson) {
+    return JSON.parse(fs.readFileSync(cfg.teamsJson, 'utf8')).slice(0, 20);
+  }
+  if (cfg.teamsDir) {
+    return fs.readdirSync(cfg.teamsDir)
+      .filter(f => f.endsWith('.txt'))
+      .sort()
+      .slice(0, 20)
+      .map(f => fs.readFileSync(path.join(cfg.teamsDir, f), 'utf8'));
+  }
+  const teamsJson = spawnSync('/tmp/vgc-pilot/.venv/bin/python', ['-c',
+    'import sqlite3,json,os;c=sqlite3.connect(os.path.expanduser("~/vgc-data/matchup_regmb.sqlite"));' +
+    'print(json.dumps([r[0] for r in c.execute("SELECT t.paste FROM team t JOIN team_set s ON s.team_id=t.team_id WHERE s.set_name=\'top50\' ORDER BY t.team_id LIMIT 20")]))'
+  ], {encoding: 'utf8'}).stdout;
+  return JSON.parse(teamsJson);
+}
 
 function pickRandomChoice(battle, sideIndex, rng) {
   const slots = slotOptions(battle, sideIndex);
@@ -18,17 +49,14 @@ function pickRandomChoice(battle, sideIndex, rng) {
 }
 
 async function main() {
-  const teamsJson = spawnSync('/tmp/vgc-pilot/.venv/bin/python', ['-c',
-    'import sqlite3,json,os;c=sqlite3.connect(os.path.expanduser("~/vgc-data/matchup_regmb.sqlite"));' +
-    'print(json.dumps([r[0] for r in c.execute("SELECT t.paste FROM team t JOIN team_set s ON s.team_id=t.team_id WHERE s.set_name=\'top50\' ORDER BY t.team_id LIMIT 20")]))'
-  ], {encoding: 'utf8'}).stdout;
-  const teams = JSON.parse(teamsJson);
+  const cfg = parseArgs(process.argv);
+  const teams = loadTeams(cfg);
   const rng = mulberry(20261123);
-  const client = new RustEngineClient();
-  let turns = 0, hpChecks = 0, hpAbsErrSum = 0, faintChecks = 0, faintMatch = 0, koExact = 0;
+  const client = new RustEngineClient(BIN, cfg.dex);
+  let turns = 0, hpChecks = 0, hpAbsErrSum = 0, faintChecks = 0, faintMatch = 0, koExact = 0, teraActions = 0;
 
-  for (let g = 0; g < 20; g++) {
-    const b = new Battle({formatid: FORMAT, seed: [1 + g, 2 + g, 3 + g, 4 + g]});
+  for (let g = 0; g < cfg.games; g++) {
+    const b = new Battle({formatid: cfg.format, seed: [1 + g, 2 + g, 3 + g, 4 + g]});
     b.setPlayer('p1', {name: 'me', team: Teams.pack(Teams.import(teams[g % teams.length]))});
     b.setPlayer('p2', {name: 'foe', team: Teams.pack(Teams.import(teams[(g + 7) % teams.length]))});
     b.choose('p1', 'team 1234');
@@ -45,6 +73,8 @@ async function main() {
       const c1 = pickRandomChoice(b, 0, rng);
       const c2 = pickRandomChoice(b, 1, rng);
       if (!c1 || !c2) break;
+      if (c1.includes('terastallize')) teraActions++;
+      if (c2.includes('terastallize')) teraActions++;
       // Average 5 Rust random rolls to compare expected post-turn HP against Showdown
       const rustRuns = [];
       for (let r = 0; r < 5; r++) {
@@ -71,7 +101,9 @@ async function main() {
   }
   client.close();
   console.log(JSON.stringify({
+    format: cfg.format,
     turns,
+    tera_actions: teraActions,
     hp_checks: hpChecks,
     mean_abs_hp_frac_error: +(hpAbsErrSum / hpChecks).toFixed(4),
     faint_agreement: +(faintMatch / faintChecks).toFixed(4),

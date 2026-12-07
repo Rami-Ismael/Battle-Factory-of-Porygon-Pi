@@ -22,8 +22,9 @@
 const path = require('path');
 const RT = process.env.SHOWDOWN_RUNTIME || path.join(process.env.HOME, 'vgc-data/battle-evaluations/runtime');
 const {Battle, Teams, PRNG, Dex} = require(path.join(RT, 'dist/sim'));
-const FORMAT = 'gen9championsvgc2026regmb';
+const FORMAT = process.env.VGC_FORMAT || 'gen9championsvgc2026regmb';
 const IVS = {hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31};
+const isChampionsFormat = fmt => String(fmt || FORMAT).toLowerCase().includes('champions');
 const toID = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 // The name Showdown shows for a set: its nickname, else its base species (Floette-Eternal is 'Floette').
 // Open team sheets carry the species in the name field; a real nickname differs from it.
@@ -50,7 +51,7 @@ function weightedPick(items, weights, rng) {
 }
 
 // ---------------------------------------------------------------- evaluation (poke-engine genx/evaluate.rs)
-const W = {alive: 30, hp: 100, atk: 30, def: 15, spa: 30, spd: 15, spe: 30, frz: -40, slp: -25, par: -25,
+const W = {alive: 30, hp: 100, usedTera: -75, atk: 30, def: 15, spa: 30, spd: 15, spe: 30, frz: -40, slp: -25, par: -25,
   tox: -30, psn: -10, brn: -25, leechseed: -30, substitute: 75, confusion: -20, reflect: 20, lightscreen: 20,
   auroraveil: 40, safeguard: 5, tailwind: 7, healingwish: 30, stealthrock: -10, spikes: -7,
   toxicspikes: -7, stickyweb: -25};
@@ -78,7 +79,9 @@ function evalPokemon(p) {
 
 function evalSide(side) {
   let s = 0;
+  let usedTera = false;
   for (const p of side.pokemon) {
+    if (p.terastallized) usedTera = true;
     if (p.hp <= 0 || p.fainted) continue;
     s += evalPokemon(p);
     if (!p.isGrounded || toID(p.item) === 'heavydutyboots' || toID(p.ability) === 'magicguard') {
@@ -94,6 +97,7 @@ function evalSide(side) {
       for (const stat of ['atk', 'def', 'spa', 'spd', 'spe']) s += BOOST[p.boosts[stat]] * W[stat];
     }
   }
+  if (usedTera) s += W.usedTera;
   for (const c of ['reflect', 'lightscreen', 'auroraveil', 'safeguard', 'tailwind', 'healingwish']) {
     const cond = side.sideConditions[c];
     if (cond) s += W[c] * (cond.duration || 1);
@@ -129,8 +133,10 @@ function effectiveActiveSpeed(battle, side, p) {
 }
 function evalSideDoubles(battle, side, foe) {
   let s = 0;
+  let usedTera = false;
   const psychicTerrain = battle.field && battle.field.terrain === 'psychicterrain';
   for (const p of side.pokemon) {
+    if (p.terastallized) usedTera = true;
     if (p.hp <= 0 || p.fainted) continue;
     let ps = WD.hp * p.hp / p.maxhp;
     const ability = toID(p.ability);
@@ -162,6 +168,7 @@ function evalSideDoubles(battle, side, foe) {
       if (!psychicTerrain && p.activeMoveActions === 0 && p.moveSlots.some(mv => mv.id === 'fakeout')) s += 16;
     }
   }
+  if (usedTera) s += W.usedTera;
   for (const c of ['reflect', 'lightscreen', 'auroraveil', 'safeguard', 'tailwind', 'healingwish']) {
     const cond = side.sideConditions[c];
     if (cond) s += WD[c] * (cond.duration || 1);
@@ -246,6 +253,7 @@ function slotOptions(battle, sideIndex, real = null) {
         const base = `move ${i + 1}${t ? ' ' + t : ''}`;
         opts.push({choice: base});
         if (data.canMegaEvo) opts.push({choice: base + ' mega', mega: true});
+        if (data.canTerastallize) opts.push({choice: base + ' terastallize', tera: true});
       }
     });
     if (!data.trapped) for (const n of bench) opts.push({choice: `switch ${n}`, switchTo: n});
@@ -253,19 +261,26 @@ function slotOptions(battle, sideIndex, real = null) {
   });
 }
 const compatible = (a, b) => !(a.switchTo && a.switchTo === b.switchTo) && !(a.mega && b.mega) &&
-  !(a.optionalPass && b.optionalPass);
+  !(a.tera && b.tera) && !(a.optionalPass && b.optionalPass);
 
 // ---------------------------------------------------------------- what one side has seen
 // 'cur/max status'. Champions shows a foe's HP as floor(100 * hp / maxhp) out of 100, with a colour
 // letter at 20 and 50 telling which side of the line it is; the true fraction is in [p, p + 1) / 100.
-function parseHP(text) {
+// Gen 7-9 VGC shows ceil(100 * hp / maxhp) out of 100 (capped at 99 if damaged); true fraction is in (p - 1, p] / 100.
+function parseHP(text, format = FORMAT) {
   const [hp, status] = String(text).split(' ');
   if (hp === '0' || status === 'fnt') return {frac: 0, cur: 0, max: 0, status: 'fnt'};
   const [curText, maxText] = hp.split('/');
   const cur = parseInt(curText, 10), max = parseInt(maxText, 10), colour = maxText.replace(/[0-9]/g, '');
   let frac = cur / max;
-  if (max === 100 && cur < 100) frac = (cur + 0.5) / 100;
-  if (max === 100 && colour) frac = cur === 50 ? (colour === 'g' ? 0.505 : 0.495) : (colour === 'y' ? 0.205 : 0.195);
+  if (max === 100 && cur < 100) {
+    if (isChampionsFormat(format)) {
+      frac = (cur + 0.5) / 100;
+      if (colour) frac = cur === 50 ? (colour === 'g' ? 0.505 : 0.495) : (colour === 'y' ? 0.205 : 0.195);
+    } else {
+      frac = cur === 99 ? 0.99 : Math.max(0.005, (cur - 0.5) / 100);
+    }
+  }
   return {frac, cur, max, status: status || ''};
 }
 const BASE_DURATION = {tailwind: 4, trickroom: 5, reflect: 5, lightscreen: 5, auroraveil: 5, safeguard: 5,
@@ -274,11 +289,12 @@ const PROTECT = new Set(['protect', 'detect', 'spikyshield', 'kingsshield', 'ban
   'silktrap', 'burningbulwark', 'endure', 'wideguard', 'quickguard']);
 
 class View {
-  constructor(sideId, myPaste) {
+  constructor(sideId, myPaste, format = FORMAT) {
     this.me = sideId;
     this.foe = sideId === 'p1' ? 'p2' : 'p1';
+    this.format = format || FORMAT;
     this.mySets = Teams.import(myPaste);
-    this.foeSheet = null;            // open team sheet: species, item, ability, moves, nature
+    this.foeSheet = null;            // open team sheet: species, item, ability, moves, nature/teraType
     this.foePreview = [];
     this.mons = new Map();           // 'p2: Name' -> tracked state
     this.active = {p1: [null, null], p2: [null, null]};
@@ -286,6 +302,7 @@ class View {
     this.field = {weather: null, terrain: null, pseudo: {}};
     this.sides = {p1: {}, p2: {}};
     this.megaUsed = {p1: false, p2: false};
+    this.teraUsed = {p1: false, p2: false};
     this.request = null;
     this.ended = false;
     this.speed = new Map();          // foe name -> {min, max} raw Speed stat
@@ -302,7 +319,8 @@ class View {
     const key = `${m[1]}: ${m[3]}`;
     if (!this.mons.has(key)) {
       this.mons.set(key, {side: m[1], name: m[3], species: m[3], frac: 1, status: '', boosts: {}, volatiles: {},
-        fainted: false, revealed: false, item: undefined, itemGone: false, megaed: false,
+        fainted: false, revealed: false, item: undefined, itemGone: false, megaed: false, terastallized: '',
+        stellarBoostedTypes: [], protoAbility: '', protoStat: '', protoFromBooster: false, _boosterActivated: false,
         switchedTurn: 0, lastMove: null, lastMoveTurn: -1, protectChain: 0, movesSinceSwitch: 0});
     }
     return this.mons.get(key);
@@ -335,41 +353,68 @@ class View {
     // Moves are compared only within one epoch: anything that can change Speed or order starts a new one.
     if ((kind === '-boost' || kind === '-unboost' || kind === '-setboost') && a[2] === 'spe') this.epoch = (this.epoch || 0) + 1;
     if ((kind === '-status' && a[2] === 'par') || ['-clearallboost', '-clearboost', '-fieldstart', '-fieldend',
-      '-sidestart', '-sideend', '-weather', '-enditem', '-item', 'detailschange', '-mega', 'switch', 'drag'].includes(kind)) {
+      '-sidestart', '-sideend', '-weather', '-enditem', '-item', 'detailschange', '-mega', '-terastallize', 'switch', 'drag'].includes(kind)) {
       this.epoch = (this.epoch || 0) + 1;
     }
     // Quick Claw, After You, Quash and the like reorder the turn: no bound from it at all.
     if (kind === '-activate' && /Quick Claw|After You|Quash|Custap|Quick Draw|Instruct/.test(line)) this.spoiled = true;
+    if (kind === '-activate' && /ability: (Protosynthesis|Quark Drive)/.test(line)) {
+      const m = this.mon(a[1]);
+      if (m) m._boosterActivated = line.includes('[fromitem]');
+    }
+    if (kind === '-activate' && /move: Substitute/.test(line) && line.includes('[damage]')) {
+      this.recordStellarHit();
+    }
     if (kind === 'switch' || kind === 'drag' || kind === 'replace') {
       const slot = a[1][2] === 'a' ? 0 : 1, side = a[1].slice(0, 2);
       const old = this.active[side][slot];
-      if (old && kind !== 'replace') { old.boosts = {}; old.volatiles = {}; old.protectChain = 0; }
+      const passedBoosts = from === '[from] Baton Pass' && old ? {...old.boosts} : null;
+      const passedSub = (from === '[from] Shed Tail' || (from === '[from] Baton Pass' && old && old.volatiles.substitute));
+      if (old && kind !== 'replace') {
+        old.boosts = {}; old.volatiles = {}; old.protectChain = 0;
+        old.protoAbility = ''; old.protoStat = ''; old.protoFromBooster = false; old._boosterActivated = false;
+      }
       const m = this.mon(a[1]);
       m.species = a[2].split(',')[0];
+      const teraMatch = /,\s*tera:([A-Za-z]+)/.exec(a[2] || '');
+      if (teraMatch) { m.terastallized = teraMatch[1]; this.teraUsed[side] = true; }
       if (kind === 'replace') {
         // Illusion broke: the same Pokémon stays in, so it keeps what its disguise showed. The line has no HP.
         if (old && old !== m) {
           for (const k of ['frac', 'status', 'boosts', 'volatiles', 'protectChain', 'switchedTurn',
-            'movesSinceSwitch', 'lastMove', 'lastMoveTurn']) m[k] = old[k];
+            'movesSinceSwitch', 'lastMove', 'lastMoveTurn', 'terastallized', 'stellarBoostedTypes',
+            'protoAbility', 'protoStat', 'protoFromBooster']) m[k] = old[k];
         }
         m.revealed = true;
         this.active[side][slot] = m;
         return;
       }
-      const hp = parseHP(a[3]);
+      const hp = parseHP(a[3], this.format);
       if (Number.isFinite(hp.frac)) { m.frac = hp.frac; m.status = hp.status === 'fnt' ? '' : hp.status; }
       m.revealed = true;
       m.switchedTurn = this.turn; m.movesSinceSwitch = 0; m.lastMove = null;
+      if (passedBoosts) m.boosts = passedBoosts;
+      if (passedSub) m.volatiles.substitute = {turn: this.turn};
       this.active[side][slot] = m;
+    } else if (kind === 'swap') {
+      const side = a[1].slice(0, 2);
+      this.active[side] = [this.active[side][1], this.active[side][0]];
     } else if (kind === 'detailschange' || kind === '-formechange') {
-      this.mon(a[1]).species = a[2].split(',')[0];
+      const m = this.mon(a[1]);
+      m.species = a[2].split(',')[0];
+      const teraMatch = /,\s*tera:([A-Za-z]+)/.exec(a[2] || '');
+      if (teraMatch) { m.terastallized = teraMatch[1]; this.teraUsed[m.side] = true; }
     } else if (kind === '-mega') {
       const m = this.mon(a[1]);
       m.megaed = true; this.megaUsed[m.side] = true;
+    } else if (kind === '-terastallize') {
+      const m = this.mon(a[1]);
+      m.terastallized = a[2]; this.teraUsed[m.side] = true;
     } else if (['-damage', '-heal', '-sethp'].includes(kind)) {
-      const m = this.mon(a[1]), hp = parseHP(a[2]);
+      const m = this.mon(a[1]), hp = parseHP(a[2], this.format);
       if (!Number.isFinite(hp.frac)) return;
       m.frac = hp.frac; if (hp.status !== 'fnt') m.status = hp.status;
+      if (kind === '-damage' && !from) this.recordStellarHit();
     } else if (kind === 'faint') {
       const m = this.mon(a[1]); m.fainted = true; m.frac = 0;
     } else if (kind === '-status') {
@@ -417,9 +462,20 @@ class View {
       delete this.sides[a[1].slice(0, 2)][toID(a[2].replace(/^move: /, ''))];
     } else if (kind === '-start') {
       const m = this.mon(a[1]); const id = toID(a[2].replace(/^move: /, ''));
-      m.volatiles[id] = {turn: this.turn};
+      const proto = /^(protosynthesis|quarkdrive)(atk|def|spa|spd|spe)$/.exec(id);
+      if (proto) {
+        m.protoAbility = proto[1];
+        m.protoStat = proto[2];
+        m.protoFromBooster = !!m._boosterActivated;
+      } else {
+        m.volatiles[id] = {turn: this.turn};
+      }
     } else if (kind === '-end') {
-      const m = this.mon(a[1]); delete m.volatiles[toID(a[2].replace(/^move: /, ''))];
+      const m = this.mon(a[1]); const id = toID(a[2].replace(/^move: /, ''));
+      if (id === 'protosynthesis' || id === 'quarkdrive') {
+        m.protoAbility = ''; m.protoStat = ''; m.protoFromBooster = false; m._boosterActivated = false;
+      }
+      delete m.volatiles[id];
     } else if (kind === '-enditem') {
       const m = this.mon(a[1]);
       if (!/\[from\] (ability: Frisk|ability: Harvest)/.test(line)) { m.item = ''; m.itemGone = true; }
@@ -434,15 +490,46 @@ class View {
     } else if (kind === 'move') {
       const m = this.mon(a[1]);
       this.lastMover = m;
+      const id = toID(a[2]);
+      const set = m.side === this.me ? this.mySet(m.name) : this.foeSet(m.name);
+      this.lastMoveUsed = {m, id, set};
       if (!from) {
-        const id = toID(a[2]);
         m.protectChain = PROTECT.has(id) && m.lastMoveTurn === this.turn - 1 && PROTECT.has(m.lastMove)
           ? m.protectChain + 1 : (PROTECT.has(id) ? 1 : 0);
         m.lastMove = id; m.lastMoveTurn = this.turn; m.movesSinceSwitch++;
-        const set = m.side === this.me ? this.mySet(m.name) : this.foeSet(m.name);
-        this.moveOrder.push({m, set, epoch: this.epoch || 0, priority: priorityOf(id, set),
+        this.moveOrder.push({m, set, epoch: this.epoch || 0, priority: priorityOf(id, set, this),
           mod: speedModifier(this, m, set), trickRoom: !!this.field.pseudo.trickroom});
       }
+    }
+  }
+  recordStellarHit() {
+    const info = this.lastMoveUsed;
+    if (!info || !info.m || info.m.terastallized !== 'Stellar') return;
+    if (info.m.species === 'Terapagos-Stellar') return;
+    const mv = Dex.moves.get(info.id);
+    if (!mv || !mv.exists || mv.category === 'Status') return;
+    let type = mv.type;
+    if (info.id === 'terablast') type = 'Stellar';
+    else if (info.id === 'ivycudgel') {
+      const sp = toID(info.m.species);
+      if (sp.startsWith('ogerponhearthflame')) type = 'Fire';
+      else if (sp.startsWith('ogerponwellspring')) type = 'Water';
+      else if (sp.startsWith('ogerponcornerstone')) type = 'Rock';
+    } else if (info.id === 'weatherball' && this.field.weather) {
+      const w = this.field.weather.id;
+      if (w === 'sunnyday') type = 'Fire';
+      else if (w === 'raindance') type = 'Water';
+      else if (w === 'sandstorm') type = 'Rock';
+      else if (w === 'snowscape' || w === 'snow' || w === 'hail') type = 'Ice';
+    } else if (type === 'Normal') {
+      const ab = toID(info.set && info.set.ability);
+      if (ab === 'pixilate') type = 'Fairy';
+      else if (ab === 'aerilate') type = 'Flying';
+      else if (ab === 'refrigerate') type = 'Ice';
+      else if (ab === 'galvanize') type = 'Electric';
+    }
+    if (type && type !== '???' && !info.m.stellarBoostedTypes.includes(type)) {
+      info.m.stellarBoostedTypes.push(type);
     }
   }
   // Foul Play narrows a foe's Speed from who moved first (fp/battle/inference.py). Two moves in one
@@ -489,45 +576,72 @@ function speedModifier(view, m, set) {
   if (['unburden', 'quickfeet', 'surgesurfer', 'protosynthesis', 'quarkdrive', 'slowstart'].includes(ability)) return null;
   return mod;
 }
-function priorityOf(moveId, set) {
+function priorityOf(moveId, set, view = null) {
   const move = Dex.moves.get(moveId);
   let p = move.priority;
   const ability = toID(set && set.ability);
   if (ability === 'prankster' && move.category === 'Status') p += 1;
   if (ability === 'triage' && move.flags && move.flags.heal) p += 3;
   if (ability === 'galewings' || ability === 'stall' || ability === 'myceliummight') return null;
+  if (moveId === 'grassyglide' && view && view.field && view.field.terrain &&
+      view.field.terrain.id === 'grassyterrain') return null;
   return p;
 }
-// ---------------------------------------------------------------- the opponent's hidden Stat Points
-// A team dataset in Foul Play's sense: Stat Points seen on public teams, keyed by species, nature
-// and item. Built by foul_play_doubles_battles.py from the VGCPastes Reg M-B pool.
+// ---------------------------------------------------------------- the opponent's hidden Stat Points / EVs
+// A team dataset in Foul Play's sense: spreads seen on public teams, keyed by species, nature,
+// item (and teraType in Gen 9). Works for both Champions Stat Points and Gen 9 EV formats.
 class Spreads {
-  constructor(table) { this.table = table || {}; this.scratch = null; }
+  constructor(table, format = FORMAT) {
+    this.table = table || {};
+    this.format = format || FORMAT;
+    this.scratch = null;
+  }
   candidates(set) {
     const sp = toID(set.species), t = this.table[sp] || [];
-    const tiers = [t.filter(r => r.nature === set.nature && toID(r.item) === toID(set.item)),
-      t.filter(r => r.nature === set.nature), t];
+    const tiers = set.nature
+      ? [t.filter(r => r.nature === set.nature && toID(r.item) === toID(set.item)),
+         t.filter(r => r.nature === set.nature), t]
+      : [t.filter(r => toID(r.item) === toID(set.item) && (!set.teraType || !r.teraType || r.teraType === set.teraType)),
+         t.filter(r => toID(r.item) === toID(set.item)), t];
     return tiers.find(x => x.length) || [];
   }
-  speedStat(set, evs) {
-    if (!this.scratch) this.scratch = new Battle({formatid: FORMAT, seed: [1, 2, 3, 4]});
+  speedStat(set, evs, nature = null, ivs = null) {
+    if (!this.scratch) this.scratch = new Battle({formatid: this.format, seed: [1, 2, 3, 4]});
     const sp = this.scratch.dex.species.get(set.species);
-    return this.scratch.spreadModify(sp.baseStats, {...set, evs}).spe;
+    return this.scratch.spreadModify(sp.baseStats, {
+      ...set,
+      ivs: set.ivs || (ivs ? {...IVS, ...ivs} : IVS),
+      level: set.level || 50,
+      nature: set.nature || nature || 'Serious',
+      evs,
+    }).spe;
+  }
+  sampleSpread(set, bound, rng) {
+    const all = this.candidates(set);
+    let ok = bound ? all.filter(r => { const s = this.speedStat(set, r.evs, r.nature, r.ivs); return s >= bound.min && s <= bound.max; }) : all;
+    if (!ok.length) ok = all;
+    if (!ok.length) return {evs: defaultSpread(set, this.format), nature: set.nature || 'Serious', ivs: set.ivs || null};
+    const picked = weightedPick(ok, ok.map(r => r.count), rng);
+    return {
+      evs: {...picked.evs},
+      nature: set.nature || picked.nature || 'Serious',
+      ivs: set.ivs || (picked.ivs ? {...IVS, ...picked.ivs} : null),
+    };
   }
   sample(set, bound, rng) {
-    const all = this.candidates(set);
-    let ok = bound ? all.filter(r => { const s = this.speedStat(set, r.evs); return s >= bound.min && s <= bound.max; }) : all;
-    if (!ok.length) ok = all;
-    if (!ok.length) return defaultSpread(set);
-    return {...weightedPick(ok, ok.map(r => r.count), rng).evs};
+    return this.sampleSpread(set, bound, rng).evs;
   }
 }
-function defaultSpread(set) {
-  // No dataset row: 32 points in the two stats the nature favours most plausibly, 2 in HP.
+function defaultSpread(set, format = FORMAT) {
   const nature = Dex.natures.get(set.nature || 'Serious');
   const physical = set.moves.some(m => Dex.moves.get(m).category === 'Physical');
   const atk = nature.plus === 'spa' || (!physical && nature.plus !== 'atk') ? 'spa' : 'atk';
-  return {hp: 2, atk: atk === 'atk' ? 32 : 0, def: 0, spa: atk === 'spa' ? 32 : 0, spd: 0, spe: 32};
+  if (isChampionsFormat(format)) {
+    // Champions Stat Points: 32 in the two favoured stats, 2 in HP (sum 66).
+    return {hp: 2, atk: atk === 'atk' ? 32 : 0, def: 0, spa: atk === 'spa' ? 32 : 0, spd: 0, spe: 32};
+  }
+  // Standard EV formats (Gen 9 Reg F, etc.): 252 / 252 / 4 (sum 508).
+  return {hp: 4, atk: atk === 'atk' ? 252 : 0, def: 0, spa: atk === 'spa' ? 252 : 0, spd: 0, spe: 252};
 }
 
 // ---------------------------------------------------------------- one sampled battle
@@ -576,12 +690,16 @@ function builtMon(b, view, m) {
 }
 
 // Build a Showdown battle that matches the view, with our side as p1 and sampled hidden information.
-function determinize(view, spreads, affinities, rng) {  // eslint-disable-line complexity
+function determinize(view, spreads, affinities, rng, format = null) {  // eslint-disable-line complexity
+  const fmt = format || view.format || FORMAT;
   const preview = view.request.teamPreview;
   let mine, theirs;
   if (preview) {
     mine = view.mySets.map(s => ({...s}));
-    theirs = view.foeSheet.map(s => ({...s, ivs: s.ivs || IVS, evs: spreads.sample(s, null, rng)}));
+    theirs = view.foeSheet.map(s => {
+      const drawn = spreads.sampleSpread(s, null, rng);
+      return {...s, ivs: s.ivs || drawn.ivs || IVS, evs: drawn.evs, nature: s.nature || drawn.nature};
+    });
   } else {
     const {names} = orderMine(view);
     mine = names.map(n => { const s = view.mySet(n); if (!s) throw new Error(`own set missing: ${n} in ${names}`); return {...s}; });
@@ -589,10 +707,11 @@ function determinize(view, spreads, affinities, rng) {  // eslint-disable-line c
     theirs = foeNames.map(n => {
       const s = view.foeSet(n);
       if (!s) throw new Error(`foe set missing: ${n} in ${view.foeSheet.map(setName)}`);
-      return {...s, ivs: s.ivs || IVS, evs: spreads.sample(s, view.speed.get(n), rng)};
+      const drawn = spreads.sampleSpread(s, view.speed.get(n), rng);
+      return {...s, ivs: s.ivs || drawn.ivs || IVS, evs: drawn.evs, nature: s.nature || drawn.nature};
     });
   }
-  const b = new Battle({formatid: FORMAT, seed: seed4(rng)});
+  const b = new Battle({formatid: fmt, seed: seed4(rng)});
   b.setPlayer('p1', {name: 'me', team: Teams.pack(mine)});
   b.setPlayer('p2', {name: 'foe', team: Teams.pack(theirs)});
   if (preview) return b;
@@ -622,6 +741,21 @@ function determinize(view, spreads, affinities, rng) {  // eslint-disable-line c
     for (const p of side.pokemon) {
       const seen = view.mons.get(`${side === b.sides[0] ? view.me : view.foe}: ${p.name}`);
       if (seen && seen.megaed && p.canMegaEvo) b.actions.runMegaEvo(p);
+      if (seen && seen.terastallized) {
+        if (!p.teraType) p.teraType = seen.terastallized;
+        if (p.canTerastallize) {
+          b.actions.terastallize(p);
+        } else {
+          p.terastallized = seen.terastallized;
+          p.knownType = true;
+          p.apparentType = seen.terastallized;
+          p.addedType = '';
+          if (seen.terastallized !== 'Stellar') p.types = [seen.terastallized];
+        }
+        if (seen.terastallized === 'Stellar' && seen.stellarBoostedTypes && seen.stellarBoostedTypes.length) {
+          p.stellarBoostedTypes = [...seen.stellarBoostedTypes];
+        }
+      }
     }
   }
   // Protect's counter and the Fake Out window count moves up to this decision; a switch request
@@ -667,6 +801,15 @@ function determinize(view, spreads, affinities, rng) {  // eslint-disable-line c
           if ((v === 'encore' || v === 'disable') && !seen.lastMove) continue;
           withActiveMove(b, seen.lastMove, () => p.addVolatile(v.startsWith('perish') ? 'perishsong' : v, p));
         }
+        if (seen.protoAbility && seen.protoStat) {
+          p.volatiles[seen.protoAbility] = b.initEffectState({
+            id: seen.protoAbility,
+            name: seen.protoAbility === 'protosynthesis' ? 'Protosynthesis' : 'Quark Drive',
+            target: p,
+            bestStat: seen.protoStat,
+            fromBooster: !!seen.protoFromBooster,
+          });
+        }
         p.activeTurns = Math.max(0, view.turn - Math.max(seen.switchedTurn, 1));
         p.activeMoveActions = seen.movesSinceSwitch;
         if (seen.protectChain && seen.lastMoveTurn === lastTurn) {
@@ -678,7 +821,9 @@ function determinize(view, spreads, affinities, rng) {  // eslint-disable-line c
         }
       }
     }
-    if (view.megaUsed[side === b.sides[0] ? view.me : view.foe]) for (const p of side.pokemon) p.canMegaEvo = null;
+    const sideKey = side === b.sides[0] ? view.me : view.foe;
+    if (view.megaUsed[sideKey]) for (const p of side.pokemon) p.canMegaEvo = null;
+    if (view.teraUsed[sideKey]) for (const p of side.pokemon) p.canTerastallize = null;
   }
   // Field and side conditions.
   b.field.weather = ''; b.field.weatherState = b.initEffectState({id: ''});
@@ -905,6 +1050,7 @@ function singleOptPrior(battle, sideIndex, slot, opt) {
   if (!mv) return 0.5;
   let score = 1.0;
   if (opt.mega) score += 0.65;
+  if (opt.tera) score += 0.25;
   if (mv.id === 'fakeout') score += me.activeMoveActions === 0 ? 1.4 : -0.9;
   else if (PROTECT.has(mv.id)) score += me.volatiles && me.volatiles.stall ? -0.8 : 0.7;
   else if (TACTICAL_MOVES.has(mv.id)) score += 0.75;
@@ -1163,7 +1309,7 @@ function previewAffinities(results, foeNames) {
   return score;
 }
 
-const {getRustClient, serializeBattle} = require('./rust_engine_client.cjs');
+const {getRustClient, serializeBattle, defaultDexForFormat} = require('./rust_engine_client.cjs');
 
 class Agent {
   // policy: 'foulplay' | 'foulplay_det' | 'foulplay_doubles' | 'foulplay_joint' | 'foulplay_hybrid' |
@@ -1171,12 +1317,14 @@ class Agent {
   //         'rust_foulplay' | 'rust_foulplay_det' | 'rust_foulplay_doubles' | 'rust_foulplay_joint' |
   //         'rust_foulplay_hybrid' | 'rust_uct_rollout' | 'rust_montecarlo'
   constructor({side, paste, policy = 'foulplay', samples = 4, ms = 250, previewMs = 1000, iterations = 0,
-    seed = 1, spreads = null}) {
-    this.view = new View(side, paste);
+    seed = 1, spreads = null, format = FORMAT, dex = null}) {
+    this.format = format || FORMAT;
+    this.dex = dex || null;
+    this.view = new View(side, paste, this.format);
     this.policy = policy;
     this.samples = samples; this.ms = ms; this.previewMs = previewMs; this.iterations = iterations;
     this.rng = mulberry(seed);
-    this.spreads = new Spreads(spreads);
+    this.spreads = new Spreads(spreads, this.format);
     this.affinities = null;
     this.stats = {decisions: 0, iterations: 0, fallbacks: 0, failedSamples: 0, ms: 0};
   }
@@ -1207,9 +1355,20 @@ class Agent {
     this.view.request = null;
     return choice;
   }
+  async rustClient() {
+    const dexPath = this.dex || defaultDexForFormat(this.format);
+    const client = getRustClient(dexPath);
+    const ready = await client.ready;
+    if (ready && ready.format && toID(ready.format) !== toID(this.format)) {
+      throw new Error(
+        `Rust engine dex format '${ready.format}' (${dexPath}) does not match battle format '${this.format}'`
+      );
+    }
+    return client;
+  }
   async rustPreviewChoice() {
     const subPolicy = this.policy.slice(5);
-    const client = getRustClient();
+    const client = await this.rustClient();
     const results = [];
     for (let i = 0; i < this.samples; i++) {
       let b;
@@ -1260,7 +1419,7 @@ class Agent {
   async rustSearchChoice(req) {
     const subPolicy = this.policy.slice(5);
     const isJoint = subPolicy === 'foulplay_joint';
-    const client = getRustClient();
+    const client = await this.rustClient();
     const ms = this.ms;
     const results = [];
     for (let i = 0; i < this.samples; i++) {

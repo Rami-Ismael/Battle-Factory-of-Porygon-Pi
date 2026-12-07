@@ -88,18 +88,30 @@ class EttinEvalHarnessTests(unittest.TestCase):
         })
         self.assertIn('1', out['arms']['enc_mdlm_full_17m']['matched_epochs'])
         self.assertIn('10', out['arms']['enc_mdlm_full_17m']['matched_epochs'])
+        self.assertEqual(out['arms']['enc_mdlm_full_17m']['best_metric'], 'val_loss')
+        self.assertEqual(out['arms']['enc_mdlm_full_17m']['best_val_loss_epoch'], 10)
         deltas = out['pretrained_vs_random_early']['early_ep1_10_gen3_9_rules_delta_pre_minus_rand']
         self.assertAlmostEqual(deltas["move the species can't learn"], -0.35, places=6)
         sp_deltas = out['pretrained_vs_random_early']['early_ep1_10_champions_rules_delta_pre_minus_rand']
         self.assertAlmostEqual(sp_deltas['Stat Points over 66'], -0.02, places=6)
 
     def test_gate_a_enforced(self) -> None:
+        diverse_fields = {
+            'effective_species': 24.5,
+            'distinct_lineups': 64,
+            'effective_species_legal': 21.0,
+            'distinct_lineups_legal': 42,
+        }
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             low = tmp / 'stage2_low.json'
             low.write_text(json.dumps({
                 'checkpoint': {'checkpoint_sha256': 'sha_a'},
-                'unconstrained_256': {'first_try_legal': {'k': 108, 'n': 256, 'rate': 108 / 256}, 'gate_a_passed': False},
+                'unconstrained_256': {
+                    'first_try_legal': {'k': 108, 'n': 256, 'rate': 108 / 256},
+                    **diverse_fields,
+                    'gate_a_passed': False,
+                },
             }))
             with self.assertRaisesRegex(RuntimeError, 'Gate A FAILED'):
                 eeval.check_gate_a(low, expected_checkpoint_sha256='sha_a')
@@ -107,14 +119,67 @@ class EttinEvalHarnessTests(unittest.TestCase):
             over = eeval.check_gate_a(low, expected_checkpoint_sha256='sha_a', ignore_gate=True)
             self.assertTrue(over['override'])
             self.assertFalse(over['gate_a_passed'])
+            self.assertFalse(over['legality_passed'])
+            self.assertTrue(over['diversity_passed'])
+
+            # Single-line-up CFG mode collapse (e.g. 90% legal, eff_sp=6.0, 1 lineup) MUST FAIL Gate A.
+            collapsed = tmp / 'stage2_collapsed.json'
+            collapsed.write_text(json.dumps({
+                'checkpoint': {'checkpoint_sha256': 'sha_c'},
+                'unconstrained_256': {
+                    'first_try_legal': {'k': 230, 'n': 256, 'rate': 230 / 256},
+                    'effective_species': 6.0,
+                    'distinct_lineups': 1,
+                    'effective_species_legal': 6.0,
+                    'distinct_lineups_legal': 1,
+                    'gate_a_passed': False,
+                },
+            }))
+            with self.assertRaisesRegex(RuntimeError, 'effective_species=6.00.*distinct_lineups=1'):
+                eeval.check_gate_a(collapsed, expected_checkpoint_sha256='sha_c')
+            over_c = eeval.check_gate_a(collapsed, expected_checkpoint_sha256='sha_c', ignore_gate=True)
+            self.assertTrue(over_c['legality_passed'])
+            self.assertFalse(over_c['diversity_passed'])
+            self.assertFalse(over_c['gate_a_passed'])
+
+            # Split collapse: diverse illegal draws, but 100% of legal teams are 1 repeated line-up -> MUST FAIL.
+            split_collapsed = tmp / 'stage2_split_collapsed.json'
+            split_collapsed.write_text(json.dumps({
+                'checkpoint': {'checkpoint_sha256': 'sha_s'},
+                'unconstrained_256': {
+                    'first_try_legal': {'k': 130, 'n': 256, 'rate': 130 / 256},
+                    'effective_species': 22.0,
+                    'distinct_lineups': 127,
+                    'effective_species_legal': 6.0,
+                    'distinct_lineups_legal': 1,
+                },
+            }))
+            with self.assertRaisesRegex(RuntimeError, 'effective_species_legal=6.00.*distinct_lineups_legal=1'):
+                eeval.check_gate_a(split_collapsed, expected_checkpoint_sha256='sha_s')
+
+            # Missing diversity metadata MUST fail closed.
+            missing_div = tmp / 'stage2_missing_div.json'
+            missing_div.write_text(json.dumps({
+                'checkpoint': {'checkpoint_sha256': 'sha_m'},
+                'unconstrained_256': {'first_try_legal': {'k': 150, 'n': 256, 'rate': 150 / 256}},
+            }))
+            with self.assertRaisesRegex(RuntimeError, 'missing diversity metrics'):
+                eeval.check_gate_a(missing_div, expected_checkpoint_sha256='sha_m')
 
             high = tmp / 'stage2_high.json'
             high.write_text(json.dumps({
                 'checkpoint': {'checkpoint_sha256': 'sha_b'},
-                'unconstrained_256': {'first_try_legal': {'k': 141, 'n': 256, 'rate': 141 / 256}, 'gate_a_passed': True},
+                'unconstrained_256': {
+                    'first_try_legal': {'k': 141, 'n': 256, 'rate': 141 / 256},
+                    **diverse_fields,
+                    'gate_a_passed': True,
+                },
             }))
             ok = eeval.check_gate_a(high, expected_checkpoint_sha256='sha_b')
             self.assertTrue(ok['gate_a_passed'])
+            self.assertTrue(ok['legality_passed'])
+            self.assertTrue(ok['diversity_passed'])
+            self.assertEqual(ok['failure_reasons'], [])
             self.assertFalse(ok['override'])
             with self.assertRaisesRegex(ValueError, 'SHA mismatch'):
                 eeval.check_gate_a(high, expected_checkpoint_sha256='sha_wrong')
@@ -122,23 +187,29 @@ class EttinEvalHarnessTests(unittest.TestCase):
             tiny = tmp / 'stage2_tiny.json'
             tiny.write_text(json.dumps({
                 'checkpoint': {'checkpoint_sha256': 'sha_b'},
-                'unconstrained_256': {'first_try_legal': {'k': 4, 'n': 4, 'rate': 1.0}, 'gate_a_passed': True},
+                'unconstrained_256': {
+                    'first_try_legal': {'k': 4, 'n': 4, 'rate': 1.0},
+                    **diverse_fields,
+                    'gate_a_passed': True,
+                },
             }))
             with self.assertRaisesRegex(RuntimeError, 'too few draws'):
                 eeval.check_gate_a(tiny, expected_checkpoint_sha256='sha_b')
 
     def test_heldout_48_keys_format_and_repo_example_match(self) -> None:
+        import team_codec
+
         heldout = eeval.load_heldout_48_keys()
         self.assertEqual(len(heldout), 50)
         self.assertTrue(all(isinstance(k, str) and len(k) == 40 for k in heldout))
 
-        groups = eeval.lora_t.load_excluded_groups(eeval.edata.EXCLUDED_TEAMS_FILE)
+        groups = team_codec.load_excluded_groups(team_codec.EXCLUDED_TEAMS_FILE)
         self.assertEqual(heldout, groups['ranks51_100'])
         self.assertTrue(groups['heldout_grid'].issubset(heldout))
 
         example_path = Path(__file__).resolve().parents[1] / 'data/inplace-example-team.json'
         example_team = json.loads(example_path.read_text())['team']
-        example_key = eeval.lora_t.team_48_key(example_team)
+        example_key = team_codec.team_48_key(example_team)
         self.assertIn(example_key, groups['top50'])
         self.assertNotIn(example_key, heldout)
 
@@ -150,10 +221,11 @@ class EttinEvalHarnessTests(unittest.TestCase):
             mon['statPoints'] = dict.fromkeys(mon['statPoints'], 0)
             if mon['nature'] == 'Serious':
                 mon['nature'] = 'Hardy'
-        self.assertEqual(eeval.lora_t.team_48_key(t1), eeval.lora_t.team_48_key(t2))
+        self.assertEqual(team_codec.team_48_key(t1), team_codec.team_48_key(t2))
 
     def test_heldout_48_keys_match_mask_lab_teams(self) -> None:
         import jev_fill
+        import team_codec
 
         tasks_path = jev_fill.GRIDS[eeval.ipg.GRID] / 'eval2.tasks.json'
         if not tasks_path.exists():
@@ -163,7 +235,7 @@ class EttinEvalHarnessTests(unittest.TestCase):
         base_teams = eeval._default_heldout_base_teams()
         self.assertGreaterEqual(len(base_teams), 5)
         for src, team in base_teams.items():
-            key = eeval.lora_t.team_48_key(team)
+            key = team_codec.team_48_key(team)
             self.assertIn(key, heldout, f'Held-out Mask Lab team {src} did not match load_heldout_48_keys()')
 
     def test_duplicate_probe_task_builder_and_summary(self) -> None:
@@ -333,50 +405,55 @@ class EttinEvalHarnessTests(unittest.TestCase):
     def test_stage2_checkpoint_metadata_and_shuffle_wiring_end_to_end(self) -> None:
         from unittest import mock
 
+        import ettin_mdlm_checkpoint as eckpt
         import ettin_mdlm_data as edata
-        import ettin_mdlm_train as etrain
+        import ettin_mdlm_objective as eobj
         import numpy as np
         import torch
-        from test_ettin_mdlm import FakeEttinTokenizer, TinyModernBertForMaskedLM
+        from test_ettin_mdlm import FakeEttinTokenizer
+        from test_ettin_mdlm_checkpoint import FakeHubModelAdapter
 
         tok = FakeEttinTokenizer()
-        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id)
+        hub = FakeHubModelAdapter(vocab_size=2048, dim=8)
+        model = eckpt.build_model('17m', init_mode='random', seed=0, hub=hub)
 
         with tempfile.TemporaryDirectory() as td:
             new_ckpt = Path(td) / 'new.pt'
             legacy_ckpt = Path(td) / 'legacy.pt'
-            torch.save({
-                'scale': '17m',
-                'init_mode': 'pretrained',
-                'null_ask': edata.NULL_ASK,
-                'epoch': 5,
-                'step': 100,
-                'model_state_dict': model.state_dict(),
-                'config': {'shuffle_slots': True, 'shuffle_moves': True, 'val_shuffle_slots': True},
-            }, new_ckpt)
-            torch.save({
-                'scale': '17m',
-                'init_mode': 'pretrained',
-                'null_ask': edata.NULL_ASK,
-                'epoch': 5,
-                'step': 100,
-                'model_state_dict': model.state_dict(),
-                'config': {'shuffle_slots': True},
-            }, legacy_ckpt)
+            eckpt.atomic_save_torch(
+                new_ckpt,
+                {
+                    'scale': '17m',
+                    'init_mode': 'pretrained',
+                    'null_ask': edata.NULL_ASK,
+                    'epoch': 5,
+                    'step': 100,
+                    'model_state_dict': model.state_dict(),
+                    'config': {'shuffle_slots': True, 'shuffle_moves': True, 'val_shuffle_slots': True},
+                },
+            )
+            eckpt.atomic_save_torch(
+                legacy_ckpt,
+                {
+                    'scale': '17m',
+                    'init_mode': 'pretrained',
+                    'null_ask': edata.NULL_ASK,
+                    'epoch': 5,
+                    'step': 100,
+                    'model_state_dict': model.state_dict(),
+                    'config': {'shuffle_slots': True},
+                },
+            )
 
-            with mock.patch.object(
-                etrain, 'build_ettin_model',
-                side_effect=lambda *_a, **_k: TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id),
-            ):
-                _, new_meta = eeval.load_ettin_ema_checkpoint(new_ckpt, device=torch.device('cpu'))
-                _, legacy_meta = eeval.load_ettin_ema_checkpoint(legacy_ckpt, device=torch.device('cpu'))
+            _, new_meta = eckpt.load_ema_checkpoint(new_ckpt, device=torch.device('cpu'), hub=hub)
+            _, legacy_meta = eckpt.load_ema_checkpoint(legacy_ckpt, device=torch.device('cpu'), hub=hub)
 
             self.assertIs(new_meta['shuffle_moves'], True)
             self.assertIs(new_meta['val_shuffle_slots'], True)
             self.assertIsNone(legacy_meta['shuffle_moves'])
             self.assertIsNone(legacy_meta['val_shuffle_slots'])
 
-            # Verify run_stage2_ettin actually forwards resolved shuffle flags into evaluate_deterministic_val.
+            # Verify run_stage2_ettin actually forwards resolved shuffle flags into EttinMdlmObjective.evaluate_val.
             fake_data = {
                 'sha256': edata.EXPECTED_TABLE_SHA256,
                 'train_x': np.zeros((2, 84), dtype=np.int16),
@@ -388,13 +465,31 @@ class EttinEvalHarnessTests(unittest.TestCase):
                 seen_calls.append((bool(kw['shuffle_slots']), bool(kw['shuffle_moves'])))
                 return {'loss': 1.0, 'value_ce': 1.0, 'pad_ce': 0.1, 'by_stratum': {}}
 
-            fake_legality = {'legal_count': 2, 'legality_teams': 4, 'illegal_share': 0.5, 'rule_shares': {}}
+            fake_rules = dict.fromkeys(eeval.ipg.RULES, 0.0)
+            guided_legality = {
+                'legal_count': 3, 'legality_teams': 4, 'illegal_share': 0.25, 'copied_share': 0.0,
+                'effective_species': 6.0, 'distinct_lineups': 1,
+                'effective_species_legal': 6.0, 'distinct_lineups_legal': 1,
+                'top_lineup_share': 1.0, 'rule_shares': fake_rules,
+            }
+            unguided_legality = {
+                'legal_count': 2, 'legality_teams': 4, 'illegal_share': 0.50, 'copied_share': 0.25,
+                'effective_species': 14.2, 'distinct_lineups': 4,
+                'effective_species_legal': 11.5, 'distinct_lineups_legal': 2,
+                'top_lineup_share': 0.25, 'rule_shares': fake_rules,
+            }
+            leg_calls: list[dict] = []
+
+            def _spy_legality(*_a, **kw):
+                leg_calls.append(dict(kw))
+                return unguided_legality if kw.get('ask') is None else guided_legality
+
             with (
                 mock.patch.object(edata, 'load_214k_npz', return_value=fake_data),
                 mock.patch.object(edata, 'canonical_team_keys_from_npz', return_value=set()),
                 mock.patch.object(edata, 'canonical_lineups_from_npz', return_value={('a', 'b', 'c', 'd', 'e', 'f')}),
-                mock.patch.object(etrain, 'evaluate_deterministic_val', side_effect=_spy_det_val),
-                mock.patch.object(eeval.esample, 'evaluate_epoch_legality', return_value=fake_legality) as spy_leg,
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=_spy_det_val),
+                mock.patch.object(eeval.esample, 'evaluate_epoch_legality', side_effect=_spy_legality),
             ):
                 res = eeval.run_stage2_ettin(
                     new_ckpt, table_path=Path('dummy.npz'), device=torch.device('cpu'),
@@ -402,9 +497,47 @@ class EttinEvalHarnessTests(unittest.TestCase):
                     model_and_meta=(model, new_meta), tokenizer=tok,
                 )
                 self.assertEqual(seen_calls, [(True, True)])
-                self.assertEqual(spy_leg.call_args.kwargs['known_train_lineups'], {('a', 'b', 'c', 'd', 'e', 'f')})
+                self.assertEqual(len(leg_calls), 2)
+                self.assertEqual(leg_calls[0]['steps'], 324)
+                self.assertEqual(leg_calls[0]['ask'], eeval.STAGE2_LEGALITY_ASK)
+                self.assertEqual(leg_calls[0]['guidance'], 2.0)
+                self.assertEqual(leg_calls[0]['known_train_lineups'], {('a', 'b', 'c', 'd', 'e', 'f')})
+                self.assertEqual(leg_calls[1]['steps'], 324)
+                self.assertIsNone(leg_calls[1]['ask'])
+                self.assertEqual(leg_calls[1]['guidance'], 1.0)
                 self.assertTrue(res['nats_check_1024']['shuffle_slots'])
                 self.assertTrue(res['nats_check_1024']['shuffle_moves'])
+
+                # Guided block has 75% legality yet MUST fail Gate A due to CFG single-line-up collapse.
+                u = res['unconstrained_256']
+                self.assertEqual(u['steps'], 324)
+                self.assertAlmostEqual(u['first_try_legal']['rate'], 0.75)
+                self.assertAlmostEqual(u['effective_species'], 6.0)
+                self.assertEqual(u['distinct_lineups'], 1)
+                self.assertAlmostEqual(u['copied_share'], 0.0)
+                self.assertEqual(len(u['rule_shares']), len(eeval.ipg.RULES))
+                self.assertTrue(u['gate_a_diversity_guard']['legality_passed'])
+                self.assertFalse(u['gate_a_diversity_guard']['diversity_passed'])
+                self.assertFalse(u['gate_a_passed'])
+
+                # Paired unguided block is recorded with all diversity, copied_share, and 17 rule_shares.
+                ung = res['unguided_256']
+                self.assertIsNone(ung['ask'])
+                self.assertEqual(ung['guidance'], 1.0)
+                self.assertEqual(ung['steps'], 324)
+                self.assertAlmostEqual(ung['first_try_legal']['rate'], 0.50)
+                self.assertAlmostEqual(ung['effective_species'], 14.2)
+                self.assertEqual(ung['distinct_lineups'], 4)
+                self.assertAlmostEqual(ung['copied_share'], 0.25)
+                self.assertEqual(len(ung['rule_shares']), len(eeval.ipg.RULES))
+
+                # Stage 2 CLI defaults to 324 steps and paired unguided draws.
+                s2_args = eeval.build_arg_parser().parse_args(
+                    ['stage2', '--checkpoint', 'c.pt', '--table', 't.npz', '--out', 'o.json']
+                )
+                self.assertEqual(s2_args.steps, 324)
+                self.assertEqual(s2_args.n_teams, 256)
+                self.assertIsNone(s2_args.unguided_teams)
 
                 with self.assertRaisesRegex(ValueError, 'shuffle-heldout-order'):
                     eeval.run_stage2_ettin(
@@ -450,7 +583,7 @@ class EttinEvalHarnessTests(unittest.TestCase):
             else:
                 masked_team[3]['statPoints'] = None
             task = {'id': 'test', 'masked_paths': masked_paths, 'masked_team': masked_team, 'original': team}
-            ids, spans, mslots = eeval.build_fixed_infill_canvas(batcher, task)
+            ids, spans, mslots = batcher.infill_canvas(task)
             self.assertEqual(len(ids), batcher.seq_len)
             self.assertEqual(len(mslots), expected_n_slots)
             self.assertGreater(ids.count(batcher.pad_id), 0)
@@ -460,69 +593,12 @@ class EttinEvalHarnessTests(unittest.TestCase):
             built = dt.in_place_text(task, None, tok, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK)
             self.assertEqual([s.path for s in mslots], [s.path for s in built.slots])
 
-
-    def test_load_ettin_ema_checkpoint_restores_all_global_attention_and_layer_types(self) -> None:
-        import types
-        from unittest import mock
-
-        import torch
-        from test_ettin_mdlm import TinyModernBertForMaskedLM
-
-        seen_kwargs: list[dict] = []
-
-        def _fake_build(scale, *, init_mode='pretrained', seed=0, grad_checkpointing=False, global_attn_every_n_layers=None):
-            del grad_checkpointing
-            seen_kwargs.append({
-                'scale': scale,
-                'init_mode': init_mode,
-                'seed': seed,
-                'global_attn_every_n_layers': global_attn_every_n_layers,
-            })
-            m = TinyModernBertForMaskedLM(vocab_size=64, dim=16, pad_id=0)
-            n = 3 if global_attn_every_n_layers is None else int(global_attn_every_n_layers)
-            m.config = types.SimpleNamespace(
-                num_hidden_layers=7,
-                global_attn_every_n_layers=n,
-                layer_types=['full_attention' if i % n == 0 else 'sliding_attention' for i in range(7)],
-            )
-            return m
-
-        base = TinyModernBertForMaskedLM(vocab_size=64, dim=16, pad_id=0)
-        with tempfile.TemporaryDirectory() as td:
-            ckpt_path = Path(td) / 'all_global.pt'
-            torch.save({
-                'model_state_dict': base.state_dict(),
-                'scale': '17m',
-                'init_mode': 'pretrained',
-                'null_ask': 'n/a',
-                'global_attn_every_n_layers': 1,
-                'layer_types': ['full_attention'] * 7,
-                'epoch': 10,
-                'step': 16730,
-                'best_val_loss': 0.31,
-                'best_metric': 'val_unweighted_ce',
-                'best_metric_value': 0.45,
-            }, ckpt_path)
-            with mock.patch.object(eeval.etrain, 'build_ettin_model', side_effect=_fake_build):
-                model, meta = eeval.load_ettin_ema_checkpoint(ckpt_path, device=torch.device('cpu'))
-            self.assertEqual(seen_kwargs[-1]['global_attn_every_n_layers'], 1)
-            self.assertEqual(meta['global_attn_every_n_layers'], 1)
-            self.assertEqual(meta['layer_types'], ['full_attention'] * 7)
-            self.assertEqual(meta['best_metric'], 'val_unweighted_ce')
-            self.assertEqual(model.config.layer_types, ['full_attention'] * 7)
-
-            # Corrupt layer_types in checkpoint must raise loudly rather than silently fall back.
-            bad_path = Path(td) / 'bad_layer_types.pt'
-            torch.save({
-                'model_state_dict': base.state_dict(),
-                'scale': '17m',
-                'null_ask': 'n/a',
-                'global_attn_every_n_layers': 1,
-                'layer_types': ['sliding_attention'] * 7,
-            }, bad_path)
-            with mock.patch.object(eeval.etrain, 'build_ettin_model', side_effect=_fake_build):
-                with self.assertRaisesRegex(ValueError, 'layer_types mismatch'):
-                    eeval.load_ettin_ema_checkpoint(bad_path, device=torch.device('cpu'))
+            # Numeric ask preserves identical slot length and mask positions with numeric header.
+            ids_ask, spans_ask, _ = batcher.infill_canvas(task, ask=0.53)
+            self.assertEqual(len(ids_ask), batcher.seq_len)
+            self.assertEqual(spans_ask, spans)
+            self.assertEqual(ids_ask[batcher.prefix_end:], ids[batcher.prefix_end:])
+            self.assertNotEqual(ids_ask[:batcher.prefix_end], ids[:batcher.prefix_end])
 
     def test_324step_audit_helpers(self):
         import ettin_324step_audit as audit
@@ -604,7 +680,7 @@ class EttinEvalHarnessTests(unittest.TestCase):
         }
         known_lu = {('x', 'y', 'z', 'u', 'v', 'w')}
         with (
-            mock.patch.object(audit.eeval, 'load_ettin_ema_checkpoint', return_value=(mock.MagicMock(), fake_meta)),
+            mock.patch.object(audit.eckpt, 'load_ema_checkpoint', return_value=(mock.MagicMock(), fake_meta)),
             mock.patch.object(audit.esample, 'evaluate_epoch_legality', return_value=fake_res) as spy_eval,
         ):
             rec, _, _, out_lu = audit._audit_one_checkpoint(

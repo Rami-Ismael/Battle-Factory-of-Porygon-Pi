@@ -83,7 +83,9 @@ def build_bundle(benchmark_path: Path = BENCHMARK_LOCAL, out_path: Path = BUNDLE
     """Package lightweight Python runner + frozen benchmark JSON (<3 MB) for Colab."""
     items = [
         (CODE_DIR / "src" / "pokemon_trace_catalog.py", "code/src/pokemon_trace_catalog.py"),
+        (CODE_DIR / "src" / "team_codec.py", "code/src/team_codec.py"),
         (CODE_DIR / "src" / "olmo_sweep_521_benchmark.py", "code/src/olmo_sweep_521_benchmark.py"),
+        (CODE_DIR / "data" / "pokedex.json", "code/data/pokedex.json"),
         (CODE_DIR / "scripts" / "eval_olmo_checkpoint_521.py", "code/scripts/eval_olmo_checkpoint_521.py"),
         (benchmark_path, "benchmark_521.json"),
     ]

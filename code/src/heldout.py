@@ -21,12 +21,15 @@ and encode.Legality read the excluded teams back in (excluded_teams) so ids stay
 
     python src/heldout.py verify     # the 50, their order, their separation from the top-50
 """
-import functools, hashlib, json, os, re, sys
+import functools, hashlib, json, os, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-import top50 as T50
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 import itertools
+import team_codec
+import top50 as T50
 
 N = 50
 SET_NAME = "heldout51_100"
@@ -37,7 +40,7 @@ PINNED = ("MB50", "MB492", "MB198", "MB599", "MB522", "MB491", "MB369", "MB358",
           "MB574", "MB520", "MB487", "MB367", "MB400", "MB355", "MB265", "MB354", "MB194", "MB264",
           "MB679", "MB519", "MB486", "MB191", "MB732", "MB404", "MB353", "MB263", "MB727", "MB485")
 FIELDS = ("id", "ordinal", "rank", "event", "date", "evs", "on_disk")
-NEUTRAL = {"bashful", "docile", "hardy", "quirky", "serious"}
+NEUTRAL = set(team_codec.NEUTRAL_NATURES)
 
 
 class HeldoutLeak(Exception):
@@ -107,33 +110,26 @@ def twins(root=T50.TEAMS):
 
 
 # ---------------------------------------------------------------- identity: the 48 fields
-def _norm(s):
-    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+_norm = team_codec.to_id
+
 
 def _key(fields):
     return hashlib.sha1("|".join(fields).encode()).hexdigest()
 
+
 def grid_fields(team):
-    """The 48 normalised fields of a parsed team (corpus.parse_team_text dicts): slots sorted by species,
-    moves sorted within a slot, neutral alignments one spelling. Stat Points are not in it."""
-    out = []
-    for s in sorted(team, key=lambda s: (_norm(s["species"]), _norm(s["item"]), _norm(s["ability"]))):
-        ms = sorted(_norm(m) for m in s["moves"])
-        ms += [""] * (4 - len(ms))
-        nat = _norm(s.get("nature"))
-        out += [_norm(s["species"]), _norm(s["ability"]), _norm(s["item"]), *ms[:4], "serious" if nat in NEUTRAL else nat]
-    return out
+    """The 48 normalised fields of a team: slots sorted by species, moves sorted within a slot,
+    neutral alignments one spelling. Stat Points are not in it."""
+    return team_codec.canonical_48_fields(team)
+
 
 def grid_key_team(team):
-    return _key(grid_fields(team))
+    return team_codec.canonical_48_hash(team)
+
 
 def grid_key_text(text):
-    """Key of a Showdown paste. Parsed block by block: corpus.parse_team_text merges an item-less slot
-    into the slot before it (MB77, MB502, MB661), which would make a six-slot team look like five."""
-    from corpus import parse_team_text
-    team = []
-    for block in text.strip().split("\n\n"): team += parse_team_text(block)
-    return grid_key_team(team)
+    """Key of a Showdown paste, parsed block by block via `team_codec` (handles itemless slots)."""
+    return team_codec.canonical_48_hash_from_paste(text)
 
 def row_key(row, V):
     """Key of one encoded row under vocabulary V (a decode, so move order inside the row is free)."""

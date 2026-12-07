@@ -106,9 +106,8 @@ def rust_runner(workers=8):
 
 
 def check_bc_policy(con):
-    row = con.execute("SELECT row_policy, col_policy FROM policy WHERE policy_id=?", (BC_POLICY,)).fetchone()
-    if not row or not row[0].startswith("bc_100.zip:") or not row[0].endswith("+slots-shuffled") or row[0] != row[1]:
-        raise ValueError(f"policy {BC_POLICY} is {row}, not behaviour cloning with shuffled slots")
+    import matchup_db
+    return matchup_db.verify_policy(con, BC_POLICY, kind="bc_shuffled")
 
 
 def battle_meta(con, runner, meta, policy_id):
@@ -153,19 +152,6 @@ def bc_topup(con, teams, meta):
 
 
 # ---------------------------------------------------------------- reading cells and games
-def directed_cells(con, policy_id, rows, cols):
-    """{(row, col): (wins, losses, ties)} from the row team's side; untested cells are absent."""
-    out = {}
-    for r in rows:
-        for c in cols:
-            if r == c: continue
-            lo, hi = min(r, c), max(r, c)
-            got = con.execute("SELECT lo_wins, hi_wins, ties FROM cell WHERE policy_id=? AND lo=? AND hi=?",
-                              (policy_id, lo, hi)).fetchone()
-            if got and sum(got): out[(r, c)] = (got[0], got[1], got[2]) if r == lo else (got[1], got[0], got[2])
-    return out
-
-
 def games_of(w, l, t):
     return [1.0] * w + [0.0] * l + [0.5] * t
 
@@ -271,54 +257,69 @@ def summary(values):
 
 
 # ---------------------------------------------------------------- reports
-def held_out_battled(con, policy_id):
-    import heldout as H
-    held = sorted(H.team_ids(con))
-    if not held: return 0
-    ph = ",".join("?" * len(held))
-    return con.execute(f"SELECT COUNT(*) FROM cell WHERE policy_id=? AND (lo IN ({ph}) OR hi IN ({ph}))",
-                       [policy_id, *held, *held]).fetchone()[0]
-
-
 def report_meta(con, policy_id, meta):
+    import matchup_db
     pairs = [(a, b) for i, a in enumerate(meta) for b in meta[i + 1:]]
-    fp, bc = {}, {}
-    for a, b in pairs:
-        fp.update(directed_cells(con, policy_id, [a], [b]))
-        bc.update(directed_cells(con, BC_POLICY, [a], [b]))
-    short = sum(1 for a, b in pairs if sum(fp.get((a, b), (0, 0, 0))) < PER_CELL_META)
+    foul_play_all = matchup_db.battle_records(con, policy_id, meta, meta)
+    behaviour_cloning_all = matchup_db.battle_records(con, BC_POLICY, meta, meta)
+    foul_play_pairs = {pair: foul_play_all[pair] for pair in pairs if pair in foul_play_all}
+    behaviour_cloning_pairs = {pair: behaviour_cloning_all[pair] for pair in pairs if pair in behaviour_cloning_all}
+    short = sum(1 for a, b in pairs if sum(foul_play_pairs.get((a, b), (0, 0, 0))) < PER_CELL_META)
     return {"part": "meta", "policy_id": policy_id, "pairs_expected": len(pairs), "pairs_short_of_8": short,
-            "held_out_cells": held_out_battled(con, policy_id),
-            "foul_play": matchup_icc(fp), "behaviour_cloning": matchup_icc(bc),
+            "held_out_cells": matchup_db.held_out_cell_count(con, policy_id),
+            "foul_play": matchup_icc(foul_play_pairs), "behaviour_cloning": matchup_icc(behaviour_cloning_pairs),
             "behaviour_cloning_icc_at_charting": BC_ICC_AT_CHARTING,
-            "pair_win_rates": {"foul_play": [round(sum(games_of(*v)) / sum(v), 4) for v in fp.values()],
-                               "behaviour_cloning": [round(sum(games_of(*v)) / sum(v), 4) for v in bc.values()]}}
+            "pair_win_rates": {
+                "foul_play": [round(sum(games_of(*record)) / sum(record), 4) for record in foul_play_pairs.values()],
+                "behaviour_cloning": [
+                    round(sum(games_of(*record)) / sum(record), 4) for record in behaviour_cloning_pairs.values()
+                ],
+            }}
 
 
 def report_pilot(con, policy_id, saved):
+    import matchup_db
     teams, train, val = saved["team_ids"], saved["training_opponents"], saved["validation_opponents"]
     meta = train + val
-    fp_cells = directed_cells(con, policy_id, teams, meta)
-    bc_cells = directed_cells(con, BC_POLICY, teams, meta)
+    foul_play_records = matchup_db.battle_records(con, policy_id, teams, meta)
+    behaviour_cloning_records = matchup_db.battle_records(con, BC_POLICY, teams, meta)
     games = rust_games(evidence_folders(con, policy_id))
     rng = random.Random(SEED)
-    fp_pairs = {t: {o: first_two(games, t, o) for o in meta} for t in teams}
-    bc_pairs = {t: {o: drawn_two(bc_cells[(t, o)], rng) if (t, o) in bc_cells else None for o in meta} for t in teams}
-    complete = [t for t in teams if all(sum(fp_cells.get((t, o), (0, 0, 0))) >= PER_CELL_PILOT for o in meta)]
-    fp_label, bc_label = labels(fp_cells, teams, train), labels(bc_cells, teams, train)
-    both = sorted(set(fp_label) & set(bc_label))
-    evidence_vs_db = sum(1 for t in teams for o in meta
-                         if (t, o) in fp_cells and len(games.get((min(t, o), max(t, o)), {})) != sum(fp_cells[(t, o)]))
+    foul_play_pairs = {team: {opp: first_two(games, team, opp) for opp in meta} for team in teams}
+    behaviour_cloning_pairs = {
+        team: {
+            opp: drawn_two(behaviour_cloning_records[(team, opp)], rng) if (team, opp) in behaviour_cloning_records else None
+            for opp in meta
+        }
+        for team in teams
+    }
+    complete = [
+        team for team in teams if all(sum(foul_play_records.get((team, opp), (0, 0, 0))) >= PER_CELL_PILOT for opp in meta)
+    ]
+    foul_play_labels = labels(foul_play_records, teams, train)
+    behaviour_cloning_labels = labels(behaviour_cloning_records, teams, train)
+    both = sorted(set(foul_play_labels) & set(behaviour_cloning_labels))
+    evidence_vs_db = sum(
+        1 for team in teams for opp in meta
+        if (team, opp) in foul_play_records
+        and len(games.get((min(team, opp), max(team, opp)), {})) != sum(foul_play_records[(team, opp)])
+    )
     return {"part": "pilot", "policy_id": policy_id, "teams": len(teams), "teams_with_2_in_all_49": len(complete),
-            "held_out_cells": held_out_battled(con, policy_id), "cells_where_evidence_differs_from_db": evidence_vs_db,
-            "split_half": {"foul_play": split_half(team_halves(fp_pairs, train)),
-                           "behaviour_cloning": split_half(team_halves(bc_pairs, train)),
-                           "foul_play_all_49": split_half(team_halves(fp_pairs, meta)),
-                           "behaviour_cloning_all_49": split_half(team_halves(bc_pairs, meta))},
-            "label": {"foul_play": summary(fp_label.values()), "behaviour_cloning": summary(bc_label.values()),
-                      "r_between_labelers": pearson([fp_label[t] for t in both], [bc_label[t] for t in both]),
-                      "foul_play_validation_opponents": summary(labels(fp_cells, teams, val).values())},
-            "halves": {"foul_play": team_halves(fp_pairs, train), "behaviour_cloning": team_halves(bc_pairs, train)}}
+            "held_out_cells": matchup_db.held_out_cell_count(con, policy_id),
+            "cells_where_evidence_differs_from_db": evidence_vs_db,
+            "split_half": {"foul_play": split_half(team_halves(foul_play_pairs, train)),
+                           "behaviour_cloning": split_half(team_halves(behaviour_cloning_pairs, train)),
+                           "foul_play_all_49": split_half(team_halves(foul_play_pairs, meta)),
+                           "behaviour_cloning_all_49": split_half(team_halves(behaviour_cloning_pairs, meta))},
+            "label": {"foul_play": summary(foul_play_labels.values()),
+                      "behaviour_cloning": summary(behaviour_cloning_labels.values()),
+                      "r_between_labelers": pearson(
+                          [foul_play_labels[team] for team in both],
+                          [behaviour_cloning_labels[team] for team in both],
+                      ),
+                      "foul_play_validation_opponents": summary(labels(foul_play_records, teams, val).values())},
+            "halves": {"foul_play": team_halves(foul_play_pairs, train),
+                       "behaviour_cloning": team_halves(behaviour_cloning_pairs, train)}}
 
 
 def fmt(x, d=3):

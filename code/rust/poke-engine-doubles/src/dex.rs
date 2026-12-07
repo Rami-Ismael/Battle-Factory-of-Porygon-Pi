@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 pub const TYPE_NONE: u8 = 18;
+pub const TYPE_STELLAR: u8 = 19;
 pub const TYPE_NORMAL: u8 = 0;
 pub const TYPE_FIRE: u8 = 1;
 pub const TYPE_WATER: u8 = 2;
@@ -24,27 +25,28 @@ pub const TYPE_STEEL: u8 = 16;
 pub const TYPE_FAIRY: u8 = 17;
 
 #[rustfmt::skip]
-pub const TYPE_CHART: [[f32; 19]; 19] = [
-/*        NOR  FIR  WAT  ELE  GRA  ICE  FIG  POI  GRO  FLY  PSY  BUG  ROC  GHO  DRA  DAR  STE  FAI  NON */
-/* NOR */ [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 1.0, 1.0, 0.5, 1.0, 1.0],
-/* FIR */ [1.0, 0.5, 0.5, 1.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 0.5, 1.0, 0.5, 1.0, 2.0, 1.0, 1.0],
-/* WAT */ [1.0, 2.0, 0.5, 1.0, 0.5, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0, 2.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0],
-/* ELE */ [1.0, 1.0, 2.0, 0.5, 0.5, 1.0, 1.0, 1.0, 0.0, 2.0, 1.0, 1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0],
-/* GRA */ [1.0, 0.5, 2.0, 1.0, 0.5, 1.0, 1.0, 0.5, 2.0, 0.5, 1.0, 0.5, 2.0, 1.0, 0.5, 1.0, 0.5, 1.0, 1.0],
-/* ICE */ [1.0, 0.5, 0.5, 1.0, 2.0, 0.5, 1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 0.5, 1.0, 1.0],
-/* FIG */ [2.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 0.5, 1.0, 0.5, 0.5, 0.5, 2.0, 0.0, 1.0, 2.0, 2.0, 0.5, 1.0],
-/* POI */ [1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 0.5, 0.5, 1.0, 1.0, 1.0, 0.5, 0.5, 1.0, 1.0, 0.0, 2.0, 1.0],
-/* GRO */ [1.0, 2.0, 1.0, 2.0, 0.5, 1.0, 1.0, 2.0, 1.0, 0.0, 1.0, 0.5, 2.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0],
-/* FLY */ [1.0, 1.0, 1.0, 0.5, 2.0, 1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 2.0, 0.5, 1.0, 1.0, 1.0, 0.5, 1.0, 1.0],
-/* PSY */ [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 0.0, 0.5, 1.0, 1.0],
-/* BUG */ [1.0, 0.5, 1.0, 1.0, 2.0, 1.0, 0.5, 0.5, 1.0, 0.5, 2.0, 1.0, 1.0, 0.5, 1.0, 2.0, 0.5, 0.5, 1.0],
-/* ROC */ [1.0, 2.0, 1.0, 1.0, 1.0, 2.0, 0.5, 1.0, 0.5, 2.0, 1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 0.5, 1.0, 1.0],
-/* GHO */ [0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 2.0, 1.0, 0.5, 1.0, 1.0, 1.0],
-/* DRA */ [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 0.5, 0.0, 1.0],
-/* DAR */ [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 2.0, 1.0, 0.5, 1.0, 0.5, 1.0],
-/* STE */ [1.0, 0.5, 0.5, 0.5, 1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0, 0.5, 2.0, 1.0],
-/* FAI */ [1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 2.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 0.5, 1.0, 1.0],
-/* NON */ [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+pub const TYPE_CHART: [[f32; 20]; 20] = [
+/*        NOR  FIR  WAT  ELE  GRA  ICE  FIG  POI  GRO  FLY  PSY  BUG  ROC  GHO  DRA  DAR  STE  FAI  NON  STL */
+/* NOR */ [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0],
+/* FIR */ [1.0, 0.5, 0.5, 1.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 0.5, 1.0, 0.5, 1.0, 2.0, 1.0, 1.0, 1.0],
+/* WAT */ [1.0, 2.0, 0.5, 1.0, 0.5, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0, 2.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0],
+/* ELE */ [1.0, 1.0, 2.0, 0.5, 0.5, 1.0, 1.0, 1.0, 0.0, 2.0, 1.0, 1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0],
+/* GRA */ [1.0, 0.5, 2.0, 1.0, 0.5, 1.0, 1.0, 0.5, 2.0, 0.5, 1.0, 0.5, 2.0, 1.0, 0.5, 1.0, 0.5, 1.0, 1.0, 1.0],
+/* ICE */ [1.0, 0.5, 0.5, 1.0, 2.0, 0.5, 1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 0.5, 1.0, 1.0, 1.0],
+/* FIG */ [2.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 0.5, 1.0, 0.5, 0.5, 0.5, 2.0, 0.0, 1.0, 2.0, 2.0, 0.5, 1.0, 1.0],
+/* POI */ [1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 0.5, 0.5, 1.0, 1.0, 1.0, 0.5, 0.5, 1.0, 1.0, 0.0, 2.0, 1.0, 1.0],
+/* GRO */ [1.0, 2.0, 1.0, 2.0, 0.5, 1.0, 1.0, 2.0, 1.0, 0.0, 1.0, 0.5, 2.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0],
+/* FLY */ [1.0, 1.0, 1.0, 0.5, 2.0, 1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 2.0, 0.5, 1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0],
+/* PSY */ [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+/* BUG */ [1.0, 0.5, 1.0, 1.0, 2.0, 1.0, 0.5, 0.5, 1.0, 0.5, 2.0, 1.0, 1.0, 0.5, 1.0, 2.0, 0.5, 0.5, 1.0, 1.0],
+/* ROC */ [1.0, 2.0, 1.0, 1.0, 1.0, 2.0, 0.5, 1.0, 0.5, 2.0, 1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0],
+/* GHO */ [0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 2.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0],
+/* DRA */ [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 0.5, 0.0, 1.0, 1.0],
+/* DAR */ [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 2.0, 1.0, 0.5, 1.0, 0.5, 1.0, 1.0],
+/* STE */ [1.0, 0.5, 0.5, 0.5, 1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0, 0.5, 2.0, 1.0, 1.0],
+/* FAI */ [1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 2.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 0.5, 1.0, 1.0, 1.0],
+/* NON */ [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+/* STL */ [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
 ];
 
 pub fn parse_type(s: &str) -> u8 {
@@ -67,6 +69,7 @@ pub fn parse_type(s: &str) -> u8 {
         "dark" => TYPE_DARK,
         "steel" => TYPE_STEEL,
         "fairy" => TYPE_FAIRY,
+        "stellar" => TYPE_STELLAR,
         _ => TYPE_NONE,
     }
 }
@@ -213,6 +216,20 @@ pub enum Ability {
     Oblivious,
     OwnTempo,
     AromaVeil,
+    DragonsMaw,
+    Stamina,
+    Download,
+    ToxicDebris,
+    EmbodyAspectTeal,
+    EmbodyAspectHearthflame,
+    EmbodyAspectWellspring,
+    EmbodyAspectCornerstone,
+    Transistor,
+    RockyPayload,
+    Steelworker,
+    WaterBubble,
+    SupremeOverlord,
+    MirrorArmor,
 }
 
 impl Ability {
@@ -325,7 +342,48 @@ impl Ability {
             "oblivious" => Self::Oblivious,
             "owntempo" => Self::OwnTempo,
             "aromaveil" => Self::AromaVeil,
+            "dragonsmaw" => Self::DragonsMaw,
+            "stamina" => Self::Stamina,
+            "download" => Self::Download,
+            "toxicdebris" => Self::ToxicDebris,
+            "embodyaspectteal" => Self::EmbodyAspectTeal,
+            "embodyaspecthearthflame" => Self::EmbodyAspectHearthflame,
+            "embodyaspectwellspring" => Self::EmbodyAspectWellspring,
+            "embodyaspectcornerstone" => Self::EmbodyAspectCornerstone,
+            "transistor" => Self::Transistor,
+            "rockypayload" => Self::RockyPayload,
+            "steelworker" => Self::Steelworker,
+            "waterbubble" => Self::WaterBubble,
+            "supremeoverlord" => Self::SupremeOverlord,
+            "mirrorarmor" => Self::MirrorArmor,
             _ => Self::Other,
+        }
+    }
+
+    pub fn from_id_for_format(id: &str, is_champions: bool) -> Self {
+        let ab = Self::from_id(id);
+        if is_champions
+            && matches!(
+                ab,
+                Self::DragonsMaw
+                    | Self::Stamina
+                    | Self::Download
+                    | Self::ToxicDebris
+                    | Self::EmbodyAspectTeal
+                    | Self::EmbodyAspectHearthflame
+                    | Self::EmbodyAspectWellspring
+                    | Self::EmbodyAspectCornerstone
+                    | Self::Transistor
+                    | Self::RockyPayload
+                    | Self::Steelworker
+                    | Self::WaterBubble
+                    | Self::SupremeOverlord
+                    | Self::MirrorArmor
+            )
+        {
+            Self::Other
+        } else {
+            ab
         }
     }
 }
@@ -369,6 +427,12 @@ pub enum Item {
     TerrainExtender,
     EjectButton,
     EjectPack,
+    OgerponMask,
+    FlameOrb,
+    ToxicOrb,
+    ThroatSpray,
+    TerrainSeed(u8),
+    PowerHerb,
     TypeBoost(u8),
     MegaStone,
 }
@@ -416,6 +480,15 @@ impl Item {
             "terrainextender" => Self::TerrainExtender,
             "ejectbutton" => Self::EjectButton,
             "ejectpack" => Self::EjectPack,
+            "hearthflamemask" | "wellspringmask" | "cornerstonemask" => Self::OgerponMask,
+            "flameorb" => Self::FlameOrb,
+            "toxicorb" => Self::ToxicOrb,
+            "throatspray" => Self::ThroatSpray,
+            "electricseed" => Self::TerrainSeed(TERRAIN_ELECTRIC),
+            "grassyseed" => Self::TerrainSeed(TERRAIN_GRASSY),
+            "psychicseed" => Self::TerrainSeed(TERRAIN_PSYCHIC),
+            "mistyseed" => Self::TerrainSeed(TERRAIN_MISTY),
+            "powerherb" => Self::PowerHerb,
             "silkscarf" => Self::TypeBoost(TYPE_NORMAL),
             "charcoal" | "flameplate" => Self::TypeBoost(TYPE_FIRE),
             "mysticwater" | "splashplate" | "waveincense" | "seaincense" => Self::TypeBoost(TYPE_WATER),
@@ -440,6 +513,25 @@ impl Item {
 
     pub fn is_choice(&self) -> bool {
         matches!(self, Self::ChoiceBand | Self::ChoiceSpecs | Self::ChoiceScarf)
+    }
+
+    pub fn from_id_for_format(id: &str, is_mega_stone: bool, is_champions: bool) -> Self {
+        let it = Self::from_id(id, is_mega_stone);
+        if is_champions
+            && matches!(
+                it,
+                Self::OgerponMask
+                    | Self::FlameOrb
+                    | Self::ToxicOrb
+                    | Self::ThroatSpray
+                    | Self::TerrainSeed(_)
+                    | Self::PowerHerb
+            )
+        {
+            Self::Other
+        } else {
+            it
+        }
     }
 }
 
@@ -524,6 +616,9 @@ pub struct MoveData {
     pub is_quick_guard: bool,
     pub is_ally_target_allowed: bool,
     pub is_tactical: bool,
+    pub is_tera_blast: bool,
+    pub is_ivy_cudgel: bool,
+    pub is_grassy_glide: bool,
 }
 
 pub const STATUS_NONE: u8 = 0;
@@ -609,7 +704,66 @@ pub const VOL_DISABLE: u8 = 9;
 pub const VOL_PROTECT: u8 = 10;
 pub const VOL_ENDURE: u8 = 11;
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FormatConfig {
+    pub is_champions: bool,
+    pub allow_mega: bool,
+    pub allow_tera: bool,
+    pub max_sleep_turns: u8,
+    pub freeze_thaw_pct: u8,
+    pub full_para_denom: usize,
+}
+
+impl FormatConfig {
+    pub fn from_format(format_id: &str, raw_rules: Option<&RawRules>) -> Self {
+        let fid = to_id(format_id);
+        let is_champions = fid.is_empty() || fid.contains("champions");
+        let default = if is_champions {
+            Self {
+                is_champions: true,
+                allow_mega: true,
+                allow_tera: false,
+                max_sleep_turns: 2,
+                freeze_thaw_pct: 25,
+                full_para_denom: 8,
+            }
+        } else if fid.starts_with("gen9") {
+            Self {
+                is_champions: false,
+                allow_mega: false,
+                allow_tera: true,
+                max_sleep_turns: 3,
+                freeze_thaw_pct: 20,
+                full_para_denom: 4,
+            }
+        } else {
+            Self {
+                is_champions: false,
+                allow_mega: fid.starts_with("gen6") || fid.starts_with("gen7") || fid.contains("nationaldex"),
+                allow_tera: false,
+                max_sleep_turns: 3,
+                freeze_thaw_pct: 20,
+                full_para_denom: 4,
+            }
+        };
+        if let Some(r) = raw_rules {
+            Self {
+                is_champions: r.is_champions.unwrap_or(default.is_champions),
+                allow_mega: r.allow_mega.unwrap_or(default.allow_mega),
+                allow_tera: r.allow_tera.unwrap_or(default.allow_tera),
+                max_sleep_turns: r.max_sleep_turns.unwrap_or(default.max_sleep_turns).max(1),
+                freeze_thaw_pct: r.freeze_thaw_pct.unwrap_or(default.freeze_thaw_pct),
+                full_para_denom: r.full_para_denom.unwrap_or(default.full_para_denom).max(1),
+            }
+        } else {
+            default
+        }
+    }
+}
+
 pub struct Dex {
+    pub format_id: String,
+    pub format: FormatConfig,
     pub species: Vec<SpeciesData>,
     pub species_by_id: HashMap<String, u16>,
     pub moves: Vec<MoveData>,
@@ -619,11 +773,31 @@ pub struct Dex {
 }
 
 #[derive(Deserialize)]
+pub struct RawRules {
+    #[serde(rename = "isChampions")]
+    is_champions: Option<bool>,
+    #[serde(rename = "allowMega")]
+    allow_mega: Option<bool>,
+    #[serde(rename = "allowTera")]
+    allow_tera: Option<bool>,
+    #[serde(rename = "maxSleepTurns")]
+    max_sleep_turns: Option<u8>,
+    #[serde(rename = "freezeThawPct")]
+    freeze_thaw_pct: Option<u8>,
+    #[serde(rename = "fullParaDenom")]
+    full_para_denom: Option<usize>,
+}
+
+#[derive(Deserialize)]
 struct RawDex {
+    #[serde(default)]
+    format: String,
+    #[serde(default)]
+    rules: Option<RawRules>,
     species: HashMap<String, RawSpecies>,
     moves: HashMap<String, RawMove>,
     items: HashMap<String, RawItem>,
-    #[serde(rename = "megaMap")]
+    #[serde(rename = "megaMap", default)]
     mega_map: HashMap<String, String>,
 }
 
@@ -756,6 +930,13 @@ impl Dex {
         let text = fs::read_to_string(path).map_err(|e| format!("read dex: {e}"))?;
         let raw: RawDex = serde_json::from_str(&text).map_err(|e| format!("parse dex: {e}"))?;
 
+        let format_id = if raw.format.is_empty() {
+            "gen9championsvgc2026regmb".to_string()
+        } else {
+            raw.format.clone()
+        };
+        let format = FormatConfig::from_format(&format_id, raw.rules.as_ref());
+
         let mut species = Vec::with_capacity(raw.species.len() + 1);
         let mut species_by_id = HashMap::with_capacity(raw.species.len());
         // index 0 = placeholder
@@ -776,7 +957,7 @@ impl Dex {
                 .abilities
                 .as_ref()
                 .and_then(|v| v.first())
-                .map(|a| Ability::from_id(a))
+                .map(|a| Ability::from_id_for_format(a, format.is_champions))
                 .unwrap_or(Ability::Other);
             let idx = species.len() as u16;
             species.push(SpeciesData {
@@ -842,6 +1023,9 @@ impl Dex {
             is_quick_guard: false,
             is_ally_target_allowed: false,
             is_tactical: false,
+            is_tera_blast: false,
+            is_ivy_cudgel: false,
+            is_grassy_glide: false,
         });
 
         let mut mv_keys: Vec<String> = raw.moves.keys().cloned().collect();
@@ -1049,6 +1233,9 @@ impl Dex {
                 is_quick_guard: k == "quickguard",
                 is_ally_target_allowed,
                 is_tactical,
+                is_tera_blast: k == "terablast",
+                is_ivy_cudgel: k == "ivycudgel",
+                is_grassy_glide: k == "grassyglide",
             });
             move_by_id.insert(k, idx);
         }
@@ -1060,18 +1247,22 @@ impl Dex {
             }
         }
         let mut mega_map = HashMap::new();
-        for (pair, target_sp) in &raw.mega_map {
-            if let Some((base_sp, item_id)) = pair.split_once(':') {
-                if let (Some(&b_idx), Some(&t_idx)) =
-                    (species_by_id.get(base_sp), species_by_id.get(target_sp))
-                {
-                    mega_map.insert((b_idx, item_id.to_string()), t_idx);
-                    mega_stones.insert(item_id.to_string(), true);
+        if format.allow_mega {
+            for (pair, target_sp) in &raw.mega_map {
+                if let Some((base_sp, item_id)) = pair.split_once(':') {
+                    if let (Some(&b_idx), Some(&t_idx)) =
+                        (species_by_id.get(base_sp), species_by_id.get(target_sp))
+                    {
+                        mega_map.insert((b_idx, item_id.to_string()), t_idx);
+                        mega_stones.insert(item_id.to_string(), true);
+                    }
                 }
             }
         }
 
         Ok(Self {
+            format_id,
+            format,
             species,
             species_by_id,
             moves,

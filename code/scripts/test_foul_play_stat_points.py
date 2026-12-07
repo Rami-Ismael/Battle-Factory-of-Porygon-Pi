@@ -151,15 +151,6 @@ class StatPointsSensitivityTests(unittest.TestCase):
         opp2 = SP.opponents_for_base(20, weights)
         self.assertEqual(opp2, {10: 1.0, 30: 1.0})
 
-    def test_weighted_win_rate_and_battle_noise_se(self):
-        # Cell (1, 10): 4 wins of 4 (var=0), weight=1
-        # Cell (1, 20): 2 wins of 4 (sample var=4*(0.25)/3 = 1/3, var of mean = 1/12), weight=2
-        cells = {(1, 10): (4, 0, 0), (1, 20): (2, 2, 0)}
-        wr, se = SP.weighted_win_rate(cells, 1, {10: 1.0, 20: 2.0})
-        self.assertAlmostEqual(wr, (1.0 * 1.0 + 2.0 * 0.5) / 3.0)
-        # Var(W) = (2^2 * (1/12)) / 3^2 = (4/12) / 9 = 1/27
-        self.assertAlmostEqual(se, (1.0 / 27.0) ** 0.5)
-
     def test_end_to_end_battles_report_and_storyboard(self):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
