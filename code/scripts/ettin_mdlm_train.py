@@ -345,14 +345,15 @@ def _make_val_vram_workload(
             with torch.no_grad(), torch.random.fork_rng(**fork_kw):
                 sx, sw = _tile_rows(val_x, val_w, bsz)
                 batch, _, _ = batcher.assemble(sx, sw)
-                objective.accumulate_step(
+                batch = batch.to(objective.device)
+                eobj.compute_mdlm_loss(
                     model,
                     batch,
-                    micro_batch=bsz,
+                    mask_id=batcher.mask_id,
+                    t_values=torch.full((bsz,), float(max_val_t), device=objective.device, dtype=torch.float32),
                     generator=torch.Generator(device=objective.device).manual_seed(2026),
-                    backward=False,
-                    track_strata=False,
-                    fixed_t=max_val_t,
+                    use_amp_bf16=objective.use_amp_bf16,
+                    loss_weighting=objective.loss_weighting,
                 )
         finally:
             model.train(was_training)
@@ -403,8 +404,8 @@ def _make_legality_vram_workload(
 def make_cuda_vram_knobs(
     model: torch.nn.Module,
     batcher: edata.EttinFastBatcher,
-    train_x: np.ndarray,
-    train_w: np.ndarray,
+    train_x: np.ndarray | None,
+    train_w: np.ndarray | None,
     val_x: np.ndarray,
     val_w: np.ndarray,
     *,
@@ -424,6 +425,8 @@ def make_cuda_vram_knobs(
 ) -> list[vram_tune.BatchKnob]:
     """Build non-mutating Ettin `BatchKnob` specs for `cuda_vram_autotune.autotune_cuda_batches`."""
     tune_set = set(tune_fields)
+    if 'micro_batch' in tune_set and (train_x is None or train_w is None):
+        raise ValueError('train_x and train_w are required when tuning micro_batch')
     eval_overhead = vram_tune.estimate_unallocated_overhead_bytes(
         model, optimizer=optimizer, include_ema=include_ema_overhead,
         include_optim=include_optim_overhead, include_grad=False,
@@ -437,7 +440,7 @@ def make_cuda_vram_knobs(
 
     micro_workload = (
         _make_train_vram_workload(model, batcher, train_x, train_w, objective=objective, global_batch=global_batch)
-        if 'micro_batch' in tune_set
+        if ('micro_batch' in tune_set and train_x is not None and train_w is not None)
         else None
     )
     val_workload = (
@@ -886,6 +889,30 @@ def _slice_dataset(data: dict[str, Any], cfg: TrainConfig) -> tuple[np.ndarray, 
     return train_x, train_w, val_x, val_w
 
 
+def _save_run_ema_checkpoint(
+    ctx: _RunContext,
+    path: Path,
+    *,
+    epoch: int,
+    step: int,
+    best_val_loss: float,
+) -> None:
+    cfg = ctx.cfg
+    eckpt.save_ema_checkpoint(
+        path,
+        ctx.ema_net,
+        scale=cfg.scale,
+        init_mode=cfg.init_mode,
+        epoch=epoch,
+        step=step,
+        best_val_loss=best_val_loss,
+        best_metric=cfg.best_metric,
+        best_metric_value=ctx.stopper.best,
+        config=asdict(cfg),
+        global_attn_every_n_layers=cfg.global_attn_every_n_layers,
+    )
+
+
 def _save_epoch_checkpoints(
     ctx: _RunContext,
     *,
@@ -895,38 +922,17 @@ def _save_epoch_checkpoints(
     best_val_loss: float,
 ) -> None:
     cfg = ctx.cfg
-    cfg_dict = asdict(cfg)
     if is_best:
-        eckpt.save_ema_checkpoint(
-            ctx.out_dir / f'{ctx.run_name}.pt',
-            ctx.ema_net,
-            scale=cfg.scale,
-            init_mode=cfg.init_mode,
-            epoch=epoch,
-            step=step,
-            best_val_loss=best_val_loss,
-            best_metric=cfg.best_metric,
-            best_metric_value=ctx.stopper.best,
-            config=cfg_dict,
-            global_attn_every_n_layers=cfg.global_attn_every_n_layers,
+        _save_run_ema_checkpoint(
+            ctx, ctx.out_dir / f'{ctx.run_name}.pt', epoch=epoch, step=step, best_val_loss=best_val_loss
         )
     save_matched = epoch in cfg.matched_epochs or (
         cfg.lr_schedule == 'wsd_constant' and epoch > 80 and epoch % 10 == 0
     )
     if save_matched:
         ep_dir = ctx.out_dir / ctx.run_name
-        eckpt.save_ema_checkpoint(
-            ep_dir / f'{ctx.run_name}_ep{epoch:02d}.pt',
-            ctx.ema_net,
-            scale=cfg.scale,
-            init_mode=cfg.init_mode,
-            epoch=epoch,
-            step=step,
-            best_val_loss=best_val_loss,
-            best_metric=cfg.best_metric,
-            best_metric_value=ctx.stopper.best,
-            config=cfg_dict,
-            global_attn_every_n_layers=cfg.global_attn_every_n_layers,
+        _save_run_ema_checkpoint(
+            ctx, ep_dir / f'{ctx.run_name}_ep{epoch:02d}.pt', epoch=epoch, step=step, best_val_loss=best_val_loss
         )
 
 
@@ -975,18 +981,8 @@ def _finalize_already_stopped(
     final_ckpt_path = ctx.out_dir / f'{ctx.run_name}_final.pt'
     existing_ep = eckpt.peek_checkpoint_epoch(final_ckpt_path)
     if existing_ep is None or existing_ep < start_epoch:
-        eckpt.save_ema_checkpoint(
-            final_ckpt_path,
-            ctx.ema_net,
-            scale=cfg.scale,
-            init_mode=cfg.init_mode,
-            epoch=start_epoch,
-            step=step,
-            best_val_loss=best_vl_num,
-            best_metric=cfg.best_metric,
-            best_metric_value=ctx.stopper.best,
-            config=asdict(cfg),
-            global_attn_every_n_layers=cfg.global_attn_every_n_layers,
+        _save_run_ema_checkpoint(
+            ctx, final_ckpt_path, epoch=start_epoch, step=step, best_val_loss=best_vl_num
         )
     existing = json.loads(ctx.results_path.read_text()) if ctx.results_path.exists() else None
     stale_json = (
@@ -1303,18 +1299,8 @@ def _finalize_run(
 ) -> dict[str, Any]:
     cfg = ctx.cfg
     best_vl_final = _best_val_loss_from_stopper(ctx.stopper, cfg) or float(ctx.stopper.best)
-    eckpt.save_ema_checkpoint(
-        ctx.out_dir / f'{ctx.run_name}_final.pt',
-        ctx.ema_net,
-        scale=cfg.scale,
-        init_mode=cfg.init_mode,
-        epoch=stopped_epoch,
-        step=step,
-        best_val_loss=best_vl_final,
-        best_metric=cfg.best_metric,
-        best_metric_value=ctx.stopper.best,
-        config=asdict(cfg),
-        global_attn_every_n_layers=cfg.global_attn_every_n_layers,
+    _save_run_ema_checkpoint(
+        ctx, ctx.out_dir / f'{ctx.run_name}_final.pt', epoch=stopped_epoch, step=step, best_val_loss=best_vl_final
     )
     final_record = _build_run_record(
         ctx,

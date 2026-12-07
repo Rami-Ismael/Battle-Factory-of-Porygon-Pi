@@ -401,6 +401,21 @@ def autotune_cuda_batches(
     )
 
 
+def _validate_receipt_batches(rec: Mapping[str, Any], active_batches: Mapping[str, int], path: Path) -> None:
+    mismatches: list[str] = []
+    for k, v in active_batches.items():
+        if k not in rec:
+            mismatches.append(f'{k}: missing in receipt (active={v!r})')
+            continue
+        raw_v = rec[k]
+        if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)):
+            mismatches.append(f'{k}: invalid receipt value {raw_v!r} vs active={v!r}')
+        elif int(raw_v) != int(v):
+            mismatches.append(f'{k}: receipt={raw_v!r} vs active={v!r}')
+    if mismatches:
+        raise ValueError(f'VRAM receipt {path} does not match active batch sizes: ' + '; '.join(mismatches))
+
+
 def load_vram_receipt(
     receipt_path: str | Path | None,
     *,
@@ -425,13 +440,7 @@ def load_vram_receipt(
             raise ValueError(f'VRAM receipt {path} is missing recommended_batches')
         return None
     if strict and active_batches:
-        mismatches = [
-            f'{k}: receipt={rec.get(k)!r} vs active={v!r}'
-            for k, v in active_batches.items()
-            if k in rec and int(rec[k]) != int(v)
-        ]
-        if mismatches:
-            raise ValueError(f'VRAM receipt {path} does not match active batch sizes: ' + '; '.join(mismatches))
+        _validate_receipt_batches(rec, active_batches, path)
     return {**rec, 'source': 'preflight_receipt', 'receipt_path': path.name}
 
 
@@ -439,14 +448,14 @@ def cuda_epoch_vram_stats(device: torch.device) -> dict[str, Any]:
     """Return peak CUDA allocated/reserved MiB and VRAM percentage for the current epoch."""
     if device.type != 'cuda':
         return {}
-    total_mib = torch.cuda.get_device_properties(device).total_memory / (1024 ** 2)
-    alloc_mib = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
-    res_mib = torch.cuda.max_memory_reserved(device) / (1024 ** 2)
+    total_b = int(torch.cuda.get_device_properties(device).total_memory)
+    alloc_b = int(torch.cuda.max_memory_allocated(device))
+    res_b = int(torch.cuda.max_memory_reserved(device))
     return {
         'gpu_name': torch.cuda.get_device_name(device),
-        'cuda_total_mem_mib': round(total_mib, 1),
-        'cuda_max_mem_allocated_mib': round(alloc_mib, 1),
-        'cuda_max_mem_reserved_mib': round(res_mib, 1),
-        'cuda_max_mem_allocated_pct': round(100.0 * alloc_mib / max(total_mib, 1e-6), 1),
-        'cuda_max_mem_reserved_pct': round(100.0 * res_mib / max(total_mib, 1e-6), 1),
+        'cuda_total_mem_mib': _mib(total_b),
+        'cuda_max_mem_allocated_mib': _mib(alloc_b),
+        'cuda_max_mem_reserved_mib': _mib(res_b),
+        'cuda_max_mem_allocated_pct': _pct(alloc_b, total_b),
+        'cuda_max_mem_reserved_pct': _pct(res_b, total_b),
     }

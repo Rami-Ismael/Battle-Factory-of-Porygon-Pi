@@ -323,6 +323,24 @@ class CudaVramAutotuneTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 vram_tune.load_vram_receipt(bad_mismatch, active_batches=active, strict=True)
 
+            # Missing active batch keys or null values must raise ValueError under strict=True.
+            bad_missing = root / 'bad_missing.json'
+            bad_missing.write_text(json.dumps({'recommended_batches': {'micro_batch': 64}}))
+            with self.assertRaisesRegex(ValueError, 'missing'):
+                vram_tune.load_vram_receipt(bad_missing, active_batches=active, strict=True)
+
+            bad_empty = root / 'bad_empty.json'
+            bad_empty.write_text(json.dumps({'recommended_batches': {}}))
+            with self.assertRaisesRegex(ValueError, 'missing'):
+                vram_tune.load_vram_receipt(bad_empty, active_batches=active, strict=True)
+
+            bad_null = root / 'bad_null.json'
+            bad_null.write_text(json.dumps({
+                'recommended_batches': {'micro_batch': None, 'val_batch': 96, 'legality_batch': 48},
+            }))
+            with self.assertRaisesRegex(ValueError, 'invalid'):
+                vram_tune.load_vram_receipt(bad_null, active_batches=active, strict=True)
+
             bad_schema = root / 'bad_schema.json'
             bad_schema.write_text(json.dumps({'unrelated': 1}))
             with self.assertRaises(ValueError):

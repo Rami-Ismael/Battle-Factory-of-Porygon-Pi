@@ -307,6 +307,21 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'global_attn_every_n_layers'):
                 eckpt.load_ema_checkpoint(ckpt_path, device='cpu', global_attn_every_n_layers=3, hub=hub)
 
+            # Reject loading a legacy checkpoint (omitting global_attn_every_n_layers) with an explicit override.
+            with self.assertRaisesRegex(ValueError, 'Legacy checkpoint'):
+                eckpt.load_ema_checkpoint(legacy_path, device='cpu', global_attn_every_n_layers=1, hub=hub)
+
+            # Reject injected models that violate sdpa or reference_compile=False invariants on load.
+            bad_compile = eckpt.build_model('17m', init_mode='random', seed=9, hub=hub)
+            bad_compile.config.reference_compile = True
+            with self.assertRaisesRegex(RuntimeError, 'reference_compile'):
+                eckpt.load_ema_checkpoint(legacy_path, device='cpu', model=bad_compile)
+
+            bad_sdpa = eckpt.build_model('17m', init_mode='random', seed=9, hub=hub)
+            bad_sdpa.config._attn_implementation = 'eager'
+            with self.assertRaisesRegex(RuntimeError, 'sdpa'):
+                eckpt.load_ema_checkpoint(legacy_path, device='cpu', model=bad_sdpa)
+
             bad_lt = root / 'bad_lt.pt'
             eckpt.atomic_save_torch(
                 bad_lt,

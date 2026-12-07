@@ -137,6 +137,21 @@ def _embeddings_tied(model: torch.nn.Module) -> bool:
     return emb.weight.data_ptr() == dec.weight.data_ptr()
 
 
+def _verify_all_global_rope_theta(config: Any) -> None:
+    local_theta = getattr(config, 'local_rope_theta', None)
+    global_theta = getattr(config, 'global_rope_theta', None)
+    if (
+        local_theta is None
+        or global_theta is None
+        or float(local_theta) != float(global_theta)
+        or float(global_theta) != EXPECTED_ETTIN_ROPE_THETA
+    ):
+        raise ValueError(
+            f'All-global attention requires local_rope_theta == global_rope_theta == '
+            f'{EXPECTED_ETTIN_ROPE_THETA}, got local={local_theta!r}, global={global_theta!r}'
+        )
+
+
 def _apply_attention_config(config: Any, global_attn_every_n_layers: int | None) -> list[str] | None:
     if global_attn_every_n_layers is None:
         return list(getattr(config, 'layer_types', ()) or ()) or None
@@ -144,18 +159,7 @@ def _apply_attention_config(config: Any, global_attn_every_n_layers: int | None)
     if n < 1:
         raise ValueError(f'global_attn_every_n_layers must be >= 1, got {n}')
     if n == 1:
-        local_theta = getattr(config, 'local_rope_theta', None)
-        global_theta = getattr(config, 'global_rope_theta', None)
-        if (
-            local_theta is None
-            or global_theta is None
-            or float(local_theta) != float(global_theta)
-            or float(global_theta) != EXPECTED_ETTIN_ROPE_THETA
-        ):
-            raise ValueError(
-                f'All-global attention requires local_rope_theta == global_rope_theta == '
-                f'{EXPECTED_ETTIN_ROPE_THETA}, got local={local_theta!r}, global={global_theta!r}'
-            )
+        _verify_all_global_rope_theta(config)
     config.global_attn_every_n_layers = n
     num_layers = int(getattr(config, 'num_hidden_layers', 0))
     layer_types = ['full_attention' if (i % n == 0) else 'sliding_attention' for i in range(num_layers)]
@@ -163,25 +167,45 @@ def _apply_attention_config(config: Any, global_attn_every_n_layers: int | None)
     return layer_types
 
 
-def _verify_attention_layers(model: torch.nn.Module, global_attn_every_n_layers: int | None) -> None:
+def _verify_model_config_invariants(cfg: Any, global_attn_every_n_layers: int | None) -> None:
+    if cfg is None:
+        return
+    if getattr(cfg, 'reference_compile', False) is True:
+        raise RuntimeError('ModernBERT reference_compile must be False')
+    attn_impl = getattr(cfg, '_attn_implementation', None)
+    if attn_impl is not None and attn_impl != 'sdpa':
+        raise RuntimeError(f'ModernBERT attention implementation must be "sdpa", got {attn_impl!r}')
     if global_attn_every_n_layers is None:
         return
     n = int(global_attn_every_n_layers)
-    cfg = getattr(model, 'config', None)
-    if cfg is not None and hasattr(cfg, 'num_hidden_layers'):
+    if n == 1 and (hasattr(cfg, 'local_rope_theta') or hasattr(cfg, 'global_rope_theta')):
+        _verify_all_global_rope_theta(cfg)
+    if hasattr(cfg, 'num_hidden_layers'):
         expected = ['full_attention' if (i % n == 0) else 'sliding_attention' for i in range(int(cfg.num_hidden_layers))]
         if getattr(cfg, 'global_attn_every_n_layers', None) != n or list(getattr(cfg, 'layer_types', ()) or ()) != expected:
             raise RuntimeError(
-                f'Attention config mismatch after build: global_attn_every_n_layers='
+                f'Attention config mismatch: global_attn_every_n_layers='
                 f'{getattr(cfg, "global_attn_every_n_layers", None)!r}, layer_types={getattr(cfg, "layer_types", None)!r}'
             )
+
+
+def _verify_attention_layers(model: torch.nn.Module, global_attn_every_n_layers: int | None) -> None:
+    _verify_model_config_invariants(getattr(model, 'config', None), global_attn_every_n_layers)
+    if global_attn_every_n_layers is None:
+        return
+    n = int(global_attn_every_n_layers)
     layers = getattr(getattr(model, 'model', None), 'layers', None)
-    if layers is None or n != 1:
+    if layers is None:
         return
     for idx, layer in enumerate(layers):
         attn = getattr(layer, 'attn', None)
-        if attn is not None and hasattr(attn, 'local_attention') and attn.local_attention != (-1, -1):
-            raise RuntimeError(f'Layer {idx} still has local_attention={attn.local_attention} != (-1, -1)')
+        if attn is None or not hasattr(attn, 'local_attention'):
+            continue
+        is_global = (idx % n) == 0
+        if is_global and attn.local_attention != (-1, -1):
+            raise RuntimeError(f'Layer {idx} expected global local_attention=(-1, -1), got {attn.local_attention}')
+        if not is_global and attn.local_attention == (-1, -1):
+            raise RuntimeError(f'Layer {idx} expected sliding local_attention, got (-1, -1)')
 
 
 def enforce_model_invariants(
@@ -381,7 +405,6 @@ def save_ema_checkpoint(
     best_metric_value: float | None = None,
     config: dict[str, Any] | None = None,
     global_attn_every_n_layers: int | None = None,
-    extra: dict[str, Any] | None = None,
 ) -> Path:
     """Persist an audited Ettin EMA checkpoint atomically."""
     spec = edata.ETTIN_SCALES[scale]
@@ -403,7 +426,6 @@ def save_ema_checkpoint(
         'best_metric': best_metric,
         'best_metric_value': float(best_val_loss if best_metric_value is None else best_metric_value),
         'config': dict(config) if config is not None else {},
-        **(extra or {}),
     }
     return atomic_save_torch(path, payload)
 
@@ -415,20 +437,43 @@ def _checkpoint_global_attn(ck: dict[str, Any]) -> int | None:
     return None if raw is None else int(raw)
 
 
+def _resolve_requested_attn(
+    ck: dict[str, Any],
+    ckpt_path: Path,
+    requested_attn_n: int | None,
+) -> int | None:
+    ck_attn = _checkpoint_global_attn(ck)
+    if requested_attn_n is None:
+        return ck_attn
+    req = int(requested_attn_n)
+    if ck_attn is not None:
+        if int(ck_attn) != req:
+            raise ValueError(
+                f'Checkpoint {ckpt_path} global_attn_every_n_layers mismatch: {ck_attn!r} != {req!r}'
+            )
+        return req
+    saved_lt = ck.get('layer_types')
+    if saved_lt:
+        expected_lt = ['full_attention' if (i % req == 0) else 'sliding_attention' for i in range(len(saved_lt))]
+        if list(saved_lt) != expected_lt:
+            raise ValueError(
+                f'Checkpoint {ckpt_path} layer_types mismatch for global_attn_every_n_layers={req}: {list(saved_lt)!r}'
+            )
+        return req
+    raise ValueError(
+        f'Legacy checkpoint {ckpt_path} omits global_attn_every_n_layers (default alternating attention); '
+        f'refusing to load with explicit global_attn_every_n_layers={req!r}'
+    )
+
+
 def _verify_loaded_checkpoint_attention(
     model: torch.nn.Module,
     ck: dict[str, Any],
     ckpt_path: Path,
-    *,
-    requested_attn_n: int | None,
 ) -> None:
     ck_attn = _checkpoint_global_attn(ck)
     model_cfg = getattr(model, 'config', None)
     model_attn = getattr(model_cfg, 'global_attn_every_n_layers', None)
-    if requested_attn_n is not None and ck_attn is not None and int(ck_attn) != int(requested_attn_n):
-        raise ValueError(
-            f'Checkpoint {ckpt_path} global_attn_every_n_layers mismatch: {ck_attn!r} != {requested_attn_n!r}'
-        )
     if ck_attn is not None and model_attn is not None and int(ck_attn) != int(model_attn):
         raise ValueError(
             f'Checkpoint {ckpt_path} global_attn_every_n_layers mismatch against model: '
@@ -494,12 +539,7 @@ def load_ema_checkpoint(
     if null_ask != edata.NULL_ASK:
         raise ValueError(f'Checkpoint {path} used null_ask={null_ask!r}, expected {edata.NULL_ASK!r}')
 
-    ck_attn = _checkpoint_global_attn(ck)
-    if global_attn_every_n_layers is not None and ck_attn is not None and int(ck_attn) != int(global_attn_every_n_layers):
-        raise ValueError(
-            f'Checkpoint {path} global_attn_every_n_layers mismatch: {ck_attn!r} != {global_attn_every_n_layers!r}'
-        )
-    eff_attn_n = global_attn_every_n_layers if global_attn_every_n_layers is not None else ck_attn
+    eff_attn_n = _resolve_requested_attn(ck, path, global_attn_every_n_layers)
 
     net = (
         build_model(
@@ -513,7 +553,7 @@ def load_ema_checkpoint(
         if model is None
         else model
     )
-    _verify_loaded_checkpoint_attention(net, ck, path, requested_attn_n=global_attn_every_n_layers)
+    _verify_loaded_checkpoint_attention(net, ck, path)
     net.load_state_dict(ck['model_state_dict'], strict=True)
     enforce_model_invariants(net, global_attn_every_n_layers=eff_attn_n)
     net.to(torch.device(device))

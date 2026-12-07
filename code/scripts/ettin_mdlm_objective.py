@@ -106,6 +106,12 @@ def train_probe_t(batch_size: int, global_batch: int | None = None) -> float:
     return min(1.0, 0.5 + 5.0 * math.sqrt((1.0 - mb / gb) / (12.0 * mb)) + 0.01)
 
 
+def _amp_context(device: torch.device, use_amp_bf16: bool) -> contextlib.AbstractContextManager[Any]:
+    if use_amp_bf16 and device.type == 'cuda':
+        return torch.amp.autocast('cuda', dtype=torch.bfloat16)
+    return contextlib.nullcontext()
+
+
 def _bucket_stratum_sums(
     t: torch.Tensor,
     masked_mask: torch.Tensor,
@@ -243,12 +249,7 @@ def compute_mdlm_loss(
         zero = torch.zeros((), device=device, dtype=torch.float32, requires_grad=True)
         return EttinLossOutput(zero, 0.0, eligible_count, 0, 0.0, 0.0, 0, 0.0, 0.0, 0, 0.0)
 
-    amp_ctx = (
-        torch.amp.autocast('cuda', dtype=torch.bfloat16)
-        if (use_amp_bf16 and device.type == 'cuda')
-        else contextlib.nullcontext()
-    )
-    with amp_ctx:
+    with _amp_context(device, use_amp_bf16):
         logits_masked = eckpt.sparse_slot_logits(model, noised_ids, batch.attention_mask, masked_mask)
 
     token_ce = F.cross_entropy(logits_masked.float(), batch.labels[masked_mask], reduction='none')
@@ -553,17 +554,12 @@ class EttinMdlmObjective:
         *,
         batch_size: int,
     ) -> torch.Tensor:
-        amp_ctx = (
-            torch.amp.autocast('cuda', dtype=torch.bfloat16)
-            if (self.use_amp_bf16 and self.device.type == 'cuda')
-            else contextlib.nullcontext()
-        )
         chunks: list[torch.Tensor] = []
         n = len(input_ids)
         for start in range(0, n, int(batch_size)):
             x = input_ids[start:start + int(batch_size)].to(self.device)
             attn = torch.ones_like(x, dtype=torch.long)
-            with amp_ctx:
+            with _amp_context(self.device, self.use_amp_bf16):
                 logits = eckpt.sparse_slot_logits(model, x, attn, slot_positions)
             chunks.append(logits.float())
         return torch.cat(chunks, dim=0)

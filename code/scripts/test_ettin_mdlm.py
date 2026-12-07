@@ -1725,6 +1725,47 @@ class PhaseChange559EndToEndTest(unittest.TestCase):
             grp = masks_field[:, pos]
             self.assertTrue(((grp.all(dim=1)) | (~grp.any(dim=1))).all())
 
+    def test_val_vram_probe_knob_uses_token_masking_and_allows_no_train_data(self):
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(8)], axis=0)
+        ws = np.linspace(0.2, 0.8, 8, dtype=np.float32)
+
+        probe_model = TinyModernBertForMaskedLM(vocab_size=2048, dim=8, pad_id=tok.pad_token_id)
+        eval_masks: list[torch.Tensor] = []
+        orig_bb = probe_model.model.forward
+
+        def _rec_eval(input_ids: torch.Tensor, attention_mask: torch.Tensor):
+            eval_masks.append((input_ids == tok.mask_token_id).detach().cpu())
+            return orig_bb(input_ids, attention_mask)
+
+        probe_model.model.forward = _rec_eval  # type: ignore[method-assign]
+        val_obj = eobj.EttinMdlmObjective(batcher, device='cpu', mask_mix=(1.0, 0.0, 0.0))
+        knobs = etrain.make_cuda_vram_knobs(
+            probe_model,
+            batcher,
+            None,
+            None,
+            rows,
+            ws,
+            objective=val_obj,
+            base_val_batch=8,
+            val_strata_t=(0.5,),
+            tune_fields=('val_batch',),
+        )
+        val_knob = next(k for k in knobs if k.name == 'val_batch')
+        assert val_knob.workload is not None
+        val_knob.workload(8)
+        vm = torch.cat(eval_masks, dim=0)
+        partial_groups = sum(
+            1
+            for g in range(54)
+            if len(pos := np.flatnonzero(batcher.semantic_group_ids == g)) > 1
+            and not bool(((vm[:, pos].all(dim=1)) | (~vm[:, pos].any(dim=1))).all())
+        )
+        self.assertGreater(partial_groups, 0)
+
 
 class LrSweepControlsTest(unittest.TestCase):
     """Tests for #547: scheduled stop on an 80-epoch cosine horizon, non-finite stop, and control-curve guard."""

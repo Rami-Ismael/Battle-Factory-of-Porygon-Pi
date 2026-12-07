@@ -332,8 +332,8 @@ def run_stage2_ettin(
         knobs = etrain.make_cuda_vram_knobs(
             model,
             batcher,
-            nats_rows,
-            uncond_w,
+            None,
+            None,
             nats_rows,
             uncond_w,
             objective=objective,
