@@ -24,8 +24,9 @@ class Score(unittest.TestCase):
         self.pid = M.get_policy(self.con, "p", "p", "sim")
         with self.con:
             self.b, self.c, self.team = [self.con.execute(
-                "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, legal) "
-                "VALUES ('f', ?, ?, ?, ?, 'test', 1)", (name, name, name, name)).lastrowid for name in "bcz"]
+                "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, grid_hash, legal) "
+                "VALUES ('f', ?, ?, ?, ?, 'test', ?, 1)", (name, name, name, name, f"grid-{name}")).lastrowid
+                for name in "bcz"]
         # The scored team has the highest id, so it is the hi side of both cells: 6-2 against b, 5-3 against c.
         M.record(self.con, self.pid, [(self.team, self.b, 6, 2, 0), (self.team, self.c, 5, 3, 0)])
 
@@ -78,8 +79,8 @@ class Score(unittest.TestCase):
             pid = M.get_policy(con, "p", "p", "sim")
             with con:
                 t1, t2 = [con.execute(
-                    "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, legal) "
-                    "VALUES ('f', ?, ?, ?, ?, 'test', 1)", (n, n, n, n)).lastrowid for n in ("a", "b")]
+                    "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, grid_hash, legal) "
+                    "VALUES ('f', ?, ?, ?, ?, 'test', ?, 1)", (n, n, n, n, f"grid-{n}")).lastrowid for n in ("a", "b")]
                 con.execute("INSERT INTO team_set VALUES ('top50', ?, 1)", (t2,))
             M.record(con, pid, [(t1, t2, 1, 1, 2)])
             s = M.score(con, pid, t1, "top50", held=frozenset())
@@ -111,8 +112,8 @@ class Score(unittest.TestCase):
         # 1,050 teams exceeds SQLite's 999 bind-parameter limit without chunking.
         with self.con:
             extra = [self.con.execute(
-                "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, legal) "
-                "VALUES ('f', ?, ?, ?, ?, 'test', 1)", (f"k{i}", f"p{i}", f"s{i}", f"b{i}")).lastrowid
+                "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, grid_hash, legal) "
+                "VALUES ('f', ?, ?, ?, ?, 'test', ?, 1)", (f"k{i}", f"p{i}", f"s{i}", f"b{i}", f"g{i}")).lastrowid
                 for i in range(1050)]
         M.record(self.con, self.pid, [(extra[0], self.b, 3, 1, 2), (extra[-1], self.c, 1, 2, 1)])
         records = M.battle_records(self.con, self.pid, extra, [self.b, self.c])
@@ -143,8 +144,8 @@ class Score(unittest.TestCase):
                 "VALUES ('f', 'h', 'h', 'h', 'h', 'test', 'grid-h', 1)"
             ).lastrowid
             partial_tid = self.con.execute(
-                "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, legal) "
-                "VALUES ('f', 'p', 'p', 'p', 'p', 'test', 1)"
+                "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, grid_hash, legal) "
+                "VALUES ('f', 'p', 'p', 'p', 'p', 'test', 'grid-p', 1)"
             ).lastrowid
         M.record(self.con, self.pid, [(partial_tid, self.b, 2, 0, 0), (held_tid, self.b, 1, 0, 0), (self.team, self.b, 0, 0, 2)])
         with self.assertRaises(H.HeldoutLeak):
