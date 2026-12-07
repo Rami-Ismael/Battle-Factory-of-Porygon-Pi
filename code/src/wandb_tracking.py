@@ -20,7 +20,24 @@ from pathlib import Path
 DEFAULT_PROJECT = "battle-factory-of-porygon-pi"
 VALID_MODES = ("online", "offline", "disabled")
 _SKIP_CONFIG_KEYS = frozenset({"curves", "base", "members", "wandb"})
-_SUMMARY_KEYS = ("best_epoch", "stopped_epoch", "best_val_loss", "minutes", "n_train", "dropped_by_tables", "val_rows")
+_SUMMARY_KEYS = (
+    "best_epoch",
+    "best_metric_value",
+    "best_illegal_share",
+    "best_unreadable_share",
+    "best_errors_per_team",
+    "best_val_loss_at_best_epoch",
+    "best_stop_metric_value",
+    "best_stop_metric_epoch",
+    "best_val_loss",
+    "best_val_loss_epoch",
+    "stopped_epoch",
+    "minutes",
+    "n_train",
+    "dropped_by_tables",
+    "val_rows",
+)
+_SUMMARY_STR_KEYS = ("best_metric", "stop_metric")
 _FINAL_CURVE_KEYS = (
     "train_loss",
     "val_loss",
@@ -174,19 +191,43 @@ def _add_final_curve_scalars(out, row, *, prefix="final"):
             out[f"{prefix}_{key}"] = float(row[key])
 
 
+def _add_curve_snapshot_scalars(out, row, *, prefix, unguided_prefix):
+    _add_final_curve_scalars(out, row, prefix=prefix)
+    ung = row.get("unguided_legality") if isinstance(row.get("unguided_legality"), dict) else row.get("unguided")
+    if isinstance(ung, dict):
+        _add_final_curve_scalars(out, ung, prefix=unguided_prefix)
+
+
+def _find_epoch_row(curves, epoch):
+    if epoch is None:
+        return None
+    target = int(epoch)
+    for row in curves:
+        if isinstance(row, dict) and row.get("epoch") is not None and int(row["epoch"]) == target:
+            return row
+    return None
+
+
 def summary_metrics(info, *, stop_reason=None, checkpoint_name=None):
-    """Extract final run summary fields from Model84 run info."""
+    """Extract final run summary fields from training run info."""
     out = {}
     for key in _SUMMARY_KEYS:
         value = info.get(key)
         if _is_finite_number(value):
             out[key] = _to_number(value)
+    for key in _SUMMARY_STR_KEYS:
+        value = info.get(key)
+        if isinstance(value, str) and value.strip():
+            out[key] = value.strip()
+    sel_key = info.get("best_selection_key")
+    if isinstance(sel_key, (list, tuple)) and sel_key and all(_is_finite_number(x) for x in sel_key):
+        out["best_selection_key"] = [float(x) for x in sel_key]
     curves = info.get("curves") or []
     if curves and isinstance(curves[-1], dict):
-        last = curves[-1]
-        _add_final_curve_scalars(out, last, prefix="final")
-        if isinstance(last.get("unguided_legality"), dict):
-            _add_final_curve_scalars(out, last["unguided_legality"], prefix="final_unguided")
+        _add_curve_snapshot_scalars(out, curves[-1], prefix="final", unguided_prefix="final_unguided")
+    best_row = _find_epoch_row(curves, info.get("best_epoch"))
+    if best_row is not None:
+        _add_curve_snapshot_scalars(out, best_row, prefix="best_guided", unguided_prefix="best_unguided")
     if stop_reason:
         out["stop_reason"] = str(stop_reason)
     if checkpoint_name:

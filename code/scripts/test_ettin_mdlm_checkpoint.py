@@ -22,7 +22,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 import checkpoints as ckpt_io
 import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
-from early_stopping import EarlyStopper
+from early_stopping import EarlyStopper, TrainingSelection
 
 
 class TinyModernBertLayer(nn.Module):
@@ -420,6 +420,105 @@ class EttinCheckpointCodecTest(unittest.TestCase):
                     res_path, m2, ema2, opt2, stopper2,
                     device='cpu', expected_provenance={**wsd_prov, 'epochs': 60},
                 )
+
+    def test_ema_and_resume_persist_training_selection_and_legacy_stop_metric(self) -> None:
+        hub = FakeHubModelAdapter()
+        m1 = eckpt.build_model('17m', init_mode='random', seed=3, hub=hub)
+        ema1 = eckpt.build_model('17m', init_mode='random', seed=4, hub=hub)
+        opt1 = torch.optim.AdamW(m1.parameters(), lr=1e-3)
+        ts1 = TrainingSelection(best_metric='unguided_illegal_share', stop_metric='val_loss', patience=3)
+        ts1.observe_entry(2, {
+            'val_loss': 0.38,
+            'unguided_legality': {'illegal_share': 0.25, 'unreadable_share': 0.0, 'errors_per_team': 0.5},
+        }, step=200)
+        ts1.observe_entry(4, {
+            'val_loss': 0.31,
+            'unguided_legality': {'illegal_share': 0.50, 'unreadable_share': 0.0, 'errors_per_team': 1.0},
+        }, step=400)
+        prov = {
+            'scale': '17m',
+            'init_mode': 'random',
+            'epochs': 80,
+            'lr_schedule': 'gidd_cosine',
+            'adam_beta2': 0.98,
+            'best_metric': 'unguided_illegal_share',
+            'stop_metric': 'val_loss',
+            'unguided_legality_teams': 64,
+            'legality_seed': 12345,
+            'legality_steps': 128,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt_path = Path(tmp) / 'final.pt'
+            eckpt.save_ema_checkpoint(
+                ckpt_path,
+                ema1,
+                scale='17m',
+                init_mode='random',
+                epoch=4,
+                step=400,
+                best_epoch=2,
+                best_val_loss=0.31,
+                best_val_loss_at_best_epoch=0.38,
+                best_metric='unguided_illegal_share',
+                best_metric_value=0.25,
+                best_selection_key=[0.25, 0.0, 0.5, 0.38],
+                best_illegal_share=0.25,
+                best_unreadable_share=0.0,
+                best_errors_per_team=0.5,
+            )
+            _, meta = eckpt.load_ema_checkpoint(ckpt_path, device='cpu', hub=hub)
+            self.assertEqual(meta['epoch'], 4)
+            self.assertEqual(meta['best_epoch'], 2)
+            self.assertEqual(meta['best_metric'], 'unguided_illegal_share')
+            self.assertAlmostEqual(meta['best_metric_value'], 0.25)
+            self.assertEqual(meta['best_selection_key'], [0.25, 0.0, 0.5, 0.38])
+            self.assertAlmostEqual(meta['best_illegal_share'], 0.25)
+            self.assertAlmostEqual(meta['best_unreadable_share'], 0.0)
+            self.assertAlmostEqual(meta['best_errors_per_team'], 0.5)
+            self.assertAlmostEqual(meta['best_val_loss'], 0.31)
+            self.assertAlmostEqual(meta['best_val_loss_at_best_epoch'], 0.38)
+
+            res_path = Path(tmp) / 'resume.pt'
+            eckpt.save_resume_state(
+                res_path, m1, ema1, opt1, ts1,
+                epoch=4, step=400, curves=[], provenance=prov,
+            )
+            m2 = eckpt.build_model('17m', init_mode='random', seed=9, hub=hub)
+            ema2 = eckpt.build_model('17m', init_mode='random', seed=10, hub=hub)
+            opt2 = torch.optim.AdamW(m2.parameters(), lr=1e-3)
+            ts2 = TrainingSelection(best_metric='unguided_illegal_share', stop_metric='val_loss', patience=3)
+            eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, ts2,
+                device='cpu', expected_provenance=prov,
+            )
+            self.assertEqual(ts2.state_dict(), ts1.state_dict())
+            self.assertEqual(ts2.summary()['best_epoch'], 2)
+            self.assertEqual(ts2.summary()['best_val_loss_epoch'], 4)
+
+            # M1 regression: legacy #559 resume with best_metric='val_unweighted_ce' and omitted stop_metric
+            # derives stop_metric='val_unweighted_ce' and rejects mixing val_loss into EarlyStopper.
+            raw = ckpt_io.load_checkpoint(res_path, trusted_objects=True, map_location='cpu')
+            raw.pop('selection_state', None)
+            raw['provenance'] = {
+                'scale': '17m', 'init_mode': 'random', 'epochs': 80,
+                'lr_schedule': 'wsd_constant', 'adam_beta2': 0.98, 'best_metric': 'val_unweighted_ce',
+            }
+            eckpt.atomic_save_torch(res_path, raw)
+            ts_wrong = TrainingSelection(best_metric='val_unweighted_ce', stop_metric='val_loss', patience=3)
+            with self.assertRaisesRegex(ValueError, 'stop_metric'):
+                eckpt.load_resume_state(
+                    res_path, m2, ema2, opt2, ts_wrong,
+                    device='cpu',
+                    expected_provenance={**raw['provenance'], 'stop_metric': 'val_loss'},
+                )
+            ts_ok = TrainingSelection(best_metric='val_unweighted_ce', stop_metric='val_unweighted_ce', patience=3)
+            eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, ts_ok,
+                device='cpu',
+                expected_provenance={**raw['provenance'], 'stop_metric': 'val_unweighted_ce'},
+            )
+            self.assertEqual(ts_ok.summary()['best_epoch'], 4)
+            self.assertAlmostEqual(ts_ok.summary()['best_metric_value'], 0.31)
 
     def test_atomic_write_json_sanitizes_non_finite_floats_and_collect_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

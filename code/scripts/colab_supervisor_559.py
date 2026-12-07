@@ -382,6 +382,11 @@ def launch_training_if_needed(
         "'--ema-decay'", "'0.999'",
         "'--patience'", repr(str(args.patience)),
         "'--best-metric'", repr(args.best_metric),
+        *(
+            ["'--stop-metric'", repr(args.best_metric)]
+            if args.best_metric in ('val_loss', 'val_unweighted_ce')
+            else []
+        ),
         "'--mask-mix'", repr(args.mask_mix),
         "'--loss-weighting'", repr(args.loss_weighting),
         "'--constraint-probe-teams'", "'64'",

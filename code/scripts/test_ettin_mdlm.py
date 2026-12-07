@@ -1626,7 +1626,9 @@ class PhaseChange559EndToEndTest(unittest.TestCase):
             self.assertEqual(rec['best_epoch'], 1)
             self.assertEqual(rec['best_metric'], 'val_unweighted_ce')
             self.assertAlmostEqual(rec['best_metric_value'], 3.0)
-            self.assertAlmostEqual(rec['best_val_loss'], 2.0)
+            self.assertAlmostEqual(rec['best_val_loss'], 1.0)
+            self.assertEqual(rec['best_val_loss_epoch'], 0)
+            self.assertAlmostEqual(rec['best_val_loss_at_best_epoch'], 2.0)
 
             ckpt = ckpt_io.load_checkpoint(trunk_dir / 'phase_trunk.pt', trusted_objects=True, map_location='cpu')
             self.assertEqual(ckpt['global_attn_every_n_layers'], 1)
@@ -2160,8 +2162,15 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
         cmd_with = colab_sup.build_train_cmd(scale='17m', init_mode='pretrained', arm='a', unguided_legality_teams=32)
         self.assertIn('--unguided-legality-teams', cmd_with)
         self.assertEqual(cmd_with[cmd_with.index('--unguided-legality-teams') + 1], '32')
-        cmd_without = colab_sup.build_train_cmd(scale='17m', init_mode='pretrained', arm='a', unguided_legality_teams=0)
-        self.assertNotIn('--unguided-legality-teams', cmd_without)
+        cmd_default = colab_sup.build_train_cmd(scale='17m', init_mode='pretrained', arm='a')
+        self.assertNotIn('--unguided-legality-teams', cmd_default)
+        cmd_zero = colab_sup.build_train_cmd(
+            scale='17m', init_mode='pretrained', arm='a',
+            best_metric='val_loss', stop_metric='val_loss', unguided_legality_teams=0,
+        )
+        self.assertEqual(cmd_zero[cmd_zero.index('--unguided-legality-teams') + 1], '0')
+        self.assertEqual(cmd_zero[cmd_zero.index('--best-metric') + 1], 'val_loss')
+        self.assertEqual(cmd_zero[cmd_zero.index('--stop-metric') + 1], 'val_loss')
         with self.assertRaises(ValueError):
             colab_sup.build_train_cmd(scale='17m', init_mode='pretrained', arm='a', unguided_legality_teams=-4)
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
@@ -2181,7 +2190,14 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
 
         def _spy_legality(*_a, **kw):
             calls.append(dict(kw))
-            return {'illegal_share': 1.0, 'legal_count': 0, 'legality_teams': kw['n_teams'], 'rule_shares': {}}
+            return {
+                'illegal_share': 1.0,
+                'unreadable_share': 1.0,
+                'errors_per_team': 1.0,
+                'legal_count': 0,
+                'legality_teams': kw['n_teams'],
+                'rule_shares': {},
+            }
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg = etrain.TrainConfig(
@@ -2336,8 +2352,8 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
                 scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp1,
                 run_name='iso_off', epochs=2, stop_after_epoch=1, global_batch=4, micro_batch=4,
                 val_batch=2, peak_lr=3e-4, min_lr=3e-5, warmup_steps=1, patience=5, seed=0, device='cpu',
-                legality_teams=2, legality_steps=4, legality_batch=2, unguided_legality_teams=0,
-                val_strata_t=(0.5,), matched_epochs=(1,),
+                best_metric='val_loss', legality_teams=2, legality_steps=4, legality_batch=2,
+                unguided_legality_teams=0, val_strata_t=(0.5,), matched_epochs=(1,),
             )
             cfg_on = replace(cfg_off, out_dir=tmp2, run_name='iso_on', unguided_legality_teams=2)
             rec_off = etrain.train_ettin_mdlm(cfg_off, model=m_off, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
@@ -2356,6 +2372,324 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
             self.assertEqual([c['epoch'] for c in rec_res['curves']], [0, 1, 2])
             self.assertNotIn('unguided_legality', rec_res['curves'][1])
             self.assertIn('unguided_legality', rec_res['curves'][2])
+
+
+class CheckpointSelectionIllegalShareTest(unittest.TestCase):
+    """End-to-end CPU tests for decoupled unguided illegal-share checkpoint selection."""
+
+    @staticmethod
+    def _tiny_dataset() -> tuple[FakeEttinTokenizer, dict[str, Any]]:
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(6)], axis=0)
+        ws = np.linspace(0.3, 0.7, 6, dtype=np.float32)
+        return tok, {
+            'sha256': 'sel_test_sha',
+            'train_x': rows[:4], 'train_w': ws[:4],
+            'val_x': rows[4:], 'val_w': ws[4:],
+            'n_val_nats_excluded': 0,
+        }
+
+    @staticmethod
+    def _fake_val(loss: float) -> dict[str, Any]:
+        return {
+            'loss': loss,
+            'unweighted_ce': loss,
+            'value_ce': loss,
+            'pad_ce': loss,
+            'value_weighted_loss': loss,
+            'pad_weighted_loss': 0.0,
+            'by_stratum': {},
+        }
+
+    @staticmethod
+    def _fake_leg(illegal_share: float, unreadable_share: float, errors_per_team: float, n_teams: int) -> dict[str, Any]:
+        return {
+            'illegal_share': illegal_share,
+            'unreadable_share': unreadable_share,
+            'errors_per_team': errors_per_team,
+            'legal_count': round((1.0 - illegal_share) * n_teams) if math.isfinite(illegal_share) else 0,
+            'legality_teams': n_teams,
+            'rule_shares': {},
+        }
+
+    def test_defaults_and_config_validation_require_unguided_for_default_metric(self) -> None:
+        parser = etrain.build_arg_parser()
+        parsed = etrain.config_from_args(parser.parse_args(['--table', 't.npz', '--out-dir', 'o']))
+        self.assertEqual(parsed.best_metric, 'unguided_illegal_share')
+        self.assertEqual(parsed.stop_metric, 'val_loss')
+        self.assertEqual(parsed.unguided_legality_teams, esample.DEFAULT_LEGALITY_TEAMS)
+
+        # M1 CLI parity: passing --best-metric val_unweighted_ce without --stop-metric matches stop_metric.
+        parsed_559 = etrain.config_from_args(parser.parse_args([
+            '--table', 't.npz', '--out-dir', 'o', '--best-metric', 'val_unweighted_ce',
+        ]))
+        self.assertEqual(parsed_559.stop_metric, 'val_unweighted_ce')
+
+        with self.assertRaisesRegex(ValueError, 'unguided_legality_teams'):
+            etrain.TrainConfig(best_metric='unguided_illegal_share', unguided_legality_teams=0)
+        with self.assertRaisesRegex(ValueError, 'stop_metric'):
+            etrain.TrainConfig(stop_metric='unguided_illegal_share')
+
+    def test_decoupled_selection_picks_lowest_unguided_illegal_share_while_val_loss_falls(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        torch.manual_seed(11)
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+        val_seq = iter([self._fake_val(4.0), self._fake_val(3.0), self._fake_val(2.0), self._fake_val(1.0)])
+        ung_seq = iter([(1.0, 1.0, 1.0), (0.25, 0.0, 0.5), (0.25, 0.25, 0.25), (0.75, 0.0, 2.0)])
+        guided_seq = iter([(1.0, 1.0, 1.0), (0.50, 0.0, 1.0), (0.25, 0.0, 0.5), (0.0, 0.0, 0.0)])
+
+        def _leg_side_effect(*_a, **kw):
+            ill, unr, err = next(ung_seq) if kw.get('ask') is None else next(guided_seq)
+            return self._fake_leg(ill, unr, err, kw['n_teams'])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp, run_name='decoupled',
+                epochs=3, global_batch=4, micro_batch=4, val_batch=2, patience=2, seed=0, device='cpu',
+                legality_teams=2, unguided_legality_teams=2, legality_steps=4, legality_batch=2,
+                constraint_probe_teams=0, val_strata_t=(0.5,), matched_epochs=(1, 3), smoke=True,
+            )
+            with (
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(val_seq)),
+                mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_leg_side_effect),
+            ):
+                rec = etrain.train_ettin_mdlm(cfg, model=model, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+
+            self.assertEqual(rec['stopped_epoch'], 3)
+            self.assertEqual(rec['stop_reason'], 'epoch_cap')
+            self.assertEqual(rec['best_epoch'], 1)
+            self.assertEqual(rec['best_metric'], 'unguided_illegal_share')
+            self.assertAlmostEqual(rec['best_metric_value'], 0.25)
+            self.assertEqual(rec['best_selection_key'], [0.25, 0.0, 0.5, 3.0])
+            self.assertAlmostEqual(rec['best_val_loss'], 1.0)
+            self.assertEqual(rec['best_val_loss_epoch'], 3)
+            self.assertAlmostEqual(rec['best_val_loss_at_best_epoch'], 3.0)
+
+            best_ck = ckpt_io.load_checkpoint(Path(tmp) / 'decoupled.pt', trusted_objects=True, map_location='cpu')
+            ep1_ck = ckpt_io.load_checkpoint(Path(tmp) / 'decoupled/decoupled_ep01.pt', trusted_objects=True, map_location='cpu')
+            ep3_ck = ckpt_io.load_checkpoint(Path(tmp) / 'decoupled/decoupled_ep03.pt', trusted_objects=True, map_location='cpu')
+            self.assertEqual(best_ck['epoch'], 1)
+            self.assertEqual(best_ck['best_epoch'], 1)
+            self.assertEqual(best_ck['best_selection_key'], [0.25, 0.0, 0.5, 3.0])
+            self.assertAlmostEqual(ep3_ck['best_val_loss'], 1.0)
+            self.assertEqual(ep3_ck['best_epoch'], 1)
+            for k in best_ck['model_state_dict']:
+                self.assertTrue(torch.equal(best_ck['model_state_dict'][k], ep1_ck['model_state_dict'][k]))
+            self.assertTrue(any(not torch.equal(best_ck['model_state_dict'][k], ep3_ck['model_state_dict'][k]) for k in best_ck['model_state_dict']))
+
+    def test_unreadable_epoch0_loses_to_readable_illegal_epoch1_and_flat_100_does_not_stop_early(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        torch.manual_seed(13)
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+        val_seq = iter([self._fake_val(5.0), self._fake_val(4.0), self._fake_val(3.0), self._fake_val(2.0), self._fake_val(1.0)])
+        # H1 regression: ep 0 is untrained all-unreadable (unreadable=1.0, errors=1.0); ep 1 is readable with 9 errors -> ep 1 MUST beat ep 0!
+        ung_seq = iter([
+            (1.0, 1.0, 1.0),
+            (1.0, 0.0, 9.0),
+            (1.0, 0.0, 6.0),
+            (1.0, 0.0, 7.0),
+            (1.0, 0.0, 6.0),
+        ])
+
+        def _leg_side_effect(*_a, **kw):
+            ill, unr, err = next(ung_seq) if kw.get('ask') is None else (1.0, 0.0, 10.0)
+            return self._fake_leg(ill, unr, err, kw['n_teams'])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp, run_name='flat100',
+                epochs=4, global_batch=4, micro_batch=4, val_batch=2, patience=2, seed=0, device='cpu',
+                legality_teams=2, unguided_legality_teams=2, legality_steps=4, legality_batch=2,
+                constraint_probe_teams=0, val_strata_t=(0.5,), matched_epochs=(4,), smoke=True,
+            )
+            with (
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(val_seq)),
+                mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_leg_side_effect),
+            ):
+                rec = etrain.train_ettin_mdlm(cfg, model=model, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            self.assertEqual(rec['stopped_epoch'], 4)
+            self.assertEqual(rec['stop_reason'], 'epoch_cap')
+            self.assertEqual(rec['best_epoch'], 4)
+            self.assertEqual(rec['best_selection_key'], [1.0, 0.0, 6.0, 1.0])
+
+        # Missed Bug #1 regression: illegal readable team with showdown_errors=[] counts >= 1 error.
+        agg = esample.aggregate_legality_verdicts([{
+            'reads_as_team': True, 'legal': False, 'copied_train': False, 'team': [],
+            'rules': {}, 'showdown_errors': [], 'reasons': ['not in Reg M-B'],
+        }])
+        self.assertAlmostEqual(agg['errors_per_team'], 1.0)
+
+    def test_val_loss_plateau_stops_run_while_keeping_earlier_best_legality_checkpoint(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        torch.manual_seed(17)
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+        val_seq = iter([self._fake_val(3.0), self._fake_val(2.0), self._fake_val(2.1), self._fake_val(2.2)])
+        ung_seq = iter([(1.0, 1.0, 1.0), (0.25, 0.0, 0.5), (0.50, 0.0, 1.0), (0.50, 0.0, 1.0)])
+
+        def _leg_side_effect(*_a, **kw):
+            ill, unr, err = next(ung_seq) if kw.get('ask') is None else (0.5, 0.0, 1.0)
+            return self._fake_leg(ill, unr, err, kw['n_teams'])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp, run_name='plateau',
+                epochs=5, global_batch=4, micro_batch=4, val_batch=2, patience=2, seed=0, device='cpu',
+                legality_teams=2, unguided_legality_teams=2, legality_steps=4, legality_batch=2,
+                constraint_probe_teams=0, val_strata_t=(0.5,), matched_epochs=(), smoke=True,
+            )
+            with (
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(val_seq)),
+                mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_leg_side_effect),
+            ):
+                rec = etrain.train_ettin_mdlm(cfg, model=model, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            self.assertEqual(rec['stop_reason'], 'early_stopping')
+            self.assertEqual(rec['stopped_epoch'], 3)
+            self.assertEqual(rec['best_epoch'], 1)
+            self.assertEqual(etrain.eckpt.peek_checkpoint_epoch(Path(tmp) / 'plateau.pt'), 1)
+
+    def test_non_finite_selection_metric_aborts_cleanly_at_epoch0_and_epoch1(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        torch.manual_seed(19)
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+        val_seq = iter([self._fake_val(2.0), self._fake_val(1.5)])
+        ung_seq = iter([(0.5, 0.0, 1.0), (float('nan'), 0.0, 0.0)])
+
+        def _leg_side_effect(*_a, **kw):
+            ill, unr, err = next(ung_seq) if kw.get('ask') is None else (0.5, 0.0, 1.0)
+            return self._fake_leg(ill, unr, err, kw['n_teams'])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp, run_name='nan_sel',
+                epochs=2, global_batch=4, micro_batch=4, val_batch=2, patience=3, seed=0, device='cpu',
+                legality_teams=2, unguided_legality_teams=2, legality_steps=4, legality_batch=2,
+                constraint_probe_teams=0, val_strata_t=(0.5,), matched_epochs=(), smoke=True,
+            )
+            with (
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(val_seq)),
+                mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_leg_side_effect),
+            ):
+                rec = etrain.train_ettin_mdlm(cfg, model=model, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
+            self.assertEqual(rec['stop_reason'], 'non_finite_loss')
+            self.assertEqual(rec['best_epoch'], 0)
+            self.assertEqual(etrain.eckpt.peek_checkpoint_epoch(Path(tmp) / 'nan_sel.pt'), 0)
+
+        # L1 regression: NaN at epoch 0 stops cleanly instead of raising RuntimeError.
+        with tempfile.TemporaryDirectory() as tmp0:
+            cfg0 = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp0, run_name='nan_ep0',
+                epochs=2, global_batch=4, micro_batch=4, val_batch=2, patience=3, seed=0, device='cpu',
+                legality_teams=2, unguided_legality_teams=2, legality_steps=4, legality_batch=2,
+                constraint_probe_teams=0, val_strata_t=(0.5,), matched_epochs=(), smoke=True,
+            )
+            with (
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', return_value=self._fake_val(float('nan'))),
+                mock.patch.object(
+                    esample, 'evaluate_epoch_legality',
+                    side_effect=lambda *_a, **_k: self._fake_leg(1.0, 1.0, 1.0, 2),
+                ),
+            ):
+                rec0 = etrain.train_ettin_mdlm(
+                    cfg0, model=copy.deepcopy(model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None
+                )
+            self.assertEqual(rec0['stop_reason'], 'non_finite_loss')
+            self.assertEqual(rec0['stopped_epoch'], 0)
+            self.assertFalse((Path(tmp0) / 'nan_ep0.pt').exists())
+
+    def test_resume_parity_and_provenance_guard_under_unguided_illegal_share(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        torch.manual_seed(23)
+        base_model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+        val_vals = [4.0, 3.0, 2.0, 1.0]
+        ung_vals = [(1.0, 1.0, 1.0), (0.25, 0.0, 0.5), (0.50, 0.0, 1.0), (0.25, 0.0, 0.25)]
+
+        def _make_patches(start_ep: int):
+            v_it = iter([self._fake_val(v) for v in val_vals[start_ep:]])
+            u_it = iter(ung_vals[start_ep:])
+
+            def _leg(*_a, **kw):
+                ill, unr, err = next(u_it) if kw.get('ask') is None else (0.5, 0.0, 1.0)
+                return self._fake_leg(ill, unr, err, kw['n_teams'])
+
+            return v_it, _leg
+
+        with tempfile.TemporaryDirectory() as tmp_full, tempfile.TemporaryDirectory() as tmp_res:
+            base_kw = dict(
+                scale='17m', init_mode='random', table_path='in_memory', run_name='res_sel',
+                epochs=3, global_batch=4, micro_batch=4, val_batch=2, patience=5, seed=0, device='cpu',
+                legality_teams=2, unguided_legality_teams=2, legality_steps=4, legality_batch=2,
+                constraint_probe_teams=0, val_strata_t=(0.5,), matched_epochs=(), smoke=True,
+            )
+            v_full, leg_full = _make_patches(0)
+            with (
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(v_full)),
+                mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_full),
+            ):
+                rec_full = etrain.train_ettin_mdlm(
+                    etrain.TrainConfig(out_dir=tmp_full, **base_kw),
+                    model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
+                )
+
+            v_p1, leg_p1 = _make_patches(0)
+            with (
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(v_p1)),
+                mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_p1),
+            ):
+                etrain.train_ettin_mdlm(
+                    etrain.TrainConfig(out_dir=tmp_res, stop_after_epoch=1, **base_kw),
+                    model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
+                )
+
+            with self.assertRaisesRegex(ValueError, 'provenance mismatch'):
+                etrain.train_ettin_mdlm(
+                    etrain.TrainConfig(out_dir=tmp_res, resume=True, best_metric='val_loss', **base_kw),
+                    model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
+                )
+            with self.assertRaisesRegex(ValueError, 'provenance mismatch'):
+                etrain.train_ettin_mdlm(
+                    etrain.TrainConfig(out_dir=tmp_res, resume=True, **{**base_kw, 'unguided_legality_teams': 4}),
+                    model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
+                )
+
+            v_p2, leg_p2 = _make_patches(2)
+            with (
+                mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=lambda *_a, **_k: next(v_p2)),
+                mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_p2),
+            ):
+                rec_res = etrain.train_ettin_mdlm(
+                    etrain.TrainConfig(out_dir=tmp_res, resume=True, **base_kw),
+                    model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
+                )
+
+            self.assertEqual(rec_full['best_epoch'], rec_res['best_epoch'])
+            self.assertEqual(rec_full['best_selection_key'], rec_res['best_selection_key'])
+            self.assertEqual(rec_full['best_val_loss_epoch'], rec_res['best_val_loss_epoch'])
+            ck_full = ckpt_io.load_checkpoint(Path(tmp_full) / 'res_sel.pt', trusted_objects=True, map_location='cpu')
+            ck_res = ckpt_io.load_checkpoint(Path(tmp_res) / 'res_sel.pt', trusted_objects=True, map_location='cpu')
+            for k in ck_full['model_state_dict']:
+                self.assertTrue(torch.allclose(ck_full['model_state_dict'][k], ck_res['model_state_dict'][k], atol=1e-6), k)
+
+    def test_unguided_decoded_samples_and_metrics_invariant_to_legality_batch(self) -> None:
+        tok, _ = self._tiny_dataset()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab, null_ask='n/a')
+        torch.manual_seed(29)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id).eval()
+        r1 = esample.evaluate_epoch_legality(
+            model, batcher, lambda _p: None, device=torch.device('cpu'),
+            n_teams=4, ask=None, guidance=1.0, steps=4, seed=12345, batch_size=1, keep_samples=4,
+        )
+        r2 = esample.evaluate_epoch_legality(
+            model, batcher, lambda _p: None, device=torch.device('cpu'),
+            n_teams=4, ask=None, guidance=1.0, steps=4, seed=12345, batch_size=4, keep_samples=4,
+        )
+        self.assertEqual(len(r1['sample_previews']), 4)
+        self.assertEqual([s['raw_text'] for s in r1['sample_previews']], [s['raw_text'] for s in r2['sample_previews']])
+        self.assertEqual(r1['illegal_share'], r2['illegal_share'])
+        self.assertEqual(r1['unreadable_share'], r2['unreadable_share'])
+        self.assertEqual(r1['errors_per_team'], r2['errors_per_team'])
+        self.assertEqual(r1['rule_shares'], r2['rule_shares'])
 
 
 if __name__ == '__main__':

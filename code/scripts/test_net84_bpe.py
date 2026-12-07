@@ -419,6 +419,118 @@ class TestNet84Bpe(unittest.TestCase):
                 self.assertEqual(len(res_resumed['curves']), 2)
                 self.assertLess(abs(res_full['curves'][1]['train_loss'] - res_resumed['curves'][1]['train_loss']), 1e-5)
                 self.assertLess(abs(res_full['curves'][1]['val_loss'] - res_resumed['curves'][1]['val_loss']), 1e-5)
+                self.assertEqual(res_full['best_epoch'], res_resumed['best_epoch'])
+                self.assertEqual(res_full['best_selection_key'], res_resumed['best_selection_key'])
+
+    def test_decoupled_unguided_illegal_share_checkpoint_selection_and_resume(self) -> None:
+        vocab = edata.load_regmb_vocab()
+        rows = _sample_rows(vocab, n=16)
+        ws = np.linspace(0.3, 0.7, 16, dtype=np.float32)
+
+        class _StubValidator:
+            def __init__(self, showdown: Any = None) -> None:
+                pass
+
+            def __call__(self, text: str, fmt: str = '') -> str | None:
+                return None
+
+            def close(self) -> None:
+                pass
+
+        val_seq = [4.0, 3.0, 2.0]
+        ung_seq = [(0.25, 0.0, 0.5), (0.75, 0.0, 2.0), (0.50, 0.0, 1.0)]
+
+        def _make_leg(start_idx: int):
+            it = iter(ung_seq[start_idx:])
+
+            def _eval_leg(*_a, **kw):
+                ill, unr, err = next(it) if kw.get('ask') is None else (0.0, 0.0, 0.0)
+                return {
+                    'illegal_share': ill,
+                    'legal_share': 1.0 - ill,
+                    'unreadable_share': unr,
+                    'errors_per_team': err,
+                    'copied_share': 0.0,
+                    'effective_species': 10.0,
+                    'distinct_lineups': 2,
+                    'rule_shares': {},
+                }
+
+            return _eval_leg
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            npz_path = tmp_path / 'tiny.npz'
+            all_val = np.zeros(16, dtype=bool)
+            all_val[12:] = True
+            np.savez(npz_path, all_X=rows, all_W=ws, all_val=all_val)
+
+            val_it = iter(val_seq)
+            with (
+                mock.patch.object(edata, 'load_nats_check_1024', return_value=(np.zeros((0, 84), dtype=np.int64), 'testsha')),
+                mock.patch.object(btrain.sv, 'Validator', _StubValidator),
+                mock.patch.object(
+                    btrain, 'evaluate_val_loss',
+                    side_effect=lambda *_a, **_k: (lambda v: {'val_loss': v, 'val_unweighted_ce': v})(next(val_it)),
+                ),
+                mock.patch.object(btrain, 'evaluate_legality_mode', side_effect=_make_leg(0)),
+            ):
+                cfg = btrain.RunConfig(
+                    arm='net84_atomic_shuffled_moves',
+                    table_path=str(npz_path),
+                    out_dir=str(tmp_path / 'run'),
+                    epochs=3,
+                    global_batch=8,
+                    micro_batch=4,
+                    val_batch=4,
+                    legality_teams=2,
+                    legality_batch=2,
+                    device='cpu',
+                    amp_bf16=False,
+                    smoke=True,
+                    matched_epochs=(1, 3),
+                    val_strata_t=(0.25, 0.75),
+                )
+                doc = btrain.train_arm(cfg)
+
+            self.assertEqual(doc['best_metric'], 'unguided_illegal_share')
+            self.assertEqual(doc['best_epoch'], 1)
+            self.assertEqual(doc['best_selection_key'], [0.25, 0.0, 0.5, 4.0])
+            self.assertEqual(doc['best_val_loss_epoch'], 3)
+            self.assertAlmostEqual(doc['best_val_loss'], 2.0)
+            best_ck = btrain.ckpt_io.load_checkpoint(tmp_path / 'run/net84_atomic_shuffled_moves.pt', map_location='cpu')
+            self.assertEqual(best_ck['epoch'], 1)
+
+            # Missed Bug #1 regression: illegal readable team with empty showdown_errors counts >= 1 error.
+            agg_regmb = bdata.aggregate_legality([{
+                'reads_as_team': True, 'legal': False, 'copied_train': False, 'team': [],
+                'rules': {}, 'showdown_errors': [], 'reasons': ['not in Reg M-B'],
+            }])
+            self.assertAlmostEqual(agg_regmb['errors_per_team'], 1.0)
+
+            # Resuming with mismatched best_metric must raise ValueError.
+            with (
+                mock.patch.object(edata, 'load_nats_check_1024', return_value=(np.zeros((0, 84), dtype=np.int64), 'testsha')),
+                mock.patch.object(btrain.sv, 'Validator', _StubValidator),
+                self.assertRaisesRegex(ValueError, 'provenance mismatch'),
+            ):
+                btrain.train_arm(btrain.RunConfig(
+                    arm='net84_atomic_shuffled_moves',
+                    table_path=str(npz_path),
+                    out_dir=str(tmp_path / 'run'),
+                    epochs=3,
+                    global_batch=8,
+                    micro_batch=4,
+                    val_batch=4,
+                    legality_teams=2,
+                    legality_batch=2,
+                    best_metric='val_loss',
+                    device='cpu',
+                    amp_bf16=False,
+                    smoke=True,
+                    resume=True,
+                    val_strata_t=(0.25, 0.75),
+                ))
 
     def test_report_phase_transition_detection_and_echarts_pages(self) -> None:
         import json

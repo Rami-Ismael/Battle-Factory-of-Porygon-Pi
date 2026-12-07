@@ -40,6 +40,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 
 import cuda_vram_autotune as vram_tune
 import ettin_mdlm_data as edata
+from early_stopping import BEST_METRICS, STOP_METRICS
 
 COLAB_BIN = os.environ.get('COLAB_CLI_BIN', '/Users/ramiismael/.local/bin/colab')
 WANDB_BIN = os.environ.get('WANDB_CLI_BIN', '/tmp/vgc-pilot/.venv/bin/wandb')
@@ -189,6 +190,24 @@ def build_preflight_cmd(
     ]
 
 
+def _optional_selection_flags(
+    *,
+    best_metric: str | None,
+    stop_metric: str | None,
+    unguided_legality_teams: int | None,
+) -> list[str]:
+    flags: list[str] = []
+    if best_metric is not None:
+        flags.extend(['--best-metric', str(best_metric)])
+    if stop_metric is not None:
+        flags.extend(['--stop-metric', str(stop_metric)])
+    if unguided_legality_teams is not None:
+        if int(unguided_legality_teams) < 0:
+            raise ValueError(f'unguided_legality_teams must be >= 0, got {unguided_legality_teams}')
+        flags.extend(['--unguided-legality-teams', str(int(unguided_legality_teams))])
+    return flags
+
+
 def build_train_cmd(
     *,
     scale: str,
@@ -200,10 +219,12 @@ def build_train_cmd(
     min_lr: float | None = None,
     warmup_steps: int = 1000,
     patience: int = 3,
+    best_metric: str | None = None,
+    stop_metric: str | None = None,
     seed: int = 0,
     legality_teams: int = 64,
     legality_steps: int = 128,
-    unguided_legality_teams: int = 0,
+    unguided_legality_teams: int | None = None,
     wandb_group: str | None = None,
     target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
     preflight_receipt: dict[str, Any] | None = None,
@@ -214,8 +235,11 @@ def build_train_cmd(
     python_bin: str = '/usr/bin/python3',
 ) -> list[str]:
     """Build the remote `ettin_mdlm_train.py` command using preflight batches or live `--auto-batch`."""
-    if int(unguided_legality_teams) < 0:
-        raise ValueError(f'unguided_legality_teams must be >= 0, got {unguided_legality_teams}')
+    selection_flags = _optional_selection_flags(
+        best_metric=best_metric,
+        stop_metric=stop_metric,
+        unguided_legality_teams=unguided_legality_teams,
+    )
     spec = edata.ETTIN_SCALES[scale]
     eff_peak_lr = spec.peak_lr if peak_lr is None else float(peak_lr)
     eff_min_lr = eff_peak_lr * 0.1 if min_lr is None else float(min_lr)
@@ -239,11 +263,7 @@ def build_train_cmd(
         '--amp-bf16',
         '--legality-teams', str(int(legality_teams)),
         '--legality-steps', str(int(legality_steps)),
-        *(
-            ['--unguided-legality-teams', str(int(unguided_legality_teams))]
-            if int(unguided_legality_teams) > 0
-            else []
-        ),
+        *selection_flags,
         '--showdown-dir', '/content/ettin_work/runtime/validator-913da36',
         '--wandb-group', wandb_group or f'ettin-{scale}-mdlm',
         '--resume',
@@ -548,7 +568,9 @@ def sync_epoch_files(
             if not dst.exists():
                 _download_verified(session, f'/content/outputs/{arm}/{arm}/{ep_name}', dst, lock_file=lock_file, timeout=300)
     sync_wandb_to_cloud(session, arm, local_arm_dir, lock_file=lock_file)
-    log(f'[{arm}] local backup synced at ep {ep:02d} (stop_reason={stop_reason}).')
+    best_ill = data.get('best_illegal_share')
+    best_note = f', best_ep={data.get("best_epoch")}' + (f' best_illegal={float(best_ill):.1%}' if best_ill is not None else '')
+    log(f'[{arm}] local backup synced at ep {ep:02d} (stop_reason={stop_reason}{best_note}).')
     return ep, data
 
 
@@ -837,10 +859,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--min-lr', type=float, default=None)
     p.add_argument('--warmup-steps', type=int, default=1000)
     p.add_argument('--patience', type=int, default=3)
+    p.add_argument('--best-metric', choices=BEST_METRICS, default=None)
+    p.add_argument('--stop-metric', choices=STOP_METRICS, default=None)
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--legality-teams', type=int, default=64)
     p.add_argument('--legality-steps', type=int, default=128)
-    p.add_argument('--unguided-legality-teams', type=_nonneg_int, default=0)
+    p.add_argument('--unguided-legality-teams', type=_nonneg_int, default=None)
     p.add_argument('--matched-epochs', default=','.join(str(e) for e in edata.MATCHED_EPOCHS))
     p.add_argument('--wandb-group', default=None)
     p.add_argument('--target-vram-frac', type=float, default=vram_tune.DEFAULT_TARGET_VRAM_FRAC)
@@ -872,8 +896,10 @@ def _finish_terminal_run(
     if not args.skip_stage2:
         _run_verified_stage2(session, arm, runs_root, target_vram_frac=args.target_vram_frac, lock_file=lock_file)
     run_colab(['stop', '-s', session], lock_file=lock_file, timeout=60, check=False)
+    best_ill = final_data.get('best_illegal_share')
+    ill_note = f' best_illegal={float(best_ill):.4f}' if best_ill is not None else ''
     (local_arm_dir / 'SUPERVISOR_DONE').write_text(
-        f'{final_data.get("stop_reason")} ep={final_data.get("stopped_epoch")} best={final_data.get("best_epoch")}\n'
+        f'{final_data.get("stop_reason")} ep={final_data.get("stopped_epoch")} best={final_data.get("best_epoch")}{ill_note}\n'
     )
     log(f'[{arm}] COMPLETE and Colab VM stopped.')
     return final_data
@@ -981,7 +1007,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                     scale=args.scale, init_mode=args.init_mode, arm=arm,
                     epochs=args.epochs, global_batch=args.global_batch,
                     peak_lr=args.peak_lr, min_lr=args.min_lr, warmup_steps=args.warmup_steps,
-                    patience=args.patience, seed=args.seed,
+                    patience=args.patience, best_metric=args.best_metric, stop_metric=args.stop_metric,
+                    seed=args.seed,
                     legality_teams=args.legality_teams, legality_steps=args.legality_steps,
                     unguided_legality_teams=args.unguided_legality_teams,
                     wandb_group=args.wandb_group, target_vram_frac=args.target_vram_frac,
