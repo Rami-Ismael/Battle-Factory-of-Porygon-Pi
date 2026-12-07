@@ -255,6 +255,7 @@ def build_train_cmd(
     scale: str,
     init_mode: str,
     arm: str,
+    reader_name: str = '',
     epochs: int = 80,
     global_batch: int = 128,
     peak_lr: float | None = None,
@@ -297,11 +298,13 @@ def build_train_cmd(
     spec = edata.ETTIN_SCALES[scale]
     eff_peak_lr = spec.peak_lr if peak_lr is None else float(peak_lr)
     eff_min_lr = _resolve_min_lr(lr_schedule, eff_peak_lr, min_lr)
+    reader_flags = ['--reader-name', reader_name.strip()] if reader_name.strip() else []
     cmd = [
         python_bin, '-u', '/content/ettin_work/repo/code/scripts/ettin_mdlm_train.py',
         '--scale', scale,
         '--init-mode', init_mode,
         '--run-name', arm,
+        *reader_flags,
         '--table', '/content/ettin_work/results/lossdata84_foul_play_ridge_214k.npz',
         '--out-dir', f'/content/outputs/{arm}',
         '--epochs', str(int(epochs)),
@@ -911,6 +914,7 @@ def _sync_cooldown_files(
 ) -> dict[str, Any] | None:
     cd_stem = f'{arm}_cooldown'
     json_local = local_arm_dir / f'{cd_stem}.json'
+    prev_ep = _local_last_epoch(local_arm_dir, cd_stem)
     res = run_colab(
         ['download', '-s', session, f'/content/outputs/{arm}/{cd_stem}.json', str(json_local)],
         lock_file=lock_file, timeout=60, check=require_terminal,
@@ -918,8 +922,15 @@ def _sync_cooldown_files(
     if res.returncode != 0 or not json_local.exists():
         return None
     cd_data = json.loads(json_local.read_text())
+    cd_ep = int(cd_data.get('stopped_epoch', -1))
+    if not (cd_ep > prev_ep or require_terminal):
+        return cd_data
     dl = _download_verified if require_terminal else (
         lambda s, r, dst, **kw: run_colab(['download', '-s', s, r, str(dst)], check=False, **kw)
+    )
+    run_colab(
+        ['download', '-s', session, f'/content/outputs/{arm}/{cd_stem}_wandb_id.txt', str(local_arm_dir / f'{cd_stem}_wandb_id.txt')],
+        lock_file=lock_file, timeout=60, check=False,
     )
     dl(session, f'/content/outputs/{arm}/{cd_stem}.pt', local_arm_dir / f'{cd_stem}.pt', lock_file=lock_file, timeout=300)
     dl(session, f'/content/outputs/{arm}/{cd_stem}_resume.pt', local_arm_dir / f'{cd_stem}_resume.pt', lock_file=lock_file, timeout=420)
@@ -928,6 +939,10 @@ def _sync_cooldown_files(
             session, f'/content/outputs/{arm}/{cd_stem}_final.pt', local_arm_dir / f'{cd_stem}_final.pt',
             lock_file=lock_file, timeout=300,
         )
+    sync_wandb_to_cloud(session, arm, local_arm_dir, lock_file=lock_file)
+    best_ill = cd_data.get('best_illegal_share')
+    best_note = f', best_ep={cd_data.get("best_epoch")}' + (f' best_illegal={float(best_ill):.1%}' if best_ill is not None else '')
+    log(f'[{cd_stem}] cooldown backup synced at ep {cd_ep:02d} (stop_reason={cd_data.get("stop_reason", "running")}{best_note}).')
     return cd_data
 
 
@@ -979,6 +994,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--scale', choices=tuple(edata.ETTIN_SCALES), default='17m')
     p.add_argument('--init-mode', choices=('pretrained', 'random'), default='pretrained')
     p.add_argument('--arm', default='', help='Run name override (default: enc_mdlm_full/rand_<scale>)')
+    p.add_argument('--reader-name', default='', help='Reader-facing display name for W&B and run JSON (AGENTS.md)')
     p.add_argument('--bundle', required=True, help='Path to ettin_<scale>_colab_bundle.tar.gz')
     p.add_argument('--runs-root', required=True, help='Local directory for synced checkpoints, logs, and receipts')
     p.add_argument('--gpu', default='L4', choices=('L4', 'A100'))
@@ -1152,6 +1168,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             if state == 'stopped':
                 cmd = build_train_cmd(
                     scale=args.scale, init_mode=args.init_mode, arm=arm,
+                    reader_name=args.reader_name,
                     epochs=args.epochs, global_batch=args.global_batch,
                     peak_lr=args.peak_lr, min_lr=args.min_lr,
                     lr_schedule=args.lr_schedule, adam_beta2=args.adam_beta2,

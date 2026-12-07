@@ -2942,9 +2942,11 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
     def test_colab_supervisor_defaults_324_steps_and_wsd_cooldown_wiring(self) -> None:
         cmd = colab_sup.build_train_cmd(
             scale='17m', init_mode='pretrained', arm='ettin_17m_wsd',
+            reader_name='Early-stopped WSD cooldown (3e-4 -> 0, 15-ep 1 - sqrt)',
             lr_schedule='wsd_constant', adam_beta2=0.98, global_attn_every_n_layers=1,
             cooldown_epochs=15, cooldown_beta2=0.99,
         )
+        self.assertEqual(cmd[cmd.index('--reader-name') + 1], 'Early-stopped WSD cooldown (3e-4 -> 0, 15-ep 1 - sqrt)')
         self.assertEqual(cmd[cmd.index('--legality-steps') + 1], '324')
         self.assertEqual(cmd[cmd.index('--lr-schedule') + 1], 'wsd_constant')
         self.assertEqual(cmd[cmd.index('--min-lr') + 1], str(edata.ETTIN_SCALES['17m'].peak_lr))
