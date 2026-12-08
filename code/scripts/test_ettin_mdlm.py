@@ -3023,5 +3023,213 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
             self.assertEqual(uploaded_stems, [cd_stem])
 
 
+class RandomOrderUnguided619Test(unittest.TestCase):
+    """CPU unit tests for #619: LLaDA Algorithm 4 random-order unguided validation sampling."""
+
+    def _tiny_dataset(self) -> tuple[FakeEttinTokenizer, dict[str, Any]]:
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(6)], axis=0)
+        ws = np.linspace(0.3, 0.7, 6, dtype=np.float32)
+        dataset = {
+            'sha256': 'test-sha-619',
+            'train_x': rows[:4],
+            'train_w': ws[:4],
+            'val_x': rows[4:],
+            'val_w': ws[4:],
+        }
+        return tok, dataset
+
+    def test_random_order_breaks_pad_lockin_preserves_invariants_and_batch_invariance(self) -> None:
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab)
+        torch.manual_seed(619)
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+
+        # Bias the head so half of the model's outputs strongly favor [PAD] (highest probability),
+        # while the other half favor a non-pad token with lower probability.
+        with torch.no_grad():
+            model.decoder.weight.zero_()
+            model.decoder.bias.fill_(-8.0)
+            model.decoder.bias[tok.pad_token_id] = 6.0
+            content_tok = tok('Incineroar', add_special_tokens=False)['input_ids'][0]
+            model.decoder.bias[content_tok] = 5.2
+
+        cond_row = torch.from_numpy(batcher.blank_canvas_ids(None))
+        canvas = cond_row.unsqueeze(0).expand(4, -1)
+        slot_set = set(batcher.slot_indices)
+        visible_idx = [i for i in range(len(cond_row)) if i not in slot_set]
+
+        with self.assertRaisesRegex(ValueError, 'decoding_order'):
+            esample.sample_ettin_mdlm(
+                model, canvas[:1], batcher.slot_indices, mask_id=batcher.mask_id,
+                guidance=1.0, steps=4, row_seeds=[123], decoding_order='bogus',
+            )
+        with self.assertRaisesRegex(ValueError, 'cannot combine'):
+            esample.sample_ettin_mdlm(
+                model, canvas[:1], batcher.slot_indices, mask_id=batcher.mask_id,
+                canvas_uncond=canvas[:1], guidance=1.0, steps=4, row_seeds=[123],
+                decoding_order='random', confidence_source='uncond',
+            )
+
+        out_conf = esample.sample_ettin_mdlm(
+            model, canvas, batcher.slot_indices, mask_id=batcher.mask_id,
+            guidance=1.0, temperature=1.0, steps=16, row_seeds=[77, 78, 79, 80], decoding_order='confidence',
+        )
+        out_rand = esample.sample_ettin_mdlm(
+            model, canvas, batcher.slot_indices, mask_id=batcher.mask_id,
+            guidance=1.0, temperature=1.0, steps=16, row_seeds=[77, 78, 79, 80], decoding_order='random',
+        )
+        out_rand_src = esample.sample_ettin_mdlm(
+            model, canvas, batcher.slot_indices, mask_id=batcher.mask_id,
+            guidance=1.0, temperature=1.0, steps=16, row_seeds=[77, 78, 79, 80], confidence_source='random',
+        )
+        self.assertTrue(torch.equal(out_rand.ids, out_rand_src.ids))
+        self.assertTrue(torch.equal(out_rand.commit_rank, out_rand_src.commit_rank))
+        # Invariants: zero [MASK] remaining, prompt/visible tokens never overwritten, valid commit ranks.
+        self.assertEqual(int((out_rand.ids == tok.mask_token_id).sum().item()), 0)
+        for row_idx in range(4):
+            self.assertEqual(
+                out_rand.ids[row_idx, visible_idx].tolist(),
+                cond_row[visible_idx].tolist(),
+            )
+            self.assertTrue((out_rand.commit_rank[row_idx] >= 0).all().item())
+        # Under confidence order, [PAD] commits strictly earlier than content; random order removes that skew.
+        conf_diag = esample.summarize_pad_diagnostics(
+            out_conf.ids, out_conf.commit_rank, batcher.slots, pad_id=batcher.pad_id,
+        )
+        rand_diag = esample.summarize_pad_diagnostics(
+            out_rand.ids, out_rand.commit_rank, batcher.slots, pad_id=batcher.pad_id,
+        )
+        # Under confidence order, [PAD] locks in early (high pad_token_share & huge content-minus-pad rank gap);
+        # random order removes both the [PAD] over-emission and the commit-rank skew.
+        conf_gap = conf_diag['mean_content_commit_rank_norm'] - conf_diag['mean_pad_commit_rank_norm']
+        rand_gap = abs(rand_diag['mean_content_commit_rank_norm'] - rand_diag['mean_pad_commit_rank_norm'])
+        self.assertGreater(conf_gap, 0.30)
+        self.assertLess(rand_gap, 0.10)
+        self.assertGreater(conf_diag['pad_token_share'], rand_diag['pad_token_share'] + 0.15)
+
+        # Exact batch-size invariance (legality_batch = 1 vs 4) under decoding_order='random'.
+        leg_b1 = esample.evaluate_epoch_legality(
+            model, batcher, lambda _p: 'invalid',
+            device=torch.device('cpu'), n_teams=4, ask=None, guidance=1.0,
+            steps=8, seed=12345, batch_size=1, decoding_order='random', keep_samples=4,
+        )
+        leg_b4 = esample.evaluate_epoch_legality(
+            model, batcher, lambda _p: 'invalid',
+            device=torch.device('cpu'), n_teams=4, ask=None, guidance=1.0,
+            steps=8, seed=12345, batch_size=4, decoding_order='random', keep_samples=4,
+        )
+        self.assertEqual(leg_b1['decoding_order'], 'random')
+        self.assertEqual(leg_b4['decoding_order'], 'random')
+        self.assertEqual(
+            [p['raw_text'] for p in leg_b1['sample_previews']],
+            [p['raw_text'] for p in leg_b4['sample_previews']],
+        )
+        for k in ('illegal_share', 'unreadable_share', 'errors_per_team',
+                  'mean_pad_commit_rank_norm', 'mean_content_commit_rank_norm'):
+            self.assertEqual(leg_b1[k], leg_b4[k], k)
+
+    def test_end_to_end_defaults_random_unguided_resume_parity_and_legacy_fallback(self) -> None:
+        args = etrain.build_arg_parser().parse_args(['--table', 'dummy.npz', '--out-dir', 'out'])
+        parsed = etrain.config_from_args(args)
+        self.assertEqual(parsed.guided_decoding_order, 'confidence')
+        self.assertEqual(parsed.unguided_decoding_order, 'random')
+
+        tok, dataset = self._tiny_dataset()
+        torch.manual_seed(6190)
+        base_model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+
+        real_eval = esample.evaluate_epoch_legality
+        seen_calls: list[tuple[float | None, float, str]] = []
+
+        def _spy_eval(*a, **kw):
+            seen_calls.append((kw.get('ask'), float(kw.get('guidance', 1.0)), str(kw.get('decoding_order'))))
+            return real_eval(*a, **kw)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_kw = dict(
+                scale='17m', init_mode='random', table_path='in_memory',
+                run_name='rand619', epochs=2, global_batch=4, micro_batch=4, val_batch=2,
+                peak_lr=1e-3, min_lr=1e-4, warmup_steps=0, patience=0,
+                legality_teams=2, unguided_legality_teams=2, legality_steps=4, legality_batch=2,
+                constraint_probe_teams=0, shuffle_slots=False, shuffle_moves=False, val_shuffle_slots=False,
+                val_strata_t=(0.5,), matched_epochs=(1, 2), seed=0, device='cpu', smoke=True,
+            )
+            full_dir = Path(tmp) / 'full'
+            with mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_spy_eval):
+                rec_full = etrain.train_ettin_mdlm(
+                    etrain.TrainConfig(out_dir=str(full_dir), **base_kw),
+                    model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
+                    validate_fn=lambda _p: None,
+                )
+            self.assertEqual(rec_full['guided_decoding_order'], 'confidence')
+            self.assertEqual(rec_full['unguided_decoding_order'], 'random')
+            self.assertTrue(any(ask is not None and order == 'confidence' for ask, _, order in seen_calls))
+            self.assertTrue(any(ask is None and order == 'random' for ask, _, order in seen_calls))
+            for row in rec_full['curves']:
+                self.assertEqual(row['decoding_order'], 'confidence')
+                self.assertEqual(row['unguided_legality']['decoding_order'], 'random')
+
+            ckpt_full = ckpt_io.load_checkpoint(full_dir / 'rand619.pt', trusted_objects=True, map_location='cpu')
+            self.assertEqual(ckpt_full['guided_decoding_order'], 'confidence')
+            self.assertEqual(ckpt_full['unguided_decoding_order'], 'random')
+
+            # Interrupt after epoch 1 and resume to epoch 2 under default random order -> exact parity.
+            res_dir = Path(tmp) / 'resumed'
+            etrain.train_ettin_mdlm(
+                etrain.TrainConfig(out_dir=str(res_dir), stop_after_epoch=1, **base_kw),
+                model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
+                validate_fn=lambda _p: None,
+            )
+            rec_res = etrain.train_ettin_mdlm(
+                etrain.TrainConfig(out_dir=str(res_dir), resume=True, **base_kw),
+                model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
+                validate_fn=lambda _p: None,
+            )
+            self.assertEqual(rec_full['best_epoch'], rec_res['best_epoch'])
+            self.assertEqual(rec_full['best_selection_key'], rec_res['best_selection_key'])
+            self.assertEqual(len(rec_full['curves']), len(rec_res['curves']))
+            self.assertAlmostEqual(
+                rec_full['curves'][-1]['unguided_legality']['illegal_share'],
+                rec_res['curves'][-1]['unguided_legality']['illegal_share'],
+            )
+
+            # Resuming a 'random' run with --unguided-decoding-order confidence MUST raise ValueError.
+            with self.assertRaisesRegex(ValueError, 'unguided_decoding_order'):
+                etrain.train_ettin_mdlm(
+                    etrain.TrainConfig(
+                        out_dir=str(res_dir), resume=True, unguided_decoding_order='confidence', **base_kw,
+                    ),
+                    model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
+                    validate_fn=lambda _p: None,
+                )
+
+            # Legacy resume file omitting unguided_decoding_order defaults to 'confidence':
+            # rejected under default 'random', allowed with explicit 'confidence'.
+            res_pt = res_dir / 'rand619_resume.pt'
+            raw_res = ckpt_io.load_checkpoint(res_pt, trusted_objects=True, map_location='cpu')
+            raw_res['provenance'].pop('unguided_decoding_order', None)
+            raw_res['epoch'] = 1
+            raw_res['curves'] = raw_res['curves'][:2]
+            raw_res['terminal_stop_reason'] = None
+            etrain.eckpt.atomic_save_torch(res_pt, raw_res)
+            with self.assertRaisesRegex(ValueError, 'unguided_decoding_order'):
+                etrain.train_ettin_mdlm(
+                    etrain.TrainConfig(out_dir=str(res_dir), resume=True, **base_kw),
+                    model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
+                    validate_fn=lambda _p: None,
+                )
+            rec_leg = etrain.train_ettin_mdlm(
+                etrain.TrainConfig(
+                    out_dir=str(res_dir), resume=True, unguided_decoding_order='confidence', **base_kw,
+                ),
+                model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
+                validate_fn=lambda _p: None,
+            )
+            self.assertEqual(rec_leg['unguided_decoding_order'], 'confidence')
+
+
 if __name__ == '__main__':
     unittest.main()

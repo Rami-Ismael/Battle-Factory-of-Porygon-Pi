@@ -258,6 +258,8 @@ class EttinCheckpointCodecTest(unittest.TestCase):
                 best_val_loss=0.31,
                 best_metric='val_unweighted_ce',
                 best_metric_value=0.42,
+                guided_decoding_order='confidence',
+                unguided_decoding_order='random',
                 config={'shuffle_moves': True, 'val_shuffle_slots': True},
             )
             self.assertEqual(eckpt.peek_checkpoint_epoch(ckpt_path), 12)
@@ -268,6 +270,8 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             self.assertEqual(meta['layer_types'], ['full_attention'] * 7)
             self.assertEqual(meta['best_metric'], 'val_unweighted_ce')
             self.assertAlmostEqual(meta['best_metric_value'], 0.42)
+            self.assertEqual(meta['guided_decoding_order'], 'confidence')
+            self.assertEqual(meta['unguided_decoding_order'], 'random')
             self.assertIs(meta['shuffle_moves'], True)
             self.assertIs(meta['val_shuffle_slots'], True)
             self.assertFalse(loaded.training)
@@ -294,6 +298,8 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             self.assertEqual(legacy_meta['epoch'], 33)
             self.assertEqual(legacy_meta['best_metric'], 'val_loss')
             self.assertAlmostEqual(legacy_meta['best_metric_value'], 0.29)
+            self.assertEqual(legacy_meta['guided_decoding_order'], 'confidence')
+            self.assertEqual(legacy_meta['unguided_decoding_order'], 'confidence')
             self.assertIsNone(legacy_meta['shuffle_moves'])
             self.assertIsNone(legacy_meta['val_shuffle_slots'])
 
@@ -519,6 +525,24 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             )
             self.assertEqual(ts_ok.summary()['best_epoch'], 4)
             self.assertAlmostEqual(ts_ok.summary()['best_metric_value'], 0.31)
+
+            # Legacy resume provenance omitting unguided_decoding_order defaults to 'confidence'
+            # (rejecting 'random' and allowing explicit 'confidence').
+            eckpt.save_resume_state(
+                res_path, m1, ema1, opt1, ts1,
+                epoch=4, step=400, curves=[], provenance=prov,
+            )
+            with self.assertRaisesRegex(ValueError, 'unguided_decoding_order'):
+                eckpt.load_resume_state(
+                    res_path, m2, ema2, opt2, ts2,
+                    device='cpu',
+                    expected_provenance={**prov, 'unguided_decoding_order': 'random'},
+                )
+            eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, ts2,
+                device='cpu',
+                expected_provenance={**prov, 'unguided_decoding_order': 'confidence'},
+            )
 
     def test_atomic_write_json_sanitizes_non_finite_floats_and_collect_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

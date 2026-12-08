@@ -45,6 +45,8 @@ _LEGACY_PROVENANCE_DEFAULTS: dict[str, Any] = {
     'mask_mix': [0.0, 0.0, 1.0],
     'loss_weighting': 'inv_t',
     'init_from_checkpoint': None,
+    'guided_decoding_order': 'confidence',
+    'unguided_decoding_order': 'confidence',
 }
 _SCALAR_STOP_METRICS = frozenset({'val_loss', 'val_unweighted_ce'})
 
@@ -419,6 +421,8 @@ def save_ema_checkpoint(
     best_unreadable_share: float | None = None,
     best_errors_per_team: float | None = None,
     best_val_loss_at_best_epoch: float | None = None,
+    guided_decoding_order: str | None = None,
+    unguided_decoding_order: str | None = None,
     config: dict[str, Any] | None = None,
     global_attn_every_n_layers: int | None = None,
 ) -> Path:
@@ -427,6 +431,9 @@ def save_ema_checkpoint(
     mcfg = getattr(ema_model, 'config', None)
     attn_n = getattr(mcfg, 'global_attn_every_n_layers', global_attn_every_n_layers)
     layer_types = list(getattr(mcfg, 'layer_types', ()) or ()) or None
+    cfg_dict = dict(config) if config is not None else {}
+    eff_guided_order = guided_decoding_order or cfg_dict.get('guided_decoding_order') or 'confidence'
+    eff_unguided_order = unguided_decoding_order or cfg_dict.get('unguided_decoding_order') or 'confidence'
     payload: dict[str, Any] = {
         'model_state_dict': _cpu_state_dict(ema_model),
         'scale': scale,
@@ -449,7 +456,9 @@ def save_ema_checkpoint(
         'best_illegal_share': None if best_illegal_share is None else float(best_illegal_share),
         'best_unreadable_share': None if best_unreadable_share is None else float(best_unreadable_share),
         'best_errors_per_team': None if best_errors_per_team is None else float(best_errors_per_team),
-        'config': dict(config) if config is not None else {},
+        'guided_decoding_order': str(eff_guided_order),
+        'unguided_decoding_order': str(eff_unguided_order),
+        'config': cfg_dict,
     }
     return atomic_save_torch(path, payload)
 
@@ -542,6 +551,8 @@ def _build_checkpoint_meta(
         'best_illegal_share': ck.get('best_illegal_share'),
         'best_unreadable_share': ck.get('best_unreadable_share'),
         'best_errors_per_team': ck.get('best_errors_per_team'),
+        'guided_decoding_order': str(ck.get('guided_decoding_order') or ck_cfg.get('guided_decoding_order') or 'confidence'),
+        'unguided_decoding_order': str(ck.get('unguided_decoding_order') or ck_cfg.get('unguided_decoding_order') or 'confidence'),
         'null_ask': null_ask,
         'shuffle_moves': bool(ck_cfg['shuffle_moves']) if 'shuffle_moves' in ck_cfg else None,
         'val_shuffle_slots': bool(ck_cfg['val_shuffle_slots']) if 'val_shuffle_slots' in ck_cfg else None,

@@ -37,7 +37,7 @@ _SUMMARY_KEYS = (
     "dropped_by_tables",
     "val_rows",
 )
-_SUMMARY_STR_KEYS = ("best_metric", "stop_metric")
+_SUMMARY_STR_KEYS = ("best_metric", "stop_metric", "guided_decoding_order", "unguided_decoding_order")
 _FINAL_CURVE_KEYS = (
     "train_loss",
     "val_loss",

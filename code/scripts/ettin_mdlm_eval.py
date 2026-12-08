@@ -381,6 +381,7 @@ def _stage2_stream_summary(
     temperature: float,
     steps: int,
     seed: int,
+    decoding_order: str,
 ) -> dict[str, Any]:
     legal_n = int(legality['legal_count'])
     total_n = int(legality['legality_teams'])
@@ -391,6 +392,7 @@ def _stage2_stream_summary(
         'temperature': float(temperature),
         'steps': int(steps),
         'seed': int(seed),
+        'decoding_order': decoding_order,
         'first_try_legal': first_try_ci,
         'effective_species': legality.get('effective_species'),
         'effective_species_legal': legality.get('effective_species_legal'),
@@ -464,6 +466,8 @@ def _sample_stage2_streams(
     known_train_keys: set[tuple[tuple[Any, ...], ...]],
     known_train_lineups: set[tuple[str, ...]],
     train_name_lengths: dict[str, dict[str, float]],
+    guided_decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER,
+    unguided_decoding_order: str = esample.DEFAULT_UNGUIDED_DECODING_ORDER,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     common = dict(
         device=device, temperature=temperature, steps=steps, seed=seed,
@@ -473,16 +477,23 @@ def _sample_stage2_streams(
     )
     guided_leg = esample.evaluate_epoch_legality(
         model, batcher, validate_fn,
-        n_teams=n_teams, ask=ask, guidance=guidance, batch_size=sample_batch, **common,
+        n_teams=n_teams, ask=ask, guidance=guidance, batch_size=sample_batch,
+        decoding_order=guided_decoding_order, **common,
     )
     if unguided_n_teams <= 0:
         return guided_leg, None
-    if ask is None and float(guidance) == 1.0 and int(unguided_n_teams) == int(n_teams):
+    if (
+        ask is None
+        and float(guidance) == 1.0
+        and int(unguided_n_teams) == int(n_teams)
+        and guided_decoding_order == unguided_decoding_order
+    ):
         return guided_leg, guided_leg
     unguided_leg = esample.evaluate_epoch_legality(
         model, batcher, validate_fn,
         n_teams=int(unguided_n_teams), ask=None, guidance=1.0,
-        batch_size=min(sample_batch, int(unguided_n_teams)), **common,
+        batch_size=min(sample_batch, int(unguided_n_teams)),
+        decoding_order=unguided_decoding_order, **common,
     )
     return guided_leg, unguided_leg
 
@@ -500,6 +511,8 @@ def run_stage2_ettin(
     temperature: float = esample.DEFAULT_TEMPERATURE,
     steps: int = esample.DEFAULT_STEPS,
     seed: int = STAGE2_LEGALITY_SEED,
+    guided_decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER,
+    unguided_decoding_order: str = esample.DEFAULT_UNGUIDED_DECODING_ORDER,
     val_batch: int = 32,
     sample_batch: int = 16,
     auto_batch: bool = False,
@@ -514,6 +527,8 @@ def run_stage2_ettin(
     tokenizer: Any = None,
 ) -> dict[str, Any]:
     """Run Stage 2 on one Ettin checkpoint: 1,024 held-out bound + guided/unguided 256-team legality + Gate A."""
+    guided_decoding_order = esample.validate_decoding_order(guided_decoding_order)
+    unguided_decoding_order = esample.validate_decoding_order(unguided_decoding_order)
     eff_unguided = int(n_teams) if unguided_n_teams is None else int(unguided_n_teams)
     if eff_unguided < 0:
         raise ValueError(f'unguided_n_teams must be >= 0, got {eff_unguided}')
@@ -572,6 +587,8 @@ def run_stage2_ettin(
             ask=ask, guidance=guidance, temperature=temperature, steps=steps, seed=seed,
             sample_batch=sample_batch, known_train_keys=known_train_keys,
             known_train_lineups=known_train_lineups, train_name_lengths=train_name_lengths,
+            guided_decoding_order=guided_decoding_order,
+            unguided_decoding_order=unguided_decoding_order,
         )
     finally:
         if owned_val is not None:
@@ -579,6 +596,7 @@ def run_stage2_ettin(
 
     guided_block = _stage2_stream_summary(
         legality, ask=ask, guidance=guidance, temperature=temperature, steps=steps, seed=seed,
+        decoding_order=guided_decoding_order,
     )
     gate_a = evaluate_gate_a(
         guided_block['first_try_legal'],
@@ -599,6 +617,7 @@ def run_stage2_ettin(
         if unguided_legality is None
         else _stage2_stream_summary(
             unguided_legality, ask=None, guidance=1.0, temperature=temperature, steps=steps, seed=seed,
+            decoding_order=unguided_decoding_order,
         )
     )
 
@@ -1653,6 +1672,8 @@ def _cmd_stage2(args: argparse.Namespace) -> None:
         guidance=float(args.guidance),
         temperature=float(args.temperature),
         steps=int(args.steps),
+        guided_decoding_order=str(args.guided_decoding_order),
+        unguided_decoding_order=str(args.unguided_decoding_order),
         val_batch=int(args.val_batch) if int(args.val_batch) > 0 else etrain.DEFAULT_VAL_BATCH,
         sample_batch=int(args.sample_batch) if int(args.sample_batch) > 0 else etrain.DEFAULT_LEGALITY_BATCH,
         auto_batch=auto_batch,
@@ -1797,6 +1818,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     s2.add_argument('--guidance', type=float, default=esample.DEFAULT_GUIDANCE)
     s2.add_argument('--temperature', type=float, default=esample.DEFAULT_TEMPERATURE)
     s2.add_argument('--steps', type=int, default=esample.DEFAULT_STEPS)
+    s2.add_argument(
+        '--guided-decoding-order',
+        choices=esample.DECODING_ORDERS,
+        default=esample.DEFAULT_GUIDED_DECODING_ORDER,
+        help='Unmasking order for the guided Stage 2 legality stream (default: confidence).',
+    )
+    s2.add_argument(
+        '--unguided-decoding-order',
+        choices=esample.DECODING_ORDERS,
+        default=esample.DEFAULT_UNGUIDED_DECODING_ORDER,
+        help='Unmasking order for the unguided Stage 2 legality stream (default: random / LLaDA Algorithm 4).',
+    )
     s2.add_argument('--val-batch', type=int, default=0, help='0 uses default (32) or CUDA --auto-batch')
     s2.add_argument('--sample-batch', type=int, default=0, help='0 uses default (16) or CUDA --auto-batch')
     s2.add_argument('--auto-batch', action=argparse.BooleanOptionalAction, default=None)
