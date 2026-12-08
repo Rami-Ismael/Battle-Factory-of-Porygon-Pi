@@ -11,21 +11,20 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
-import io
 import json
 import os
-import subprocess
 import sys
-import tarfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
+import bundle_archive
 import ettin_mdlm_data as edata
 import ettin_mdlm_sample as esample
 
@@ -90,15 +89,6 @@ VALIDATOR_ENTRIES: tuple[str, ...] = (
 )
 
 
-def _tar_filter(tarinfo: tarfile.TarInfo) -> tarfile.TarInfo | None:
-    parts = Path(tarinfo.name).parts
-    if any(p in ('__pycache__', '.git', '.pytest_cache') for p in parts):
-        return None
-    if tarinfo.name.endswith('.pyc') or '.bak' in Path(tarinfo.name).name:
-        return None
-    return tarinfo
-
-
 def bundle_items(
     *,
     code_dir: Path = CODE_DIR,
@@ -119,35 +109,13 @@ def bundle_items(
     return items
 
 
-def _repo_git_commit(code_dir: Path = CODE_DIR) -> str | None:
-    try:
-        out = subprocess.check_output(
-            ['git', 'rev-parse', '--short=12', 'HEAD'],
-            cwd=str(code_dir),
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        return out or None
-    except Exception:
-        return None
-
-
 def build_bundle_manifest(
     items: Sequence[tuple[Path, str]],
     *,
     code_dir: Path = CODE_DIR,
 ) -> dict[str, Any]:
     """Compute a deterministic content manifest (`bundle_sha256` + `git_commit`) for bundled repo files."""
-    file_hashes: dict[str, str] = {}
-    for src, arcname in sorted(items, key=lambda pair: pair[1]):
-        if arcname.startswith('repo/code/') and src.is_file():
-            file_hashes[arcname] = hashlib.sha256(src.read_bytes()).hexdigest()
-    digest_blob = json.dumps(file_hashes, sort_keys=True, separators=(',', ':')).encode('utf-8')
-    return {
-        'git_commit': _repo_git_commit(code_dir),
-        'bundle_sha256': hashlib.sha256(digest_blob).hexdigest(),
-        'files': file_hashes,
-    }
+    return bundle_archive.bundle_manifest(items, git_commit=bundle_archive.repo_git_commit(code_dir))
 
 
 def build_bundle(
@@ -160,27 +128,16 @@ def build_bundle(
 ) -> Path:
     """Create the self-contained `.tar.gz` bundle atomically with a `repo/bundle_manifest.json` stamp."""
     items = bundle_items(code_dir=code_dir, validator_dir=validator_dir, table_path=table_path)
-    missing = [str(src) for src, _ in items if not src.exists()]
+    missing = bundle_archive.missing_entries(items)
     if missing:
         raise FileNotFoundError(f'Missing bundle inputs: {missing}')
     if verify_table_sha:
-        sha = hashlib.sha256(table_path.read_bytes()).hexdigest()
+        sha = bundle_archive.sha256_file(table_path)
         if sha != edata.EXPECTED_TABLE_SHA256:
             raise ValueError(f'Table SHA-256 mismatch: {sha} != {edata.EXPECTED_TABLE_SHA256}')
 
     manifest = build_bundle_manifest(items, code_dir=code_dir)
-    manifest_bytes = (json.dumps(manifest, indent=2) + '\n').encode('utf-8')
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_path.with_suffix('.tar.gz.tmp')
-    with tarfile.open(tmp, 'w:gz', compresslevel=6) as tf:
-        for src, arcname in items:
-            tf.add(src, arcname=arcname, filter=_tar_filter)
-        info = tarfile.TarInfo(name='repo/bundle_manifest.json')
-        info.size = len(manifest_bytes)
-        tf.addfile(info, io.BytesIO(manifest_bytes))
-    tmp.replace(out_path)
-    return out_path
+    return bundle_archive.write_bundle(items, out_path, manifest=manifest)
 
 
 def _code_cell(source: str) -> dict:
