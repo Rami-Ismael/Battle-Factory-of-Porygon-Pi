@@ -449,6 +449,34 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
             self.assertIn('launch_recipe_17m.json', joined)
             self.assertNotIn("globals().get('LAUNCH') or EttinLaunch.for_colab_notebook", joined)
 
+    def test_decoding_order_flags_omitted_by_default_and_forwarded_when_overridden(self) -> None:
+        default_cfg = TrainConfig(scale='17m')
+        self.assertEqual(default_cfg.guided_decoding_order, 'confidence')
+        self.assertEqual(default_cfg.unguided_decoding_order, 'random')
+        default_launch = EttinLaunch.for_colab_vm(default_cfg)
+        t_cmd = default_launch.train_cmd()
+        s2_cmd = default_launch.stage2_cmd()
+        self.assertNotIn('--guided-decoding-order', t_cmd)
+        self.assertNotIn('--unguided-decoding-order', t_cmd)
+        self.assertNotIn('--guided-decoding-order', s2_cmd)
+        self.assertNotIn('--unguided-decoding-order', s2_cmd)
+
+        override_cfg = TrainConfig(
+            scale='17m', guided_decoding_order='random', unguided_decoding_order='confidence',
+            cooldown_epochs=5, lr_schedule='wsd_constant',
+        )
+        override_launch = EttinLaunch.for_colab_vm(override_cfg)
+        t_ov = override_launch.train_cmd()
+        s2_ov = override_launch.stage2_cmd()
+        self.assertEqual(t_ov[t_ov.index('--guided-decoding-order') + 1], 'random')
+        self.assertEqual(t_ov[t_ov.index('--unguided-decoding-order') + 1], 'confidence')
+        self.assertEqual(s2_ov[s2_ov.index('--guided-decoding-order') + 1], 'random')
+        self.assertEqual(s2_ov[s2_ov.index('--unguided-decoding-order') + 1], 'confidence')
+
+        cd_cfg = etrain.build_wsd_cooldown_config(override_cfg, trunk_checkpoint=Path('/tmp/trunk.pt'))
+        self.assertEqual(cd_cfg.guided_decoding_order, 'random')
+        self.assertEqual(cd_cfg.unguided_decoding_order, 'confidence')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -43,6 +43,7 @@ MAX_SEQ_LEN = 272
 ATOMIC_SEQ_LEN = 84
 ETTIN_VOCAB_ROWS = 50368
 ETTIN_REAL_VOCAB = 50280
+ETTIN_CLS_ID = 50281  # ModernBERT/Ettin `[CLS]` origin anchor token
 ETTIN_EOS_ID = 50282  # ModernBERT/Ettin `[SEP]` sequence terminator (eos_token is None in config)
 ETTIN_MASK_ID = 50284
 STAT_COUNT = 6
@@ -118,8 +119,13 @@ def _parse_compact_slot(slot_num: int, line: str) -> dict[str, Any]:
     }
 
 
-def parse_compact_team(raw_text: str, *, eos_token: str = '[SEP]') -> mask_paste.Team:
-    """Parse compact delimited text (truncated at first `eos_token`) into a 6-Pokémon Mask Lab Team.
+def parse_compact_team(
+    raw_text: str,
+    *,
+    eos_token: str = '[SEP]',
+    cls_token: str | None = '[CLS]',
+) -> mask_paste.Team:
+    """Parse compact delimited text (stripping leading `cls_token`, truncated at first `eos_token`).
 
     Raises `ValueError` with a descriptive message if the text does not parse into 6 valid Pokémon records.
     """
@@ -128,6 +134,9 @@ def parse_compact_team(raw_text: str, *, eos_token: str = '[SEP]') -> mask_paste
         cut = text.find(eos_token)
         if cut != -1:
             text = text[:cut]
+    text = text.strip()
+    if cls_token and text.startswith(cls_token):
+        text = text[len(cls_token):]
     lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
     if len(lines) != 6:
         raise ValueError(f'expected 6 Pokémon lines, got {len(lines)}')
@@ -141,6 +150,15 @@ def resolve_eos_token(tokenizer: Any) -> tuple[str, int]:
     if getattr(tokenizer, 'sep_token', None) is not None and getattr(tokenizer, 'sep_token_id', None) is not None:
         return str(tokenizer.sep_token), int(tokenizer.sep_token_id)
     raise ValueError('tokenizer defines neither eos_token nor sep_token')
+
+
+def resolve_cls_token(tokenizer: Any) -> tuple[str, int]:
+    """Return `(cls_str, cls_id)` for unmasked origin anchoring (`cls_token` if defined, else `bos_token`)."""
+    if getattr(tokenizer, 'cls_token', None) is not None and getattr(tokenizer, 'cls_token_id', None) is not None:
+        return str(tokenizer.cls_token), int(tokenizer.cls_token_id)
+    if getattr(tokenizer, 'bos_token', None) is not None and getattr(tokenizer, 'bos_token_id', None) is not None:
+        return str(tokenizer.bos_token), int(tokenizer.bos_token_id)
+    raise ValueError('tokenizer defines neither cls_token nor bos_token')
 
 
 @dataclass(frozen=True)
@@ -170,12 +188,23 @@ class CompactBpeBatcher:
         vocab: edata.RegMBVocab | None = None,
         *,
         max_seq_len: int = MAX_SEQ_LEN,
+        prepend_cls: bool = False,
         verify_boundaries: bool = True,
     ) -> None:
         self.tokenizer = tokenizer
         self.vocab = edata.load_regmb_vocab() if vocab is None else vocab
         self.empty_move_id = edata.empty_move_token_id(self.vocab)
         self.eos_token, self.eos_id = resolve_eos_token(tokenizer)
+        self.prepend_cls = bool(prepend_cls)
+        if self.prepend_cls:
+            self.cls_token: str | None
+            self.cls_id: int | None
+            self.cls_token, self.cls_id = resolve_cls_token(tokenizer)
+            self.prefix_ids: tuple[int, ...] = (int(self.cls_id),)
+        else:
+            self.cls_token = None
+            self.cls_id = None
+            self.prefix_ids = ()
         self.mask_id = int(tokenizer.mask_token_id)
         self.max_seq_len = int(max_seq_len)
         self.vocab_rows = max(ETTIN_VOCAB_ROWS, len(tokenizer))
@@ -254,7 +283,7 @@ class CompactBpeBatcher:
             + self._len_sp1[st[:, :, 5]]
             + 8  # 8 '|' delimiters per Pokémon
         )
-        return mon_lens.sum(axis=1) + 5  # 5 '\n' delimiters between 6 Pokémon
+        return mon_lens.sum(axis=1) + 5 + len(self.prefix_ids)  # 5 '\n' delimiters + optional [CLS] prefix
 
     def length_audit(self, rows_x: np.ndarray) -> CompactBpeLengthStats:
         """Exact token-length audit over `rows_x`."""
@@ -286,7 +315,7 @@ class CompactBpeBatcher:
         pt_s1 = self._pt_sp1
         pipe_id = self.pipe_id
         nl_id = self.nl_id
-        out: list[int] = []
+        out: list[int] = list(self.prefix_ids)
         for s in range(6):
             if s > 0:
                 out.append(nl_id)
@@ -474,10 +503,11 @@ def judge_compact_team(
     regmb_names: dict[str, frozenset[str]],
     known_train_keys: set[tuple[tuple[Any, ...], ...]] | None = None,
     eos_token: str = '[SEP]',
+    cls_token: str | None = '[CLS]',
 ) -> dict[str, Any]:
     """Parse and judge one compact delimited BPE team output."""
     try:
-        team = parse_compact_team(raw_text, eos_token=eos_token)
+        team = parse_compact_team(raw_text, eos_token=eos_token, cls_token=cls_token)
         parse_error = None
     except ValueError as exc:
         team = None
@@ -544,10 +574,14 @@ def summarize_eos_diagnostics(
     commit_rank: torch.Tensor | np.ndarray,
     *,
     eos_id: int,
+    prefix_len: int = 0,
 ) -> dict[str, Any]:
     """Summarize end-only `[SEP]`/`[EOS]` termination & commit-rank behavior on Stage 2 BPE samples."""
     ids_np = filled_ids.detach().cpu().numpy() if isinstance(filled_ids, torch.Tensor) else np.asarray(filled_ids)
     rank_np = commit_rank.detach().cpu().numpy() if isinstance(commit_rank, torch.Tensor) else np.asarray(commit_rank)
+    if prefix_len > 0:
+        ids_np = ids_np[:, int(prefix_len):]
+        rank_np = rank_np[:, int(prefix_len):]
     bsz, seq_len = ids_np.shape
     denom = float(max(seq_len - 1, 1))
     is_eos = ids_np == int(eos_id)

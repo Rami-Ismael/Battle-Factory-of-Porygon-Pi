@@ -23,6 +23,7 @@ import argparse
 import contextlib
 import copy
 import gc
+import hashlib
 import json
 import math
 import sys
@@ -71,10 +72,45 @@ DEFAULT_LEGALITY_TEAMS = 64
 DEFAULT_LEGALITY_ASK = 0.53
 DEFAULT_LEGALITY_GUIDANCE = 2.0
 DEFAULT_LEGALITY_SEED = 12345
+DECODING_ORDERS: tuple[str, ...] = ('confidence', 'random')
+DEFAULT_GUIDED_DECODING_ORDER = 'confidence'
+DEFAULT_UNGUIDED_DECODING_ORDER = 'random'
 DEFAULT_TARGET_VRAM_FRAC = 0.85
 MAX_TARGET_VRAM_FRAC = 0.95
 _EVAL_BATCH_LADDER: tuple[int, ...] = (4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512)
+_LEGACY_PROVENANCE_DEFAULTS: dict[str, Any] = {
+    'guided_decoding_order': 'confidence',
+    'unguided_decoding_order': 'confidence',
+    'prepend_cls': False,
+}
 NAN = float('nan')
+
+
+def validate_decoding_order(decoding_order: str) -> str:
+    """Validate and return a decoding order from `DECODING_ORDERS` (`'confidence'` or `'random'`)."""
+    if decoding_order not in DECODING_ORDERS:
+        raise ValueError(f'decoding_order must be one of {DECODING_ORDERS}, got {decoding_order!r}')
+    return decoding_order
+
+
+def _order_seed_for_row(row_seed: int) -> int:
+    """Derive a deterministic 63-bit unmasking-order seed strictly from `(row_seed, 'order')`."""
+    digest = hashlib.blake2b(f'{int(row_seed)}:order'.encode(), digest_size=8).digest()
+    return int.from_bytes(digest, 'little') & 0x7FFF_FFFF_FFFF_FFFF
+
+
+def _deterministic_order_permutations(
+    n_steps: int,
+    row_seeds: Sequence[int],
+    *,
+    device: torch.device,
+) -> torch.Tensor:
+    """Build `[B, n_steps]` uniform random unmasking permutations keyed strictly by `(row_seed, 'order')`."""
+    perms = torch.empty((len(row_seeds), n_steps), dtype=torch.long)
+    for i, rseed in enumerate(row_seeds):
+        gen = torch.Generator().manual_seed(_order_seed_for_row(int(rseed)))
+        perms[i] = torch.randperm(n_steps, generator=gen)
+    return perms.to(device=device)
 
 
 @dataclass(frozen=True)
@@ -108,6 +144,7 @@ class RunConfig:
     shuffle_moves: bool = True
     val_shuffle_slots: bool = True
     max_seq_len: int = bdata.MAX_SEQ_LEN
+    prepend_cls: bool = False
     seed: int = 0
     device: str = 'auto'
     amp_bf16: bool = True
@@ -118,6 +155,8 @@ class RunConfig:
     legality_ask: float = DEFAULT_LEGALITY_ASK
     legality_guidance: float = DEFAULT_LEGALITY_GUIDANCE
     legality_seed: int = DEFAULT_LEGALITY_SEED
+    guided_decoding_order: str = DEFAULT_GUIDED_DECODING_ORDER
+    unguided_decoding_order: str = DEFAULT_UNGUIDED_DECODING_ORDER
     matched_epochs: tuple[int, ...] = MATCHED_EPOCHS
     val_strata_t: tuple[float, ...] = edata.VAL_STRATA_T
     max_train_rows: int | None = None
@@ -278,13 +317,20 @@ def single_head_elbo_loss(
     *,
     mask_id: int,
     eos_id: int | None = None,
+    unmasked_prefix_len: int = 0,
     use_amp_bf16: bool = False,
 ) -> StepLossOut:
     """Table-free linear absorbing ELBO loss (`1 / (t + 1e-6)`) with sparse masked-token logits."""
     bsz, seq_len = x_clean.shape
     device = x_clean.device
+    prefix_len = int(unmasked_prefix_len)
+    if prefix_len < 0 or prefix_len >= seq_len:
+        raise ValueError(f'unmasked_prefix_len must be in [0, {seq_len}), got {prefix_len}')
     masked = u_mask < t.view(-1, 1)
-    eligible = bsz * seq_len
+    if prefix_len > 0:
+        masked = masked.clone()
+        masked[:, :prefix_len] = False
+    eligible = bsz * (seq_len - prefix_len)
     n_masked = int(masked.sum().item())
     if n_masked == 0:
         zero = torch.zeros((), device=device, dtype=torch.float32, requires_grad=True)
@@ -341,6 +387,7 @@ def compute_arm_loss(
     mask_id: int,
     eos_id: int | None,
     use_amp_bf16: bool,
+    unmasked_prefix_len: int = 0,
 ) -> StepLossOut:
     if arm == 'net84_atomic_shuffled_moves':
         assert isinstance(model, bmodels.Net84Atomic6Head)
@@ -350,6 +397,7 @@ def compute_arm_loss(
         model, x_clean, w, t, u_mask,
         mask_id=mask_id,
         eos_id=eos_id if arm == 'net84_bpe50k_endpad_shuffled' else None,
+        unmasked_prefix_len=unmasked_prefix_len if arm == 'net84_bpe50k_endpad_shuffled' else 0,
         use_amp_bf16=use_amp_bf16,
     )
 
@@ -368,12 +416,16 @@ class ArmDataEncoder:
         *,
         tokenizer: Any | None = None,
         max_seq_len: int = bdata.MAX_SEQ_LEN,
+        prepend_cls: bool = False,
     ) -> None:
         self.arm = arm
         self.vocab = vocab
         self.empty_move_id = edata.empty_move_token_id(vocab)
         self.bpe_batcher: bdata.CompactBpeBatcher | None = None
         self.union_codec: bdata.AtomicUnionCodec | None = None
+        self.prepend_cls = bool(prepend_cls)
+        self.prefix_ids: tuple[int, ...] = ()
+        self.unmasked_prefix_len: int = 0
 
         if arm == 'net84_atomic_shuffled_moves':
             self.seq_len = bdata.ATOMIC_SEQ_LEN
@@ -382,10 +434,14 @@ class ArmDataEncoder:
         elif arm == 'net84_bpe50k_endpad_shuffled':
             if tokenizer is None:
                 tokenizer = load_ettin_tokenizer()
-            self.bpe_batcher = bdata.CompactBpeBatcher(tokenizer, vocab, max_seq_len=max_seq_len)
+            self.bpe_batcher = bdata.CompactBpeBatcher(
+                tokenizer, vocab, max_seq_len=max_seq_len, prepend_cls=self.prepend_cls,
+            )
             self.seq_len = self.bpe_batcher.max_seq_len
             self.mask_id = self.bpe_batcher.mask_id
             self.eos_id = self.bpe_batcher.eos_id
+            self.prefix_ids = self.bpe_batcher.prefix_ids
+            self.unmasked_prefix_len = len(self.prefix_ids)
         elif arm == 'net84_atomic_onehead_shuffled':
             self.union_codec = bdata.AtomicUnionCodec(vocab)
             self.seq_len = bdata.ATOMIC_SEQ_LEN
@@ -469,6 +525,7 @@ def evaluate_val_loss(
                 arm, model, xb, wb, tb, ub,
                 mask_id=encoder.mask_id,
                 eos_id=encoder.eos_id,
+                unmasked_prefix_len=encoder.unmasked_prefix_len,
                 use_amp_bf16=use_amp_bf16,
             )
             s_wnll += out.weighted_nll_sum
@@ -602,6 +659,70 @@ def sample_atomic6_confidence(
     return x, commit_rank
 
 
+def _init_single_head_canvas(
+    n_teams: int,
+    seq_len: int,
+    mask_id: int,
+    prefix_ids: Sequence[int],
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, int, int]:
+    prefix = tuple(int(p) for p in prefix_ids)
+    prefix_len = len(prefix)
+    if prefix_len >= seq_len:
+        raise ValueError(f'prefix_ids length {prefix_len} must be < seq_len={seq_len}')
+    x = torch.full((n_teams, seq_len), int(mask_id), dtype=torch.long, device=device)
+    if prefix_len > 0:
+        x[:, :prefix_len] = torch.tensor(prefix, dtype=torch.long, device=device).unsqueeze(0)
+    commit_rank = torch.full((n_teams, seq_len), -1, dtype=torch.long, device=device)
+    return x, commit_rank, prefix_len, seq_len - prefix_len
+
+
+def _project_single_head_guided_logits(
+    model: bmodels.Net84Bpe50k | bmodels.Net84AtomicOneHead,
+    x: torch.Tensor,
+    t: torch.Tensor,
+    ask_w: torch.Tensor,
+    null_w: torch.Tensor,
+    pos_idx: torch.Tensor,
+    *,
+    mask_id: int,
+    guidance: float,
+    use_cfg: bool,
+    device: torch.device,
+    use_amp_bf16: bool,
+) -> torch.Tensor:
+    """Project hidden states strictly at `pos_idx` (`[B, K]`) and apply CFG + post-CFG `[MASK]` ban."""
+    n_teams = x.shape[0]
+    weight = model.lm_head.weight
+    bias = model.lm_head.bias
+    with _amp_ctx(device, use_amp_bf16):
+        if use_cfg:
+            both_x = torch.cat([x, x], dim=0)
+            both_t = torch.cat([t, t], dim=0)
+            both_w = torch.cat([ask_w, null_w], dim=0)
+            h_both = model.forward_hidden(both_x, both_t, both_w)
+            idx = pos_idx.unsqueeze(-1).expand(-1, -1, h_both.shape[-1])
+            lg_cond = F.linear(h_both[:n_teams].gather(1, idx), weight, bias)
+            lg_uncond = F.linear(h_both[n_teams:].gather(1, idx), weight, bias)
+        else:
+            h_full = model.forward_hidden(x, t, ask_w)
+            idx = pos_idx.unsqueeze(-1).expand(-1, -1, h_full.shape[-1])
+            lg_cond = F.linear(h_full.gather(1, idx), weight, bias)
+            lg_uncond = None
+
+    lp_c = F.log_softmax(lg_cond.float(), dim=-1)
+    del lg_cond
+    if lg_uncond is not None:
+        lp_u = F.log_softmax(lg_uncond.float(), dim=-1)
+        del lg_uncond
+        guided = lp_u.add_(lp_c.sub_(lp_u), alpha=float(guidance))
+        del lp_c
+    else:
+        guided = lp_c
+    guided[..., int(mask_id)] = -math.inf  # forbid [MASK] strictly AFTER CFG subtraction
+    return guided
+
+
 @torch.no_grad()
 def sample_single_head_confidence(
     model: bmodels.Net84Bpe50k | bmodels.Net84AtomicOneHead,
@@ -614,56 +735,30 @@ def sample_single_head_confidence(
     guidance: float,
     temperature: float = 1.0,
     row_seeds: Sequence[int],
+    prefix_ids: Sequence[int] = (),
     use_amp_bf16: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """1-token-per-pass (`seq_len` passes) table-free confidence-order sampler with sparse masked logits.
+    """1-token-per-pass (`seq_len - len(prefix_ids)` passes) table-free confidence-order sampler.
 
-    Projects only currently masked positions (`rem = seq_len - step` per team) at each pass,
+    Projects only currently masked positions (`rem = n_steps - step` per team) at each pass,
     cutting sampling VRAM and LM-head FLOPs by 2x with exact numerical parity to dense projection.
     """
-    x = torch.full((n_teams, seq_len), int(mask_id), dtype=torch.long, device=device)
-    commit_rank = torch.full((n_teams, seq_len), -1, dtype=torch.long, device=device)
+    x, commit_rank, _, n_steps = _init_single_head_canvas(n_teams, seq_len, mask_id, prefix_ids, device)
     use_cfg = ask is not None and float(guidance) != 1.0
     ask_w = torch.full((n_teams,), NAN if ask is None else float(ask), device=device, dtype=torch.float32)
     null_w = torch.full((n_teams,), NAN, device=device, dtype=torch.float32)
     row_arange = torch.arange(n_teams, device=device)
-    weight = model.lm_head.weight
-    bias = model.lm_head.bias
 
-    for step in range(seq_len):
-        rem = seq_len - step
-        t = torch.full((n_teams,), 1.0 - step / float(seq_len), device=device, dtype=torch.float32)
+    for step in range(n_steps):
+        rem = n_steps - step
+        t = torch.full((n_teams,), 1.0 - step / float(n_steps), device=device, dtype=torch.float32)
         still_masked = x == int(mask_id)
-        # Every team has exactly `rem` masked tokens on pass `step`.
         masked_pos = still_masked.nonzero(as_tuple=False)[:, 1].view(n_teams, rem)
-
-        with _amp_ctx(device, use_amp_bf16):
-            if use_cfg:
-                both_x = torch.cat([x, x], dim=0)
-                both_t = torch.cat([t, t], dim=0)
-                both_w = torch.cat([ask_w, null_w], dim=0)
-                h_both = model.forward_hidden(both_x, both_t, both_w)
-                h_cond = h_both[:n_teams].gather(1, masked_pos.unsqueeze(-1).expand(-1, -1, h_both.shape[-1]))
-                h_uncond = h_both[n_teams:].gather(1, masked_pos.unsqueeze(-1).expand(-1, -1, h_both.shape[-1]))
-                lg_cond = F.linear(h_cond, weight, bias)
-                lg_uncond = F.linear(h_uncond, weight, bias)
-            else:
-                h_full = model.forward_hidden(x, t, ask_w)
-                h_cond = h_full.gather(1, masked_pos.unsqueeze(-1).expand(-1, -1, h_full.shape[-1]))
-                lg_cond = F.linear(h_cond, weight, bias)
-                lg_uncond = None
-
-        lp_c = F.log_softmax(lg_cond.float(), dim=-1)
-        del lg_cond
-        if lg_uncond is not None:
-            lp_u = F.log_softmax(lg_uncond.float(), dim=-1)
-            del lg_uncond
-            guided = lp_u.add_(lp_c.sub_(lp_u), alpha=float(guidance))
-            del lp_c
-        else:
-            guided = lp_c
-        guided[..., int(mask_id)] = -math.inf  # forbid [MASK] strictly AFTER CFG subtraction
-
+        guided = _project_single_head_guided_logits(
+            model, x, t, ask_w, null_w, masked_pos,
+            mask_id=mask_id, guidance=guidance, use_cfg=use_cfg,
+            device=device, use_amp_bf16=use_amp_bf16,
+        )
         drawn = _gumbel_argmax_rows(guided, temperature, row_seeds, step)
         probs = torch.softmax(guided, dim=-1)
         del guided
@@ -677,6 +772,78 @@ def sample_single_head_confidence(
         commit_rank[row_arange, chosen_pos] = step
 
     return x, commit_rank
+
+
+@torch.no_grad()
+def sample_single_head_random(
+    model: bmodels.Net84Bpe50k | bmodels.Net84AtomicOneHead,
+    n_teams: int,
+    *,
+    seq_len: int,
+    mask_id: int,
+    device: torch.device,
+    ask: float | None,
+    guidance: float,
+    temperature: float = 1.0,
+    row_seeds: Sequence[int],
+    prefix_ids: Sequence[int] = (),
+    use_amp_bf16: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """1-token-per-pass (`seq_len - len(prefix_ids)` passes) table-free random-order sampler (LLaDA Alg. 4).
+
+    Projects only the single chosen position per team at each pass (`[B, 1, d] -> [B, 1, V]`)
+    while preserving any unmasked `prefix_ids` (whose `commit_rank` stays `-1`).
+    """
+    x, commit_rank, prefix_len, n_steps = _init_single_head_canvas(n_teams, seq_len, mask_id, prefix_ids, device)
+    perms = _deterministic_order_permutations(n_steps, row_seeds, device=device) + prefix_len
+    use_cfg = ask is not None and float(guidance) != 1.0
+    ask_w = torch.full((n_teams,), NAN if ask is None else float(ask), device=device, dtype=torch.float32)
+    null_w = torch.full((n_teams,), NAN, device=device, dtype=torch.float32)
+    row_arange = torch.arange(n_teams, device=device)
+
+    for step in range(n_steps):
+        t = torch.full((n_teams,), 1.0 - step / float(n_steps), device=device, dtype=torch.float32)
+        chosen_pos = perms[:, step]
+        guided = _project_single_head_guided_logits(
+            model, x, t, ask_w, null_w, chosen_pos.unsqueeze(1),
+            mask_id=mask_id, guidance=guidance, use_cfg=use_cfg,
+            device=device, use_amp_bf16=use_amp_bf16,
+        )
+        drawn = _gumbel_argmax_rows(guided, temperature, row_seeds, step)
+        del guided
+        x[row_arange, chosen_pos] = drawn[:, 0]
+        commit_rank[row_arange, chosen_pos] = step
+
+    return x, commit_rank
+
+
+def _sample_arm_batch(
+    arm: str,
+    model: nn.Module,
+    encoder: ArmDataEncoder,
+    bsz: int,
+    *,
+    device: torch.device,
+    ask: float | None,
+    guidance: float,
+    decoding_order: str,
+    row_seeds: Sequence[int],
+    use_amp_bf16: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    validate_decoding_order(decoding_order)
+    if arm == 'net84_atomic_shuffled_moves':
+        assert isinstance(model, bmodels.Net84Atomic6Head)
+        return sample_atomic6_confidence(
+            model, bsz, device=device, ask=ask, guidance=guidance,
+            row_seeds=row_seeds, use_amp_bf16=use_amp_bf16,
+        )
+    assert isinstance(model, (bmodels.Net84Bpe50k, bmodels.Net84AtomicOneHead))
+    sampler = sample_single_head_random if decoding_order == 'random' else sample_single_head_confidence
+    return sampler(
+        model, bsz, seq_len=encoder.seq_len, mask_id=encoder.mask_id,
+        device=device, ask=ask, guidance=guidance,
+        row_seeds=row_seeds, prefix_ids=encoder.prefix_ids, use_amp_bf16=use_amp_bf16,
+    )
 
 
 def _judge_decoded_row(
@@ -701,6 +868,7 @@ def _judge_decoded_row(
             raw_text, validate,
             regmb_names=regmb_names, known_train_keys=known_train_keys,
             eos_token=encoder.bpe_batcher.eos_token,
+            cls_token=encoder.bpe_batcher.cls_token,
         )
         return v, raw_text
     assert encoder.union_codec is not None
@@ -727,10 +895,12 @@ def evaluate_legality_mode(
     batch_size: int,
     regmb_names: dict[str, frozenset[str]],
     known_train_keys: set[tuple[tuple[Any, ...], ...]] | None,
+    decoding_order: str = DEFAULT_GUIDED_DECODING_ORDER,
     use_amp_bf16: bool = False,
     keep_samples: int = 0,
 ) -> dict[str, Any]:
     """Decode `n_teams` blank-canvas teams at 1 token/pass in forked RNG and judge every team."""
+    decoding_order = validate_decoding_order(decoding_order)
     t0 = time.perf_counter()
     if device.type == 'cuda':
         torch.cuda.empty_cache()
@@ -744,19 +914,11 @@ def evaluate_legality_mode(
         for offset in range(0, int(n_teams), int(batch_size)):
             bsz = min(int(batch_size), int(n_teams) - offset)
             row_seeds = [int(seed) + offset + i for i in range(bsz)]
-            if arm == 'net84_atomic_shuffled_moves':
-                assert isinstance(model, bmodels.Net84Atomic6Head)
-                ids, ranks = sample_atomic6_confidence(
-                    model, bsz, device=device, ask=ask, guidance=guidance,
-                    row_seeds=row_seeds, use_amp_bf16=use_amp_bf16,
-                )
-            else:
-                assert isinstance(model, (bmodels.Net84Bpe50k, bmodels.Net84AtomicOneHead))
-                ids, ranks = sample_single_head_confidence(
-                    model, bsz, seq_len=encoder.seq_len, mask_id=encoder.mask_id,
-                    device=device, ask=ask, guidance=guidance,
-                    row_seeds=row_seeds, use_amp_bf16=use_amp_bf16,
-                )
+            ids, ranks = _sample_arm_batch(
+                arm, model, encoder, bsz,
+                device=device, ask=ask, guidance=guidance,
+                decoding_order=decoding_order, row_seeds=row_seeds, use_amp_bf16=use_amp_bf16,
+            )
             all_ids.append(ids.cpu())
             all_ranks.append(ranks.cpu())
 
@@ -779,6 +941,7 @@ def evaluate_legality_mode(
             previews.append({
                 'ask': ask,
                 'guidance': float(guidance),
+                'decoding_order': decoding_order,
                 'legal': bool(v['legal']),
                 'failed': v['failed'],
                 'reasons': v['reasons'],
@@ -788,8 +951,11 @@ def evaluate_legality_mode(
             })
 
     summary = bdata.aggregate_legality(verdicts)
+    summary['decoding_order'] = decoding_order
     if arm == 'net84_bpe50k_endpad_shuffled' and encoder.eos_id is not None:
-        eos_diag = bdata.summarize_eos_diagnostics(filled_ids, commit_ranks, eos_id=encoder.eos_id)
+        eos_diag = bdata.summarize_eos_diagnostics(
+            filled_ids, commit_ranks, eos_id=encoder.eos_id, prefix_len=encoder.unmasked_prefix_len,
+        )
         summary['eos_diagnostics'] = eos_diag
         for k in (
             'eos_token_share', 'has_eos_share', 'mean_first_eos_pos',
@@ -957,7 +1123,8 @@ def autotune_cuda_batches(
                 arm, model, xb_cpu.to(device), wb_cpu.to(device),
                 torch.full((b,), t_val, device=device, dtype=torch.float32),
                 torch.rand((b, encoder.seq_len), device=device, dtype=torch.float32),
-                mask_id=encoder.mask_id, eos_id=encoder.eos_id, use_amp_bf16=use_amp_bf16,
+                mask_id=encoder.mask_id, eos_id=encoder.eos_id,
+                unmasked_prefix_len=encoder.unmasked_prefix_len, use_amp_bf16=use_amp_bf16,
             )
             out.loss.backward()
 
@@ -973,7 +1140,8 @@ def autotune_cuda_batches(
                     arm, model, xb_cpu.to(device), wb_cpu.to(device),
                     torch.full((b,), 0.9375, device=device, dtype=torch.float32),
                     torch.rand((b, encoder.seq_len), device=device, dtype=torch.float32),
-                    mask_id=encoder.mask_id, eos_id=encoder.eos_id, use_amp_bf16=use_amp_bf16,
+                    mask_id=encoder.mask_id, eos_id=encoder.eos_id,
+                    unmasked_prefix_len=encoder.unmasked_prefix_len, use_amp_bf16=use_amp_bf16,
                 )
 
         return _measure_cuda_peak(model, device, _run)
@@ -1033,14 +1201,17 @@ def _probe_round_trip(
         row = train_x[int(idx)]
         if encoder.bpe_batcher is not None:
             ids = encoder.bpe_batcher.encode_row(row)
-            full_ids = tokenizer(bdata.format_compact_team(row, vocab), add_special_tokens=False)['input_ids']
+            full_ids = list(encoder.bpe_batcher.prefix_ids) + tokenizer(
+                bdata.format_compact_team(row, vocab), add_special_tokens=False
+            )['input_ids']
             if ids != full_ids:
                 rt_errors.append(f'row {idx}: fast BPE encode != full tokenizer')
                 continue
             padded = ids + [encoder.bpe_batcher.eos_id] * (encoder.seq_len - len(ids))
             dec = encoder.bpe_batcher.decode_ids(padded)
             verdict = bdata.judge_compact_team(
-                dec, validator, regmb_names=regmb_names, eos_token=encoder.bpe_batcher.eos_token
+                dec, validator, regmb_names=regmb_names,
+                eos_token=encoder.bpe_batcher.eos_token, cls_token=encoder.bpe_batcher.cls_token,
             )
         elif encoder.union_codec is not None:
             u = encoder.union_codec.encode_rows(row[None, :])[0].tolist()
@@ -1082,7 +1253,8 @@ def _probe_training_smoke_and_decodes(
     with torch.no_grad():
         init_out = compute_arm_loss(
             cfg.arm, smoke_model, xb_ov, wb_ov, tb_ov, ub_ov,
-            mask_id=encoder.mask_id, eos_id=encoder.eos_id, use_amp_bf16=False,
+            mask_id=encoder.mask_id, eos_id=encoder.eos_id,
+            unmasked_prefix_len=encoder.unmasked_prefix_len, use_amp_bf16=False,
         )
         init_ce = init_out.unweighted_ce_sum / float(max(init_out.masked_count, 1))
     smoke_model.train()
@@ -1090,7 +1262,8 @@ def _probe_training_smoke_and_decodes(
         smoke_opt.zero_grad(set_to_none=True)
         out_ov = compute_arm_loss(
             cfg.arm, smoke_model, xb_ov, wb_ov, tb_ov, ub_ov,
-            mask_id=encoder.mask_id, eos_id=encoder.eos_id, use_amp_bf16=use_amp,
+            mask_id=encoder.mask_id, eos_id=encoder.eos_id,
+            unmasked_prefix_len=encoder.unmasked_prefix_len, use_amp_bf16=use_amp,
         )
         out_ov.loss.backward()
         nn.utils.clip_grad_norm_(smoke_model.parameters(), 1.0)
@@ -1099,7 +1272,8 @@ def _probe_training_smoke_and_decodes(
     with torch.no_grad():
         final_out = compute_arm_loss(
             cfg.arm, smoke_model, xb_ov, wb_ov, tb_ov, ub_ov,
-            mask_id=encoder.mask_id, eos_id=encoder.eos_id, use_amp_bf16=False,
+            mask_id=encoder.mask_id, eos_id=encoder.eos_id,
+            unmasked_prefix_len=encoder.unmasked_prefix_len, use_amp_bf16=False,
         )
         final_ce = final_out.unweighted_ce_sum / float(max(final_out.masked_count, 1))
         x_c = encoder.encode_rows(train_x[:2]).to(device)
@@ -1121,13 +1295,18 @@ def _probe_training_smoke_and_decodes(
     }
     cond_probe = {'passed': cond_diff > 1e-4, 'max_hidden_diff_w01_vs_w09': round(cond_diff, 6)}
     sample_previews: list[dict[str, Any]] = []
-    for idx, (ask_v, g_v) in enumerate(((0.33, 2.0), (0.53, 2.0), (None, 1.0))):
+    preview_specs = (
+        (0.33, 2.0, cfg.guided_decoding_order),
+        (0.53, 2.0, cfg.guided_decoding_order),
+        (None, 1.0, cfg.unguided_decoding_order),
+    )
+    for idx, (ask_v, g_v, order_v) in enumerate(preview_specs):
         leg = evaluate_legality_mode(
             cfg.arm, smoke_model, encoder, validator,
             device=device, n_teams=1, ask=ask_v, guidance=g_v,
             seed=cfg.legality_seed + idx, batch_size=1,
             regmb_names=regmb_names, known_train_keys=None,
-            use_amp_bf16=use_amp, keep_samples=1,
+            decoding_order=order_v, use_amp_bf16=use_amp, keep_samples=1,
         )
         sample_previews.extend(leg.get('sample_previews') or [])
     del smoke_model, smoke_opt
@@ -1149,7 +1328,9 @@ def run_preflight(cfg: RunConfig) -> dict[str, Any]:
     nats_rows, nats_sha = edata.load_nats_check_1024()
 
     tokenizer = load_ettin_tokenizer() if cfg.arm == 'net84_bpe50k_endpad_shuffled' else None
-    encoder = ArmDataEncoder(cfg.arm, vocab, tokenizer=tokenizer, max_seq_len=cfg.max_seq_len)
+    encoder = ArmDataEncoder(
+        cfg.arm, vocab, tokenizer=tokenizer, max_seq_len=cfg.max_seq_len, prepend_cls=cfg.prepend_cls,
+    )
     model, model_meta = bmodels.build_arm_model(
         cfg.arm, vocab=vocab, max_seq_len=encoder.seq_len, seed=cfg.seed
     )
@@ -1423,13 +1604,24 @@ def _resolve_train_batches(
 def _resume_provenance(cfg: RunConfig) -> dict[str, Any]:
     prov: dict[str, Any] = {
         'arm': cfg.arm,
+        'prepend_cls': bool(cfg.prepend_cls),
         'best_metric': cfg.best_metric,
         'stop_metric': cfg.stop_metric,
     }
     if cfg.best_metric in ILLEGAL_SHARE_METRICS:
         prov['legality_teams'] = int(cfg.legality_teams)
         prov['legality_seed'] = int(cfg.legality_seed)
+        if cfg.best_metric == 'unguided_illegal_share':
+            prov['unguided_decoding_order'] = str(cfg.unguided_decoding_order)
+        elif cfg.best_metric == 'guided_illegal_share':
+            prov['guided_decoding_order'] = str(cfg.guided_decoding_order)
     return prov
+
+
+def _saved_provenance_value(key: str, saved: dict[str, Any]) -> Any:
+    if key in saved:
+        return saved[key]
+    return _LEGACY_PROVENANCE_DEFAULTS.get(key)
 
 
 def _verify_resume_provenance(saved: Any, expected: dict[str, Any], resume_path: Path) -> None:
@@ -1444,9 +1636,9 @@ def _verify_resume_provenance(saved: Any, expected: dict[str, Any], resume_path:
             raise ValueError(f'Legacy resume checkpoint {resume_path} metric mismatch: ' + '; '.join(mismatches))
         return
     mismatches = [
-        f'{k}: saved={saved.get(k)!r} vs current={expected.get(k)!r}'
+        f'{k}: saved={_saved_provenance_value(k, saved)!r} vs current={expected.get(k)!r}'
         for k in expected
-        if saved.get(k) != expected.get(k)
+        if _saved_provenance_value(k, saved) != expected.get(k)
     ]
     if mismatches:
         raise ValueError(f'Resume checkpoint {resume_path} provenance mismatch: ' + '; '.join(mismatches))
@@ -1543,7 +1735,8 @@ def _train_one_epoch(
                 g_w[m_start:m_end].to(device=device, non_blocking=True),
                 g_t[m_start:m_end].to(device=device, non_blocking=True),
                 g_u[m_start:m_end].to(device=device, non_blocking=True),
-                mask_id=encoder.mask_id, eos_id=encoder.eos_id, use_amp_bf16=use_amp,
+                mask_id=encoder.mask_id, eos_id=encoder.eos_id,
+                unmasked_prefix_len=encoder.unmasked_prefix_len, use_amp_bf16=use_amp,
             )
             scale = float(mb) / float(g_bsz)
             (out.loss * scale).backward()
@@ -1572,6 +1765,10 @@ def _validate_run_config(cfg: RunConfig) -> None:
         raise ValueError(f'stop_metric must be one of {STOP_METRICS}, got {cfg.stop_metric!r}')
     if int(cfg.legality_teams) < 1:
         raise ValueError(f'legality_teams must be >= 1, got {cfg.legality_teams}')
+    validate_decoding_order(cfg.guided_decoding_order)
+    validate_decoding_order(cfg.unguided_decoding_order)
+    if cfg.prepend_cls and cfg.arm != 'net84_bpe50k_endpad_shuffled':
+        raise ValueError(f'prepend_cls is only supported for arm="net84_bpe50k_endpad_shuffled", got {cfg.arm!r}')
 
 
 def _build_result_doc(
@@ -1592,6 +1789,8 @@ def _build_result_doc(
         'arm': cfg.arm,
         'run_name': run_name,
         'reader_name': reader_name,
+        'guided_decoding_order': cfg.guided_decoding_order,
+        'unguided_decoding_order': cfg.unguided_decoding_order,
         'config': run_config_dict,
         'status': status,
         'stop_reason': stop_reason,
@@ -1643,7 +1842,9 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
     known_train_keys = edata.canonical_team_keys_from_npz(train_x, vocab)
 
     tokenizer = load_ettin_tokenizer() if cfg.arm == 'net84_bpe50k_endpad_shuffled' else None
-    encoder = ArmDataEncoder(cfg.arm, vocab, tokenizer=tokenizer, max_seq_len=cfg.max_seq_len)
+    encoder = ArmDataEncoder(
+        cfg.arm, vocab, tokenizer=tokenizer, max_seq_len=cfg.max_seq_len, prepend_cls=cfg.prepend_cls,
+    )
     model, model_meta = bmodels.build_arm_model(cfg.arm, vocab=vocab, max_seq_len=encoder.seq_len, seed=cfg.seed)
     model = model.to(device)
     cfg, vram_autotune = _resolve_train_batches(cfg, run_name, model, encoder, train_x, train_w, device=device, use_amp=use_amp)
@@ -1726,6 +1927,7 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
                     ask=cfg.legality_ask, guidance=cfg.legality_guidance,
                     seed=cfg.legality_seed, batch_size=cfg.legality_batch,
                     regmb_names=regmb_names, known_train_keys=known_train_keys,
+                    decoding_order=cfg.guided_decoding_order,
                     use_amp_bf16=use_amp, keep_samples=2 if epoch in (1, 20, 33, 40, 80) else 0,
                 )
                 leg_unguided = evaluate_legality_mode(
@@ -1734,6 +1936,7 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
                     ask=None, guidance=1.0,
                     seed=cfg.legality_seed + 10_000, batch_size=cfg.legality_batch,
                     regmb_names=regmb_names, known_train_keys=known_train_keys,
+                    decoding_order=cfg.unguided_decoding_order,
                     use_amp_bf16=use_amp, keep_samples=0,
                 )
 
@@ -1832,6 +2035,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--best-metric', choices=BEST_METRICS, default='unguided_illegal_share')
     p.add_argument('--stop-metric', choices=STOP_METRICS, default=None)
     p.add_argument('--max-seq-len', type=int, default=bdata.MAX_SEQ_LEN)
+    p.add_argument('--prepend-cls', action='store_true', help='Prepend unmasked [CLS] anchor at position 0 (BPE arm only).')
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--device', default='auto')
     p.add_argument('--amp-bf16', action=argparse.BooleanOptionalAction, default=True)
@@ -1842,6 +2046,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--legality-ask', type=float, default=DEFAULT_LEGALITY_ASK)
     p.add_argument('--legality-guidance', type=float, default=DEFAULT_LEGALITY_GUIDANCE)
     p.add_argument('--legality-seed', type=int, default=DEFAULT_LEGALITY_SEED)
+    p.add_argument(
+        '--guided-decoding-order',
+        choices=DECODING_ORDERS,
+        default=DEFAULT_GUIDED_DECODING_ORDER,
+        help='Unmasking order for guided per-epoch legality sampling (default: confidence).',
+    )
+    p.add_argument(
+        '--unguided-decoding-order',
+        choices=DECODING_ORDERS,
+        default=DEFAULT_UNGUIDED_DECODING_ORDER,
+        help='Unmasking order for unguided per-epoch legality sampling (default: random / LLaDA Alg. 4).',
+    )
     p.add_argument('--max-train-rows', type=int, default=None)
     p.add_argument('--max-val-rows', type=int, default=None)
     p.add_argument('--resume', action='store_true')
@@ -1882,6 +2098,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             else (args.best_metric if args.best_metric in STOP_METRICS else 'val_loss')
         ),
         max_seq_len=args.max_seq_len,
+        prepend_cls=bool(args.prepend_cls),
         seed=args.seed,
         device=args.device,
         amp_bf16=args.amp_bf16,
@@ -1892,6 +2109,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         legality_ask=args.legality_ask,
         legality_guidance=args.legality_guidance,
         legality_seed=args.legality_seed,
+        guided_decoding_order=args.guided_decoding_order,
+        unguided_decoding_order=args.unguided_decoding_order,
         max_train_rows=args.max_train_rows,
         max_val_rows=args.max_val_rows,
         resume=args.resume,

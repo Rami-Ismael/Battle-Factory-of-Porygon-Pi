@@ -48,6 +48,7 @@ DEFAULT_TABLE = RESULTS / 'lossdata84_foul_play_ridge_214k.npz'
 DEFAULT_BUNDLE = HOME / 'vgc-data/net84_bpe_566/net84_bpe_566_colab_bundle.tar.gz'
 DEFAULT_RUNS_ROOT = HOME / 'vgc-data/net84_bpe_566'
 DEFAULT_ALLOC_CONF = 'expandable_segments:True'
+DECODING_ORDERS: tuple[str, ...] = ('confidence', 'random')
 
 REPO_SCRIPT_FILES: tuple[str, ...] = (
     'net84_bpe_data.py',
@@ -229,8 +230,7 @@ print('PREFLIGHT_OK', flush=True)
     return receipt
 
 
-def _launch_remote_trainer(
-    vm: ColabSession,
+def build_train_cmd(
     arm: str,
     *,
     epochs: int,
@@ -239,7 +239,10 @@ def _launch_remote_trainer(
     wandb_group: str,
     receipt: dict[str, Any],
     live_gpu: str,
-) -> None:
+    guided_decoding_order: str | None = None,
+    unguided_decoding_order: str | None = None,
+) -> list[str]:
+    """Build remote `net84_bpe_train.py` command, forwarding decoding orders only when explicitly set."""
     rec = receipt.get('recommended_batches') or {}
     same_gpu = bool(rec.get('passed') and receipt.get('gpu_name') == live_gpu)
     if same_gpu:
@@ -269,6 +272,37 @@ def _launch_remote_trainer(
         '--wandb-mode', 'offline',
         '--resume',
     ]
+    if guided_decoding_order is not None:
+        cmd.extend(['--guided-decoding-order', str(guided_decoding_order)])
+    if unguided_decoding_order is not None:
+        cmd.extend(['--unguided-decoding-order', str(unguided_decoding_order)])
+    return cmd
+
+
+def _launch_remote_trainer(
+    vm: ColabSession,
+    arm: str,
+    *,
+    epochs: int,
+    global_batch: int,
+    target_vram_frac: float,
+    wandb_group: str,
+    receipt: dict[str, Any],
+    live_gpu: str,
+    guided_decoding_order: str | None = None,
+    unguided_decoding_order: str | None = None,
+) -> None:
+    cmd = build_train_cmd(
+        arm,
+        epochs=epochs,
+        global_batch=global_batch,
+        target_vram_frac=target_vram_frac,
+        wandb_group=wandb_group,
+        receipt=receipt,
+        live_gpu=live_gpu,
+        guided_decoding_order=guided_decoding_order,
+        unguided_decoding_order=unguided_decoding_order,
+    )
     launcher = f"""
 import os, subprocess
 from pathlib import Path
@@ -508,6 +542,8 @@ def supervise_one_arm(args: argparse.Namespace, arm: str, *, stop_vm_on_done: bo
                 wandb_group=args.wandb_group,
                 receipt=preflight_receipt,
                 live_gpu=live_gpu,
+                guided_decoding_order=args.guided_decoding_order,
+                unguided_decoding_order=args.unguided_decoding_order,
             )
             done, last_synced_ep = _monitor_arm_until_stop(
                 vm, args, arm,
@@ -533,7 +569,7 @@ def supervise(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description='Colab GPU supervisor for Net84 vs. BPE 50k (#566).')
     p.add_argument('--build-bundle-only', action='store_true')
     p.add_argument('--session', default='net84_bpe566')
@@ -543,6 +579,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument('--epochs', type=int, default=80)
     p.add_argument('--global-batch', type=int, default=256)
     p.add_argument('--target-vram-frac', type=float, default=0.85)
+    p.add_argument('--guided-decoding-order', choices=DECODING_ORDERS, default=None, help='Optional override forwarded to net84_bpe_train.py')
+    p.add_argument('--unguided-decoding-order', choices=DECODING_ORDERS, default=None, help='Optional override forwarded to net84_bpe_train.py')
     p.add_argument('--bundle', default=str(DEFAULT_BUNDLE))
     p.add_argument('--rebuild-bundle', action='store_true')
     p.add_argument('--runs-root', default=str(DEFAULT_RUNS_ROOT))
@@ -551,7 +589,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument('--max-active-sessions', type=int, default=2)
     p.add_argument('--heartbeat-sec', type=int, default=120)
     p.add_argument('--resume-sync-every', type=int, default=5)
-    args = p.parse_args(argv)
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
     if args.build_bundle_only:
         build_bundle(Path(args.bundle))
         return 0

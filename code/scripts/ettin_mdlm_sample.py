@@ -18,6 +18,7 @@ Sampling invariants (`code/docs/ettin-encoder-diffusion.md`):
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import math
 import sys
 import time
@@ -50,9 +51,58 @@ DEFAULT_GUIDANCE = 2.0
 DEFAULT_TEMPERATURE = 1.0
 DEFAULT_STEPS = 324
 DEFAULT_LEGALITY_SEED = 12345
+DECODING_ORDERS: tuple[str, ...] = ('confidence', 'random')
+DEFAULT_GUIDED_DECODING_ORDER = 'confidence'
+DEFAULT_UNGUIDED_DECODING_ORDER = 'random'
+
+
+def validate_decoding_order(decoding_order: str) -> str:
+    """Validate and return a decoding order from `DECODING_ORDERS` (`'confidence'` or `'random'`)."""
+    if decoding_order not in DECODING_ORDERS:
+        raise ValueError(f'decoding_order must be one of {DECODING_ORDERS}, got {decoding_order!r}')
+    return decoding_order
+
+
+def order_seed_for_row(row_seed: int) -> int:
+    """Deterministic 63-bit seed keyed solely by `(row_seed, 'order')` for batch-invariant random permutations."""
+    digest = hashlib.blake2b(f'{int(row_seed)}:order'.encode(), digest_size=8).digest()
+    return int.from_bytes(digest, 'little') & 0x7FFF_FFFF_FFFF_FFFF
+
+
+def _deterministic_order_permutations(
+    num_slots: int,
+    batch_size: int,
+    *,
+    row_seeds: Sequence[int] | None,
+    generator: torch.Generator | None,
+    device: torch.device,
+) -> torch.Tensor:
+    """Build per-row permutations over `0..num_slots-1` keyed solely by `(row_seed, 'order')`."""
+    perms = torch.empty((batch_size, num_slots), dtype=torch.long)
+    if row_seeds is not None:
+        if len(row_seeds) != batch_size:
+            raise ValueError(f'row_seeds length ({len(row_seeds)}) != batch size ({batch_size})')
+        for idx, rseed in enumerate(row_seeds):
+            row_gen = torch.Generator().manual_seed(order_seed_for_row(int(rseed)))
+            perms[idx] = torch.randperm(num_slots, generator=row_gen)
+    else:
+        for idx in range(batch_size):
+            perms[idx] = torch.randperm(num_slots, generator=generator)
+    return perms.to(device=device)
 
 
 CONFIDENCE_SOURCES = frozenset({'guided', 'cond', 'uncond', 'random'})
+
+
+def _resolve_decoding_mode(decoding_order: str, confidence_source: str) -> tuple[bool, str]:
+    """Validate `(decoding_order, confidence_source)` and return `(use_random_order, effective_order)`."""
+    validate_decoding_order(decoding_order)
+    if confidence_source not in CONFIDENCE_SOURCES:
+        raise ValueError(f'confidence_source must be one of {sorted(CONFIDENCE_SOURCES)}, got {confidence_source!r}')
+    if decoding_order == 'random' and confidence_source in ('cond', 'uncond'):
+        raise ValueError(f'cannot combine decoding_order="random" with confidence_source={confidence_source!r}')
+    use_random = decoding_order == 'random' or confidence_source == 'random'
+    return use_random, ('random' if use_random else 'confidence')
 
 
 @dataclass(frozen=True)
@@ -148,14 +198,14 @@ def _step_guided_logits(
     model: torch.nn.Module,
     x_cond: torch.Tensor,
     x_uncond: torch.Tensor | None,
-    slot_idx: torch.Tensor,
+    positions: torch.Tensor,
     *,
     guidance: float,
     mask_id: int,
     use_amp_bf16: bool,
 ) -> torch.Tensor:
     guided, _, _ = _step_branch_log_probs(
-        model, x_cond, x_uncond, slot_idx,
+        model, x_cond, x_uncond, positions,
         guidance=guidance, mask_id=mask_id, use_amp_bf16=use_amp_bf16, need_branches=False,
     )
     return guided
@@ -181,29 +231,6 @@ def _gumbel_argmax_per_row(
         u.clamp_(min=tiny).log_().neg_().log_().mul_(-temperature).add_(logits[idx])
         out[idx] = u.argmax(-1)
     return out
-
-
-def _deterministic_slot_permutations(
-    num_slots: int,
-    batch_size: int,
-    *,
-    row_seeds: Sequence[int] | None,
-    generator: torch.Generator | None,
-    device: torch.device,
-) -> torch.Tensor:
-    """Per-row uniform random unmasking orders (batch-size-invariant when `row_seeds` is provided)."""
-    perms = torch.empty((batch_size, num_slots), dtype=torch.long)
-    if row_seeds is not None:
-        if len(row_seeds) != batch_size:
-            raise ValueError(f'row_seeds length ({len(row_seeds)}) != batch size ({batch_size})')
-        for idx, rseed in enumerate(row_seeds):
-            seed_val = (int(rseed) * 1_000_003 + 777_777) & 0x7FFF_FFFF_FFFF_FFFF
-            row_gen = torch.Generator().manual_seed(seed_val)
-            perms[idx] = torch.randperm(num_slots, generator=row_gen)
-    else:
-        for idx in range(batch_size):
-            perms[idx] = torch.randperm(num_slots, generator=generator)
-    return perms.to(device=device)
 
 
 def _compute_step_telemetry(
@@ -411,13 +438,20 @@ def sample_ettin_mdlm(
     generator: torch.Generator | None = None,
     row_seeds: Sequence[int] | None = None,
     use_amp_bf16: bool = False,
+    decoding_order: str = 'confidence',
     confidence_source: str = 'guided',
     sparse_masked_only: bool = False,
     collect_step_stats: bool = False,
 ) -> SampleResult:
-    """Table-free confidence-order MDLM sampler with fixed-width ask-only CFG and commit tracking."""
-    if confidence_source not in CONFIDENCE_SOURCES:
-        raise ValueError(f'confidence_source must be one of {sorted(CONFIDENCE_SOURCES)}, got {confidence_source!r}')
+    """Table-free MDLM sampler with fixed-width ask-only CFG, selectable decoding order, and commit tracking.
+
+    `decoding_order` must be `'confidence'` (softmax confidence unmasking) or `'random'` (LLaDA
+    Algorithm 4 per-team seeded random permutation over initially masked slots, projecting only the
+    `k` chosen positions per pass). `confidence_source` may additionally select `'guided'`, `'cond'`,
+    `'uncond'`, or `'random'` (equivalent to `decoding_order='random'`). When `row_seeds` is supplied,
+    both permutation order and Gumbel draws are batch-size-invariant.
+    """
+    use_random, _ = _resolve_decoding_mode(decoding_order, confidence_source)
     device = canvas_cond.device
     x_cond = canvas_cond.clone().to(dtype=torch.long)
     x_uncond = _resolve_uncond_canvas(
@@ -432,7 +466,9 @@ def sample_ettin_mdlm(
     per_row_masked = (x_cond.index_select(1, slot_idx) == mask_id).sum(dim=1)
     max_masked = int(per_row_masked.max().item()) if batch_size > 0 and num_slots > 0 else 0
     if max_masked == 0:
-        return SampleResult(ids=x_cond, slot_indices=slot_idx, commit_rank=commit_rank, commit_step=commit_step, steps_run=0)
+        return SampleResult(
+            ids=x_cond, slot_indices=slot_idx, commit_rank=commit_rank, commit_step=commit_step, steps_run=0,
+        )
 
     n_steps = max(1, min(int(steps), max_masked))
     plan = memory_bench.schedule(max_masked, n_steps)
@@ -440,8 +476,11 @@ def sample_ettin_mdlm(
     steps_run = 0
     step_stats: list[dict[str, float | int | None]] = []
     rand_order = (
-        _deterministic_slot_permutations(num_slots, batch_size, row_seeds=row_seeds, generator=generator, device=device)
-        if confidence_source == 'random' else None
+        _deterministic_order_permutations(
+            num_slots, batch_size, row_seeds=row_seeds, generator=generator, device=device,
+        )
+        if use_random
+        else None
     )
 
     for step_idx, k in enumerate(plan):
@@ -928,6 +967,7 @@ def evaluate_epoch_legality(
     known_train_lineups: set[tuple[str, ...]] | None = None,
     train_name_lengths: dict[str, dict[str, float]] | None = None,
     keep_samples: int = 0,
+    decoding_order: str = 'confidence',
     confidence_source: str = 'guided',
     sparse_masked_only: bool = False,
     collect_step_stats: bool = False,
@@ -937,6 +977,7 @@ def evaluate_epoch_legality(
         raise ValueError(f'n_teams must be >= 1 for per-epoch rule-breaking log, got {n_teams}')
     if steps < 1:
         raise ValueError(f'steps must be >= 1, got {steps}')
+    _, effective_order = _resolve_decoding_mode(decoding_order, confidence_source)
     t0 = time.perf_counter()
     was_training = model.training
     model.eval()
@@ -969,6 +1010,7 @@ def evaluate_epoch_legality(
                 steps=steps,
                 row_seeds=row_seeds,
                 use_amp_bf16=use_amp_bf16,
+                decoding_order=decoding_order,
                 confidence_source=confidence_source,
                 sparse_masked_only=sparse_masked_only,
                 collect_step_stats=collect_step_stats,
@@ -994,6 +1036,7 @@ def evaluate_epoch_legality(
         known_train_lineups=eff_lineups,
     )
     summary = aggregate_legality_verdicts(verdicts, known_train_lineups=eff_lineups)
+    summary['decoding_order'] = effective_order
     pad_diag = summarize_pad_diagnostics(
         filled_ids,
         commit_ranks,
@@ -1020,6 +1063,7 @@ def evaluate_epoch_legality(
                 'guidance': float(guidance),
                 'temperature': float(temperature),
                 'steps': int(steps),
+                'decoding_order': effective_order,
                 'prompt_header': prompt_header,
                 'legal': v['legal'],
                 'failed': v['failed'],

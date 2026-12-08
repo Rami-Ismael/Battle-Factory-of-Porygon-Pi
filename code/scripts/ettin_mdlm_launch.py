@@ -409,6 +409,18 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         help='Unguided (ask=n/a, g=1.0) paired-seed teams sampled per epoch for checkpoint selection',
     ),
     _KnobSpec(
+        field='guided_decoding_order', flag='--guided-decoding-order', scopes=frozenset({'train', 'supervisor'}),
+        choices=esample.DECODING_ORDERS, default=esample.DEFAULT_GUIDED_DECODING_ORDER,
+        render_policy='if_non_default',
+        help='Decoding order for guided per-epoch legality sampling (default: confidence)',
+    ),
+    _KnobSpec(
+        field='unguided_decoding_order', flag='--unguided-decoding-order', scopes=frozenset({'train', 'supervisor'}),
+        choices=esample.DECODING_ORDERS, default=esample.DEFAULT_UNGUIDED_DECODING_ORDER,
+        render_policy='if_non_default',
+        help='Decoding order for unguided per-epoch legality sampling and checkpoint selection (default: random)',
+    ),
+    _KnobSpec(
         field='max_train_rows', flag='--max-train-rows', scopes=frozenset({'train'}),
         arg_type=_positive_int, default=None, render_policy='never',
     ),
@@ -517,6 +529,8 @@ def _validate_recipe_and_selection(cfg: TrainConfig) -> None:
             'best_metric="unguided_illegal_share" requires unguided_legality_teams >= 1 '
             f'(got {cfg.unguided_legality_teams})'
         )
+    esample.validate_decoding_order(cfg.guided_decoding_order)
+    esample.validate_decoding_order(cfg.unguided_decoding_order)
     if cfg.global_attn_every_n_layers is not None and int(cfg.global_attn_every_n_layers) < 1:
         raise ValueError(f'global_attn_every_n_layers must be >= 1 or None, got {cfg.global_attn_every_n_layers}')
     eobj.validate_mask_mix(cfg.mask_mix)
@@ -682,6 +696,8 @@ class TrainConfig:
     legality_guidance: float = esample.DEFAULT_GUIDANCE
     legality_seed: int = esample.DEFAULT_LEGALITY_SEED
     unguided_legality_teams: int | None = None
+    guided_decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER
+    unguided_decoding_order: str = esample.DEFAULT_UNGUIDED_DECODING_ORDER
     matched_epochs: tuple[int, ...] = edata.MATCHED_EPOCHS
     max_train_rows: int | None = None
     max_val_rows: int | None = None
@@ -1220,6 +1236,10 @@ class EttinLaunch:
         ]
         if self.amp_bf16:
             cmd.append('--amp-bf16')
+        if self.config.guided_decoding_order != esample.DEFAULT_GUIDED_DECODING_ORDER:
+            cmd.extend(['--guided-decoding-order', self.config.guided_decoding_order])
+        if self.config.unguided_decoding_order != esample.DEFAULT_UNGUIDED_DECODING_ORDER:
+            cmd.extend(['--unguided-decoding-order', self.config.unguided_decoding_order])
         cmd.extend([
             '--auto-batch',
             '--target-vram-frac', str(float(self.config.target_vram_frac)),

@@ -41,6 +41,8 @@ class FakeDelimTokenizer:
     """Fast deterministic word/delimiter tokenizer mimicking Ettin's special tokens for offline unit tests."""
 
     def __init__(self) -> None:
+        self.cls_token = '[CLS]'
+        self.cls_token_id = 50281
         self.eos_token = None
         self.eos_token_id = None
         self.sep_token = '[SEP]'
@@ -49,7 +51,9 @@ class FakeDelimTokenizer:
         self.pad_token_id = 50283
         self.mask_token = '[MASK]'
         self.mask_token_id = 50284
-        self._stoi: dict[str, int] = {'|': 93, '\n': 187, '[SEP]': 50282, '[PAD]': 50283, '[MASK]': 50284}
+        self._stoi: dict[str, int] = {
+            '|': 93, '\n': 187, '[CLS]': 50281, '[SEP]': 50282, '[PAD]': 50283, '[MASK]': 50284,
+        }
         self._itos: dict[int, str] = {v: k for k, v in self._stoi.items()}
         self._next = 200
 
@@ -577,6 +581,194 @@ class TestNet84Bpe(unittest.TestCase):
             self.assertIn('echarts@6.1.0', html)
             self.assertIn('dataZoom', html)
             self.assertTrue((out_dir / 'rules-net84_bpe50k_endpad_shuffled.html').exists())
+
+    def test_bpe50k_random_order_defaults_cls_anchor_batch_invariance_and_resume(self) -> None:
+        args = btrain.build_arg_parser().parse_args([
+            '--arm', 'net84_bpe50k_endpad_shuffled', '--table', 't.npz', '--out-dir', 'out',
+        ])
+        self.assertEqual(args.guided_decoding_order, 'confidence')
+        self.assertEqual(args.unguided_decoding_order, 'random')
+        self.assertFalse(args.prepend_cls)
+
+        vocab = edata.load_regmb_vocab()
+        tok = FakeDelimTokenizer()
+        regmb_names = ipg.vocabulary()
+        rows = _sample_rows(vocab, n=12)
+        ws = np.linspace(0.3, 0.7, 12, dtype=np.float32)
+
+        # Small fast BPE model for CPU sampling + training checks.
+        seq_len = 24
+        model = bmodels.Net84Bpe50k(vocab_size=len(tok), max_seq_len=seq_len, d=32, nhead=4, nlayer=1, dropout=0.0)
+        model.eval()
+
+        # 1) Direct random-order invariants both without and with [CLS] prefix anchor.
+        for prefix_ids in ((), (tok.cls_token_id,)):
+            ids, ranks = btrain.sample_single_head_random(
+                model, 3, seq_len=seq_len, mask_id=tok.mask_token_id,
+                device=torch.device('cpu'), ask=None, guidance=1.0,
+                row_seeds=[101, 102, 103], prefix_ids=prefix_ids,
+            )
+            self.assertEqual(int((ids == tok.mask_token_id).sum().item()), 0)
+            if prefix_ids:
+                self.assertTrue((ids[:, 0] == tok.cls_token_id).all().item())
+                self.assertTrue((ranks[:, 0] == -1).all().item())
+            n_steps = seq_len - len(prefix_ids)
+            for i in range(3):
+                self.assertEqual(sorted(ranks[i, len(prefix_ids):].tolist()), list(range(n_steps)))
+
+        # 2) Batch-size invariance (legality_batch = 1 vs 4) and invalid decoding_order rejection.
+        enc_cls = btrain.ArmDataEncoder(
+            'net84_bpe50k_endpad_shuffled', vocab, tokenizer=tok, max_seq_len=seq_len, prepend_cls=True,
+        )
+        with self.assertRaisesRegex(ValueError, 'decoding_order'):
+            btrain.evaluate_legality_mode(
+                'net84_bpe50k_endpad_shuffled', model, enc_cls, lambda _p: 'invalid',
+                device=torch.device('cpu'), n_teams=2, ask=None, guidance=1.0,
+                seed=55, batch_size=2, regmb_names=regmb_names, known_train_keys=None,
+                decoding_order='invalid',
+            )
+        leg_b1 = btrain.evaluate_legality_mode(
+            'net84_bpe50k_endpad_shuffled', model, enc_cls, lambda _p: 'invalid',
+            device=torch.device('cpu'), n_teams=4, ask=None, guidance=1.0,
+            seed=777, batch_size=1, regmb_names=regmb_names, known_train_keys=None,
+            decoding_order='random', keep_samples=4,
+        )
+        leg_b4 = btrain.evaluate_legality_mode(
+            'net84_bpe50k_endpad_shuffled', model, enc_cls, lambda _p: 'invalid',
+            device=torch.device('cpu'), n_teams=4, ask=None, guidance=1.0,
+            seed=777, batch_size=4, regmb_names=regmb_names, known_train_keys=None,
+            decoding_order='random', keep_samples=4,
+        )
+        self.assertEqual(leg_b1['decoding_order'], 'random')
+        self.assertEqual(
+            [p['raw_text'] for p in leg_b1['sample_previews']],
+            [p['raw_text'] for p in leg_b4['sample_previews']],
+        )
+        self.assertEqual(leg_b1['illegal_share'], leg_b4['illegal_share'])
+        self.assertEqual(leg_b1['unreadable_share'], leg_b4['unreadable_share'])
+        self.assertEqual(leg_b1['errors_per_team'], leg_b4['errors_per_team'])
+
+        # 3) End-to-end BPE 50k training (without and with --prepend-cls), resume parity, and provenance checks.
+        class _StubValidator:
+            def __init__(self, showdown: Any = None) -> None:
+                pass
+
+            def __call__(self, text: str, fmt: str = '') -> str | None:
+                return None
+
+            def close(self) -> None:
+                pass
+
+        def _tiny_build(arm: str, *, vocab: Any, max_seq_len: int, seed: int = 0):
+            torch.manual_seed(seed)
+            m = bmodels.Net84Bpe50k(vocab_size=len(tok), max_seq_len=max_seq_len, d=32, nhead=4, nlayer=1, dropout=0.0)
+            return m, {'arm': arm, 'max_seq_len': max_seq_len}
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            npz_path = tmp_path / 'tiny_bpe.npz'
+            all_val = np.zeros(12, dtype=bool)
+            all_val[8:] = True
+            np.savez(npz_path, all_X=rows, all_W=ws, all_val=all_val)
+
+            # Use exact max_seq_len >= encoded rows (rows are ~180 tokens under FakeDelimTokenizer -> use 200).
+            enc_len = int(bdata.CompactBpeBatcher(tok, vocab, max_seq_len=272, prepend_cls=True).length_audit(rows).max_len) + 4
+
+            for prepend_cls in (False, True):
+                tag = 'cls' if prepend_cls else 'nocls'
+                common_kw = dict(
+                    arm='net84_bpe50k_endpad_shuffled',
+                    table_path=str(npz_path),
+                    epochs=2,
+                    global_batch=8,
+                    micro_batch=8,
+                    val_batch=4,
+                    legality_teams=2,
+                    legality_batch=2,
+                    max_seq_len=enc_len,
+                    prepend_cls=prepend_cls,
+                    device='cpu',
+                    amp_bf16=False,
+                    smoke=True,
+                    val_strata_t=(0.5,),
+                )
+                with (
+                    mock.patch.object(edata, 'load_nats_check_1024', return_value=(np.zeros((0, 84), dtype=np.int64), 'testsha')),
+                    mock.patch.object(btrain, 'load_ettin_tokenizer', return_value=tok),
+                    mock.patch.object(bmodels, 'build_arm_model', side_effect=_tiny_build),
+                    mock.patch.object(btrain.sv, 'Validator', _StubValidator),
+                ):
+                    doc_full = btrain.train_arm(btrain.RunConfig(out_dir=str(tmp_path / f'full_{tag}'), **common_kw))
+                    self.assertEqual(doc_full['guided_decoding_order'], 'confidence')
+                    self.assertEqual(doc_full['unguided_decoding_order'], 'random')
+                    self.assertEqual(doc_full['curves'][0]['decoding_order'], 'confidence')
+                    self.assertEqual(doc_full['curves'][0]['unguided']['decoding_order'], 'random')
+
+                    best_ck = btrain.ckpt_io.load_checkpoint(
+                        tmp_path / f'full_{tag}/net84_bpe50k_endpad_shuffled.pt', map_location='cpu',
+                    )
+                    self.assertEqual(best_ck['meta']['guided_decoding_order'], 'confidence')
+                    self.assertEqual(best_ck['meta']['unguided_decoding_order'], 'random')
+
+                    if not prepend_cls:
+                        continue
+                    # Resume parity + provenance mismatch + legacy confidence fallback on prepend_cls=True run.
+                    res_dir = tmp_path / 'res_cls'
+                    btrain.train_arm(btrain.RunConfig(out_dir=str(res_dir), stop_after_epoch=1, **common_kw))
+                    doc_res = btrain.train_arm(btrain.RunConfig(out_dir=str(res_dir), resume=True, **common_kw))
+                    self.assertEqual(doc_full['best_epoch'], doc_res['best_epoch'])
+                    self.assertEqual(doc_full['best_selection_key'], doc_res['best_selection_key'])
+                    self.assertAlmostEqual(
+                        doc_full['curves'][1]['unguided']['illegal_share'],
+                        doc_res['curves'][1]['unguided']['illegal_share'],
+                    )
+
+                    with self.assertRaisesRegex(ValueError, 'unguided_decoding_order'):
+                        btrain.train_arm(btrain.RunConfig(
+                            out_dir=str(res_dir), resume=True, unguided_decoding_order='confidence', **common_kw,
+                        ))
+
+                    # Legacy provenance omitting unguided_decoding_order defaults to 'confidence'.
+                    res_pt = res_dir / 'net84_bpe50k_endpad_shuffled_resume.pt'
+                    raw = btrain.ckpt_io.load_checkpoint(res_pt, map_location='cpu')
+                    raw['provenance'].pop('unguided_decoding_order', None)
+                    raw['epoch'] = 1
+                    raw['curves'] = raw['curves'][:1]
+                    torch.save(raw, res_pt)
+                    with self.assertRaisesRegex(ValueError, 'unguided_decoding_order'):
+                        btrain.train_arm(btrain.RunConfig(out_dir=str(res_dir), resume=True, **common_kw))
+                    doc_leg = btrain.train_arm(btrain.RunConfig(
+                        out_dir=str(res_dir), resume=True, unguided_decoding_order='confidence', **common_kw,
+                    ))
+                    self.assertEqual(doc_leg['unguided_decoding_order'], 'confidence')
+
+    def test_colab_net84_bpe_supervisor_decoding_order_flags(self) -> None:
+        import colab_net84_bpe_supervisor as sup
+
+        args = sup.build_arg_parser().parse_args(['--arm', 'net84_bpe50k_endpad_shuffled'])
+        self.assertIsNone(args.guided_decoding_order)
+        self.assertIsNone(args.unguided_decoding_order)
+
+        receipt = {
+            'gpu_name': 'NVIDIA L4',
+            'recommended_batches': {'passed': True, 'micro_batch': 64, 'val_batch': 128, 'legality_batch': 32},
+        }
+        cmd_default = sup.build_train_cmd(
+            'net84_bpe50k_endpad_shuffled',
+            epochs=80, global_batch=256, target_vram_frac=0.85, wandb_group='grp',
+            receipt=receipt, live_gpu='NVIDIA L4',
+        )
+        self.assertNotIn('--guided-decoding-order', cmd_default)
+        self.assertNotIn('--unguided-decoding-order', cmd_default)
+
+        cmd_override = sup.build_train_cmd(
+            'net84_bpe50k_endpad_shuffled',
+            epochs=80, global_batch=256, target_vram_frac=0.85, wandb_group='grp',
+            receipt=receipt, live_gpu='NVIDIA L4',
+            guided_decoding_order='random', unguided_decoding_order='confidence',
+        )
+        self.assertEqual(cmd_override[cmd_override.index('--guided-decoding-order') + 1], 'random')
+        self.assertEqual(cmd_override[cmd_override.index('--unguided-decoding-order') + 1], 'confidence')
 
 
 if __name__ == '__main__':
