@@ -324,7 +324,10 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         self.assertEqual(receipt['phases'], {})
         self.assertEqual(len(receipt['train_sweep']), 3)
         self.assertEqual([(r['global_batch'], r['micro_batch']) for r in receipt['train_sweep']], [(2, 2), (4, 4), (4, 2)])
-        self.assertIn('Training batch-size (no gradient accumulation) & precision sweep', md)
+        self.assertIn('Training optimization, batch-size, and precision sweep', md)
+        self.assertNotIn('% res)', md)
+        self.assertNotIn('no accum', md)
+        self.assertNotIn('Ranked phase breakdown', md)
 
 
     def test_chunked_lm_head_ce_backward_matches_full_loss_and_tied_gradients(self) -> None:
@@ -357,6 +360,203 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
                 torch.allclose(p_full.grad, p_chunk.grad, rtol=1e-4, atol=1e-4),
                 f'grad mismatch on {name}: max_diff={float((p_full.grad - p_chunk.grad).abs().max().item())}',
             )
+
+    def test_chunked_lm_head_ce_backward_handles_zero_masked_and_backbone_fn(self) -> None:
+        import torch
+
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=2, n_val=2)
+        batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
+        batch, _, _ = batcher.assemble(ds['train_x'][:2], ds['train_w'][:2])
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+
+        # u_mask=1.0 with t=0.0 produces zero masked tokens.
+        loss_zero = eprof.chunked_lm_head_ce_backward(
+            model, batch, mask_id=batcher.mask_id,
+            t_values=torch.zeros(2, dtype=torch.float32),
+            u_mask=torch.ones(batch.input_ids.shape, dtype=torch.float32),
+            use_amp_bf16=False, loss_weighting='uniform', chunk_tokens=8,
+        )
+        self.assertEqual(loss_zero, 0.0)
+
+        called = [0]
+
+        def _backbone(ids, mask):
+            called[0] += 1
+            return model.model(input_ids=ids, attention_mask=mask).last_hidden_state
+
+        loss_uni = eprof.chunked_lm_head_ce_backward(
+            model, batch, mask_id=batcher.mask_id,
+            t_values=torch.full((2,), 0.5, dtype=torch.float32),
+            u_mask=torch.zeros(batch.input_ids.shape, dtype=torch.float32),
+            use_amp_bf16=False, loss_weighting='uniform', chunk_tokens=16, backbone_fn=_backbone,
+        )
+        self.assertEqual(called[0], 1)
+        self.assertGreater(loss_uni, 0.0)
+
+    def test_train_timing_runs_outside_cuda_memory_snapshot(self) -> None:
+        import contextlib
+        from unittest import mock
+
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=4, n_val=2)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        snapshot_active = [False]
+        timed_inside_snapshot: list[bool] = []
+        orig_timed = eprof._timed_block
+
+        @contextlib.contextmanager
+        def _fake_snapshot(_dev, _path):
+            snapshot_active[0] = True
+            try:
+                yield
+            finally:
+                snapshot_active[0] = False
+
+        def _spy_timed(dev, fn):
+            timed_inside_snapshot.append(snapshot_active[0])
+            return orig_timed(dev, fn)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = eprof.ProfileConfig(
+                scale='17m', init_mode='random', table_path='synthetic', out_dir=tmp, device='cpu',
+                global_attn_every_n_layers=None, global_batch=4, micro_batch=2, auto_batch=False,
+                train_warmup_steps=0, train_timing_steps=1, train_profile_steps=1, phases=('train',), smoke=True,
+            )
+            with (
+                mock.patch.object(eprof, '_maybe_cuda_memory_snapshot', _fake_snapshot),
+                mock.patch.object(eprof, '_timed_block', _spy_timed),
+            ):
+                eprof.run_profile(cfg, model=model, tokenizer=tok, dataset=ds)
+        self.assertTrue(timed_inside_snapshot)
+        self.assertFalse(any(timed_inside_snapshot))
+
+    def test_dissect_decode_passes_scales_per_step_cost_and_unmasks_all_slots(self) -> None:
+        import torch
+
+        tok = FakeEttinTokenizer()
+        batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        seen_pastes: list[str] = []
+
+        def _record_validate(paste: str) -> str | None:
+            seen_pastes.append(paste)
+            return None
+
+        comp = eprof._dissect_decode_passes(
+            model, batcher, _record_validate, device=torch.device('cpu'), use_amp_bf16=False,
+            ask=None, guidance=1.0, batch_size=2, steps=4, seed=0, full_steps=40,
+        )
+        self.assertEqual(comp['steps'], 4)
+        self.assertEqual(comp['scaled_to_steps'], 40)
+        self.assertIn('judge_ms_per_team', comp)
+        self.assertAlmostEqual(sum(v['share_pct'] for v in comp['components'].values()), 100.0, delta=0.2)
+        for paste in seen_pastes:
+            self.assertNotIn('[MASK]', paste)
+
+    def test_sync_op_filter_excludes_casts_and_dedupes_nested_calls(self) -> None:
+        self.assertFalse(eprof._is_sync_op('aten::to'))
+        self.assertFalse(eprof._is_sync_op('aten::_to_copy'))
+        self.assertFalse(eprof._is_sync_op('aten::copy_'))
+        self.assertTrue(eprof._is_sync_op('aten::item'))
+        self.assertTrue(eprof._is_sync_op('cudaStreamSynchronize'))
+
+        cpu_rows = [
+            {'name': 'aten::item', 'count': 5},
+            {'name': 'aten::_local_scalar_dense', 'count': 5},
+            {'name': 'aten::nonzero', 'count': 2},
+        ]
+        self.assertEqual(eprof._count_sync_calls(cpu_rows), 7)
+
+        cuda_rows = [*cpu_rows, {'name': 'cudaStreamSynchronize', 'count': 6}]
+        self.assertEqual(eprof._count_sync_calls(cuda_rows), 6)
+
+    def test_sweep_records_oom_and_non_oom_error_without_losing_phases(self) -> None:
+        from unittest import mock
+        import torch
+
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=4, n_val=2)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+
+        calls = [0]
+
+        def _flaky_accumulate(*_args, **_kwargs):
+            calls[0] += 1
+            if calls[0] == 1:
+                raise torch.OutOfMemoryError('CUDA out of memory')
+            raise RuntimeError('inductor backend failure')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = eprof.ProfileConfig(
+                scale='17m', init_mode='random', table_path='synthetic', out_dir=tmp, device='cpu',
+                global_attn_every_n_layers=None, global_batch=4, micro_batch=2, auto_batch=False,
+                train_warmup_steps=1, train_timing_steps=1, phases=('probe',), constraint_probe_teams=2,
+                train_batch_sweep=((2, 2), (4, 4)), smoke=True,
+            )
+            with mock.patch.object(eprof.eobj.EttinMdlmObjective, 'accumulate_step', side_effect=_flaky_accumulate):
+                receipt = eprof.run_profile(cfg, model=model, tokenizer=tok, dataset=ds)
+            disk = json.loads((Path(tmp) / 'profile_receipt.json').read_text())
+            md = (Path(tmp) / 'profile_summary.md').read_text()
+
+        self.assertIn('probe', disk['phases'])
+        self.assertEqual(len(receipt['train_sweep']), 2)
+        self.assertTrue(receipt['train_sweep'][0]['oom'])
+        self.assertFalse(receipt['train_sweep'][1]['oom'])
+        self.assertIn('RuntimeError: inductor backend failure', receipt['train_sweep'][1]['error'])
+        self.assertIn('OOM', md)
+        self.assertIn('Error', md)
+
+    def test_format_profile_markdown_uses_standard_ml_terminology(self) -> None:
+        fake_receipt = {
+            'scale': '17m', 'device': 'cuda', 'device_name': 'NVIDIA L4', 'amp_bf16': True,
+            'torch_version': '2.7.1', 'global_attn_every_n_layers': 1, 'n_train': 214_055, 'n_val': 3_344,
+            'batches': {'global_batch': 128, 'micro_batch': 64, 'val_batch': 128, 'legality_batch': 64},
+            'config': {'val_strata_t': (0.1,) * 8, 'legality_teams': 64, 'legality_steps': 324},
+            'summary': {
+                'projected_total_epoch_seconds': 900.0, 'projected_total_epoch_minutes': 15.0,
+                'phases_ranked': [{
+                    'phase': 'train', 'full_epoch_seconds': 900.0, 'epoch_share_pct': 100.0,
+                    'measured_wall_seconds': 5.0, 'is_full_epoch_measured': False,
+                    'gpu_kernel_busy_pct': 92.0, 'host_device_sync_pct': 2.0,
+                    'peak_alloc_mib': 8000.0, 'peak_reserved_pct': 54.0,
+                }],
+                'components_ranked': [],
+            },
+            'train_sweep': [{
+                'label': 'Chunked LM-head cross-entropy (2,048-token chunks, eager, BF16 mixed precision)',
+                'global_batch': 256, 'micro_batch': 256, 'oom': False, 'full_epoch_steps': 837,
+                'ms_per_step': 900.0, 'teams_per_sec': 284.4, 'projected_epoch_seconds': 753.3,
+                'peak_alloc_mib': 9000.0, 'peak_reserved_pct': 54.1,
+            }],
+        }
+        md = eprof.format_profile_markdown(fake_receipt)
+        self.assertIn('reserved GPU memory', md)
+        self.assertNotIn('% res)', md)
+        self.assertNotIn('no accum', md)
+        self.assertNotIn('#1 Chunked CE', md)
+
+    def test_cli_validation_rejects_invalid_phases_and_batches(self) -> None:
+        import argparse
+
+        with self.assertRaises(argparse.ArgumentTypeError):
+            eprof._parse_phases('train,bogus_phase')
+        with self.assertRaises(argparse.ArgumentTypeError):
+            eprof._parse_batch_sweep('64:128')
+        bad_args = eprof.build_arg_parser().parse_args(['--global-batch', '0'])
+        with self.assertRaises(ValueError):
+            eprof.config_from_args(bad_args)
+
+    def test_resume_reconciles_finalized_checkpoint_and_epoch_timings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            res_json = Path(tmp) / 'run.json'
+            res_json.write_text(json.dumps({
+                'curves': [{'epoch': 1, 'step': 10, 'checkpoint_seconds': 1.25, 'epoch_seconds': 20.5}],
+            }))
+            resumed_curves = [{'epoch': 1, 'step': 10, 'checkpoint_seconds': 0.40, 'epoch_seconds': 19.65}]
+            etrain._reconcile_resumed_curve_timings(resumed_curves, res_json)
+        self.assertEqual(resumed_curves[0]['checkpoint_seconds'], 1.25)
+        self.assertEqual(resumed_curves[0]['epoch_seconds'], 20.5)
 
 
 if __name__ == '__main__':

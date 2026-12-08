@@ -88,9 +88,13 @@ PACKAGES: tuple[str, ...] = (
 )
 
 
+COMMIT_INTERVAL_SECONDS = 180.0
+
+
 def _stream(cmd: list[str], log_path: Path, env: dict[str, str], commit) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(log_path, 'a') as lf:
+    last_commit = time.monotonic()
+    with open(log_path, 'w') as lf:
         proc = subprocess.Popen(
             cmd,
             env=env,
@@ -105,6 +109,10 @@ def _stream(cmd: list[str], log_path: Path, env: dict[str, str], commit) -> int:
             sys.stdout.write(line)
             lf.write(line)
             lf.flush()
+            now = time.monotonic()
+            if now - last_commit >= COMMIT_INTERVAL_SECONDS:
+                commit()
+                last_commit = now
         rc = proc.wait()
         commit()
         return rc
@@ -197,12 +205,14 @@ if modal is not None:
     for _entry in VALIDATOR_ENTRIES:
         _local = VALIDATOR / _entry
         _remote = f'{REMOTE_VALIDATOR}/{_entry}'
-        image = (
-            image.add_local_dir(_local, _remote, ignore=['**/__pycache__/**', '**/.git/**'])
-            if _local.is_dir()
-            else image.add_local_file(_local, _remote)
-        )
-    image = image.add_local_file(TABLE_LOCAL, REMOTE_TABLE)
+        if _local.exists():
+            image = (
+                image.add_local_dir(_local, _remote, ignore=['**/__pycache__/**', '**/.git/**'])
+                if _local.is_dir()
+                else image.add_local_file(_local, _remote)
+            )
+    if TABLE_LOCAL.is_file():
+        image = image.add_local_file(TABLE_LOCAL, REMOTE_TABLE)
 
     volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
     hf_volume = modal.Volume.from_name(HF_VOLUME_NAME, create_if_missing=True)
