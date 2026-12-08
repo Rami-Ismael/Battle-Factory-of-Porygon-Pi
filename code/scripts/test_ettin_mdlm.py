@@ -3066,6 +3066,12 @@ class RandomOrderUnguided619Test(unittest.TestCase):
                 model, canvas[:1], batcher.slot_indices, mask_id=batcher.mask_id,
                 guidance=1.0, steps=4, row_seeds=[123], decoding_order='bogus',
             )
+        with self.assertRaisesRegex(ValueError, 'cannot combine'):
+            esample.sample_ettin_mdlm(
+                model, canvas[:1], batcher.slot_indices, mask_id=batcher.mask_id,
+                canvas_uncond=canvas[:1], guidance=1.0, steps=4, row_seeds=[123],
+                decoding_order='random', confidence_source='uncond',
+            )
 
         out_conf = esample.sample_ettin_mdlm(
             model, canvas, batcher.slot_indices, mask_id=batcher.mask_id,
@@ -3075,6 +3081,12 @@ class RandomOrderUnguided619Test(unittest.TestCase):
             model, canvas, batcher.slot_indices, mask_id=batcher.mask_id,
             guidance=1.0, temperature=1.0, steps=16, row_seeds=[77, 78, 79, 80], decoding_order='random',
         )
+        out_rand_src = esample.sample_ettin_mdlm(
+            model, canvas, batcher.slot_indices, mask_id=batcher.mask_id,
+            guidance=1.0, temperature=1.0, steps=16, row_seeds=[77, 78, 79, 80], confidence_source='random',
+        )
+        self.assertTrue(torch.equal(out_rand.ids, out_rand_src.ids))
+        self.assertTrue(torch.equal(out_rand.commit_rank, out_rand_src.commit_rank))
         # Invariants: zero [MASK] remaining, prompt/visible tokens never overwritten, valid commit ranks.
         self.assertEqual(int((out_rand.ids == tok.mask_token_id).sum().item()), 0)
         for row_idx in range(4):
