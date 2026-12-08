@@ -234,6 +234,183 @@ def _norm_key(s: str) -> str:
     return re.sub(r'[^a-z0-9]+', '', str(s).lower())
 
 
+def _compute_field_commit_ranks(
+    slot_toks: np.ndarray,
+    commit_ranks: np.ndarray,
+    meta: Sequence[dict[str, Any]],
+    *,
+    pad_id: int,
+) -> tuple[dict[str, dict[str, float | None]], list[int], dict[str, list[float]]]:
+    n_teams, n_toks = commit_ranks.shape
+    denom = float(max(n_toks - 1, 1))
+    by_all: dict[str, list[float]] = {f: [] for f in FIELD_ORDER}
+    by_content: dict[str, list[float]] = {f: [] for f in FIELD_ORDER}
+    by_pad: dict[str, list[float]] = {f: [] for f in FIELD_ORDER}
+    by_first: dict[str, list[float]] = {f: [] for f in FIELD_ORDER}
+    by_last: dict[str, list[float]] = {f: [] for f in FIELD_ORDER}
+
+    for sm in meta:
+        f = sm['field']
+        if f not in by_all:
+            continue
+        toks = slot_toks[:, sm['flat_start']:sm['flat_end']]
+        ranks = commit_ranks[:, sm['flat_start']:sm['flat_end']]
+        is_pad = toks == int(pad_id)
+        by_all[f].extend(ranks.ravel().tolist())
+        by_content[f].extend(ranks[~is_pad].tolist())
+        by_pad[f].extend(ranks[is_pad].tolist())
+        by_first[f].extend(ranks[:, 0].tolist())
+        for r_idx in range(n_teams):
+            non_pad_r = ranks[r_idx][~is_pad[r_idx]]
+            if non_pad_r.size > 0:
+                by_last[f].append(float(non_pad_r.max()))
+
+    field_ranks: dict[str, dict[str, float | None]] = {}
+    for f in FIELD_ORDER:
+        mc, mp = _safe_mean(by_content[f]), _safe_mean(by_pad[f])
+        field_ranks[f] = {
+            'mean_pass_all': _safe_mean(by_all[f]),
+            'median_pass_all': _safe_median(by_all[f]),
+            'mean_pass_content': mc,
+            'median_pass_content': _safe_median(by_content[f]),
+            'mean_rank_norm_content': None if mc is None else round(mc / denom, 4),
+            'mean_pass_pad': mp,
+            'mean_rank_norm_pad': None if mp is None else round(mp / denom, 4),
+            'mean_pass_first_tok': _safe_mean(by_first[f]),
+            'median_pass_first_tok': _safe_median(by_first[f]),
+            'mean_pass_last_content': _safe_mean(by_last[f]),
+        }
+
+    pass_grid = list(range(0, n_toks, 20))
+    if pass_grid[-1] != n_toks - 1:
+        pass_grid.append(n_toks - 1)
+    cum_by_field: dict[str, list[float]] = {}
+    for f in FIELD_ORDER:
+        arr = np.asarray(by_content[f], dtype=np.float64)
+        cum_by_field[f] = (
+            [round(float((arr <= p).mean()), 4) for p in pass_grid]
+            if arr.size > 0 else [0.0 for _ in pass_grid]
+        )
+    return field_ranks, pass_grid, cum_by_field
+
+
+def _scan_mon_ordering(
+    row_toks: np.ndarray,
+    row_ranks: np.ndarray,
+    mon_slot_map: dict[str, list[dict[str, Any]]],
+    *,
+    sp_start: float,
+    sp_done: float,
+    pad_id: int,
+    before_sp_first_num: dict[str, int],
+    before_sp_done_num: dict[str, int],
+    before_sp_den: dict[str, int],
+) -> tuple[int, float | None, list[float], list[float]]:
+    non_sp_before = 0
+    item_start: float | None = None
+    move_starts: list[float] = []
+    stat_passes: list[float] = []
+    for f in FIELD_ORDER:
+        if f == 'species':
+            continue
+        for sm in mon_slot_map[f]:
+            toks = row_toks[sm['flat_start']:sm['flat_end']]
+            ranks = row_ranks[sm['flat_start']:sm['flat_end']]
+            nonpad_r = ranks[toks != int(pad_id)]
+            if f == 'item':
+                item_start = float(ranks[0])
+            elif f == 'moves':
+                move_starts.append(float(ranks[0]))
+            elif f == 'statPoints':
+                stat_passes.append(float(ranks[0]))
+            if nonpad_r.size > 0:
+                n_bf = int((nonpad_r < sp_start).sum())
+                before_sp_first_num[f] += n_bf
+                before_sp_done_num[f] += int((nonpad_r < sp_done).sum())
+                before_sp_den[f] += int(nonpad_r.size)
+                non_sp_before += n_bf
+    return non_sp_before, item_start, move_starts, stat_passes
+
+
+def _record_mon_moves(
+    mon: dict[str, Any],
+    row_toks: np.ndarray,
+    row_ranks: np.ndarray,
+    move_slots: Sequence[dict[str, Any]],
+    *,
+    sp_start: float,
+    sp_done: float,
+    pad_id: int,
+    regmb_moves: frozenset[str],
+    unlearnable_pairs: set[tuple[str, str]],
+    move_stats: dict[str, dict[str, Any]],
+    unlearnable_examples: collections.Counter[str],
+    unknown_move_examples: collections.Counter[str],
+) -> None:
+    sp_key = _norm_key(mon['species'])
+    seen_moves: set[str] = set()
+    for mv_i, mv_sm in enumerate(move_slots):
+        mv_name = str(mon['moves'][mv_i]).strip() if mv_i < len(mon['moves']) else ''
+        if not mv_name:
+            continue
+        mv_toks = row_toks[mv_sm['flat_start']:mv_sm['flat_end']]
+        mv_first = float(row_ranks[mv_sm['flat_start']])
+        mv_key = _norm_key(mv_name)
+        if mv_key not in regmb_moves:
+            bucket = 'unknown_regmb'
+            unknown_move_examples[mv_name] += 1
+        elif mv_key in seen_moves:
+            bucket = 'duplicate_on_mon'
+        elif (sp_key, mv_key) in unlearnable_pairs:
+            bucket = 'unlearnable_valid'
+            unlearnable_examples[f"{mon['species']} -> {mv_name}"] += 1
+        else:
+            bucket = 'legal'
+        seen_moves.add(mv_key)
+        st = move_stats[bucket]
+        st['count'] += 1
+        st['first_pass'].append(mv_first)
+        st['before_sp_first'] += int(mv_first < sp_start)
+        st['before_sp_done'] += int(mv_first < sp_done)
+        st['mid_pad'] += int(esample.has_mid_slot_pad(mv_toks.tolist(), pad_id))
+
+
+def _record_team_dups(
+    team: Sequence[dict[str, Any]],
+    row_sp_starts: Sequence[float],
+    row_nonsp_before: Sequence[int],
+    dup_acc: dict[str, Any],
+) -> None:
+    by_sp: dict[str, list[int]] = collections.defaultdict(list)
+    for m_idx in range(6):
+        by_sp[str(team[m_idx]['species'])].append(m_idx)
+    has_dup = False
+    for sp_name, idxs in by_sp.items():
+        if len(idxs) > 1:
+            has_dup = True
+            ordered = sorted(idxs, key=lambda idx: row_sp_starts[idx])
+            first_i = ordered[0]
+            for later_i in ordered[1:]:
+                dup_acc['counter'][sp_name] += 1
+                dup_acc['first'].append(row_sp_starts[first_i])
+                dup_acc['second'].append(row_sp_starts[later_i])
+                dup_acc['delta'].append(row_sp_starts[later_i] - row_sp_starts[first_i])
+                dup_acc['second_nonsp'].append(row_nonsp_before[later_i])
+        else:
+            dup_acc['nondup_nonsp'].append(row_nonsp_before[idxs[0]])
+    if has_dup:
+        dup_acc['teams'] += 1
+
+
+def _parse_unlearnable_pairs(verdict: dict[str, Any]) -> set[tuple[str, str]]:
+    pairs: set[tuple[str, str]] = set()
+    for err in (verdict.get('showdown_errors') or ()):
+        m_cl = _CANT_LEARN_RE.match(str(err).strip())
+        if m_cl:
+            pairs.add((_norm_key(m_cl.group(1)), _norm_key(m_cl.group(2))))
+    return pairs
+
+
 def compute_trajectory_forensics(
     filled_ids: np.ndarray,
     commit_ranks: np.ndarray,
@@ -244,99 +421,32 @@ def compute_trajectory_forensics(
     regmb_names: dict[str, frozenset[str]],
 ) -> tuple[dict[str, Any], list[list[dict[str, Any]]]]:
     """Compute per-field commit ranks, before-species order rates, duplicate-species and illegal-move forensics."""
-    n_teams, n_toks = commit_ranks.shape
-    denom = float(max(n_toks - 1, 1))
+    n_teams = commit_ranks.shape[0]
     slot_pos = np.array([p for s in slots for p in range(s.first_token, s.first_token + s.length)], dtype=np.int64)
-    slot_toks = filled_ids[:, slot_pos]  # [N, 324]
+    slot_toks = filled_ids[:, slot_pos]
     meta = _slot_metadata(slots)
+    field_commit_ranks, pass_grid, cum_commit_by_field = _compute_field_commit_ranks(
+        slot_toks, commit_ranks, meta, pad_id=pad_id
+    )
 
-    # 1. Per-field commit rank summaries (all, content, pad, first token, last content token)
-    by_field_all: dict[str, list[float]] = {f: [] for f in FIELD_ORDER}
-    by_field_content: dict[str, list[float]] = {f: [] for f in FIELD_ORDER}
-    by_field_pad: dict[str, list[float]] = {f: [] for f in FIELD_ORDER}
-    by_field_first: dict[str, list[float]] = {f: [] for f in FIELD_ORDER}
-    by_field_last_content: dict[str, list[float]] = {f: [] for f in FIELD_ORDER}
-
-    for sm in meta:
-        f = sm['field']
-        if f not in by_field_all:
-            continue
-        toks = slot_toks[:, sm['flat_start']:sm['flat_end']]
-        ranks = commit_ranks[:, sm['flat_start']:sm['flat_end']]
-        is_pad = toks == int(pad_id)
-        by_field_all[f].extend(ranks.ravel().tolist())
-        if bool((~is_pad).any()):
-            by_field_content[f].extend(ranks[~is_pad].tolist())
-        if bool(is_pad.any()):
-            by_field_pad[f].extend(ranks[is_pad].tolist())
-        by_field_first[f].extend(ranks[:, 0].tolist())
-        for r_idx in range(n_teams):
-            non_pad_r = ranks[r_idx][~is_pad[r_idx]]
-            if non_pad_r.size > 0:
-                by_field_last_content[f].append(float(non_pad_r.max()))
-
-    field_commit_ranks: dict[str, dict[str, float | None]] = {}
-    for f in FIELD_ORDER:
-        mc = _safe_mean(by_field_content[f])
-        mf = _safe_mean(by_field_first[f])
-        ml = _safe_mean(by_field_last_content[f])
-        mp = _safe_mean(by_field_pad[f])
-        ma = _safe_mean(by_field_all[f])
-        field_commit_ranks[f] = {
-            'mean_pass_all': ma,
-            'median_pass_all': _safe_median(by_field_all[f]),
-            'mean_pass_content': mc,
-            'median_pass_content': _safe_median(by_field_content[f]),
-            'mean_rank_norm_content': None if mc is None else round(mc / denom, 4),
-            'mean_pass_pad': mp,
-            'mean_rank_norm_pad': None if mp is None else round(mp / denom, 4),
-            'mean_pass_first_tok': mf,
-            'median_pass_first_tok': _safe_median(by_field_first[f]),
-            'mean_pass_last_content': ml,
-        }
-
-    # 2. Cumulative content-commit curve by field across pass checkpoints
-    pass_grid = list(range(0, n_toks, 20))
-    if pass_grid[-1] != n_toks - 1:
-        pass_grid.append(n_toks - 1)
-    cum_commit_by_field: dict[str, list[float]] = {}
-    for f in FIELD_ORDER:
-        arr = np.asarray(by_field_content[f], dtype=np.float64)
-        if arr.size == 0:
-            cum_commit_by_field[f] = [0.0 for _ in pass_grid]
-        else:
-            cum_commit_by_field[f] = [round(float((arr <= p).mean()), 4) for p in pass_grid]
-
-    # 3. Per-Pokémon slot ordering vs own species, duplicate-species & illegal-move forensics
-    mon_slots: list[dict[str, list[dict[str, Any]]]] = [
-        {f: [] for f in FIELD_ORDER} for _ in range(6)
-    ]
+    mon_slots: list[dict[str, list[dict[str, Any]]]] = [{f: [] for f in FIELD_ORDER} for _ in range(6)]
     for sm in meta:
         if 0 <= sm['mon_idx'] < 6 and sm['field'] in mon_slots[sm['mon_idx']]:
             mon_slots[sm['mon_idx']][sm['field']].append(sm)
 
-    before_sp_first_num: dict[str, int] = {f: 0 for f in FIELD_ORDER if f != 'species'}
-    before_sp_done_num: dict[str, int] = {f: 0 for f in FIELD_ORDER if f != 'species'}
-    before_sp_den: dict[str, int] = {f: 0 for f in FIELD_ORDER if f != 'species'}
-    non_sp_before_sp_first_counts: list[int] = []
+    before_sp_first_num = {f: 0 for f in FIELD_ORDER if f != 'species'}
+    before_sp_done_num = {f: 0 for f in FIELD_ORDER if f != 'species'}
+    before_sp_den = {f: 0 for f in FIELD_ORDER if f != 'species'}
+    non_sp_before_counts: list[int] = []
     sorted_sp_starts: list[list[float]] = []
-
-    # Duplicate-species tracking
-    dup_teams = 0
-    dup_first_passes: list[float] = []
-    dup_second_passes: list[float] = []
-    dup_delta_passes: list[float] = []
-    dup_second_nonsp_before: list[int] = []
-    nondup_nonsp_before: list[int] = []
-    dup_species_counter: collections.Counter[str] = collections.Counter()
-
-    # Illegal-move tracking
+    dup_acc: dict[str, Any] = {
+        'teams': 0, 'first': [], 'second': [], 'delta': [],
+        'second_nonsp': [], 'nondup_nonsp': [], 'counter': collections.Counter(),
+    }
     regmb_moves = regmb_names.get('moves', frozenset())
     move_stats: dict[str, dict[str, Any]] = {
-        'legal': {'count': 0, 'first_pass': [], 'before_sp_first': 0, 'before_sp_done': 0, 'mid_pad': 0},
-        'unlearnable_valid': {'count': 0, 'first_pass': [], 'before_sp_first': 0, 'before_sp_done': 0, 'mid_pad': 0},
-        'unknown_regmb': {'count': 0, 'first_pass': [], 'before_sp_first': 0, 'before_sp_done': 0, 'mid_pad': 0},
-        'duplicate_on_mon': {'count': 0, 'first_pass': [], 'before_sp_first': 0, 'before_sp_done': 0, 'mid_pad': 0},
+        k: {'count': 0, 'first_pass': [], 'before_sp_first': 0, 'before_sp_done': 0, 'mid_pad': 0}
+        for k in ('legal', 'unlearnable_valid', 'unknown_regmb', 'duplicate_on_mon')
     }
     unlearnable_examples: collections.Counter[str] = collections.Counter()
     unknown_move_examples: collections.Counter[str] = collections.Counter()
@@ -346,18 +456,10 @@ def compute_trajectory_forensics(
         v = verdicts[row_idx]
         team = v.get('team')
         has_team = team is not None and len(team) == 6 and all(mon is not None for mon in team)
-
-        # Parse Showdown unlearnable (species, move) pairs for this team.
-        unlearnable_pairs: set[tuple[str, str]] = set()
-        for err in (v.get('showdown_errors') or ()):
-            m_cl = _CANT_LEARN_RE.match(str(err).strip())
-            if m_cl:
-                unlearnable_pairs.add((_norm_key(m_cl.group(1)), _norm_key(m_cl.group(2))))
-
+        unlearnable_pairs = _parse_unlearnable_pairs(v)
         row_sp_starts: list[float] = []
-        row_sp_dones: list[float] = []
         row_nonsp_before: list[int] = []
-        row_slot_summaries: list[dict[str, Any]] = []
+        row_summaries: list[dict[str, Any]] = []
 
         for m_idx in range(6):
             sp_sm = mon_slots[m_idx]['species'][0]
@@ -365,107 +467,40 @@ def compute_trajectory_forensics(
             sp_ranks = commit_ranks[row_idx, sp_sm['flat_start']:sp_sm['flat_end']]
             sp_nonpad = sp_ranks[sp_toks != int(pad_id)]
             sp_start = float(sp_ranks[0])
-            sp_done = float(sp_nonpad.max()) if sp_nonpad.size > 0 else float(sp_ranks[0])
+            sp_done = float(sp_nonpad.max()) if sp_nonpad.size > 0 else sp_start
             row_sp_starts.append(sp_start)
-            row_sp_dones.append(sp_done)
 
-            non_sp_before_this = 0
-            item_start: float | None = None
-            move_starts: list[float] = []
-            stat_passes: list[float] = []
-
-            for f in FIELD_ORDER:
-                if f == 'species':
-                    continue
-                for sm in mon_slots[m_idx][f]:
-                    toks = slot_toks[row_idx, sm['flat_start']:sm['flat_end']]
-                    ranks = commit_ranks[row_idx, sm['flat_start']:sm['flat_end']]
-                    nonpad_r = ranks[toks != int(pad_id)]
-                    if f == 'item':
-                        item_start = float(ranks[0])
-                    elif f == 'moves':
-                        move_starts.append(float(ranks[0]))
-                    elif f == 'statPoints':
-                        stat_passes.append(float(ranks[0]))
-                    if nonpad_r.size > 0:
-                        n_bf = int((nonpad_r < sp_start).sum())
-                        n_bd = int((nonpad_r < sp_done).sum())
-                        before_sp_first_num[f] += n_bf
-                        before_sp_done_num[f] += n_bd
-                        before_sp_den[f] += int(nonpad_r.size)
-                        non_sp_before_this += n_bf
-
-            non_sp_before_sp_first_counts.append(non_sp_before_this)
-            row_nonsp_before.append(non_sp_before_this)
-
-            mon_sp_name = str(team[m_idx]['species']) if has_team else None
-            row_slot_summaries.append({
+            non_sp_before, item_start, move_starts, stat_passes = _scan_mon_ordering(
+                slot_toks[row_idx], commit_ranks[row_idx], mon_slots[m_idx],
+                sp_start=sp_start, sp_done=sp_done, pad_id=pad_id,
+                before_sp_first_num=before_sp_first_num,
+                before_sp_done_num=before_sp_done_num,
+                before_sp_den=before_sp_den,
+            )
+            non_sp_before_counts.append(non_sp_before)
+            row_nonsp_before.append(non_sp_before)
+            row_summaries.append({
                 'slot': m_idx + 1,
-                'species': mon_sp_name,
+                'species': str(team[m_idx]['species']) if has_team else None,
                 'species_start_pass': int(sp_start),
                 'species_done_pass': int(sp_done),
                 'item_start_pass': None if item_start is None else int(item_start),
                 'moves_start_passes': [int(x) for x in move_starts],
                 'stat_mean_pass': round(float(np.mean(stat_passes)), 1) if stat_passes else None,
-                'non_species_content_before_species_start': int(non_sp_before_this),
+                'non_species_content_before_species_start': int(non_sp_before),
             })
-
-            # Move-level forensics for readable Pokémon
             if has_team:
-                mon = team[m_idx]
-                sp_key = _norm_key(mon['species'])
-                seen_moves: set[str] = set()
-                for mv_i, mv_sm in enumerate(mon_slots[m_idx]['moves']):
-                    mv_name = str(mon['moves'][mv_i]).strip() if mv_i < len(mon['moves']) else ''
-                    if not mv_name:
-                        continue
-                    mv_toks = slot_toks[row_idx, mv_sm['flat_start']:mv_sm['flat_end']]
-                    mv_ranks = commit_ranks[row_idx, mv_sm['flat_start']:mv_sm['flat_end']]
-                    mv_first = float(mv_ranks[0])
-                    mv_key = _norm_key(mv_name)
-                    mid_pad = int(esample.has_mid_slot_pad(mv_toks.tolist(), pad_id))
-                    if mv_key not in regmb_moves:
-                        bucket = 'unknown_regmb'
-                        unknown_move_examples[mv_name] += 1
-                    elif mv_key in seen_moves:
-                        bucket = 'duplicate_on_mon'
-                    elif (sp_key, mv_key) in unlearnable_pairs:
-                        bucket = 'unlearnable_valid'
-                        unlearnable_examples[f"{mon['species']} -> {mv_name}"] += 1
-                    else:
-                        bucket = 'legal'
-                    seen_moves.add(mv_key)
-                    st = move_stats[bucket]
-                    st['count'] += 1
-                    st['first_pass'].append(mv_first)
-                    st['before_sp_first'] += int(mv_first < sp_start)
-                    st['before_sp_done'] += int(mv_first < sp_done)
-                    st['mid_pad'] += mid_pad
+                _record_mon_moves(
+                    team[m_idx], slot_toks[row_idx], commit_ranks[row_idx], mon_slots[m_idx]['moves'],
+                    sp_start=sp_start, sp_done=sp_done, pad_id=pad_id, regmb_moves=regmb_moves,
+                    unlearnable_pairs=unlearnable_pairs, move_stats=move_stats,
+                    unlearnable_examples=unlearnable_examples, unknown_move_examples=unknown_move_examples,
+                )
 
         sorted_sp_starts.append(sorted(row_sp_starts))
-        per_team_slot_summaries.append(row_slot_summaries)
-
-        # Duplicate-species analysis within this team
+        per_team_slot_summaries.append(row_summaries)
         if has_team:
-            by_sp: dict[str, list[int]] = collections.defaultdict(list)
-            for m_idx in range(6):
-                by_sp[str(team[m_idx]['species'])].append(m_idx)
-            has_dup = False
-            for sp_name, idxs in by_sp.items():
-                if len(idxs) > 1:
-                    has_dup = True
-                    ordered = sorted(idxs, key=lambda idx: row_sp_starts[idx])
-                    first_i = ordered[0]
-                    for later_i in ordered[1:]:
-                        dup_species_counter[sp_name] += 1
-                        dup_first_passes.append(row_sp_starts[first_i])
-                        dup_second_passes.append(row_sp_starts[later_i])
-                        dup_delta_passes.append(row_sp_starts[later_i] - row_sp_starts[first_i])
-                        dup_second_nonsp_before.append(row_nonsp_before[later_i])
-                else:
-                    nondup_nonsp_before.append(row_nonsp_before[idxs[0]])
-            if has_dup:
-                dup_teams += 1
+            _record_team_dups(team, row_sp_starts, row_nonsp_before, dup_acc)
 
     before_species_rates = {
         f: {
@@ -477,33 +512,30 @@ def compute_trajectory_forensics(
         }
         for f in FIELD_ORDER if f != 'species'
     }
-
     sorted_sp_arr = np.asarray(sorted_sp_starts, dtype=np.float64)
     mean_species_order_passes = [round(float(sorted_sp_arr[:, j].mean()), 2) for j in range(6)] if sorted_sp_arr.size else []
-
-    move_forensics: dict[str, Any] = {}
-    for bucket, st in move_stats.items():
-        c = int(st['count'])
-        move_forensics[bucket] = {
-            'count': c,
+    move_forensics: dict[str, Any] = {
+        bucket: {
+            'count': int(st['count']),
             'mean_first_pass': _safe_mean(st['first_pass']),
             'median_first_pass': _safe_median(st['first_pass']),
-            'pct_before_species_first': round(st['before_sp_first'] / c, 4) if c > 0 else None,
-            'pct_before_species_done': round(st['before_sp_done'] / c, 4) if c > 0 else None,
-            'mid_slot_pad_rate': round(st['mid_pad'] / c, 4) if c > 0 else None,
+            'pct_before_species_first': round(st['before_sp_first'] / st['count'], 4) if st['count'] > 0 else None,
+            'pct_before_species_done': round(st['before_sp_done'] / st['count'], 4) if st['count'] > 0 else None,
+            'mid_slot_pad_rate': round(st['mid_pad'] / st['count'], 4) if st['count'] > 0 else None,
         }
+        for bucket, st in move_stats.items()
+    }
     move_forensics['top_unlearnable_pairs'] = [[k, c] for k, c in unlearnable_examples.most_common(12)]
     move_forensics['top_unknown_moves'] = [[k, c] for k, c in unknown_move_examples.most_common(12)]
-
     dup_forensics = {
-        'teams_with_dup_species': int(dup_teams),
-        'dup_species_instances': len(dup_second_passes),
-        'first_copy_mean_pass': _safe_mean(dup_first_passes),
-        'second_copy_mean_pass': _safe_mean(dup_second_passes),
-        'delta_pass_mean': _safe_mean(dup_delta_passes),
-        'second_copy_nonsp_before_mean': _safe_mean(dup_second_nonsp_before),
-        'nondup_slot_nonsp_before_mean': _safe_mean(nondup_nonsp_before),
-        'top_duplicated_species': [[k, c] for k, c in dup_species_counter.most_common(10)],
+        'teams_with_dup_species': int(dup_acc['teams']),
+        'dup_species_instances': len(dup_acc['second']),
+        'first_copy_mean_pass': _safe_mean(dup_acc['first']),
+        'second_copy_mean_pass': _safe_mean(dup_acc['second']),
+        'delta_pass_mean': _safe_mean(dup_acc['delta']),
+        'second_copy_nonsp_before_mean': _safe_mean(dup_acc['second_nonsp']),
+        'nondup_slot_nonsp_before_mean': _safe_mean(dup_acc['nondup_nonsp']),
+        'top_duplicated_species': [[k, c] for k, c in dup_acc['counter'].most_common(10)],
     }
 
     forensics = {
@@ -511,7 +543,7 @@ def compute_trajectory_forensics(
         'pass_grid': pass_grid,
         'cum_content_commit_by_field': cum_commit_by_field,
         'before_own_species_rates': before_species_rates,
-        'mean_non_species_content_before_own_species_first': _safe_mean(non_sp_before_sp_first_counts),
+        'mean_non_species_content_before_own_species_first': _safe_mean(non_sp_before_counts),
         'mean_species_commit_passes_sorted_6': mean_species_order_passes,
         'duplicate_species_forensics': dup_forensics,
         'illegal_move_forensics': move_forensics,
@@ -1020,6 +1052,98 @@ def _print_bpe_row(label: str, arm_res: dict[str, Any]) -> None:
     )
 
 
+def _run_ettin_checkpoints(
+    args: argparse.Namespace,
+    ettin_specs: Sequence[EttinArmSpec],
+    results: dict[str, Any],
+    out_path: Path,
+    *,
+    val: Any,
+    vocab: edata.RegMBVocab,
+    regmb_names: dict[str, frozenset[str]],
+    known_keys: set[tuple[tuple[Any, ...], ...]] | None,
+    known_lineups: set[tuple[str, ...]] | None,
+    device: torch.device,
+    use_amp: bool,
+) -> Any:
+    tok: Any = None
+    batcher: edata.EttinFastBatcher | None = None
+    for label, ck_path in parse_labeled_paths(args.ettin_ckpt):
+        model, meta = eckpt.load_ema_checkpoint(ck_path, device=device)
+        if tok is None:
+            tok = eckpt.load_tokenizer(meta['scale'])
+        if batcher is None:
+            batcher = edata.EttinFastBatcher(tok, vocab)
+        ck_entry = results['ettin_checkpoints'].setdefault(label, {'checkpoint': meta, 'arms': {}})
+        ck_entry['checkpoint'] = meta
+        for spec in ettin_specs:
+            if args.resume and spec.arm_id in ck_entry['arms']:
+                print(f'[{label} | {spec.arm_id}] skipped (already in {out_path.name})', flush=True)
+                continue
+            arm_res = run_ettin_arm(
+                model, batcher, val, spec,
+                device=device, n_teams=int(args.n_teams), steps=int(args.steps), seed=int(args.seed),
+                batch_size=int(args.batch_size), rand_batch_size=int(args.rand_batch_size),
+                temperature=float(args.temperature), use_amp_bf16=use_amp,
+                sparse_masked_only=bool(args.sparse_masked_only), regmb_names=regmb_names,
+                known_train_keys=known_keys, known_train_lineups=known_lineups, keep_samples=int(args.keep_samples),
+            )
+            ck_entry['arms'][spec.arm_id] = arm_res
+            eckpt.atomic_write_json(out_path, results)
+            _print_ettin_row(label, arm_res)
+        del model
+        if device.type == 'mps':
+            torch.mps.empty_cache()
+    return tok
+
+
+def _run_bpe_checkpoints(
+    args: argparse.Namespace,
+    bpe_specs: Sequence[ClsBpeArmSpec],
+    results: dict[str, Any],
+    out_path: Path,
+    *,
+    tok: Any,
+    val: Any,
+    regmb_names: dict[str, frozenset[str]],
+    known_keys: set[tuple[tuple[Any, ...], ...]] | None,
+    known_lineups: set[tuple[str, ...]] | None,
+    device: torch.device,
+) -> None:
+    for label, ck_path in parse_labeled_paths(args.cls_bpe_ckpt):
+        model, meta = load_cls_bpe_checkpoint(ck_path, device=device)
+        if tok is None:
+            tok = eckpt.load_tokenizer('17m')
+        eos_token, eos_id = bdata.resolve_eos_token(tok)
+        prepend_cls = bool(meta.get('prepend_cls', False))
+        cls_token = getattr(tok, 'cls_token', '[CLS]') if prepend_cls else None
+        cls_id = int(getattr(tok, 'cls_token_id', ETTIN_CLS_ID)) if prepend_cls else None
+        prefix_ids = (cls_id,) if cls_id is not None else ()
+        seq_len = int(meta.get('max_seq_len', bdata.MAX_SEQ_LEN))
+        mask_id = int((meta.get('model_meta') or {}).get('mask_id', bdata.ETTIN_MASK_ID))
+
+        ck_entry = results['cls_bpe_checkpoints'].setdefault(label, {'checkpoint': meta, 'arms': {}})
+        ck_entry['checkpoint'] = meta
+        for spec in bpe_specs:
+            if args.resume and spec.arm_id in ck_entry['arms']:
+                print(f'[{label} | {spec.arm_id}] skipped (already in {out_path.name})', flush=True)
+                continue
+            arm_res = run_cls_bpe_arm(
+                model, tok, val, spec,
+                seq_len=seq_len, mask_id=mask_id, eos_id=eos_id, eos_token=eos_token,
+                prefix_ids=prefix_ids, cls_token=cls_token, device=device,
+                n_teams=int(args.n_teams), seed=int(args.seed), batch_size=int(args.bpe_batch_size),
+                temperature=float(args.temperature), regmb_names=regmb_names,
+                known_train_keys=known_keys, known_train_lineups=known_lineups, keep_samples=int(args.keep_samples),
+            )
+            ck_entry['arms'][spec.arm_id] = arm_res
+            eckpt.atomic_write_json(out_path, results)
+            _print_bpe_row(label, arm_res)
+        del model
+        if device.type == 'mps':
+            torch.mps.empty_cache()
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     from showdown_validator import Validator
 
@@ -1027,21 +1151,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     if not args.ettin_ckpt and not args.cls_bpe_ckpt:
         raise SystemExit('Provide at least one --ettin-ckpt or --cls-bpe-ckpt')
 
-    ettin_arm_ids = [s.strip() for s in args.ettin_arms.split(',') if s.strip()]
-    bpe_arm_ids = [s.strip() for s in args.bpe_arms.split(',') if s.strip()]
-    ettin_specs = [_ETTIN_ARM_MAP[k] for k in ettin_arm_ids]
-    bpe_specs = [_BPE_ARM_MAP[k] for k in bpe_arm_ids]
-
+    ettin_specs = [_ETTIN_ARM_MAP[s.strip()] for s in args.ettin_arms.split(',') if s.strip()]
+    bpe_specs = [_BPE_ARM_MAP[s.strip()] for s in args.bpe_arms.split(',') if s.strip()]
     device = eckpt.resolve_device(args.device)
     use_amp = eckpt.resolve_amp_bf16(bool(args.amp_bf16), device)
     out_path = Path(args.out)
 
-    train_x: np.ndarray | None = None
-    table_sha: str | None = None
+    train_x, table_sha = (None, None)
     if args.table:
         data = edata.load_214k_npz(Path(args.table))
-        train_x = data['train_x']
-        table_sha = str(data['sha256'])
+        train_x, table_sha = data['train_x'], str(data['sha256'])
 
     results = _load_or_init_results(out_path, args, device, use_amp, table_sha)
     regmb_names = ipg.vocabulary()
@@ -1051,91 +1170,16 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     val = Validator(showdown=Path(args.showdown_dir) if args.showdown_dir else None)
     try:
-        tok: Any = None
-        batcher: edata.EttinFastBatcher | None = None
-        for label, ck_path in parse_labeled_paths(args.ettin_ckpt):
-            model, meta = eckpt.load_ema_checkpoint(ck_path, device=device)
-            if tok is None:
-                tok = eckpt.load_tokenizer(meta['scale'])
-            if batcher is None:
-                batcher = edata.EttinFastBatcher(tok, vocab)
-            ck_entry = results['ettin_checkpoints'].setdefault(label, {'checkpoint': meta, 'arms': {}})
-            ck_entry['checkpoint'] = meta
-            for spec in ettin_specs:
-                if args.resume and spec.arm_id in ck_entry['arms']:
-                    print(f'[{label} | {spec.arm_id}] skipped (already in {out_path.name})', flush=True)
-                    continue
-                arm_res = run_ettin_arm(
-                    model,
-                    batcher,
-                    val,
-                    spec,
-                    device=device,
-                    n_teams=int(args.n_teams),
-                    steps=int(args.steps),
-                    seed=int(args.seed),
-                    batch_size=int(args.batch_size),
-                    rand_batch_size=int(args.rand_batch_size),
-                    temperature=float(args.temperature),
-                    use_amp_bf16=use_amp,
-                    sparse_masked_only=bool(args.sparse_masked_only),
-                    regmb_names=regmb_names,
-                    known_train_keys=known_keys,
-                    known_train_lineups=known_lineups,
-                    keep_samples=int(args.keep_samples),
-                )
-                ck_entry['arms'][spec.arm_id] = arm_res
-                eckpt.atomic_write_json(out_path, results)
-                _print_ettin_row(label, arm_res)
-            del model
-            if device.type == 'mps':
-                torch.mps.empty_cache()
-
-        for label, ck_path in parse_labeled_paths(args.cls_bpe_ckpt):
-            model, meta = load_cls_bpe_checkpoint(ck_path, device=device)
-            if tok is None:
-                tok = eckpt.load_tokenizer('17m')
-            eos_token, eos_id = bdata.resolve_eos_token(tok)
-            prepend_cls = bool(meta.get('prepend_cls', False))
-            cls_token = getattr(tok, 'cls_token', '[CLS]') if prepend_cls else None
-            cls_id = int(getattr(tok, 'cls_token_id', ETTIN_CLS_ID)) if prepend_cls else None
-            prefix_ids = (cls_id,) if cls_id is not None else ()
-            seq_len = int(meta.get('max_seq_len', bdata.MAX_SEQ_LEN))
-            mask_id = int((meta.get('model_meta') or {}).get('mask_id', bdata.ETTIN_MASK_ID))
-
-            ck_entry = results['cls_bpe_checkpoints'].setdefault(label, {'checkpoint': meta, 'arms': {}})
-            ck_entry['checkpoint'] = meta
-            for spec in bpe_specs:
-                if args.resume and spec.arm_id in ck_entry['arms']:
-                    print(f'[{label} | {spec.arm_id}] skipped (already in {out_path.name})', flush=True)
-                    continue
-                arm_res = run_cls_bpe_arm(
-                    model,
-                    tok,
-                    val,
-                    spec,
-                    seq_len=seq_len,
-                    mask_id=mask_id,
-                    eos_id=eos_id,
-                    eos_token=eos_token,
-                    prefix_ids=prefix_ids,
-                    cls_token=cls_token,
-                    device=device,
-                    n_teams=int(args.n_teams),
-                    seed=int(args.seed),
-                    batch_size=int(args.bpe_batch_size),
-                    temperature=float(args.temperature),
-                    regmb_names=regmb_names,
-                    known_train_keys=known_keys,
-                    known_train_lineups=known_lineups,
-                    keep_samples=int(args.keep_samples),
-                )
-                ck_entry['arms'][spec.arm_id] = arm_res
-                eckpt.atomic_write_json(out_path, results)
-                _print_bpe_row(label, arm_res)
-            del model
-            if device.type == 'mps':
-                torch.mps.empty_cache()
+        tok = _run_ettin_checkpoints(
+            args, ettin_specs, results, out_path,
+            val=val, vocab=vocab, regmb_names=regmb_names,
+            known_keys=known_keys, known_lineups=known_lineups, device=device, use_amp=use_amp,
+        )
+        _run_bpe_checkpoints(
+            args, bpe_specs, results, out_path,
+            tok=tok, val=val, regmb_names=regmb_names,
+            known_keys=known_keys, known_lineups=known_lineups, device=device,
+        )
     finally:
         val.close()
 

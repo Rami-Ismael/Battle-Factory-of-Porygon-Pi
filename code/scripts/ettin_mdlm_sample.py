@@ -254,6 +254,149 @@ def _compute_step_telemetry(
     }
 
 
+def _resolve_uncond_canvas(
+    canvas_cond: torch.Tensor,
+    canvas_uncond: torch.Tensor | None,
+    *,
+    guidance: float,
+    confidence_source: str,
+) -> torch.Tensor | None:
+    need_uncond = (canvas_uncond is not None and float(guidance) != 1.0) or confidence_source == 'uncond'
+    if not need_uncond:
+        return None
+    if canvas_uncond is None:
+        raise ValueError('confidence_source="uncond" requires canvas_uncond')
+    if canvas_uncond.shape != canvas_cond.shape:
+        raise ValueError(
+            f'fixed-width CFG requires identical shapes, got {tuple(canvas_cond.shape)} vs '
+            f'{tuple(canvas_uncond.shape)}'
+        )
+    return canvas_uncond.clone().to(device=canvas_cond.device, dtype=torch.long)
+
+
+def _draw_tokens(
+    logits: torch.Tensor,
+    *,
+    temperature: float,
+    row_seeds: Sequence[int] | None,
+    generator: torch.Generator | None,
+    step_idx: int,
+) -> torch.Tensor:
+    if row_seeds is not None:
+        return _gumbel_argmax_per_row(logits, float(temperature), row_seeds, step_idx)
+    return memory_bench.gumbel_argmax(logits, float(temperature), generator)
+
+
+def _sample_random_step(
+    model: torch.nn.Module,
+    x_cond: torch.Tensor,
+    x_uncond: torch.Tensor | None,
+    slot_idx: torch.Tensor,
+    still_masked: torch.Tensor,
+    rem_per_row: torch.Tensor,
+    rand_order: torch.Tensor,
+    *,
+    k_eff: int,
+    step_idx: int,
+    guidance: float,
+    mask_id: int,
+    temperature: float,
+    row_seeds: Sequence[int] | None,
+    generator: torch.Generator | None,
+    use_amp_bf16: bool,
+    collect_step_stats: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, dict[str, float | int | None] | None]:
+    device = x_cond.device
+    batch_size, num_slots = still_masked.shape
+    order_is_masked = still_masked.gather(1, rand_order)
+    priority = torch.arange(num_slots, 0, -1, device=device, dtype=torch.long).unsqueeze(0).expand(batch_size, -1)
+    rank_score = torch.where(order_is_masked, priority, torch.zeros_like(priority))
+    chosen = rand_order.gather(1, rank_score.topk(k_eff, dim=1).indices)
+    guided_sub, lp_c_sub, lp_u_sub = _step_branch_log_probs(
+        model, x_cond, x_uncond, slot_idx[chosen],
+        guidance=guidance, mask_id=mask_id, use_amp_bf16=use_amp_bf16,
+        need_branches=collect_step_stats,
+    )
+    picked = _draw_tokens(guided_sub, temperature=temperature, row_seeds=row_seeds, generator=generator, step_idx=step_idx)
+    pos_in_step = torch.arange(k_eff, dtype=torch.long, device=device).unsqueeze(0)
+    valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
+    telemetry = None
+    if collect_step_stats:
+        drawn_conf = torch.softmax(guided_sub, dim=-1).gather(-1, picked.unsqueeze(-1)).squeeze(-1)
+        local_idx = torch.arange(k_eff, device=device).unsqueeze(0).expand(batch_size, -1)
+        telemetry = _compute_step_telemetry(
+            step_idx, float(rem_per_row.float().mean().item()), drawn_conf, valid_pick,
+            local_idx, picked, lp_c_sub, lp_u_sub, valid_pick,
+        )
+    return chosen, picked, valid_pick, telemetry
+
+
+def _sample_confidence_step(
+    model: torch.nn.Module,
+    x_cond: torch.Tensor,
+    x_uncond: torch.Tensor | None,
+    slot_idx: torch.Tensor,
+    still_masked: torch.Tensor,
+    rem_per_row: torch.Tensor,
+    *,
+    k_eff: int,
+    step_idx: int,
+    guidance: float,
+    mask_id: int,
+    temperature: float,
+    row_seeds: Sequence[int] | None,
+    generator: torch.Generator | None,
+    use_amp_bf16: bool,
+    confidence_source: str,
+    sparse_masked_only: bool,
+    collect_step_stats: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, dict[str, float | int | None] | None]:
+    device = x_cond.device
+    batch_size = x_cond.shape[0]
+    need_branches = collect_step_stats or confidence_source in ('cond', 'uncond')
+    uniform_rem = sparse_masked_only and bool((rem_per_row == rem_per_row[0]).all().item())
+    if uniform_rem:
+        rem_val = int(rem_per_row[0].item())
+        masked_local: torch.Tensor | None = still_masked.nonzero(as_tuple=False)[:, 1].view(batch_size, rem_val)
+        eval_positions = slot_idx[masked_local]
+        still_masked_eval = torch.ones((batch_size, rem_val), dtype=torch.bool, device=device)
+    else:
+        masked_local = None
+        eval_positions = slot_idx
+        still_masked_eval = still_masked
+
+    guided, lp_c, lp_u = _step_branch_log_probs(
+        model, x_cond, x_uncond, eval_positions,
+        guidance=guidance, mask_id=mask_id, use_amp_bf16=use_amp_bf16, need_branches=need_branches,
+    )
+    x0 = _draw_tokens(guided, temperature=temperature, row_seeds=row_seeds, generator=generator, step_idx=step_idx)
+    if confidence_source == 'guided':
+        conf = torch.softmax(guided, dim=-1).gather(-1, x0.unsqueeze(-1)).squeeze(-1)
+    elif confidence_source == 'cond':
+        assert lp_c is not None
+        conf = torch.exp(lp_c.gather(-1, x0.unsqueeze(-1)).squeeze(-1))
+    else:
+        assert lp_u is not None
+        conf = torch.exp(lp_u.gather(-1, x0.unsqueeze(-1)).squeeze(-1))
+    conf = torch.where(still_masked_eval, conf, torch.full_like(conf, -math.inf))
+
+    k_top = min(k_eff, int(conf.shape[1]))
+    chosen_eval = conf.topk(k_top, dim=1).indices
+    picked = x0.gather(1, chosen_eval)
+    chosen = masked_local.gather(1, chosen_eval) if masked_local is not None else chosen_eval
+    pos_in_step = torch.arange(k_top, dtype=torch.long, device=device).unsqueeze(0)
+    valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
+    telemetry = None
+    if collect_step_stats:
+        row_arange = torch.arange(batch_size, device=device).unsqueeze(1)
+        drawn_conf = torch.softmax(guided[row_arange, chosen_eval], dim=-1).gather(-1, picked.unsqueeze(-1)).squeeze(-1)
+        telemetry = _compute_step_telemetry(
+            step_idx, float(rem_per_row.float().mean().item()), drawn_conf, valid_pick,
+            chosen_eval, picked, lp_c, lp_u, still_masked_eval,
+        )
+    return chosen, picked, valid_pick, telemetry
+
+
 @torch.no_grad()
 def sample_ettin_mdlm(
     model: torch.nn.Module,
@@ -272,69 +415,35 @@ def sample_ettin_mdlm(
     sparse_masked_only: bool = False,
     collect_step_stats: bool = False,
 ) -> SampleResult:
-    """Table-free confidence-order MDLM sampler with fixed-width ask-only CFG and commit tracking.
-
-    `canvas_cond` has shape `[B, L]`. When `canvas_uncond` is provided and `guidance != 1.0`,
-    both canvases must share identical shape `[B, L]` and identical `slot_indices` (zero shift).
-    `confidence_source` controls unmasking order while token draws always come from `guided`:
-      - `'guided'` (default): `softmax(guided)` confidence on the drawn token.
-      - `'cond'`: `softmax(log_p_cond)` (mask-forbidden) confidence on the drawn token.
-      - `'uncond'`: `softmax(log_p_uncond)` (mask-forbidden) confidence on the drawn token.
-      - `'random'`: deterministic per-row uniform random permutation over masked slots.
-    When `sparse_masked_only=True` and all rows share identical remaining masked count, only
-    currently masked positions are projected through the LM head for exact-distribution speedup.
-    """
+    """Table-free confidence-order MDLM sampler with fixed-width ask-only CFG and commit tracking."""
     if confidence_source not in CONFIDENCE_SOURCES:
         raise ValueError(f'confidence_source must be one of {sorted(CONFIDENCE_SOURCES)}, got {confidence_source!r}')
     device = canvas_cond.device
     x_cond = canvas_cond.clone().to(dtype=torch.long)
-    need_uncond_branch = (canvas_uncond is not None and float(guidance) != 1.0) or confidence_source == 'uncond'
-    if need_uncond_branch:
-        if canvas_uncond is None:
-            raise ValueError('confidence_source="uncond" requires canvas_uncond')
-        if canvas_uncond.shape != canvas_cond.shape:
-            raise ValueError(
-                f'fixed-width CFG requires identical shapes, got {tuple(canvas_cond.shape)} vs '
-                f'{tuple(canvas_uncond.shape)}'
-            )
-        x_uncond = canvas_uncond.clone().to(device=device, dtype=torch.long)
-    else:
-        x_uncond = None
-
+    x_uncond = _resolve_uncond_canvas(
+        canvas_cond, canvas_uncond, guidance=guidance, confidence_source=confidence_source
+    )
     slot_idx = torch.as_tensor(slot_indices, dtype=torch.long, device=device)
     num_slots = int(slot_idx.numel())
     batch_size = int(x_cond.shape[0])
     commit_rank = torch.full((batch_size, num_slots), -1, dtype=torch.long, device=device)
     commit_step = torch.full((batch_size, num_slots), -1, dtype=torch.long, device=device)
 
-    init_masked = x_cond.index_select(1, slot_idx) == mask_id
-    per_row_masked = init_masked.sum(dim=1)
+    per_row_masked = (x_cond.index_select(1, slot_idx) == mask_id).sum(dim=1)
     max_masked = int(per_row_masked.max().item()) if batch_size > 0 and num_slots > 0 else 0
     if max_masked == 0:
-        return SampleResult(
-            ids=x_cond,
-            slot_indices=slot_idx,
-            commit_rank=commit_rank,
-            commit_step=commit_step,
-            steps_run=0,
-        )
+        return SampleResult(ids=x_cond, slot_indices=slot_idx, commit_rank=commit_rank, commit_step=commit_step, steps_run=0)
 
     n_steps = max(1, min(int(steps), max_masked))
     plan = memory_bench.schedule(max_masked, n_steps)
     committed_per_row = torch.zeros(batch_size, dtype=torch.long, device=device)
     steps_run = 0
     step_stats: list[dict[str, float | int | None]] = []
-    need_branches = collect_step_stats or confidence_source in ('cond', 'uncond')
+    rand_order = (
+        _deterministic_slot_permutations(num_slots, batch_size, row_seeds=row_seeds, generator=generator, device=device)
+        if confidence_source == 'random' else None
+    )
 
-    rand_order: torch.Tensor | None = None
-    if confidence_source == 'random':
-        perms = _deterministic_slot_permutations(
-            num_slots, batch_size, row_seeds=row_seeds, generator=generator, device=device
-        )
-        # Keep only initially masked slots per row in permutation order (stable within masked positions).
-        rand_order = perms
-
-    row_arange = torch.arange(batch_size, device=device)
     for step_idx, k in enumerate(plan):
         current = x_cond.index_select(1, slot_idx)
         still_masked = current == mask_id
@@ -343,107 +452,39 @@ def sample_ettin_mdlm(
             break
         steps_run += 1
         k_eff = min(k, num_slots)
-        pos_in_step = torch.arange(k_eff, dtype=torch.long, device=device).unsqueeze(0)
-
-        if confidence_source == 'random':
-            assert rand_order is not None
-            # Pick the next `k_eff` still-masked slots along each row's random permutation.
-            order_is_masked = still_masked.gather(1, rand_order)
-            # Assign high priority to masked positions in permutation order.
-            rank_score = torch.where(
-                order_is_masked,
-                torch.arange(num_slots, 0, -1, device=device, dtype=torch.long).unsqueeze(0).expand(batch_size, -1),
-                torch.zeros((batch_size, num_slots), device=device, dtype=torch.long),
+        if rand_order is not None:
+            chosen, picked, valid_pick, telemetry = _sample_random_step(
+                model, x_cond, x_uncond, slot_idx, still_masked, rem_per_row, rand_order,
+                k_eff=k_eff, step_idx=step_idx, guidance=guidance, mask_id=mask_id,
+                temperature=temperature, row_seeds=row_seeds, generator=generator,
+                use_amp_bf16=use_amp_bf16, collect_step_stats=collect_step_stats,
             )
-            order_pick = rank_score.topk(k_eff, dim=1).indices
-            chosen = rand_order.gather(1, order_pick)
-            chosen_seq_pos = slot_idx[chosen]  # [B, k_eff]
-            guided_sub, lp_c_sub, lp_u_sub = _step_branch_log_probs(
-                model, x_cond, x_uncond, chosen_seq_pos,
-                guidance=guidance, mask_id=mask_id, use_amp_bf16=use_amp_bf16,
-                need_branches=collect_step_stats,
-            )
-            if row_seeds is not None:
-                picked = _gumbel_argmax_per_row(guided_sub, float(temperature), row_seeds, step_idx)
-            else:
-                picked = memory_bench.gumbel_argmax(guided_sub, float(temperature), generator)
-            valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
-            if collect_step_stats:
-                drawn_conf_picked = torch.softmax(guided_sub, dim=-1).gather(-1, picked.unsqueeze(-1)).squeeze(-1)
-                local_idx = torch.arange(k_eff, device=device).unsqueeze(0).expand(batch_size, -1)
-                step_stats.append(_compute_step_telemetry(
-                    step_idx, float(rem_per_row.float().mean().item()), drawn_conf_picked, valid_pick,
-                    local_idx, picked, lp_c_sub, lp_u_sub, valid_pick,
-                ))
         else:
-            uniform_rem = sparse_masked_only and bool((rem_per_row == rem_per_row[0]).all().item())
-            if uniform_rem:
-                rem_val = int(rem_per_row[0].item())
-                masked_local = still_masked.nonzero(as_tuple=False)[:, 1].view(batch_size, rem_val)
-                eval_positions = slot_idx[masked_local]  # [B, rem_val]
-                still_masked_eval = torch.ones((batch_size, rem_val), dtype=torch.bool, device=device)
-            else:
-                masked_local = None
-                eval_positions = slot_idx
-                still_masked_eval = still_masked
-
-            guided, lp_c, lp_u = _step_branch_log_probs(
-                model, x_cond, x_uncond, eval_positions,
-                guidance=guidance, mask_id=mask_id, use_amp_bf16=use_amp_bf16,
-                need_branches=need_branches,
+            chosen, picked, valid_pick, telemetry = _sample_confidence_step(
+                model, x_cond, x_uncond, slot_idx, still_masked, rem_per_row,
+                k_eff=k_eff, step_idx=step_idx, guidance=guidance, mask_id=mask_id,
+                temperature=temperature, row_seeds=row_seeds, generator=generator,
+                use_amp_bf16=use_amp_bf16, confidence_source=confidence_source,
+                sparse_masked_only=sparse_masked_only, collect_step_stats=collect_step_stats,
             )
-            if row_seeds is not None:
-                x0 = _gumbel_argmax_per_row(guided, float(temperature), row_seeds, step_idx)
-            else:
-                x0 = memory_bench.gumbel_argmax(guided, float(temperature), generator)
+        if telemetry is not None:
+            step_stats.append(telemetry)
 
-            if confidence_source == 'guided':
-                conf = torch.softmax(guided, dim=-1).gather(-1, x0.unsqueeze(-1)).squeeze(-1)
-            elif confidence_source == 'cond':
-                assert lp_c is not None
-                conf = torch.exp(lp_c.gather(-1, x0.unsqueeze(-1)).squeeze(-1))
-            else:  # 'uncond'
-                assert lp_u is not None
-                conf = torch.exp(lp_u.gather(-1, x0.unsqueeze(-1)).squeeze(-1))
-            conf = torch.where(still_masked_eval, conf, torch.full_like(conf, -math.inf))
-
-            k_top = min(k_eff, int(conf.shape[1]))
-            chosen_eval = conf.topk(k_top, dim=1).indices
-            picked = x0.gather(1, chosen_eval)
-            chosen = masked_local.gather(1, chosen_eval) if masked_local is not None else chosen_eval
-            pos_in_step = torch.arange(k_top, dtype=torch.long, device=device).unsqueeze(0)
-            valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
-
-            if collect_step_stats:
-                guided_at_chosen = guided[row_arange.unsqueeze(1), chosen_eval]
-                drawn_conf_picked = torch.softmax(guided_at_chosen, dim=-1).gather(-1, picked.unsqueeze(-1)).squeeze(-1)
-                step_stats.append(_compute_step_telemetry(
-                    step_idx, float(rem_per_row.float().mean().item()), drawn_conf_picked, valid_pick,
-                    chosen_eval, picked, lp_c, lp_u, still_masked_eval,
-                ))
-
-        cur_at_chosen = current.gather(1, chosen)
-        new_at_chosen = torch.where(valid_pick, picked, cur_at_chosen)
-        updated = current.scatter(1, chosen, new_at_chosen)
+        updated = current.scatter(1, chosen, torch.where(valid_pick, picked, current.gather(1, chosen)))
         x_cond[:, slot_idx] = updated
         if x_uncond is not None:
             x_uncond[:, slot_idx] = updated
 
+        pos_in_step = torch.arange(chosen.shape[1], dtype=torch.long, device=device).unsqueeze(0)
         cand_ranks = committed_per_row.unsqueeze(1) + pos_in_step
-        cur_ranks = commit_rank.gather(1, chosen)
-        commit_rank.scatter_(1, chosen, torch.where(valid_pick, cand_ranks, cur_ranks))
-        cur_steps = commit_step.gather(1, chosen)
+        commit_rank.scatter_(1, chosen, torch.where(valid_pick, cand_ranks, commit_rank.gather(1, chosen)))
         step_fill = torch.full((batch_size, chosen.shape[1]), step_idx, dtype=torch.long, device=device)
-        commit_step.scatter_(1, chosen, torch.where(valid_pick, step_fill, cur_steps))
+        commit_step.scatter_(1, chosen, torch.where(valid_pick, step_fill, commit_step.gather(1, chosen)))
         committed_per_row = committed_per_row + valid_pick.sum(dim=1)
 
     return SampleResult(
-        ids=x_cond,
-        slot_indices=slot_idx,
-        commit_rank=commit_rank,
-        commit_step=commit_step,
-        steps_run=steps_run,
-        step_stats=tuple(step_stats),
+        ids=x_cond, slot_indices=slot_idx, commit_rank=commit_rank,
+        commit_step=commit_step, steps_run=steps_run, step_stats=tuple(step_stats),
     )
 
 
