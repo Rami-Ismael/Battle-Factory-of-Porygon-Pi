@@ -1,0 +1,1468 @@
+"""Standard PyTorch Profiler, CUDA event, CUDA memory, and cProfile diagnostic harness for Ettin MDLM (#620).
+
+Profiles Pretrained (or random-init) Ettin training, deterministic 8-stratum validation, 324-pass
+guided and unguided legality decoding, constraint probes, and checkpoint saving without altering
+training or sampling semantics. Produces:
+  - `profile_receipt.json`: structured per-phase timings, full-epoch projections, GPU kernel
+    utilization, peak VRAM / allocator stats, `torch.profiler` top CUDA/CPU/memory op tables,
+    host-device synchronization breakdown, `cProfile` host hotspots, and ranked bottlenecks.
+  - `profile_summary.md`: skim-ready Markdown bottleneck report for GitHub issues and before/after
+    optimization checks (`#621`, `#623`, `#624`).
+  - `traces/<phase>_trace.json`: Chrome / TensorBoard PyTorch Profiler traces.
+  - `cprofile/<phase>_cprofile.txt`: sorted `pstats` host hotspot tables.
+  - `memory/<phase>_memory_summary.txt` (plus CUDA allocator history snapshot when supported).
+"""
+from __future__ import annotations
+
+import argparse
+import cProfile
+import contextlib
+import copy
+import io
+import json
+import math
+import pstats
+import sys
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+import cuda_vram_autotune as vram_tune
+import ettin_mdlm_checkpoint as eckpt
+import ettin_mdlm_data as edata
+import ettin_mdlm_objective as eobj
+import ettin_mdlm_sample as esample
+import ettin_mdlm_train as etrain
+import masked_diffusion_text as diffusion_text
+
+ALL_PHASES: tuple[str, ...] = (
+    'train',
+    'val',
+    'guided_legality',
+    'unguided_legality',
+    'probe',
+    'checkpoint',
+)
+DEFAULT_FULL_TRAIN_ROWS = 214_055
+DEFAULT_FULL_VAL_ROWS = 3_344
+DEFAULT_FULL_LEGALITY_TEAMS = 64
+
+_SYNC_EXACT_OPS: frozenset[str] = frozenset({
+    'aten::item',
+    'aten::_local_scalar_dense',
+    'aten::nonzero',
+    'aten::masked_select',
+    'aten::to',
+    'aten::_to_copy',
+    'aten::copy_',
+})
+_SYNC_SUBSTRINGS: tuple[str, ...] = (
+    'cudastreamsynchronize',
+    'cudadevicesynchronize',
+    'cudamemcpy',
+    'mps::synchronize',
+)
+
+
+@dataclass(frozen=True)
+class ProfileConfig:
+    """Repeatable configuration for Ettin MDLM diagnostic profiling."""
+
+    scale: str = '17m'
+    init_mode: str = 'pretrained'
+    table_path: str = ''
+    out_dir: str = ''
+    device: str = 'auto'
+    amp_bf16: bool = False
+    global_attn_every_n_layers: int | None = 1
+    grad_checkpointing: bool = False
+    global_batch: int = 128
+    micro_batch: int = 0
+    val_batch: int = 0
+    legality_batch: int = 0
+    auto_batch: bool | None = None
+    target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC
+    mask_mix: tuple[float, float, float] = eobj.DEFAULT_MASK_MIX
+    loss_weighting: str = 'inv_t'
+    shuffle_slots: bool = True
+    shuffle_moves: bool = True
+    val_shuffle_slots: bool = True
+    train_warmup_steps: int = 2
+    train_timing_steps: int = 12
+    train_profile_steps: int = 4
+    val_rows: int = 0
+    val_profile_rows: int = 256
+    val_profile_strata: int = 2
+    val_strata_t: tuple[float, ...] = edata.VAL_STRATA_T
+    legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS
+    legality_steps: int = esample.DEFAULT_STEPS
+    legality_ask: float = esample.DEFAULT_LEGALITY_ASK
+    legality_guidance: float = esample.DEFAULT_GUIDANCE
+    profile_decode_steps: int = 16
+    profile_decode_batch: int = 0
+    constraint_probe_teams: int = 64
+    phases: tuple[str, ...] = ALL_PHASES
+    showdown_dir: str | None = None
+    with_stack: bool = False
+    top_n: int = 20
+    smoke: bool = False
+    seed: int = 0
+
+
+def _sync_device(device: torch.device) -> None:
+    if device.type == 'cuda':
+        torch.cuda.synchronize(device)
+    elif device.type == 'mps':
+        torch.mps.synchronize()
+
+
+def _timed_block(device: torch.device, fn: Callable[[], Any]) -> tuple[Any, float, float | None]:
+    """Run `fn()` returning `(result, wall_ms, cuda_event_ms_or_none)`."""
+    _sync_device(device)
+    if device.type == 'cuda':
+        start_ev = torch.cuda.Event(enable_timing=True)
+        end_ev = torch.cuda.Event(enable_timing=True)
+        t0 = time.perf_counter()
+        start_ev.record()
+        out = fn()
+        end_ev.record()
+        torch.cuda.synchronize(device)
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        return out, wall_ms, float(start_ev.elapsed_time(end_ev))
+    t0 = time.perf_counter()
+    out = fn()
+    _sync_device(device)
+    return out, (time.perf_counter() - t0) * 1000.0, None
+
+
+def _reset_memory_stats(device: torch.device) -> dict[str, int]:
+    if device.type != 'cuda':
+        return {}
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats(device)
+    stats = torch.cuda.memory_stats(device)
+    return {
+        'num_alloc_retries': int(stats.get('num_alloc_retries', 0)),
+        'num_ooms': int(stats.get('num_ooms', 0)),
+    }
+
+
+def _capture_memory_stats(
+    device: torch.device,
+    summary_path: Path | None = None,
+    *,
+    baseline_counts: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    if device.type == 'cuda':
+        stats = torch.cuda.memory_stats(device)
+        base = baseline_counts or {}
+        total_bytes = float(torch.cuda.get_device_properties(device).total_memory)
+        mib = float(1024 ** 2)
+        peak_alloc = float(stats.get('allocated_bytes.all.peak', 0))
+        peak_res = float(stats.get('reserved_bytes.all.peak', 0))
+        peak_active = float(stats.get('active_bytes.all.peak', 0))
+        if summary_path is not None:
+            summary_path.parent.mkdir(parents=True, exist_ok=True)
+            summary_path.write_text(torch.cuda.memory_summary(device=device, abbreviated=True))
+        return {
+            'device': 'cuda',
+            'total_mem_mib': round(total_bytes / mib, 1),
+            'peak_alloc_mib': round(peak_alloc / mib, 1),
+            'peak_reserved_mib': round(peak_res / mib, 1),
+            'peak_active_mib': round(peak_active / mib, 1),
+            'peak_alloc_pct': round(100.0 * peak_alloc / max(total_bytes, 1.0), 2),
+            'peak_reserved_pct': round(100.0 * peak_res / max(total_bytes, 1.0), 2),
+            'num_alloc_retries': max(0, int(stats.get('num_alloc_retries', 0)) - int(base.get('num_alloc_retries', 0))),
+            'num_ooms': max(0, int(stats.get('num_ooms', 0)) - int(base.get('num_ooms', 0))),
+        }
+    if device.type == 'mps':
+        mib = float(1024 ** 2)
+        return {
+            'device': 'mps',
+            'current_alloc_mib': round(float(torch.mps.current_allocated_memory()) / mib, 1),
+            'driver_alloc_mib': round(float(torch.mps.driver_allocated_memory()) / mib, 1),
+        }
+    return {'device': device.type}
+
+
+@contextlib.contextmanager
+def _maybe_cuda_memory_snapshot(device: torch.device, snapshot_path: Path | None):
+    if device.type != 'cuda' or snapshot_path is None:
+        yield
+        return
+    record_fn = getattr(torch.cuda.memory, '_record_memory_history', None)
+    dump_fn = getattr(torch.cuda.memory, '_dump_snapshot', None)
+    if record_fn is None or dump_fn is None:
+        yield
+        return
+    started = False
+    try:
+        record_fn(max_entries=100_000)
+        started = True
+    except Exception:
+        started = False
+    try:
+        yield
+    finally:
+        if started:
+            try:
+                snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+                dump_fn(str(snapshot_path))
+            except Exception:
+                pass
+            try:
+                record_fn(enabled=None)
+            except Exception:
+                pass
+
+
+def _evt_attr_float(evt: Any, *names: str) -> float:
+    for name in names:
+        val = getattr(evt, name, None)
+        if val is not None:
+            return float(val)
+    return 0.0
+
+
+def _op_row(evt: Any) -> dict[str, Any]:
+    mib = float(1024 ** 2)
+    return {
+        'name': str(evt.key),
+        'count': int(evt.count),
+        'self_cpu_ms': round(_evt_attr_float(evt, 'self_cpu_time_total') / 1000.0, 3),
+        'cpu_total_ms': round(_evt_attr_float(evt, 'cpu_time_total') / 1000.0, 3),
+        'self_cuda_ms': round(_evt_attr_float(evt, 'self_device_time_total', 'self_cuda_time_total') / 1000.0, 3),
+        'cuda_total_ms': round(_evt_attr_float(evt, 'device_time_total', 'cuda_time_total') / 1000.0, 3),
+        'self_cpu_mem_mib': round(_evt_attr_float(evt, 'self_cpu_memory_usage') / mib, 2),
+        'self_cuda_mem_mib': round(
+            _evt_attr_float(evt, 'self_device_memory_usage', 'self_cuda_memory_usage') / mib, 2
+        ),
+    }
+
+
+def _is_sync_op(name: str) -> bool:
+    low = name.lower()
+    return low in _SYNC_EXACT_OPS or any(kw in low for kw in _SYNC_SUBSTRINGS)
+
+
+def _merge_intervals(intervals: Sequence[tuple[float, float]]) -> float:
+    if not intervals:
+        return 0.0
+    ordered = sorted(intervals)
+    total = 0.0
+    cur_s, cur_e = ordered[0]
+    for s, e in ordered[1:]:
+        if s <= cur_e:
+            cur_e = max(cur_e, e)
+        else:
+            total += max(0.0, cur_e - cur_s)
+            cur_s, cur_e = s, e
+    total += max(0.0, cur_e - cur_s)
+    return total
+
+
+def analyze_chrome_trace_gpu_busy(trace_path: Path) -> dict[str, Any] | None:
+    """Compute exact non-overlapping CUDA kernel busy time from an exported PyTorch Chrome trace."""
+    if not trace_path.is_file():
+        return None
+    raw = json.loads(trace_path.read_text())
+    events = raw.get('traceEvents') if isinstance(raw, dict) else None
+    if not isinstance(events, list):
+        return None
+    kernel_spans: list[tuple[float, float]] = []
+    memcpy_spans: list[tuple[float, float]] = []
+    min_ts: float | None = None
+    max_ts: float | None = None
+    for ev in events:
+        if not isinstance(ev, dict) or ev.get('ph') != 'X':
+            continue
+        ts, dur = ev.get('ts'), ev.get('dur')
+        if ts is None or dur is None or float(dur) <= 0.0:
+            continue
+        s, e = float(ts), float(ts) + float(dur)
+        min_ts = s if min_ts is None else min(min_ts, s)
+        max_ts = e if max_ts is None else max(max_ts, e)
+        cat = str(ev.get('cat') or '').lower()
+        if cat == 'kernel':
+            kernel_spans.append((s, e))
+        elif cat in ('gpu_memcpy', 'gpu_memset'):
+            memcpy_spans.append((s, e))
+    if not kernel_spans or min_ts is None or max_ts is None or max_ts <= min_ts:
+        return None
+    wall_us = max_ts - min_ts
+    kernel_us = _merge_intervals(kernel_spans)
+    memcpy_us = _merge_intervals(memcpy_spans)
+    active_us = _merge_intervals([*kernel_spans, *memcpy_spans])
+    return {
+        'trace_wall_ms': round(wall_us / 1000.0, 3),
+        'kernel_busy_ms': round(kernel_us / 1000.0, 3),
+        'kernel_busy_pct': round(100.0 * kernel_us / wall_us, 2),
+        'memcpy_busy_ms': round(memcpy_us / 1000.0, 3),
+        'gpu_active_ms': round(active_us / 1000.0, 3),
+        'gpu_active_pct': round(100.0 * active_us / wall_us, 2),
+        'kernel_count': len(kernel_spans),
+        'memcpy_count': len(memcpy_spans),
+    }
+
+
+def _summarize_torch_profiler(
+    prof: torch.profiler.profile,
+    *,
+    wall_ms: float,
+    trace_path: Path,
+    top_n: int,
+    is_cuda: bool,
+) -> dict[str, Any]:
+    all_rows = [_op_row(e) for e in prof.key_averages()]
+    scopes = [r for r in all_rows if r['name'].startswith('ettin::')]
+    rows = [r for r in all_rows if not r['name'].startswith('ettin::')]
+    top_cuda = sorted(rows, key=lambda r: r['self_cuda_ms'], reverse=True)[:top_n] if is_cuda else []
+    top_cpu = sorted(rows, key=lambda r: r['self_cpu_ms'], reverse=True)[:top_n]
+    mem_key = 'self_cuda_mem_mib' if is_cuda else 'self_cpu_mem_mib'
+    top_mem = sorted((r for r in rows if r[mem_key] > 0.0), key=lambda r: r[mem_key], reverse=True)[:top_n]
+    sync_rows = sorted((r for r in rows if _is_sync_op(r['name'])), key=lambda r: r['self_cpu_ms'], reverse=True)
+    sync_self_ms = sum(r['self_cpu_ms'] for r in sync_rows)
+    sync_calls = sum(r['count'] for r in sync_rows)
+    total_self_cuda_ms = sum(r['self_cuda_ms'] for r in rows) if is_cuda else 0.0
+    trace_gpu = analyze_chrome_trace_gpu_busy(trace_path) if is_cuda else None
+    return {
+        'profiled_wall_ms': round(wall_ms, 3),
+        'trace_path': str(trace_path),
+        'total_self_cuda_ms': round(total_self_cuda_ms, 3) if is_cuda else None,
+        'gpu_busy_from_trace': trace_gpu,
+        'record_function_scopes': sorted(scopes, key=lambda r: r['cpu_total_ms'], reverse=True),
+        'host_device_sync': {
+            'total_calls': int(sync_calls),
+            'total_self_cpu_ms': round(sync_self_ms, 3),
+            'share_of_wall_pct': round(100.0 * sync_self_ms / max(wall_ms, 1e-6), 2),
+            'ops': sync_rows[:top_n],
+        },
+        'top_cuda_ops': top_cuda,
+        'top_cpu_ops': top_cpu,
+        'top_memory_ops': top_mem,
+    }
+
+
+def _run_torch_profiler(
+    device: torch.device,
+    fn: Callable[[], Any],
+    *,
+    trace_path: Path,
+    top_n: int = 20,
+    with_stack: bool = False,
+) -> dict[str, Any]:
+    activities = [torch.profiler.ProfilerActivity.CPU]
+    is_cuda = device.type == 'cuda'
+    if is_cuda:
+        activities.append(torch.profiler.ProfilerActivity.CUDA)
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
+    _sync_device(device)
+    t0 = time.perf_counter()
+    with torch.profiler.profile(
+        activities=activities,
+        record_shapes=True,
+        profile_memory=True,
+        with_stack=with_stack,
+    ) as prof:
+        fn()
+        _sync_device(device)
+    wall_ms = (time.perf_counter() - t0) * 1000.0
+    prof.export_chrome_trace(str(trace_path))
+    return _summarize_torch_profiler(prof, wall_ms=wall_ms, trace_path=trace_path, top_n=top_n, is_cuda=is_cuda)
+
+
+def _extract_cprofile_hotspots(
+    profiler: cProfile.Profile,
+    *,
+    sort_key: str,
+    wall_ms: float,
+    top_n: int,
+) -> list[dict[str, Any]]:
+    stats = pstats.Stats(profiler)
+    items = list(stats.stats.items())
+    idx = 2 if sort_key == 'tottime' else 3
+    items.sort(key=lambda kv: kv[1][idx], reverse=True)
+    out: list[dict[str, Any]] = []
+    for (filename, lineno, func_name), (cc, nc, tt, ct, _callers) in items[:top_n]:
+        out.append({
+            'function': f'{Path(filename).name}:{lineno}:{func_name}',
+            'primitive_calls': int(cc),
+            'total_calls': int(nc),
+            'tottime_ms': round(tt * 1000.0, 3),
+            'cumtime_ms': round(ct * 1000.0, 3),
+            'tottime_pct': round(100.0 * tt * 1000.0 / max(wall_ms, 1e-6), 2),
+            'cumtime_pct': round(100.0 * ct * 1000.0 / max(wall_ms, 1e-6), 2),
+        })
+    return out
+
+
+def _run_cprofile(
+    device: torch.device,
+    fn: Callable[[], Any],
+    *,
+    out_txt: Path,
+    top_n: int = 20,
+) -> dict[str, Any]:
+    out_txt.parent.mkdir(parents=True, exist_ok=True)
+    pr = cProfile.Profile()
+    _sync_device(device)
+    t0 = time.perf_counter()
+    pr.enable()
+    try:
+        fn()
+        _sync_device(device)
+    finally:
+        pr.disable()
+    wall_ms = (time.perf_counter() - t0) * 1000.0
+    buf = io.StringIO()
+    buf.write('=== Sorted by cumtime ===\n')
+    pstats.Stats(pr, stream=buf).sort_stats('cumtime').print_stats(top_n)
+    buf.write('\n=== Sorted by tottime ===\n')
+    pstats.Stats(pr, stream=buf).sort_stats('tottime').print_stats(top_n)
+    out_txt.write_text(buf.getvalue())
+    return {
+        'wall_ms': round(wall_ms, 3),
+        'report_path': str(out_txt),
+        'top_cumtime': _extract_cprofile_hotspots(pr, sort_key='cumtime', wall_ms=wall_ms, top_n=top_n),
+        'top_tottime': _extract_cprofile_hotspots(pr, sort_key='tottime', wall_ms=wall_ms, top_n=top_n),
+    }
+
+
+def _component_shares(totals_ms: dict[str, float]) -> dict[str, dict[str, float]]:
+    grand = max(sum(totals_ms.values()), 1e-6)
+    return {
+        name: {'ms': round(val, 3), 'share_pct': round(100.0 * val / grand, 2)}
+        for name, val in sorted(totals_ms.items(), key=lambda kv: kv[1], reverse=True)
+    }
+
+
+def _dissect_train_microbatch(
+    model: torch.nn.Module,
+    objective: eobj.EttinMdlmObjective,
+    chunk: edata.EttinBatch,
+    chunk_draw: Any,
+    *,
+    step_rows: float,
+    totals: dict[str, float],
+) -> None:
+    device = objective.device
+    chunk_dev, dt_h2d, _ = _timed_block(device, lambda: chunk.to(device))
+    totals['h2d_transfer'] += dt_h2d
+
+    def _prep_mask():
+        maskable = chunk_dev.labels != -100
+        masked = (chunk_draw.u < chunk_draw.t.unsqueeze(1).expand_as(maskable)) & maskable
+        noised = torch.where(masked, torch.full_like(chunk_dev.input_ids, objective.batcher.mask_id), chunk_dev.input_ids)
+        return maskable, masked, noised
+
+    (maskable, masked_mask, noised_ids), dt_mask, _ = _timed_block(device, _prep_mask)
+    totals['noise_and_mask_prep'] += dt_mask
+
+    def _counts_sync():
+        return int(maskable.sum().item()), int(masked_mask.sum().item())
+
+    (eligible_count, masked_count), dt_csync, _ = _timed_block(device, _counts_sync)
+    totals['loss_sync_and_stratum_bucketing'] += dt_csync
+    if masked_count == 0:
+        return
+
+    def _backbone_fwd():
+        with eobj._amp_context(device, objective.use_amp_bf16):
+            if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
+                return model.model(input_ids=noised_ids, attention_mask=chunk_dev.attention_mask).last_hidden_state
+            return model(input_ids=noised_ids, attention_mask=chunk_dev.attention_mask).logits
+
+    hidden_or_logits, dt_bb, _ = _timed_block(device, _backbone_fwd)
+    totals['modernbert_backbone_fwd'] += dt_bb
+
+    def _head_and_ce():
+        with eobj._amp_context(device, objective.use_amp_bf16):
+            if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
+                logits_m = model.decoder(model.head(hidden_or_logits[masked_mask]))
+            else:
+                logits_m = hidden_or_logits[masked_mask]
+        token_ce = F.cross_entropy(logits_m.float(), chunk_dev.labels[masked_mask], reduction='none')
+        token_w = eobj._loss_weights_grid(
+            chunk_draw.t, int(chunk_dev.input_ids.shape[0]), int(chunk_dev.input_ids.shape[1]), objective.loss_weighting
+        )[masked_mask]
+        weighted_nll = token_ce * token_w
+        loss = weighted_nll.sum() / float(max(eligible_count, 1))
+        return token_ce, weighted_nll, loss
+
+    (token_ce, weighted_nll, loss), dt_head, _ = _timed_block(device, _head_and_ce)
+    totals['lm_head_and_ce_fwd'] += dt_head
+
+    def _sync_and_strata():
+        is_pad = chunk_dev.slot_pad_mask[masked_mask]
+        is_val = ~is_pad
+        ce_det = token_ce.detach()
+        _ = eobj._bucket_stratum_sums(chunk_draw.t, masked_mask, ce_det, is_pad)
+        _ = (
+            float(weighted_nll.sum().item()),
+            float(token_ce.sum().item()),
+            float(token_ce[is_val].sum().item()),
+            int(is_val.sum().item()),
+            float(weighted_nll[is_val].sum().item()),
+            float(token_ce[is_pad].sum().item()),
+            int(is_pad.sum().item()),
+            float(weighted_nll[is_pad].sum().item()),
+            bool(torch.isfinite(loss)),
+        )
+
+    _, dt_sync, _ = _timed_block(device, _sync_and_strata)
+    totals['loss_sync_and_stratum_bucketing'] += dt_sync
+
+    scale_w = float(chunk_dev.input_ids.shape[0]) / step_rows
+    _, dt_bwd, _ = _timed_block(device, lambda: (loss * scale_w).backward())
+    totals['backward'] += dt_bwd
+
+
+def _dissect_train_steps(
+    model: torch.nn.Module,
+    ema_model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    batcher: edata.EttinFastBatcher,
+    objective: eobj.EttinMdlmObjective,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    cfg: ProfileConfig,
+    *,
+    n_steps: int,
+) -> dict[str, Any]:
+    """Measure synchronized per-component wall time across `n_steps` global training steps."""
+    device = objective.device
+    model.train()
+    totals: dict[str, float] = {
+        'cpu_batch_assembly': 0.0,
+        'h2d_transfer': 0.0,
+        'noise_and_mask_prep': 0.0,
+        'modernbert_backbone_fwd': 0.0,
+        'lm_head_and_ce_fwd': 0.0,
+        'loss_sync_and_stratum_bucketing': 0.0,
+        'backward': 0.0,
+        'grad_clip_and_adamw': 0.0,
+        'ema_update': 0.0,
+    }
+    rng = np.random.default_rng(cfg.seed + 91_001)
+    mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 91_002)
+    step_count = max(1, int(n_steps))
+    for s_idx in range(step_count):
+        sx, sw = etrain._tile_rows(train_x, train_w, cfg.global_batch)
+        (step_batch, _, _), dt_asm, _ = _timed_block(
+            device,
+            lambda: batcher.assemble(
+                sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
+                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT, rng=rng,
+            ),
+        )
+        totals['cpu_batch_assembly'] += dt_asm
+        optimizer.zero_grad(set_to_none=True)
+        step_n, seq_len = int(step_batch.input_ids.shape[0]), int(step_batch.input_ids.shape[1])
+        draw, dt_draw, _ = _timed_block(
+            device,
+            lambda: objective._draw_step_noise(step_n, seq_len, generator=mask_gen, fixed_t=None),
+        )
+        totals['noise_and_mask_prep'] += dt_draw
+        for m_start in range(0, step_n, cfg.micro_batch):
+            m_end = min(m_start + cfg.micro_batch, step_n)
+            _dissect_train_microbatch(
+                model,
+                objective,
+                step_batch.slice(m_start, m_end),
+                draw.slice(m_start, m_end),
+                step_rows=float(step_n),
+                totals=totals,
+            )
+
+        def _optim_step():
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item()
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+
+        _, dt_opt, _ = _timed_block(device, _optim_step)
+        totals['grad_clip_and_adamw'] += dt_opt
+        _, dt_ema, _ = _timed_block(device, lambda: etrain.update_ema(ema_model, model, step=s_idx + 1, decay=0.999))
+        totals['ema_update'] += dt_ema
+    return {'steps': step_count, 'components': _component_shares(totals)}
+
+
+def _profile_train_phase(
+    model: torch.nn.Module,
+    ema_model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    batcher: edata.EttinFastBatcher,
+    objective: eobj.EttinMdlmObjective,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    cfg: ProfileConfig,
+    out_dir: Path,
+    *,
+    full_train_rows: int,
+) -> dict[str, Any]:
+    """Profile steady-state training steps (uninstrumented wall/CUDA events, torch.profiler, cProfile, components)."""
+    device = objective.device
+    model.train()
+    rng = np.random.default_rng(cfg.seed + 1001)
+    mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 1002)
+    step_counter = [0]
+
+    def _one_prod_step() -> None:
+        sx, sw = etrain._tile_rows(train_x, train_w, cfg.global_batch)
+        with torch.profiler.record_function('ettin::train_batch_assembly'):
+            step_batch, _, _ = batcher.assemble(
+                sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
+                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT, rng=rng,
+            )
+        optimizer.zero_grad(set_to_none=True)
+        with torch.profiler.record_function('ettin::train_accumulate_step'):
+            res = objective.accumulate_step(
+                model, step_batch, micro_batch=cfg.micro_batch, generator=mask_gen, backward=True, track_strata=True,
+            )
+        if not res.finite:
+            raise RuntimeError('Non-finite loss encountered during training profile')
+        with torch.profiler.record_function('ettin::train_grad_clip_and_optim'):
+            _ = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item())
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+        step_counter[0] += 1
+        with torch.profiler.record_function('ettin::train_ema_update'):
+            etrain.update_ema(ema_model, model, step=step_counter[0], decay=0.999)
+
+    for _ in range(max(0, int(cfg.train_warmup_steps))):
+        _one_prod_step()
+
+    mem_base = _reset_memory_stats(device)
+    n_timing = max(1, int(cfg.train_timing_steps))
+    with _maybe_cuda_memory_snapshot(device, out_dir / 'memory/train_cuda_memory_snapshot.pickle'):
+        _, wall_ms, cuda_ms = _timed_block(device, lambda: [_one_prod_step() for _ in range(n_timing)])
+    mem_stats = _capture_memory_stats(device, out_dir / 'memory/train_memory_summary.txt', baseline_counts=mem_base)
+
+    n_prof = max(1, int(cfg.train_profile_steps))
+    torch_prof = _run_torch_profiler(
+        device,
+        lambda: [_one_prod_step() for _ in range(n_prof)],
+        trace_path=out_dir / 'traces/train_trace.json',
+        top_n=cfg.top_n,
+        with_stack=cfg.with_stack,
+    )
+    cprof = _run_cprofile(
+        device,
+        lambda: [_one_prod_step() for _ in range(n_prof)],
+        out_txt=out_dir / 'cprofile/train_cprofile.txt',
+        top_n=cfg.top_n,
+    )
+    comp = _dissect_train_steps(
+        model, ema_model, optimizer, batcher, objective, train_x, train_w, cfg, n_steps=n_prof,
+    )
+    ms_per_step = wall_ms / float(n_timing)
+    full_steps = max(1, math.ceil(int(full_train_rows) / int(cfg.global_batch)))
+    projected_epoch_sec = (ms_per_step * full_steps) / 1000.0
+    return {
+        'timing_steps': n_timing,
+        'profile_steps': n_prof,
+        'global_batch': int(cfg.global_batch),
+        'micro_batch': int(cfg.micro_batch),
+        'measured_wall_seconds': round(wall_ms / 1000.0, 3),
+        'measured_cuda_event_seconds': round(cuda_ms / 1000.0, 3) if cuda_ms is not None else None,
+        'ms_per_step': round(ms_per_step, 3),
+        'steps_per_sec': round(1000.0 / max(ms_per_step, 1e-6), 3),
+        'teams_per_sec': round(float(cfg.global_batch) * 1000.0 / max(ms_per_step, 1e-6), 2),
+        'full_epoch_steps': int(full_steps),
+        'projected_full_epoch_seconds': round(projected_epoch_sec, 2),
+        'memory': mem_stats,
+        'component_breakdown': comp,
+        'torch_profiler': torch_prof,
+        'cprofile': cprof,
+    }
+
+
+@torch.no_grad()
+def _dissect_val_phase(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    objective: eobj.EttinMdlmObjective,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    *,
+    batch_size: int,
+    strata_t: Sequence[float],
+    val_slots: bool,
+    val_moves: bool,
+) -> dict[str, Any]:
+    device = objective.device
+    model.eval()
+    totals: dict[str, float] = {
+        'val_deterministic_shuffle_sha256': 0.0,
+        'val_cpu_batch_assembly': 0.0,
+        'val_stratum_mask_sha256': 0.0,
+        'val_h2d_transfer': 0.0,
+        'val_model_fwd_and_ce': 0.0,
+    }
+    eval_x, dt_shuf, _ = _timed_block(
+        device,
+        lambda: edata.deterministic_shuffle_rows_84(
+            val_x, empty_move_id=batcher.empty_move_id, shuffle_slots=val_slots, shuffle_moves=val_moves,
+        ) if (val_slots or val_moves) else val_x,
+    )
+    totals['val_deterministic_shuffle_sha256'] += dt_shuf
+    n_rows = len(eval_x)
+    for s_idx, t_val in enumerate(strata_t):
+        for start in range(0, n_rows, int(batch_size)):
+            end = min(start + int(batch_size), n_rows)
+            row_ids = list(range(start, end))
+            (batch, _, _), dt_asm, _ = _timed_block(device, lambda: batcher.assemble(eval_x[start:end], val_w[start:end]))
+            totals['val_cpu_batch_assembly'] += dt_asm
+            u_mask, dt_u, _ = _timed_block(
+                device,
+                lambda: edata.deterministic_stratum_u_mask(row_ids, s_idx, batcher.seq_len),
+            )
+            totals['val_stratum_mask_sha256'] += dt_u
+            batch_dev, dt_h2d, _ = _timed_block(device, lambda: batch.to(device))
+            totals['val_h2d_transfer'] += dt_h2d
+            t_vec = torch.full((end - start,), float(t_val), device=device, dtype=torch.float32)
+            _, dt_fwd, _ = _timed_block(
+                device,
+                lambda: eobj.compute_mdlm_loss(
+                    model, batch_dev, mask_id=batcher.mask_id, t_values=t_vec, u_mask=u_mask,
+                    use_amp_bf16=objective.use_amp_bf16, field_type_ids=objective._field_type_ids,
+                ),
+            )
+            totals['val_model_fwd_and_ce'] += dt_fwd
+    return {'rows': n_rows, 'strata': len(strata_t), 'components': _component_shares(totals)}
+
+
+def _profile_val_phase(
+    ema_model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    objective: eobj.EttinMdlmObjective,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    cfg: ProfileConfig,
+    out_dir: Path,
+    *,
+    full_val_rows: int,
+) -> dict[str, Any]:
+    device = objective.device
+    val_slots, val_moves = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
+    n_timing = len(val_x) if cfg.val_rows <= 0 else min(int(cfg.val_rows), len(val_x))
+    tx, tw = val_x[:n_timing], val_w[:n_timing]
+
+    mem_base = _reset_memory_stats(device)
+    val_res, wall_ms, cuda_ms = _timed_block(
+        device,
+        lambda: objective.evaluate_val(
+            ema_model, tx, tw, batch_size=cfg.val_batch, strata_t=cfg.val_strata_t,
+            shuffle_slots=val_slots, shuffle_moves=val_moves,
+        ),
+    )
+    mem_stats = _capture_memory_stats(device, out_dir / 'memory/val_memory_summary.txt', baseline_counts=mem_base)
+
+    n_prof = min(max(1, int(cfg.val_profile_rows)), len(val_x))
+    prof_strata = tuple(cfg.val_strata_t[:max(1, int(cfg.val_profile_strata))])
+    px, pw = val_x[:n_prof], val_w[:n_prof]
+
+    def _prof_val() -> None:
+        objective.evaluate_val(
+            ema_model, px, pw, batch_size=cfg.val_batch, strata_t=prof_strata,
+            shuffle_slots=val_slots, shuffle_moves=val_moves,
+        )
+
+    torch_prof = _run_torch_profiler(
+        device, _prof_val, trace_path=out_dir / 'traces/val_trace.json', top_n=cfg.top_n, with_stack=cfg.with_stack,
+    )
+    cprof = _run_cprofile(device, _prof_val, out_txt=out_dir / 'cprofile/val_cprofile.txt', top_n=cfg.top_n)
+    comp = _dissect_val_phase(
+        ema_model, batcher, objective, px, pw, batch_size=cfg.val_batch, strata_t=prof_strata,
+        val_slots=val_slots, val_moves=val_moves,
+    )
+    measured_sec = wall_ms / 1000.0
+    scale = (float(full_val_rows) / float(max(n_timing, 1))) * (8.0 / float(max(len(cfg.val_strata_t), 1)))
+    return {
+        'rows_timed': int(n_timing),
+        'strata_timed': len(cfg.val_strata_t),
+        'val_batch': int(cfg.val_batch),
+        'val_loss': float(val_res['loss']),
+        'measured_wall_seconds': round(measured_sec, 3),
+        'measured_cuda_event_seconds': round(cuda_ms / 1000.0, 3) if cuda_ms is not None else None,
+        'projected_full_epoch_seconds': round(measured_sec * scale, 2),
+        'is_full_epoch_measured': bool(n_timing == full_val_rows and len(cfg.val_strata_t) == 8),
+        'memory': mem_stats,
+        'component_breakdown': comp,
+        'torch_profiler': torch_prof,
+        'cprofile': cprof,
+    }
+
+
+@torch.no_grad()
+def _dissect_decode_passes(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    validate_fn: Callable[[str], str | None],
+    *,
+    device: torch.device,
+    use_amp_bf16: bool,
+    ask: float | None,
+    guidance: float,
+    batch_size: int,
+    steps: int,
+    seed: int,
+) -> dict[str, Any]:
+    model.eval()
+    totals: dict[str, float] = {
+        'decode_backbone_fwd': 0.0,
+        'decode_lm_head_and_cfg': 0.0,
+        'decode_gumbel_per_row_loop': 0.0,
+        'decode_conf_softmax_topk_scatter': 0.0,
+        'decode_rem_sync_check': 0.0,
+        'decode_d2h_and_showdown_judge': 0.0,
+    }
+    cond_row = torch.from_numpy(batcher.blank_canvas_ids(ask)).to(device)
+    use_cfg = ask is not None and float(guidance) != 1.0
+    x_cond = cond_row.unsqueeze(0).expand(batch_size, -1).clone().long()
+    x_uncond = (
+        torch.from_numpy(batcher.blank_canvas_ids(None)).to(device).unsqueeze(0).expand(batch_size, -1).clone().long()
+        if use_cfg
+        else None
+    )
+    slot_idx = torch.as_tensor(batcher.slot_indices, dtype=torch.long, device=device)
+    row_seeds = [int(seed) + i for i in range(batch_size)]
+    seq_len = int(x_cond.shape[1])
+    attn_rows = (2 * batch_size) if use_cfg else batch_size
+    attn = torch.ones((attn_rows, seq_len), dtype=torch.long, device=device)
+
+    for step_idx in range(max(1, int(steps))):
+        def _rem_check():
+            cur = x_cond.index_select(1, slot_idx)
+            sm = cur == batcher.mask_id
+            rem = sm.sum(dim=1)
+            done = int(rem.max().item()) == 0
+            return cur, sm, rem, done
+
+        (current, still_masked, rem_per_row, done), dt_rem, _ = _timed_block(device, _rem_check)
+        totals['decode_rem_sync_check'] += dt_rem
+        if done:
+            break
+
+        def _bb_fwd():
+            inp = torch.cat([x_cond, x_uncond], dim=0) if x_uncond is not None else x_cond
+            with esample._autocast_ctx(device, use_amp_bf16):
+                if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
+                    return model.model(input_ids=inp, attention_mask=attn).last_hidden_state
+                return model(input_ids=inp, attention_mask=attn).logits
+
+        hidden_or_logits, dt_bb, _ = _timed_block(device, _bb_fwd)
+        totals['decode_backbone_fwd'] += dt_bb
+
+        def _head_cfg():
+            with esample._autocast_ctx(device, use_amp_bf16):
+                if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
+                    all_logits = model.decoder(model.head(hidden_or_logits.index_select(1, slot_idx)))
+                else:
+                    all_logits = hidden_or_logits.index_select(1, slot_idx)
+            lc = all_logits[:batch_size]
+            lu = all_logits[batch_size:] if x_uncond is not None else None
+            return esample.apply_cfg_and_forbid_mask(lc, lu, guidance=guidance, mask_id=batcher.mask_id)
+
+        guided, dt_hcfg, _ = _timed_block(device, _head_cfg)
+        totals['decode_lm_head_and_cfg'] += dt_hcfg
+
+        x0, dt_gumbel, _ = _timed_block(
+            device, lambda: esample._gumbel_argmax_per_row(guided, 1.0, row_seeds, step_idx),
+        )
+        totals['decode_gumbel_per_row_loop'] += dt_gumbel
+
+        def _conf_scatter():
+            conf = torch.softmax(guided, dim=-1).gather(-1, x0.unsqueeze(-1)).squeeze(-1)
+            conf = torch.where(still_masked, conf, torch.full_like(conf, -math.inf))
+            chosen = conf.topk(1, dim=1).indices
+            picked = x0.gather(1, chosen)
+            valid_pick = (0 < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
+            updated = current.scatter(1, chosen, torch.where(valid_pick, picked, current.gather(1, chosen)))
+            x_cond[:, slot_idx] = updated
+            if x_uncond is not None:
+                x_uncond[:, slot_idx] = updated
+
+        _, dt_sc, _ = _timed_block(device, _conf_scatter)
+        totals['decode_conf_softmax_topk_scatter'] += dt_sc
+
+    blank_task = edata.make_blank_all6_task()
+    built = diffusion_text.in_place_text(blank_task, ask, batcher.tokenizer, edata.TEXT_LIMIT, null_ask=batcher.null_ask)
+    _, dt_judge, _ = _timed_block(
+        device,
+        lambda: esample.decode_and_judge_samples(x_cond.cpu().numpy(), built, blank_task, batcher.tokenizer, validate_fn),
+    )
+    totals['decode_d2h_and_showdown_judge'] += dt_judge
+    return {'batch_size': int(batch_size), 'steps': int(steps), 'components': _component_shares(totals)}
+
+
+def _profile_legality_phase(
+    ema_model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    validate_fn: Callable[[str], str | None],
+    cfg: ProfileConfig,
+    out_dir: Path,
+    *,
+    phase_name: str,
+    ask: float | None,
+    guidance: float,
+    device: torch.device,
+    use_amp: bool,
+) -> dict[str, Any]:
+    n_teams = max(1, int(cfg.legality_teams))
+    bsz = min(max(1, int(cfg.legality_batch)), n_teams)
+    mem_base = _reset_memory_stats(device)
+    leg_res, wall_ms, cuda_ms = _timed_block(
+        device,
+        lambda: esample.evaluate_epoch_legality(
+            ema_model, batcher, validate_fn, device=device, n_teams=n_teams, ask=ask, guidance=guidance,
+            steps=cfg.legality_steps, seed=esample.DEFAULT_LEGALITY_SEED, batch_size=bsz, use_amp_bf16=use_amp,
+        ),
+    )
+    mem_stats = _capture_memory_stats(device, out_dir / f'memory/{phase_name}_memory_summary.txt', baseline_counts=mem_base)
+
+    prof_bsz = min(bsz, n_teams) if cfg.profile_decode_batch <= 0 else min(int(cfg.profile_decode_batch), n_teams)
+    prof_steps = min(max(1, int(cfg.profile_decode_steps)), int(cfg.legality_steps))
+    cond_row = torch.from_numpy(batcher.blank_canvas_ids(ask)).to(device)
+    uncond_row = (
+        torch.from_numpy(batcher.blank_canvas_ids(None)).to(device)
+        if ask is not None and float(guidance) != 1.0
+        else None
+    )
+    row_seeds = [esample.DEFAULT_LEGALITY_SEED + i for i in range(prof_bsz)]
+
+    def _short_decode() -> None:
+        esample.sample_ettin_mdlm(
+            ema_model,
+            cond_row.unsqueeze(0).expand(prof_bsz, -1),
+            batcher.slot_indices,
+            mask_id=batcher.mask_id,
+            canvas_uncond=None if uncond_row is None else uncond_row.unsqueeze(0).expand(prof_bsz, -1),
+            guidance=guidance,
+            temperature=1.0,
+            steps=prof_steps,
+            row_seeds=row_seeds,
+            use_amp_bf16=use_amp,
+        )
+
+    torch_prof = _run_torch_profiler(
+        device, _short_decode, trace_path=out_dir / f'traces/{phase_name}_trace.json',
+        top_n=cfg.top_n, with_stack=cfg.with_stack,
+    )
+    cprof = _run_cprofile(
+        device, _short_decode, out_txt=out_dir / f'cprofile/{phase_name}_cprofile.txt', top_n=cfg.top_n,
+    )
+    comp = _dissect_decode_passes(
+        ema_model, batcher, validate_fn, device=device, use_amp_bf16=use_amp, ask=ask, guidance=guidance,
+        batch_size=prof_bsz, steps=prof_steps, seed=esample.DEFAULT_LEGALITY_SEED,
+    )
+    measured_sec = wall_ms / 1000.0
+    scale = (float(DEFAULT_FULL_LEGALITY_TEAMS) / float(n_teams)) * (float(esample.DEFAULT_STEPS) / float(cfg.legality_steps))
+    return {
+        'teams_timed': n_teams,
+        'steps_timed': int(cfg.legality_steps),
+        'legality_batch': bsz,
+        'profile_decode_batch': prof_bsz,
+        'profile_decode_steps': prof_steps,
+        'ask': ask,
+        'guidance': float(guidance),
+        'illegal_share': float(leg_res['illegal_share']),
+        'measured_wall_seconds': round(measured_sec, 3),
+        'measured_cuda_event_seconds': round(cuda_ms / 1000.0, 3) if cuda_ms is not None else None,
+        'sec_per_team': round(measured_sec / float(n_teams), 4),
+        'projected_full_epoch_seconds': round(measured_sec * scale, 2),
+        'is_full_epoch_measured': bool(n_teams == DEFAULT_FULL_LEGALITY_TEAMS and cfg.legality_steps == esample.DEFAULT_STEPS),
+        'memory': mem_stats,
+        'component_breakdown': comp,
+        'torch_profiler': torch_prof,
+        'cprofile': cprof,
+    }
+
+
+def _profile_probe_phase(
+    ema_model: torch.nn.Module,
+    objective: eobj.EttinMdlmObjective,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    cfg: ProfileConfig,
+    out_dir: Path,
+) -> dict[str, Any]:
+    device = objective.device
+    mem_base = _reset_memory_stats(device)
+    res, wall_ms, cuda_ms = _timed_block(
+        device,
+        lambda: objective.evaluate_constraint_probes(
+            ema_model, val_x, val_w, max_teams=cfg.constraint_probe_teams, batch_size=cfg.val_batch,
+        ),
+    )
+    mem_stats = _capture_memory_stats(device, out_dir / 'memory/probe_memory_summary.txt', baseline_counts=mem_base)
+    return {
+        'teams_timed': int(res.get('n_teams', 0)),
+        'measured_wall_seconds': round(wall_ms / 1000.0, 3),
+        'measured_cuda_event_seconds': round(cuda_ms / 1000.0, 3) if cuda_ms is not None else None,
+        'projected_full_epoch_seconds': round(wall_ms / 1000.0, 3),
+        'is_full_epoch_measured': True,
+        'memory': mem_stats,
+    }
+
+
+def _profile_checkpoint_phase(
+    model: torch.nn.Module,
+    ema_model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    cfg: ProfileConfig,
+    out_dir: Path,
+    *,
+    device: torch.device,
+) -> dict[str, Any]:
+    ckpt_dir = out_dir / 'checkpoint_bench'
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    ema_path = ckpt_dir / 'profile_ema.pt'
+    resume_path = ckpt_dir / 'profile_resume.pt'
+    sel = etrain.TrainingSelection(best_metric='unguided_illegal_share', stop_metric='val_loss')
+    _, ema_ms, _ = _timed_block(
+        device,
+        lambda: eckpt.save_ema_checkpoint(
+            ema_path, ema_model, scale=cfg.scale, init_mode=cfg.init_mode, epoch=1, step=1,
+            best_epoch=1, best_val_loss=1.0, config=asdict(cfg),
+            global_attn_every_n_layers=cfg.global_attn_every_n_layers,
+        ),
+    )
+    _, res_ms, _ = _timed_block(
+        device,
+        lambda: eckpt.save_resume_state(
+            resume_path, model, ema_model, optimizer, sel, epoch=1, step=1, curves=[],
+            provenance={'scale': cfg.scale},
+        ),
+    )
+    total_sec = (ema_ms + res_ms) / 1000.0
+    ema_mb = ema_path.stat().st_size / (1024 ** 2) if ema_path.exists() else 0.0
+    res_mb = resume_path.stat().st_size / (1024 ** 2) if resume_path.exists() else 0.0
+    ema_path.unlink(missing_ok=True)
+    resume_path.unlink(missing_ok=True)
+    return {
+        'ema_save_seconds': round(ema_ms / 1000.0, 3),
+        'resume_save_seconds': round(res_ms / 1000.0, 3),
+        'ema_size_mib': round(ema_mb, 2),
+        'resume_size_mib': round(res_mb, 2),
+        'measured_wall_seconds': round(total_sec, 3),
+        'projected_full_epoch_seconds': round(total_sec, 3),
+        'is_full_epoch_measured': True,
+    }
+
+
+def _build_ranked_bottlenecks(phases: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    phase_rows: list[dict[str, Any]] = []
+    total_epoch_sec = 0.0
+    for name in ALL_PHASES:
+        if name not in phases:
+            continue
+        p = phases[name]
+        sec = float(p.get('projected_full_epoch_seconds', p.get('measured_wall_seconds', 0.0)))
+        total_epoch_sec += sec
+        gpu_busy = ((p.get('torch_profiler') or {}).get('gpu_busy_from_trace') or {}).get('kernel_busy_pct')
+        sync_pct = ((p.get('torch_profiler') or {}).get('host_device_sync') or {}).get('share_of_wall_pct')
+        mem = p.get('memory') or {}
+        phase_rows.append({
+            'phase': name,
+            'full_epoch_seconds': round(sec, 2),
+            'measured_wall_seconds': p.get('measured_wall_seconds'),
+            'is_full_epoch_measured': bool(p.get('is_full_epoch_measured', False)),
+            'gpu_kernel_busy_pct': gpu_busy,
+            'host_device_sync_pct': sync_pct,
+            'peak_alloc_mib': mem.get('peak_alloc_mib'),
+            'peak_reserved_pct': mem.get('peak_reserved_pct'),
+            'mps_driver_alloc_mib': mem.get('driver_alloc_mib'),
+        })
+    for row in phase_rows:
+        row['epoch_share_pct'] = round(100.0 * row['full_epoch_seconds'] / max(total_epoch_sec, 1e-6), 2)
+    phase_rows.sort(key=lambda r: r['full_epoch_seconds'], reverse=True)
+
+    component_rows: list[dict[str, Any]] = []
+    for name, p in phases.items():
+        phase_sec = float(p.get('projected_full_epoch_seconds', 0.0))
+        comps = (p.get('component_breakdown') or {}).get('components') or {}
+        for comp_name, info in comps.items():
+            est_sec = phase_sec * float(info['share_pct']) / 100.0
+            component_rows.append({
+                'phase': name,
+                'component': comp_name,
+                'phase_share_pct': float(info['share_pct']),
+                'est_full_epoch_seconds': round(est_sec, 2),
+                'est_epoch_share_pct': round(100.0 * est_sec / max(total_epoch_sec, 1e-6), 2),
+            })
+    component_rows.sort(key=lambda r: r['est_full_epoch_seconds'], reverse=True)
+    return {
+        'projected_total_epoch_seconds': round(total_epoch_sec, 2),
+        'projected_total_epoch_minutes': round(total_epoch_sec / 60.0, 2),
+        'phases_ranked': phase_rows,
+        'components_ranked': component_rows,
+    }
+
+
+def format_profile_markdown(receipt: dict[str, Any]) -> str:
+    """Render a skim-ready Markdown bottleneck report from a `profile_receipt.json` dict."""
+    summary = receipt['summary']
+    lines = [
+        f"# Pretrained Ettin {receipt['scale'].upper()} Diagnostic Profile Baseline (`#620`)",
+        '',
+        f"- **Device:** `{receipt['device_name']}` (`{receipt['device']}`, `amp_bf16={receipt['amp_bf16']}`, "
+        f"`torch={receipt['torch_version']}`)",
+        f"- **Recipe:** `global_attn_every_n_layers={receipt['global_attn_every_n_layers']}`, "
+        f"`global_batch={receipt['batches']['global_batch']}`, `micro_batch={receipt['batches']['micro_batch']}`, "
+        f"`val_batch={receipt['batches']['val_batch']}`, `legality_batch={receipt['batches']['legality_batch']}`",
+        f"- **Estimated full epoch (`214,055` train / `3,344` val × 8 / `64` guided + `64` unguided 324-pass):** "
+        f"**{summary['projected_total_epoch_seconds']:.1f} s ({summary['projected_total_epoch_minutes']:.2f} min)**",
+        '',
+        '## Ranked phase breakdown',
+        '',
+        '| Phase | Full-epoch est. (s) | Epoch share | Measured | GPU kernel busy | Host-device sync | Peak VRAM |',
+        '|---|---:|---:|---:|---:|---:|---:|',
+    ]
+    for row in summary['phases_ranked']:
+        g_busy = f"{row['gpu_kernel_busy_pct']:.1f}%" if row['gpu_kernel_busy_pct'] is not None else 'n/a'
+        s_pct = f"{row['host_device_sync_pct']:.1f}%" if row['host_device_sync_pct'] is not None else 'n/a'
+        if row['peak_alloc_mib'] is not None:
+            vram = f"{row['peak_alloc_mib']:.0f} MiB ({row['peak_reserved_pct']:.1f}% res)"
+        elif row.get('mps_driver_alloc_mib') is not None:
+            vram = f"{row['mps_driver_alloc_mib']:.0f} MiB (MPS)"
+        else:
+            vram = 'n/a'
+        meas = 'exact' if row['is_full_epoch_measured'] else f"{row['measured_wall_seconds']}s sample"
+        lines.append(
+            f"| `{row['phase']}` | {row['full_epoch_seconds']:.1f} | {row['epoch_share_pct']:.1f}% | "
+            f"{meas} | {g_busy} | {s_pct} | {vram} |"
+        )
+    lines += [
+        '',
+        '## Ranked sub-component bottlenecks across one full epoch',
+        '',
+        '| Rank | Phase | Component | Share of phase | Est. epoch (s) | Est. epoch share |',
+        '|---:|---|---|---:|---:|---:|',
+    ]
+    for idx, row in enumerate(summary['components_ranked'][:15], start=1):
+        lines.append(
+            f"| {idx} | `{row['phase']}` | `{row['component']}` | {row['phase_share_pct']:.1f}% | "
+            f"{row['est_full_epoch_seconds']:.1f} | {row['est_epoch_share_pct']:.1f}% |"
+        )
+    return '\n'.join(lines) + '\n'
+
+
+def _resolve_profile_batches(
+    cfg: ProfileConfig,
+    *,
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    objective: eobj.EttinMdlmObjective,
+    optimizer: torch.optim.Optimizer,
+    device: torch.device,
+) -> tuple[ProfileConfig, dict[str, Any] | None]:
+    spec = edata.ETTIN_SCALES[cfg.scale]
+    explicit_auto = cfg.auto_batch
+    omitted = [
+        name
+        for name, val in (('micro_batch', cfg.micro_batch), ('val_batch', cfg.val_batch), ('legality_batch', cfg.legality_batch))
+        if int(val) <= 0
+    ]
+    base_micro = int(cfg.micro_batch) if cfg.micro_batch > 0 else min(spec.default_micro_batch, cfg.global_batch)
+    base_val = int(cfg.val_batch) if cfg.val_batch > 0 else etrain.DEFAULT_VAL_BATCH
+    base_leg = int(cfg.legality_batch) if cfg.legality_batch > 0 else etrain.DEFAULT_LEGALITY_BATCH
+    should_auto = (explicit_auto is True) or (explicit_auto is None and device.type == 'cuda' and bool(omitted) and not cfg.smoke)
+    if not (should_auto and device.type == 'cuda'):
+        return replace(cfg, micro_batch=base_micro, val_batch=base_val, legality_batch=base_leg), None
+    tune_fields = tuple(omitted) if omitted else etrain.ALL_AUTOBATCH_FIELDS
+    knobs = etrain.make_cuda_vram_knobs(
+        model, batcher, train_x, train_w, val_x, val_w, objective=objective,
+        global_batch=cfg.global_batch, base_micro_batch=base_micro, base_val_batch=base_val,
+        base_legality_batch=base_leg, legality_teams=cfg.legality_teams, val_strata_t=cfg.val_strata_t,
+        legality_ask=cfg.legality_ask, legality_guidance=cfg.legality_guidance,
+        tune_fields=tune_fields, optimizer=optimizer, include_ema_overhead=False, include_optim_overhead=True,
+    )
+    report = vram_tune.autotune_cuda_batches(
+        knobs, device=device, target_vram_frac=cfg.target_vram_frac, metadata={'global_batch': int(cfg.global_batch)},
+    )
+    tuned = report.to_receipt_dict()
+    updated = replace(
+        cfg,
+        micro_batch=report.batch_for('micro_batch'),
+        val_batch=report.batch_for('val_batch'),
+        legality_batch=report.batch_for('legality_batch'),
+    )
+    return updated, tuned
+
+
+def _open_validator(cfg: ProfileConfig, validate_fn: Callable[[str], str | None] | None):
+    if validate_fn is not None:
+        return validate_fn, None
+    from showdown_validator import Validator
+
+    val = Validator(showdown=Path(cfg.showdown_dir) if cfg.showdown_dir else None)
+    return val, val
+
+
+def _device_display_name(device: torch.device) -> str:
+    if device.type == 'cuda':
+        return str(torch.cuda.get_device_name(device))
+    if device.type == 'mps':
+        return 'Apple MPS'
+    return 'CPU'
+
+
+def _run_selected_phases(
+    cfg: ProfileConfig,
+    *,
+    model: torch.nn.Module,
+    ema_model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    batcher: edata.EttinFastBatcher,
+    objective: eobj.EttinMdlmObjective,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    val_callable: Callable[[str], str | None],
+    out_dir: Path,
+    device: torch.device,
+    use_amp: bool,
+) -> dict[str, dict[str, Any]]:
+    phases_out: dict[str, dict[str, Any]] = {}
+    full_tr = max(len(train_x), DEFAULT_FULL_TRAIN_ROWS) if not cfg.smoke else len(train_x)
+    full_va = len(val_x)
+    if 'train' in cfg.phases:
+        phases_out['train'] = _profile_train_phase(
+            model, ema_model, optimizer, batcher, objective, train_x, train_w, cfg, out_dir, full_train_rows=full_tr,
+        )
+    if 'val' in cfg.phases:
+        phases_out['val'] = _profile_val_phase(
+            ema_model, batcher, objective, val_x, val_w, cfg, out_dir, full_val_rows=full_va,
+        )
+    if 'guided_legality' in cfg.phases:
+        phases_out['guided_legality'] = _profile_legality_phase(
+            ema_model, batcher, val_callable, cfg, out_dir, phase_name='guided_legality',
+            ask=cfg.legality_ask, guidance=cfg.legality_guidance, device=device, use_amp=use_amp,
+        )
+    if 'unguided_legality' in cfg.phases:
+        phases_out['unguided_legality'] = _profile_legality_phase(
+            ema_model, batcher, val_callable, cfg, out_dir, phase_name='unguided_legality',
+            ask=None, guidance=1.0, device=device, use_amp=use_amp,
+        )
+    if 'probe' in cfg.phases and cfg.constraint_probe_teams > 0:
+        phases_out['probe'] = _profile_probe_phase(ema_model, objective, val_x, val_w, cfg, out_dir)
+    if 'checkpoint' in cfg.phases:
+        phases_out['checkpoint'] = _profile_checkpoint_phase(model, ema_model, optimizer, cfg, out_dir, device=device)
+    return phases_out
+
+
+def run_profile(
+    cfg: ProfileConfig,
+    *,
+    model: torch.nn.Module | None = None,
+    tokenizer: Any = None,
+    dataset: dict[str, Any] | None = None,
+    validate_fn: Callable[[str], str | None] | None = None,
+) -> dict[str, Any]:
+    """Run the full standard diagnostic profiling suite and write `profile_receipt.json` + `profile_summary.md`."""
+    t_start = time.perf_counter()
+    out_dir = Path(cfg.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    device = eckpt.resolve_device(cfg.device)
+    use_amp = eckpt.resolve_amp_bf16(cfg.amp_bf16, device)
+    tok = eckpt.load_tokenizer(cfg.scale) if tokenizer is None else tokenizer
+    batcher = edata.EttinFastBatcher(tok)
+    data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
+    train_x, train_w, val_x, val_w = data['train_x'], data['train_w'], data['val_x'], data['val_w']
+
+    net = (
+        eckpt.build_model(
+            cfg.scale, init_mode=cfg.init_mode, seed=cfg.seed,
+            grad_checkpointing=cfg.grad_checkpointing,
+            global_attn_every_n_layers=cfg.global_attn_every_n_layers,
+        )
+        if model is None
+        else model
+    )
+    eckpt.enforce_model_invariants(net, global_attn_every_n_layers=cfg.global_attn_every_n_layers)
+    net = net.to(device)
+    ema_net = copy.deepcopy(net).eval()
+    objective = eobj.EttinMdlmObjective(
+        batcher, device=device, mask_mix=cfg.mask_mix, loss_weighting=cfg.loss_weighting, use_amp_bf16=use_amp,
+    )
+    spec = edata.ETTIN_SCALES[cfg.scale]
+    optimizer = etrain.build_optimizer(net, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
+
+    cfg, vram_autotune = _resolve_profile_batches(
+        cfg, model=net, batcher=batcher, train_x=train_x, train_w=train_w, val_x=val_x, val_w=val_w,
+        objective=objective, optimizer=optimizer, device=device,
+    )
+    val_callable, owned_val = _open_validator(cfg, validate_fn)
+    try:
+        phases_out = _run_selected_phases(
+            cfg, model=net, ema_model=ema_net, optimizer=optimizer, batcher=batcher, objective=objective,
+            train_x=train_x, train_w=train_w, val_x=val_x, val_w=val_w, val_callable=val_callable,
+            out_dir=out_dir, device=device, use_amp=use_amp,
+        )
+    finally:
+        if owned_val is not None:
+            owned_val.close()
+
+    prov = eckpt.collect_provenance()
+    receipt: dict[str, Any] = {
+        'passed': True,
+        'scale': cfg.scale,
+        'init_mode': cfg.init_mode,
+        'device': device.type,
+        'device_name': _device_display_name(device),
+        'amp_bf16': bool(use_amp),
+        'torch_version': str(torch.__version__),
+        'cuda_tf32_matmul': bool(torch.backends.cuda.matmul.allow_tf32) if device.type == 'cuda' else None,
+        'global_attn_every_n_layers': cfg.global_attn_every_n_layers,
+        'git_commit': prov['git_commit'],
+        'table_sha256': data.get('sha256'),
+        'n_train': len(train_x),
+        'n_val': len(val_x),
+        'batches': {
+            'global_batch': int(cfg.global_batch),
+            'micro_batch': int(cfg.micro_batch),
+            'val_batch': int(cfg.val_batch),
+            'legality_batch': int(cfg.legality_batch),
+        },
+        'vram_autotune': vram_autotune,
+        'elapsed_seconds': round(time.perf_counter() - t_start, 2),
+        'config': asdict(cfg),
+        'phases': phases_out,
+        'summary': _build_ranked_bottlenecks(phases_out),
+    }
+    eckpt.atomic_write_json(out_dir / 'profile_receipt.json', receipt)
+    md = format_profile_markdown(receipt)
+    (out_dir / 'profile_summary.md').write_text(md)
+    return receipt
+
+
+def _parse_phases(raw: str) -> tuple[str, ...]:
+    picked = tuple(p.strip() for p in raw.split(',') if p.strip())
+    bad = [p for p in picked if p not in ALL_PHASES]
+    if bad:
+        raise argparse.ArgumentTypeError(f'Unknown phase(s) {bad}; valid: {ALL_PHASES}')
+    if not picked:
+        raise argparse.ArgumentTypeError('At least one phase must be selected')
+    return picked
+
+
+def _default_table_path() -> Path:
+    return Path.home() / 'Documents/code/vgc-team-generator-pilot/results/lossdata84_foul_play_ridge_214k.npz'
+
+
+def _default_out_dir() -> Path:
+    return Path.home() / 'vgc-data/ettin_17m_profile_620'
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description='Profile Pretrained Ettin MDLM with torch.profiler, CUDA events, memory stats, and cProfile (#620).')
+    p.add_argument('--scale', choices=tuple(edata.ETTIN_SCALES), default='17m')
+    p.add_argument('--init-mode', choices=('pretrained', 'random'), default='pretrained')
+    p.add_argument('--table', default=str(_default_table_path()))
+    p.add_argument('--out-dir', default=str(_default_out_dir()))
+    p.add_argument('--device', default='auto')
+    p.add_argument('--amp-bf16', action='store_true')
+    p.add_argument('--global-attn-every-n-layers', type=int, default=1)
+    p.add_argument('--grad-checkpointing', action='store_true')
+    p.add_argument('--global-batch', type=int, default=128)
+    p.add_argument('--micro-batch', type=int, default=0)
+    p.add_argument('--val-batch', type=int, default=0)
+    p.add_argument('--legality-batch', type=int, default=0)
+    p.add_argument('--auto-batch', action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument('--target-vram-frac', type=float, default=vram_tune.DEFAULT_TARGET_VRAM_FRAC)
+    p.add_argument('--loss-weighting', choices=eobj.LOSS_WEIGHTINGS, default='inv_t')
+    p.add_argument('--shuffle-slots', action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument('--shuffle-moves', action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument('--val-shuffle-slots', action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument('--train-warmup-steps', type=int, default=None)
+    p.add_argument('--train-timing-steps', type=int, default=None)
+    p.add_argument('--train-profile-steps', type=int, default=None)
+    p.add_argument('--val-rows', type=int, default=None)
+    p.add_argument('--val-profile-rows', type=int, default=None)
+    p.add_argument('--val-profile-strata', type=int, default=None)
+    p.add_argument('--legality-teams', type=int, default=None)
+    p.add_argument('--legality-steps', type=int, default=None)
+    p.add_argument('--profile-decode-steps', type=int, default=None)
+    p.add_argument('--profile-decode-batch', type=int, default=0)
+    p.add_argument('--constraint-probe-teams', type=int, default=None)
+    p.add_argument('--phases', type=_parse_phases, default=ALL_PHASES)
+    p.add_argument('--showdown-dir', default=None)
+    p.add_argument('--with-stack', action='store_true')
+    p.add_argument('--top-n', type=int, default=20)
+    p.add_argument('--smoke', action='store_true', help='Short repeatable preset for local MPS/CPU smoke profiling')
+    p.add_argument('--seed', type=int, default=0)
+    return p
+
+
+def _pick(val: int | None, *, smoke: bool, smoke_default: int, full_default: int) -> int:
+    return int(val) if val is not None else (smoke_default if smoke else full_default)
+
+
+def config_from_args(args: argparse.Namespace) -> ProfileConfig:
+    s = bool(args.smoke)
+    return ProfileConfig(
+        scale=args.scale,
+        init_mode=args.init_mode,
+        table_path=str(args.table),
+        out_dir=str(args.out_dir),
+        device=str(args.device),
+        amp_bf16=bool(args.amp_bf16),
+        global_attn_every_n_layers=args.global_attn_every_n_layers,
+        grad_checkpointing=bool(args.grad_checkpointing),
+        global_batch=int(args.global_batch),
+        micro_batch=int(args.micro_batch),
+        val_batch=int(args.val_batch),
+        legality_batch=int(args.legality_batch),
+        auto_batch=args.auto_batch,
+        target_vram_frac=float(args.target_vram_frac),
+        loss_weighting=str(args.loss_weighting),
+        shuffle_slots=bool(args.shuffle_slots),
+        shuffle_moves=bool(args.shuffle_moves),
+        val_shuffle_slots=bool(args.val_shuffle_slots),
+        train_warmup_steps=_pick(args.train_warmup_steps, smoke=s, smoke_default=1, full_default=2),
+        train_timing_steps=_pick(args.train_timing_steps, smoke=s, smoke_default=3, full_default=12),
+        train_profile_steps=_pick(args.train_profile_steps, smoke=s, smoke_default=2, full_default=4),
+        val_rows=_pick(args.val_rows, smoke=s, smoke_default=64, full_default=0),
+        val_profile_rows=_pick(args.val_profile_rows, smoke=s, smoke_default=32, full_default=256),
+        val_profile_strata=_pick(args.val_profile_strata, smoke=s, smoke_default=2, full_default=2),
+        legality_teams=_pick(args.legality_teams, smoke=s, smoke_default=4, full_default=esample.DEFAULT_LEGALITY_TEAMS),
+        legality_steps=_pick(args.legality_steps, smoke=s, smoke_default=32, full_default=esample.DEFAULT_STEPS),
+        profile_decode_steps=_pick(args.profile_decode_steps, smoke=s, smoke_default=8, full_default=16),
+        profile_decode_batch=int(args.profile_decode_batch),
+        constraint_probe_teams=_pick(args.constraint_probe_teams, smoke=s, smoke_default=16, full_default=64),
+        phases=tuple(args.phases),
+        showdown_dir=args.showdown_dir,
+        with_stack=bool(args.with_stack),
+        top_n=int(args.top_n),
+        smoke=s,
+        seed=int(args.seed),
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_arg_parser().parse_args(argv)
+    cfg = config_from_args(args)
+    receipt = run_profile(cfg)
+    print(format_profile_markdown(receipt), flush=True)
+    print(f'[ettin_mdlm_profile] Receipt saved to {Path(cfg.out_dir) / "profile_receipt.json"}', flush=True)
+
+
+if __name__ == '__main__':
+    main()
