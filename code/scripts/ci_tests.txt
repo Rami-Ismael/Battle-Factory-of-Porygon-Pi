@@ -69,6 +69,7 @@ test_foul_play_matchup_predictor.py
 test_foul_play_stat_points.py
 test_cuda_vram_autotune.py
 test_team_codec.py
+test_colab_transport.py
 test_ettin_mdlm_checkpoint.py
 test_ettin_mdlm_launch.py
 test_ettin_mdlm_objective.py

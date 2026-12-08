@@ -37,8 +37,10 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
         sys.path.insert(0, _d)
 
 import build_ettin_colab_bundle as colab_bundle
+import bundle_archive
 import checkpoints as ckpt_io
 import colab_ettin_supervisor as colab_sup
+import colab_transport
 import cuda_vram_autotune as vram_tune
 import ettin_mdlm_data as edata
 import ettin_mdlm_objective as eobj
@@ -1165,7 +1167,6 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
             arm = 'enc_mdlm_full_17m'
             arm_dir = root / arm
             arm_dir.mkdir()
-            lock = root / 'colab.lock'
 
             (arm_dir / f'{arm}_resume.pt').write_bytes(b'resume-bytes')
             (arm_dir / f'{arm}.pt').write_bytes(b'best-bytes')
@@ -1179,27 +1180,19 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
                     uploaded.append(args[-1])
                 return types.SimpleNamespace(returncode=0, stdout='OK\n', stderr='')
 
-            with mock.patch.object(colab_sup, 'run_colab', side_effect=fake_recycle):
-                did_upload = colab_sup.ensure_remote_resume_state('s1', arm, arm_dir, lock_file=lock)
+            vm_recycle = colab_transport.ColabSession('s1', colab_transport.FakeColabCli(fake_recycle))
+            did_upload = colab_sup.ensure_remote_resume_state(vm_recycle, arm, arm_dir)
             self.assertTrue(did_upload)
             self.assertIn(f'/content/outputs/{arm}/{arm}_resume.pt', uploaded)
 
-            with mock.patch.object(
-                colab_sup, 'run_colab',
-                return_value=types.SimpleNamespace(returncode=1, stdout='', stderr='timeout'),
-            ):
-                state, _ = colab_sup.heartbeat('s1', arm, lock_file=lock)
-            self.assertEqual(state, 'unknown')
-
-            with (
-                mock.patch.object(
-                    colab_sup, 'run_colab',
-                    return_value=types.SimpleNamespace(returncode=1, stdout='', stderr='vm gone'),
+            vm_err = colab_transport.ColabSession(
+                's1',
+                colab_transport.FakeColabCli(
+                    lambda _a, **_kw: types.SimpleNamespace(returncode=1, stdout='', stderr='timeout')
                 ),
-                mock.patch.object(time, 'sleep', return_value=None),
-            ):
-                with self.assertRaises(RuntimeError):
-                    colab_sup._wait_remote_pid('s1', 'test', '99', '/tmp/x.log', lock_file=lock, poll_sec=0, max_failures=3)
+            )
+            state, _ = colab_sup.heartbeat(vm_err, arm)
+            self.assertEqual(state, 'unknown')
 
     def test_colab_supervisor_refuses_to_stop_vm_when_terminal_download_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1207,7 +1200,6 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
             arm = 'enc_mdlm_full_17m'
             arm_dir = root / arm
             arm_dir.mkdir()
-            lock = root / 'colab.lock'
             stopped_sessions: list[str] = []
 
             def fake_fail_dl(args, **_kw):
@@ -1218,8 +1210,6 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
                 elif args[0] == 'download' and args[-2].endswith('.json'):
                     Path(args[-1]).write_text(json.dumps({'stopped_epoch': 5, 'best_epoch': 5, 'stop_reason': 'epoch_cap'}))
                 elif args[0] == 'download' and args[-2].endswith('.pt'):
-                    if _kw.get('check', True):
-                        raise RuntimeError('simulated download failure')
                     return types.SimpleNamespace(returncode=1, stdout='', stderr='dl fail')
                 return types.SimpleNamespace(returncode=0, stdout='', stderr='')
 
@@ -1228,16 +1218,15 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
                 '--heartbeat-sec', '0', '--skip-stage2',
             ])
             launch = colab_sup.EttinLaunch.for_colab_vm(colab_sup.TrainConfig.from_args(fake_args))
-            with mock.patch.object(colab_sup, 'run_colab', side_effect=fake_fail_dl):
-                with self.assertRaises(RuntimeError):
-                    colab_sup._finish_terminal_run('s1', launch, fake_args, arm_dir, root, 0, {1, 5}, lock_file=lock)
+            vm = colab_transport.ColabSession('s1', colab_transport.FakeColabCli(fake_fail_dl))
+            with self.assertRaises(RuntimeError):
+                colab_sup._finish_terminal_run(vm, launch, fake_args, arm_dir, root, 0, {1, 5})
             self.assertEqual(stopped_sessions, [])
             self.assertFalse((arm_dir / 'SUPERVISOR_DONE').exists())
 
     def test_colab_supervisor_stops_vm_on_failed_preflight_and_enforces_eyeread_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            lock = root / 'colab.lock'
             fake_args = colab_sup.build_arg_parser().parse_args([
                 '--session', 's1', '--bundle', str(root / 'b.tar.gz'), '--runs-root', str(root),
                 '--heartbeat-sec', '0', '--skip-stage2',
@@ -1257,12 +1246,10 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
                     Path(args[-1]).write_text(json.dumps(bad_receipt))
                 return types.SimpleNamespace(returncode=0, stdout='', stderr='')
 
-            with (
-                mock.patch.object(colab_sup, 'run_colab', side_effect=fake_bad_pf),
-                mock.patch.object(time, 'sleep', return_value=None),
-            ):
+            vm_pf = colab_transport.ColabSession('s1', colab_transport.FakeColabCli(fake_bad_pf))
+            with mock.patch.object(time, 'sleep', return_value=None):
                 with self.assertRaises(colab_sup.FatalSupervisorError):
-                    colab_sup._ensure_preflight('s1', launch, root, gpu_name='NVIDIA L4', lock_file=lock)
+                    colab_sup._ensure_preflight(vm_pf, launch, root, gpu_name='NVIDIA L4')
             self.assertEqual(stopped_pf, ['s1'])
 
             good_receipt = {
@@ -1278,14 +1265,16 @@ class TrainerCliAndColabSupervisorTest(unittest.TestCase):
             }
             digest = launch.check_receipt(good_receipt).preview_digest
             stopped_eye: list[str] = []
-            with mock.patch.object(
-                colab_sup, 'run_colab',
-                side_effect=lambda a, **_kw: stopped_eye.append(a[-1]) if a[0] == 'stop' else types.SimpleNamespace(returncode=0, stdout='', stderr=''),
-            ):
-                with self.assertRaises(colab_sup.FatalSupervisorError):
-                    colab_sup._enforce_eye_read_gate('s1', launch, good_receipt, confirm_token=None, lock_file=lock)
-                self.assertEqual(stopped_eye, ['s1'])
-                colab_sup._enforce_eye_read_gate('s1', launch, good_receipt, confirm_token=digest, lock_file=lock)
+            vm_eye = colab_transport.ColabSession(
+                's1',
+                colab_transport.FakeColabCli(
+                    lambda a, **_kw: stopped_eye.append(a[-1]) if a[0] == 'stop' else types.SimpleNamespace(returncode=0, stdout='', stderr=''),
+                ),
+            )
+            with self.assertRaises(colab_sup.FatalSupervisorError):
+                colab_sup._enforce_eye_read_gate(vm_eye, launch, good_receipt, confirm_token=None)
+            self.assertEqual(stopped_eye, ['s1'])
+            colab_sup._enforce_eye_read_gate(vm_eye, launch, good_receipt, confirm_token=digest)
 
 
 class ColabBundleBuilderTest(unittest.TestCase):
@@ -1331,7 +1320,7 @@ class ColabBundleBuilderTest(unittest.TestCase):
             colab_bundle.build_bundle(
                 out_tgz, code_dir=fake_code, validator_dir=fake_val, table_path=fake_table, verify_table_sha=False
             )
-            manifest = colab_sup.read_bundle_manifest(out_tgz)
+            manifest = bundle_archive.read_bundle_manifest(out_tgz)
             self.assertIsNotNone(manifest)
             assert manifest is not None
             self.assertEqual(len(manifest['bundle_sha256']), 64)
@@ -2879,13 +2868,6 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
                 {'stop_reason': 'early_stopping', 'cooldown': {'stop_reason': 'epoch_cap'}}, cooldown_epochs=15
             )
         )
-        # Update-check banner lines prefixed with `[colab]` must never count as active GPU sessions.
-        banner = (
-            '[colab] A new version of Colab CLI is available: 0.8.1 (current: 0.8.0)\n'
-            '[colab] No active sessions found on server.\n'
-            '[ettin17m_run] GPU=L4 running\n'
-        )
-        self.assertEqual(colab_sup.parse_active_sessions(banner), ['ettin17m_run'])
 
     def test_auto_wsd_cooldown_finishes_trunk_tracker_before_opening_cooldown_tracker(self) -> None:
         events: list[str] = []
@@ -2951,7 +2933,6 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
             arm = 'ettin_wsd'
             local_arm_dir = runs_root / arm
             local_arm_dir.mkdir(parents=True)
-            lock_file = runs_root / 'colab.lock'
 
             # 1) sync_epoch_files forces verified .pt + _resume.pt on trunk terminal transition
             # even when ep=80 (80 % 3 != 0) and best_epoch=42 != 80 and require_terminal=False.
@@ -2972,11 +2953,10 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
                         local_dst.write_bytes(b'ckpt-bytes')
                 return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
 
-            with mock.patch.object(colab_sup, 'run_colab', side_effect=_fake_colab_trunk), \
-                 mock.patch.object(colab_sup, 'sync_wandb_to_cloud'):
-                ep, _ = colab_sup.sync_epoch_files(
-                    'sess', arm, local_arm_dir, runs_root, 79, {1, 80}, lock_file=lock_file, require_terminal=False,
-                )
+            vm_trunk = colab_transport.ColabSession('sess', colab_transport.FakeColabCli(_fake_colab_trunk))
+            ep, _ = colab_sup.sync_epoch_files(
+                vm_trunk, arm, local_arm_dir, runs_root, 79, {1, 80}, require_terminal=False,
+            )
             self.assertEqual(ep, 80)
             self.assertIn(f'/content/outputs/{arm}/{arm}.pt', downloaded)
             self.assertIn(f'/content/outputs/{arm}/{arm}_resume.pt', downloaded)
@@ -3004,34 +2984,40 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
                     local_dst.write_bytes(b'ok')
                 return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
 
-            with mock.patch.object(colab_sup, 'run_colab', side_effect=_fake_colab_cd), \
-                 mock.patch.object(colab_sup, 'sync_wandb_to_cloud') as wb_sync:
-                colab_sup._sync_cooldown_files('sess', arm, local_arm_dir, lock_file=lock_file)
-                self.assertFalse((local_arm_dir / f'{cd_stem}.json').exists())
-                wb_sync.assert_not_called()
+            cli_cd = colab_transport.FakeColabCli(_fake_colab_cd)
+            vm_cd = colab_transport.ColabSession('sess', cli_cd)
+            colab_sup._sync_cooldown_files(vm_cd, arm, local_arm_dir)
+            self.assertFalse((local_arm_dir / f'{cd_stem}.json').exists())
+            self.assertFalse(any(c.argv[0] == 'exec' and '*.wandb' in (c.stdin_text or '') for c in cli_cd.calls))
 
-                fail_pt['active'] = False
-                colab_sup._sync_cooldown_files('sess', arm, local_arm_dir, lock_file=lock_file)
-                self.assertTrue((local_arm_dir / f'{cd_stem}.json').exists())
-                self.assertIn(f'/content/outputs/{arm}/{cd_stem}_wandb_id.txt', cd_downloads)
-                self.assertEqual(wb_sync.call_count, 1)
+            fail_pt['active'] = False
+            colab_sup._sync_cooldown_files(vm_cd, arm, local_arm_dir)
+            self.assertTrue((local_arm_dir / f'{cd_stem}.json').exists())
+            self.assertIn(f'/content/outputs/{arm}/{cd_stem}_wandb_id.txt', cd_downloads)
+            wb_pulls = [c for c in cli_cd.calls if c.argv[0] == 'exec' and '*.wandb' in (c.stdin_text or '')]
+            self.assertEqual(len(wb_pulls), 1)
 
-                # Unchanged epoch skips redundant checkpoint downloads.
-                cd_downloads.clear()
-                colab_sup._sync_cooldown_files('sess', arm, local_arm_dir, lock_file=lock_file)
-                self.assertEqual(cd_downloads, [f'/content/outputs/{arm}/{cd_stem}.json'])
+            # Unchanged epoch skips redundant checkpoint downloads.
+            cd_downloads.clear()
+            colab_sup._sync_cooldown_files(vm_cd, arm, local_arm_dir)
+            self.assertEqual(cd_downloads, [f'/content/outputs/{arm}/{cd_stem}.json'])
 
             # 3) ensure_remote_resume_state uploads ONLY cooldown when trunk_ok=True and cd_ok=False.
             uploaded_stems: list[str] = []
+            vm_res = colab_transport.ColabSession(
+                'sess',
+                colab_transport.FakeColabCli(
+                    lambda a, **_kw: subprocess.CompletedProcess(
+                        a, 0, stdout='REMOTE_STATE has_resume=1 ep=80 has_cd=0 cd_ep=-1\n', stderr='',
+                    )
+                ),
+            )
             with mock.patch.object(
-                colab_sup, 'run_colab',
-                return_value=subprocess.CompletedProcess(['exec'], 0, stdout='REMOTE_STATE has_resume=1 ep=80 has_cd=0 cd_ep=-1\n', stderr=''),
-            ), mock.patch.object(
                 colab_sup, '_upload_arm_resume_files',
-                side_effect=lambda _s, _a, stem, _d, **_kw: uploaded_stems.append(stem),
+                side_effect=lambda _vm, _a, stem, _d: uploaded_stems.append(stem),
             ):
                 changed = colab_sup.ensure_remote_resume_state(
-                    'sess', arm, local_arm_dir, lock_file=lock_file, cooldown_epochs=15,
+                    vm_res, arm, local_arm_dir, cooldown_epochs=15,
                 )
             self.assertTrue(changed)
             self.assertEqual(uploaded_stems, [cd_stem])
