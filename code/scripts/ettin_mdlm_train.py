@@ -17,7 +17,7 @@ import math
 import os
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -49,6 +49,30 @@ from ettin_mdlm_launch import (
 
 PERMANENT_STOP_REASONS = frozenset({'early_stopping', 'non_finite_loss', 'worse_than_control'})
 COOLDOWN_TRIGGER_REASONS = frozenset({'early_stopping', 'epoch_cap'})
+EPOCH_TIMING_KEYS: tuple[str, ...] = (
+    'train_seconds',
+    'val_seconds',
+    'guided_legality_seconds',
+    'unguided_legality_seconds',
+    'probe_seconds',
+    'checkpoint_seconds',
+    'epoch_seconds',
+)
+
+
+def _sync_device(device: torch.device) -> None:
+    if device.type == 'cuda':
+        torch.cuda.synchronize(device)
+    elif device.type == 'mps':
+        torch.mps.synchronize()
+
+
+def _timed_phase(device: torch.device, fn: Callable[[], Any]) -> tuple[Any, float]:
+    _sync_device(device)
+    t0 = time.perf_counter()
+    out = fn()
+    _sync_device(device)
+    return out, time.perf_counter() - t0
 
 
 def load_control_val_losses(
@@ -484,6 +508,22 @@ def _attach_probe_fields(entry: dict[str, Any], val_metrics: dict[str, Any], pro
             entry['probe_seconds'] = float(probe['seconds'])
 
 
+def _apply_phase_timings(
+    entry: dict[str, Any],
+    phase_timings: Mapping[str, float] | None,
+    *,
+    probe: dict[str, Any] | None = None,
+) -> None:
+    timings = phase_timings or {}
+    fallback_probe = float(probe['seconds']) if (probe and 'seconds' in probe) else 0.0
+    entry['train_seconds'] = round(float(timings.get('train_seconds', 0.0)), 3)
+    entry['val_seconds'] = round(float(timings.get('val_seconds', 0.0)), 3)
+    entry['guided_legality_seconds'] = round(float(timings.get('guided_legality_seconds', 0.0)), 3)
+    entry['unguided_legality_seconds'] = round(float(timings.get('unguided_legality_seconds', 0.0)), 3)
+    entry['probe_seconds'] = round(float(timings.get('probe_seconds', fallback_probe)), 3)
+    entry['checkpoint_seconds'] = round(float(timings.get('checkpoint_seconds', 0.0)), 3)
+
+
 def _flatten_epoch_entry(
     epoch: int,
     val_metrics: dict[str, Any],
@@ -492,6 +532,7 @@ def _flatten_epoch_entry(
     legality: dict[str, Any] | None = None,
     probe: dict[str, Any] | None = None,
     epoch_seconds: float = 0.0,
+    phase_timings: Mapping[str, float] | None = None,
     lr: float | None = None,
     step: int = 0,
     grad_norm: float | None = None,
@@ -511,6 +552,7 @@ def _flatten_epoch_entry(
         'epoch_seconds': round(float(epoch_seconds), 3),
     }
     _attach_probe_fields(entry, val_metrics, probe)
+    _apply_phase_timings(entry, phase_timings, probe=probe)
     if cfg is not None:
         entry.update({
             'micro_batch': int(cfg.micro_batch),
@@ -669,7 +711,7 @@ def _log_entry(
 def _run_eval_and_legality(
     ctx: _RunContext,
     validate_fn: Callable[[str], str | None],
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, float]]:
     cfg = ctx.cfg
     if validate_fn is None or cfg.legality_teams < 1:
         raise ValueError(
@@ -677,63 +719,82 @@ def _run_eval_and_legality(
             'must log per-epoch rule-breaking shares (AGENTS.md)'
         )
     val_slots, val_moves = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
-    val_metrics = ctx.objective.evaluate_val(
-        ctx.ema_net,
-        ctx.val_x,
-        ctx.val_w,
-        batch_size=cfg.val_batch,
-        strata_t=cfg.val_strata_t,
-        shuffle_slots=val_slots,
-        shuffle_moves=val_moves,
+    val_metrics, val_seconds = _timed_phase(
+        ctx.device,
+        lambda: ctx.objective.evaluate_val(
+            ctx.ema_net,
+            ctx.val_x,
+            ctx.val_w,
+            batch_size=cfg.val_batch,
+            strata_t=cfg.val_strata_t,
+            shuffle_slots=val_slots,
+            shuffle_moves=val_moves,
+        ),
     )
-    legality = esample.evaluate_epoch_legality(
-        ctx.ema_net,
-        ctx.batcher,
-        validate_fn,
-        device=ctx.device,
-        n_teams=cfg.legality_teams,
-        ask=cfg.legality_ask,
-        guidance=cfg.legality_guidance,
-        steps=cfg.legality_steps,
-        seed=cfg.legality_seed,
-        batch_size=cfg.legality_batch,
-        use_amp_bf16=ctx.use_amp,
-        known_train_keys=ctx.known_train_keys,
-        known_train_lineups=ctx.known_train_lineups,
-        train_name_lengths=ctx.train_name_lengths,
-        keep_samples=3 if cfg.smoke else 0,
-    )
-    if (cfg.unguided_legality_teams or 0) > 0:
-        ung_n = int(cfg.unguided_legality_teams)
-        legality['unguided_legality'] = esample.evaluate_epoch_legality(
+    legality, guided_legality_seconds = _timed_phase(
+        ctx.device,
+        lambda: esample.evaluate_epoch_legality(
             ctx.ema_net,
             ctx.batcher,
             validate_fn,
             device=ctx.device,
-            n_teams=ung_n,
-            ask=None,
-            guidance=1.0,
+            n_teams=cfg.legality_teams,
+            ask=cfg.legality_ask,
+            guidance=cfg.legality_guidance,
             steps=cfg.legality_steps,
             seed=cfg.legality_seed,
-            batch_size=min(cfg.legality_batch, ung_n),
+            batch_size=cfg.legality_batch,
             use_amp_bf16=ctx.use_amp,
             known_train_keys=ctx.known_train_keys,
             known_train_lineups=ctx.known_train_lineups,
             train_name_lengths=ctx.train_name_lengths,
             keep_samples=3 if cfg.smoke else 0,
-        )
-    probe = (
-        ctx.objective.evaluate_constraint_probes(
-            ctx.ema_net,
-            ctx.val_x,
-            ctx.val_w,
-            max_teams=cfg.constraint_probe_teams,
-            batch_size=cfg.val_batch,
-        )
-        if cfg.constraint_probe_teams > 0
-        else {}
+        ),
     )
-    return val_metrics, legality, probe
+    unguided_legality_seconds = 0.0
+    if (cfg.unguided_legality_teams or 0) > 0:
+        ung_n = int(cfg.unguided_legality_teams)
+        ung_leg, unguided_legality_seconds = _timed_phase(
+            ctx.device,
+            lambda: esample.evaluate_epoch_legality(
+                ctx.ema_net,
+                ctx.batcher,
+                validate_fn,
+                device=ctx.device,
+                n_teams=ung_n,
+                ask=None,
+                guidance=1.0,
+                steps=cfg.legality_steps,
+                seed=cfg.legality_seed,
+                batch_size=min(cfg.legality_batch, ung_n),
+                use_amp_bf16=ctx.use_amp,
+                known_train_keys=ctx.known_train_keys,
+                known_train_lineups=ctx.known_train_lineups,
+                train_name_lengths=ctx.train_name_lengths,
+                keep_samples=3 if cfg.smoke else 0,
+            ),
+        )
+        legality['unguided_legality'] = ung_leg
+    if cfg.constraint_probe_teams > 0:
+        probe, probe_seconds = _timed_phase(
+            ctx.device,
+            lambda: ctx.objective.evaluate_constraint_probes(
+                ctx.ema_net,
+                ctx.val_x,
+                ctx.val_w,
+                max_teams=cfg.constraint_probe_teams,
+                batch_size=cfg.val_batch,
+            ),
+        )
+    else:
+        probe, probe_seconds = {}, 0.0
+    timings = {
+        'val_seconds': val_seconds,
+        'guided_legality_seconds': guided_legality_seconds,
+        'unguided_legality_seconds': unguided_legality_seconds,
+        'probe_seconds': probe_seconds,
+    }
+    return val_metrics, legality, probe, timings
 
 
 def _build_run_record(
@@ -962,6 +1023,22 @@ def _format_div_novelty_bits(stats: dict[str, Any]) -> str:
     return ' '.join(bits)
 
 
+def _format_phase_timing_bits(entry: dict[str, Any]) -> str:
+    parts = [
+        (label, entry.get(key))
+        for label, key in (
+            ('tr', 'train_seconds'),
+            ('val', 'val_seconds'),
+            ('gleg', 'guided_legality_seconds'),
+            ('uleg', 'unguided_legality_seconds'),
+            ('pr', 'probe_seconds'),
+            ('ckpt', 'checkpoint_seconds'),
+        )
+        if entry.get(key) is not None
+    ]
+    return (' (' + ' '.join(f'{label}={float(val):.1f}s' for label, val in parts) + ')') if parts else ''
+
+
 def _format_epoch_log_line(display_name: str, epoch: int, end_epoch: int, step: int, entry: dict[str, Any]) -> str:
     ctrl_note = ''
     if 'control_val_loss' in entry:
@@ -983,12 +1060,13 @@ def _format_epoch_log_line(display_name: str, epoch: int, end_epoch: int, step: 
     if entry.get('probe_dup_item_forbidden_valid_share') is not None:
         probe_bits.append(f'dupIt={entry["probe_dup_item_forbidden_valid_share"]:.1%}')
     probe_str = (' | ' + ' '.join(probe_bits)) if probe_bits else ''
+    timing_bits = _format_phase_timing_bits(entry)
     return (
         f'[{display_name}] ep {epoch:02d}/{end_epoch} | step {step} | '
         f'train {entry["train_loss"]:.4f} (value-token {entry["train_value_ce"]:.3f}, pad-token {entry["train_pad_ce"]:.3f}) | '
         f'validation {entry["val_loss"]:.4f}{ctrl_note} (unw {entry["val_unweighted_ce"]:.4f}, '
         f'value-token {entry["val_value_ce"]:.3f}, pad-token {entry["val_pad_ce"]:.3f}) | '
-        f'illegal {entry["illegal_share"]:.1%}{div_str}{unguided_str}{probe_str} | {entry["epoch_seconds"]:.1f}s'
+        f'illegal {entry["illegal_share"]:.1%}{div_str}{unguided_str}{probe_str} | {entry["epoch_seconds"]:.1f}s{timing_bits}'
     )
 
 
@@ -1002,10 +1080,11 @@ def _run_epoch_zero(
     t0 = time.perf_counter()
     if ctx.device.type == 'cuda':
         torch.cuda.reset_peak_memory_stats(ctx.device)
-    val_m, leg_m, probe_m = _run_eval_and_legality(ctx, val_callable)
+    val_m, leg_m, probe_m, eval_timings = _run_eval_and_legality(ctx, val_callable)
     entry0 = _flatten_epoch_entry(
-        0, val_m, legality=leg_m, probe=probe_m, epoch_seconds=time.perf_counter() - t0, step=0,
-        cfg=ctx.cfg, vram_stats=vram_tune.cuda_epoch_vram_stats(ctx.device),
+        0, val_m, legality=leg_m, probe=probe_m, epoch_seconds=time.perf_counter() - t0,
+        phase_timings={'train_seconds': 0.0, **eval_timings, 'checkpoint_seconds': 0.0},
+        step=0, cfg=ctx.cfg, vram_stats=vram_tune.cuda_epoch_vram_stats(ctx.device),
     )
     decision = ctx.selection.observe_entry(0, entry0, step=0)
     if decision.non_finite:
@@ -1018,8 +1097,12 @@ def _run_epoch_zero(
     best_vl0 = ctx.selection.best_val_loss
     best_vl0_num = float(entry0['val_loss']) if best_vl0 is None else best_vl0
     best_ill0 = ctx.selection.summary()['best_illegal_share']
-    _log_entry(ctx.tracker, entry0, lr=0.0, step=0, grad_norm=None, best_val_loss=best_vl0_num, best_illegal_share=best_ill0)
-    _save_epoch_checkpoints(ctx, epoch=0, step=0, is_best=decision.is_best, best_val_loss=best_vl0_num)
+    _, ckpt_sec = _timed_phase(
+        ctx.device,
+        lambda: _save_epoch_checkpoints(ctx, epoch=0, step=0, is_best=decision.is_best, best_val_loss=best_vl0_num),
+    )
+    entry0['checkpoint_seconds'] = round(ckpt_sec, 3)
+    entry0['epoch_seconds'] = round(time.perf_counter() - t0, 3)
     eckpt.atomic_write_json(
         ctx.results_path,
         _build_run_record(
@@ -1030,6 +1113,7 @@ def _run_epoch_zero(
             curves=curves,
         ),
     )
+    _log_entry(ctx.tracker, entry0, lr=0.0, step=0, grad_norm=None, best_val_loss=best_vl0_num, best_illegal_share=best_ill0)
     return None
 
 
@@ -1081,21 +1165,27 @@ def _step_epoch(
         torch.cuda.reset_peak_memory_stats(ctx.device)
     ep_rng = np.random.default_rng(ctx.cfg.seed * 100_003 + epoch)
     mask_gen = torch.Generator(device=ctx.device).manual_seed(ctx.cfg.seed * 1_000_003 + epoch)
-    train_m, step, last_lr, last_gn = _train_one_epoch(ctx, step=step, epoch_rng=ep_rng, mask_gen=mask_gen)
+    (train_m, step, last_lr, last_gn), train_sec = _timed_phase(
+        ctx.device,
+        lambda: _train_one_epoch(ctx, step=step, epoch_rng=ep_rng, mask_gen=mask_gen),
+    )
     if train_m.get('non_finite') or not math.isfinite(float(train_m['loss'])):
         entry = {
             'epoch': int(epoch), 'step': int(step), 'train_loss': None, 'val_loss': None,
             'learning_rate': float(last_lr), 'epoch_seconds': round(time.perf_counter() - t_ep, 3),
         }
+        _apply_phase_timings(entry, {'train_seconds': train_sec})
         return _abort_non_finite_epoch(
             ctx, entry, epoch=epoch, end_epoch=end_epoch, step=step,
             last_lr=last_lr, last_gn=None, curves=curves, log_to_wandb=False,
         )
 
-    val_m, leg_m, probe_m = _run_eval_and_legality(ctx, val_callable)
+    val_m, leg_m, probe_m, eval_timings = _run_eval_and_legality(ctx, val_callable)
     entry = _flatten_epoch_entry(
         epoch, val_m, train_metrics=train_m, legality=leg_m, probe=probe_m,
-        epoch_seconds=time.perf_counter() - t_ep, lr=last_lr, step=step, grad_norm=last_gn,
+        epoch_seconds=time.perf_counter() - t_ep,
+        phase_timings={'train_seconds': train_sec, **eval_timings, 'checkpoint_seconds': 0.0},
+        lr=last_lr, step=step, grad_norm=last_gn,
         cfg=ctx.cfg, vram_stats=vram_tune.cuda_epoch_vram_stats(ctx.device),
     )
     decision = ctx.selection.observe_entry(epoch, entry, step=step, train_loss=float(train_m['loss']))
@@ -1111,14 +1201,20 @@ def _step_epoch(
     best_vl = ctx.selection.best_val_loss
     best_vl_num = float(entry['val_loss']) if best_vl is None else best_vl
     best_ill = ctx.selection.summary()['best_illegal_share']
-    _log_entry(ctx.tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=best_vl_num, best_illegal_share=best_ill)
+    _sync_device(ctx.device)
+    t_ckpt = time.perf_counter()
     _save_epoch_checkpoints(ctx, epoch=epoch, step=step, is_best=decision.is_best, best_val_loss=best_vl_num)
+    entry['checkpoint_seconds'] = round(time.perf_counter() - t_ckpt, 3)
+    entry['epoch_seconds'] = round(time.perf_counter() - t_ep, 3)
     eckpt.save_resume_state(
         ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.selection,
         epoch=epoch, step=step, curves=curves, provenance=ctx.provenance,
         wandb_run_id=ctx.wandb_run_id, control_guard=ctx.control_guard,
         terminal_stop_reason=early_reason,
     )
+    _sync_device(ctx.device)
+    entry['checkpoint_seconds'] = round(time.perf_counter() - t_ckpt, 3)
+    entry['epoch_seconds'] = round(time.perf_counter() - t_ep, 3)
     record = _build_run_record(
         ctx,
         stopped_epoch=epoch,
@@ -1127,6 +1223,7 @@ def _step_epoch(
         curves=curves,
     )
     eckpt.atomic_write_json(ctx.results_path, record)
+    _log_entry(ctx.tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=best_vl_num, best_illegal_share=best_ill)
     print(_format_epoch_log_line(ctx.display_name, epoch, end_epoch, step, entry), flush=True)
     return step, early_reason
 
