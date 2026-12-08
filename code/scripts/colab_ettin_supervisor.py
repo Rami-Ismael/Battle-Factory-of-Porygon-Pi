@@ -371,8 +371,8 @@ def _run_fresh_preflight(
     launched = vm.launch_detached(
         cmd, log_path=log_remote, cwd=_REMOTE_CODE_DIR, env=launch.cuda_env(wandb_mode='offline'),
     )
-    pid = launched.pid or (launched.stdout.split()[-1] if launched.stdout.split() else '')
-    vm.wait_pid(pid, log_path=log_remote, label=f'preflight:{launch.config.scale}', timeout_sec=3600.0)
+    assert launched.pid is not None
+    vm.wait_pid(launched.pid, log_path=log_remote, label=f'preflight:{launch.config.scale}', timeout_sec=3600.0)
     try:
         vm.download(remote_receipt, local_receipt, required=True, timeout=120)
         return json.loads(local_receipt.read_text())
@@ -513,8 +513,8 @@ def _run_verified_stage2(
     launched = vm.launch_detached(
         s2_cmd, log_path=s2_log, cwd=_REMOTE_CODE_DIR, env=launch.cuda_env(wandb_mode='offline'),
     )
-    pid = launched.pid or (launched.stdout.split()[-1] if launched.stdout.split() else '')
-    vm.wait_pid(pid, log_path=s2_log, label=f'stage2:{out_stem}', timeout_sec=7200.0)
+    assert launched.pid is not None
+    vm.wait_pid(launched.pid, log_path=s2_log, label=f'stage2:{out_stem}', timeout_sec=7200.0)
     s2_local = runs_root / f'stage2_{out_stem}.json'
     vm.download(launch.stage2_out_path(out_stem), s2_local, required=True, timeout=120)
     parsed = json.loads(s2_local.read_text())

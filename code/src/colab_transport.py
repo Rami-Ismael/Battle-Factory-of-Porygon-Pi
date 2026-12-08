@@ -21,7 +21,8 @@ from typing import Any, Protocol
 
 from bundle_archive import sha256_file
 
-DEFAULT_LOCK_FILE = Path.home() / 'vgc-data/ettin_17m_runs/colab_cli.lock'
+_DEFAULT_LOCK_REL = Path('vgc-data/ettin_17m_runs/colab_cli.lock')
+DEFAULT_LOCK_FILE = Path.home() / _DEFAULT_LOCK_REL
 CLI_ENV_DEFAULTS: dict[str, str] = {
     'COLAB_CLI_REQUEST_TIMEOUT': '65',
     'COLAB_CLI_ASSIGN_RETRIES': '2',
@@ -60,7 +61,7 @@ def resolve_lock_file(env: Mapping[str, str] | None = None) -> Path:
     override = mapping.get('COLAB_CLI_LOCK', '').strip()
     if override:
         return Path(override)
-    return _home_from_env(mapping) / 'vgc-data/ettin_17m_runs/colab_cli.lock'
+    return _home_from_env(mapping) / _DEFAULT_LOCK_REL
 
 
 def resolve_wandb_bin(env: Mapping[str, str] | None = None) -> str | None:
@@ -420,6 +421,8 @@ class ColabSession:
 
     def exists(self) -> bool:
         res = self.cli.run(['status', '-s', self.name], timeout=45)
+        if res.timed_out:
+            raise ColabCommandError(res)
         return res.ok and 'not found' not in (res.stdout + res.stderr).lower()
 
     def _try_new(self, gpu: str, *, timeout: float) -> CliResult:
@@ -564,7 +567,13 @@ class ColabSession:
             append=append,
         )
         res = self.exec_python(script, remote_timeout=45, timeout=90, check=True)
-        return parse_launch_output(res.stdout)
+        parsed = parse_launch_output(res.stdout)
+        if parsed.pid is None and parsed.already_running is None:
+            raise RuntimeError(
+                f'[{self.name}] remote launch returned neither LAUNCHED_PID nor ALREADY_RUNNING: '
+                f'{res.stdout[-400:]!r}'
+            )
+        return parsed
 
     def wait_pid(
         self,
@@ -625,7 +634,16 @@ def pull_offline_wandb(vm: ColabSession, *, remote_root: str, local_root: Path) 
 
 
 def _default_wandb_runner(argv: list[str]) -> CliResult:
-    proc = subprocess.run(argv, capture_output=True, text=True, timeout=120, check=False)
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=120, check=False)
+    except subprocess.TimeoutExpired as exc:
+        return CliResult(
+            argv=tuple(argv),
+            returncode=TIMEOUT_RETURNCODE,
+            stdout=_decode_stream(exc.stdout),
+            stderr=_decode_stream(exc.stderr),
+            timed_out=True,
+        )
     return CliResult(
         argv=tuple(argv),
         returncode=int(proc.returncode),

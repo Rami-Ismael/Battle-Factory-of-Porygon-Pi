@@ -405,9 +405,9 @@ def run_remote_detached_and_wait(vm: ColabSession, tag: str, cmd_list: list[str]
         env={'PYTHONUNBUFFERED': '1'},
         append=False,
     )
-    pid = launched.pid or (launched.stdout.split()[-1] if launched.stdout.split() else '')
-    log(f'[{tag}] launched remote pid={pid}')
-    vm.wait_pid(pid, log_path=log_remote, label=tag)
+    assert launched.pid is not None
+    log(f'[{tag}] launched remote pid={launched.pid}')
+    vm.wait_pid(launched.pid, log_path=log_remote, label=tag)
 
 
 def run_stage2_on_gpu(vm: ColabSession, arm: str) -> None:

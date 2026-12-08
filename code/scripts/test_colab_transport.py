@@ -311,6 +311,13 @@ class ColabTransportTests(unittest.TestCase):
             self.assertIsNotNone(guard_res.already_running)
             self.assertFalse((root / 'guarded.log').exists())
 
+            # launch_detached raises if remote output contains neither LAUNCHED_PID nor ALREADY_RUNNING.
+            vm_garbled = ct.ColabSession(
+                's1', ct.FakeColabCli(lambda a, **_kw: ct.CliResult(tuple(a), 0, 'unexpected banner only\n', '')),
+            )
+            with self.assertRaises(RuntimeError):
+                vm_garbled.launch_detached(['echo', 'hi'], log_path='/tmp/x.log', cwd='/tmp')
+
     def test_wait_pid_done_failure_cap_timeout_and_local_probe(self) -> None:
         # 1) DONE returns immediately after one poll.
         vm_done = ct.ColabSession('s1', ct.FakeColabCli(lambda a, **_kw: ct.CliResult(tuple(a), 0, 'DONE ok\n', '')))
@@ -368,6 +375,15 @@ class ColabTransportTests(unittest.TestCase):
         vm_fail = ct.ColabSession('s1', ct.FakeColabCli(_all_fail))
         with self.assertRaises(ct.ColabCommandError):
             vm_fail.provision(['L4', 'A100'])
+
+        # 4) Timed-out `status` fails closed (raises ColabCommandError) and never issues `new`.
+        cli_timeout = ct.FakeColabCli(
+            lambda a, **_kw: ct.CliResult(tuple(a), ct.TIMEOUT_RETURNCODE, '', 'timeout', timed_out=True),
+        )
+        vm_timeout = ct.ColabSession('s1', cli_timeout)
+        with self.assertRaises(ct.ColabCommandError):
+            vm_timeout.provision(['L4', 'A100'])
+        self.assertEqual([c.argv[0] for c in cli_timeout.calls], ['status'])
 
     def test_offline_wandb_pull_and_sync_dedup_and_no_bin(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -463,6 +479,13 @@ class ColabTransportTests(unittest.TestCase):
                 ba.write_bundle([(root / 'missing.py', 'repo/code/missing.py')], missing_out)
             self.assertFalse(missing_out.exists())
             self.assertFalse(missing_out.with_suffix('.tar.gz.tmp').exists())
+
+            # Mid-archive write exception deletes `.tar.gz.tmp` and preserves pre-existing bundle.
+            with mock.patch.object(tarfile.TarFile, 'add', side_effect=OSError('disk full')):
+                with self.assertRaises(OSError):
+                    ba.write_bundle(entries, out_tgz, manifest=manifest)
+            self.assertEqual(out_tgz.read_bytes(), orig_bytes)
+            self.assertFalse(out_tgz.with_suffix('.tar.gz.tmp').exists())
 
 
 if __name__ == '__main__':
