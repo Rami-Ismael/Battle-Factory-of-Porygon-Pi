@@ -1,5 +1,271 @@
 [
  {
+  "title": "Active Flow Matching (NeurIPS 2026 poster)",
+  "url": "https://arxiv.org/abs/2603.00877",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "ubcf5eb40a6"
+ },
+ {
+  "title": "Asymptotic analyses of SGD beyond gradient flow (Francis Bach)",
+  "url": "https://x.com/BachFrancis/status/2129583394757726525",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u80d4fb2527"
+ },
+ {
+  "title": "DireSMC — generating rare events on the fly (NeurIPS STODY oral)",
+  "url": "https://x.com/asubedi01/status/2129371087578542528",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "ua87f32854c"
+ },
+ {
+  "title": "Teaching LLMs to Search — Patrick Jiang UIUC talk (Xinya Du)",
+  "url": "https://x.com/Xinya16/status/2129599246580306150",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "ud6c44ec474"
+ },
+ {
+  "title": "extract-taste skill — recreate visual design language on a canvas (Ibelick)",
+  "url": "https://x.com/Ibelick/status/2128766346716500384",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u65b16921aa"
+ },
+ {
+  "title": "mlx-learn 0.1.9 — accelerated Ridge/Lasso/ElasticNet for Apple Silicon (Bojan Tunguz)",
+  "url": "https://x.com/tabul_ai/status/2129936195446599734",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "uc672ded5e3"
+ },
+ {
+  "title": "Value-driven transport: optimal control, RL & optimal transport (Gergely Neu)",
+  "url": "https://x.com/neu_rips/status/2057773641807306814",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "uf489a7ba23"
+ },
+ {
+  "title": "Probabilistic Transformers (ProbFormer) — training-free token uncertainty (Hyunsoo Lee)",
+  "url": "https://x.com/HysooLee/status/2128846331519418637",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "uaaa1b3db56"
+ },
+ {
+  "title": "Coding agent edits diffusion trajectories mid-sampling with Python",
+  "url": "https://x.com/JunjieYe9/status/2128389615325475321",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u50a3a5967b"
+ },
+ {
+  "title": "Mean Flows and Flow Maps for probability distributions",
+  "url": "https://x.com/k_neklyudov/status/2128575205195002268",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "uebd7428ded"
+ },
+ {
+  "title": "Prompt to audit unstructured agent-facing repository documentation",
+  "url": "https://x.com/poteto/status/2128595523787431957",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "ud649999914"
+ },
+ {
+  "title": "Diverse sampling from language models with DPP (NeurIPS)",
+  "url": "https://x.com/manudeprada/status/2128418389479567596",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u4a8322bec5"
+ },
+ {
+  "title": "Tips for writing a grad school statement of purpose",
+  "url": "https://x.com/AtharvaRNaik/status/2128261395250852112",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u35a95153b5"
+ },
+ {
+  "title": "Spectral perspective on catastrophic forgetting preprint",
+  "url": "https://x.com/RLKallel/status/2128511526923288958",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u722d47ed8c"
+ },
+ {
+  "title": "Training Lyra 326M from scratch on one 3060 Ti",
+  "url": "https://x.com/luka0x12/status/2128235562738041012",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u07c273c44c"
+ },
+ {
+  "title": "Flow language models give Stein score estimates for free",
+  "url": "https://x.com/HanlinYu2025/status/2128178907698381178",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u7bc48c8623"
+ },
+ {
+  "title": "UserLM-2.0, user simulators that keep their goal",
+  "url": "https://x.com/momergul_/status/2128157218440708455",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "ufb3a47c926"
+ },
+ {
+  "title": "Why discrete diffusion models make new samples",
+  "url": "https://arxiv.org/abs/2611.37573",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u5b1fdd3003"
+ },
+ {
+  "title": "Words that help you ask for better interfaces",
+  "url": "https://x.com/poteto/status/2128224903812006072",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u1f7f9f4667"
+ },
+ {
+  "title": "GEPA-Curator picks which tasks a prompt optimizer learns from",
+  "url": "https://x.com/sehoonkim418/status/2127608625736880532",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u04406d4e1d"
+ },
+ {
+  "title": "A prompt that turns past code critiques into lint rules",
+  "url": "https://x.com/aidenybai/status/2128167177929081303",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u3649c1ba4e"
+ },
+ {
+  "title": "Analyzing and Improving the Training Dynamics of Diffusion Models",
+  "url": "wikilink:Analyzing and Improving the Training Dynamics of Diffusion Models",
+  "section": "To sort",
+  "details": "2024 · 🟢 CVPR 2024 oral · Karras et al. (NVIDIA/Aalto) — EDM2; magnitude-preserving diffusion training dynamics and post-hoc EMA tuning without retraining. · [arXiv 2312.02696](https://arxiv.org/abs/2312.02696) · [Code](https://github.com/NVlabs/edm2)",
+  "id": "u4bf691d0fb"
+ },
+ {
+  "title": "AutoFA, a tool that turns evaluation traces into failure analysis",
+  "url": "https://x.com/besanushi/status/2127417382574358925",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u125616543d"
+ },
+ {
+  "title": "Reinforcement-learning tutorials from REINFORCE to score centering",
+  "url": "https://x.com/YichuanM/status/2127581769948094895",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u6ebd95063b"
+ },
+ {
+  "title": "Small language models improve when the architecture changes per domain",
+  "url": "https://x.com/DamienTeney/status/2127876286207181252",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u5f6b663f02"
+ },
+ {
+  "title": "With Little Power Comes Great Responsibility",
+  "url": "https://aclanthology.org/2020.emnlp-main.745/",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "uf3a35e87b1"
+ },
+ {
+  "title": "The Hitchhiker's Guide to Testing Statistical Significance in NLP",
+  "url": "https://aclanthology.org/P18-1128/",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u22160b971a"
+ },
+ {
+  "title": "LoopCD ships contrastive decoding in oMLX with no second model",
+  "url": "https://x.com/WeihaoUIC/status/2127486952358224311",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u3499b5dc70"
+ },
+ {
+  "title": "AutoSaddler automates agent harness optimization",
+  "url": "https://x.com/sunghopark20124/status/2127408874097651727",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u3044656427"
+ },
+ {
+  "title": "Step-by-step breakdown of Transformer embeddings and multi-head attention",
+  "url": "https://x.com/noahatwhere/status/2127159986153521230",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u6cccab7c93"
+ },
+ {
+  "title": "Ratchet Rust binary enforcing agent skill rules with 1.8ms hooks",
+  "url": "https://x.com/thecsguy/status/2127081261240136018",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u99eeb8b7dd"
+ },
+ {
+  "title": "Benchmark built from podcast interviews capturing tacit insider knowledge",
+  "url": "https://x.com/SuJinyan6/status/2127024544905036218",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u8d5beeb074"
+ },
+ {
+  "title": "Prompt template for full-session markdown handoff summaries",
+  "url": "https://x.com/saurabh_shah2/status/2127215164277580105",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u1d9e17b15c"
+ },
+ {
+  "title": "Infini-gram: Scaling Unbounded n-gram Language Models to a Trillion Tokens",
+  "url": "https://arxiv.org/abs/2401.17377",
+  "section": "To sort",
+  "details": "2024 · 🟢 COLM 2024 · Liu et al. (AI2/UW) — suffix-array engine for exact n-gram and co-occurrence queries across multi-trillion-token corpora (Dolma, Pile, RedPajama).",
+  "id": "u94033f322a"
+ },
+ {
+  "title": "OLMoTrace: Tracing Language Model Outputs Back to Trillions of Training Tokens",
+  "url": "https://arxiv.org/abs/2504.07096",
+  "section": "To sort",
+  "details": "2025 · 🟢 ACL 2025 System Demonstrations · Liu et al. (AI2/UW/Berkeley/Stanford) — real-time tracing of verbatim LLM output spans back to pretraining documents via Infini-gram.",
+  "id": "u7c60e2d402"
+ },
+ {
+  "title": "Contrast between Shannon information theory and selective RL rewards",
+  "url": "https://x.com/noahatwhere/status/2126761751555559519",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u5419138a73"
+ },
+ {
+  "title": "Ambitious prompt patterns like 100x faster and property tests",
+  "url": "https://x.com/poteto/status/2126754224843473374",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u7eac6e9984"
+ },
+ {
+  "title": "Weekly reading list habit note referencing Sankalp's featured reading",
+  "url": "https://x.com/vboykis/status/2126723871554376010",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "ua995cc983b"
+ },
+ {
   "title": "Destruction is a General Strategy to Learn Generation (ICLR Blogposts 2026)",
   "url": "https://iclr-blogposts.github.io/2026/blog/2026/destruction/",
   "section": "To sort",
@@ -434,6 +700,20 @@
   "id": "uaa7f34eea0"
  },
  {
+  "title": "Proof trees and solving Connect 4 writeup",
+  "url": "https://x.com/evanthebouncy/status/2127044763186835570",
+  "section": "Classical search and set functions",
+  "details": "2026 · Blog writeup on proof trees and solving Connect 4 (evanthebouncy.substack.com/p/the-inscrutable-trees).",
+  "id": "u7909fe4f51"
+ },
+ {
+  "title": "Relaxation-Aligned State Control for Test-Time Scaling in Generative Combinatorial Optimization",
+  "url": "https://openreview.net/forum?id=dkHKGHN1xC",
+  "section": "Neural combinatorial optimization",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - RAGenCO scales test-time compute for diffusion-based combinatorial optimization solvers by projecting refinement states onto task relaxations before decoding and branching.",
+  "id": "u179a2b4984"
+ },
+ {
   "title": "A Denoising Diffusion-Based Evolutionary Algorithm Framework: Application to the Maximum Independent Set Problem",
   "url": "https://www.semanticscholar.org/paper/9b21ee2ac4fde7868f485774eda250973e808694",
   "section": "Neural combinatorial optimization",
@@ -485,16 +765,30 @@
  {
   "title": "Design by adaptive sampling",
   "url": "https://arxiv.org/abs/1810.03714",
-  "section": "Adaptive search distributions and the cross-entropy method (Reading this now)",
+  "section": "Adaptive search distributions and the cross-entropy method (Archived - CEM retired 2026-11-29)",
   "details": "2018 · 79 · It think adaptive sampling can be used for something else, also take about the reiventing the cross entropy method, this should be higher than on the list compare to active search method",
   "id": "u969d5cb038"
  },
  {
   "title": "Addressing Combinatorial Optimization with Estimation of Distribution Algorithms Based on Diffusion Models",
   "url": "https://doi.org/10.1145/3795095.3805121",
-  "section": "Adaptive search distributions and the cross-entropy method (Reading this now)",
+  "section": "Adaptive search distributions and the cross-entropy method (Archived - CEM retired 2026-11-29)",
   "details": "2026 · 0 · 🟢 GECCO 2026 · Acceptance, authors and ECOM track verified on 2026-10-20; full text was not retrieved. Method and performance remain unverified in this screening.",
   "id": "udf3c82aa26"
+ },
+ {
+  "title": "Learning to Complete Extremal Mathematical Structures",
+  "url": "https://openreview.net/forum?id=3MgLRYW0Mo",
+  "section": "Generative optimization and learned representations",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Inpainting PatternBoost trains a transformer to complete remasked objects in elite extremal-combinatorics constructions, iteratively improving no-three-in-line and circle-packing solutions.",
+  "id": "ud9dd016a0f"
+ },
+ {
+  "title": "GPA: Generative Population Annealing for Test-Time Sequence Design with Pretrained Generative Models",
+  "url": "https://openreview.net/forum?id=WKYqn2amHI",
+  "section": "Generative optimization and learned representations",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Annealed sequential Monte Carlo over completed sequences steers frozen masked discrete-diffusion and autoregressive DNA generators toward high-reward designs at test time.",
+  "id": "uac0bfd4268"
  },
  {
   "title": "Trust-Region Noise Search for Black-Box Alignment of Diffusion and Flow Models",
@@ -556,7 +850,7 @@
   "title": "Active Flow Matching",
   "url": "wikilink:Active Flow Matching",
   "section": "Generative optimization and learned representations",
-  "details": "2026 · 0 · 🟢 arXiv preprint, no venue listed",
+  "details": "2026 · 0 · 🟢 NeurIPS 2026 (poster; published as *Variational Active Flow Matching for Discrete Online Black-Box Optimization*) · [OpenReview](https://openreview.net/forum?id=CBre2rbyZ1)",
   "id": "u7aafd36298"
  },
  {
@@ -565,6 +859,13 @@
   "section": "Generative optimization and learned representations",
   "details": "2025 · 14 · 🟢 ICML 2025 Readint this right now · I think the major problem with my method i doing a cross netopy nethod want to do forward prediction but i struggle with diverse set of dataset at allzz",
   "id": "ud372a55d78"
+ },
+ {
+  "title": "Posterior Inference in Latent Space for Scalable Constrained Black-box Optimization",
+  "url": "https://arxiv.org/abs/2507.00480",
+  "section": "Generative optimization and learned representations",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) · [OpenReview](https://openreview.net/forum?id=IeYOphyASD) — CiBO: direct constrained follow-up by the same authors as *Posterior Inference with Diffusion Models* (ICML 2025); continuous-only benchmarks (synthetic functions, RoverPlanning, HalfCheetah, Mopta, Lasso DNA).",
+  "id": "u4e94f647ed"
  },
  {
   "title": "Diffusion Models for Black-Box Optimization",
@@ -621,6 +922,34 @@
   "section": "Generative optimization and learned representations",
   "details": "2022 · 183 · 🟢 arXiv preprint, no venue listed",
   "id": "u14a4852746"
+ },
+ {
+  "title": "Quality-Diversity through AI Feedback",
+  "url": "https://arxiv.org/abs/2310.13032",
+  "section": "Generative optimization and learned representations",
+  "details": "2024 · 🟢 ICLR 2024 · Bradley et al. — QDAIF; uses LLMs for both variation and qualitative quality/diversity evaluation inside MAP-Elites. · [OpenReview](https://openreview.net/forum?id=owokKCrGYr) · [pyribs tutorial](https://docs.pyribs.org/en/stable/tutorials/qdaif.html)",
+  "id": "u6cf04ef317"
+ },
+ {
+  "title": "Quality Diversity through Human Feedback: Towards Open-Ended Diversity-Driven Optimization",
+  "url": "https://arxiv.org/abs/2310.12103",
+  "section": "Generative optimization and learned representations",
+  "details": "2024 · 🟢 ICML 2024 · Ding et al. — QDHF; learns diversity/measure-space representations from human preference feedback instead of hand-crafted diversity metrics. · [pyribs tutorial](https://docs.pyribs.org/en/stable/tutorials/qdhf.html)",
+  "id": "u4ff88f62e7"
+ },
+ {
+  "title": "Weighted Retraining retrospective (Austin Tripp)",
+  "url": "https://www.austintripp.ca/research/papers/latent-space-weighted-retraining/index.html",
+  "section": "Generative optimization and learned representations",
+  "details": "🟢 Research blog (`austintripp.ca`)",
+  "id": "u2eb6906679"
+ },
+ {
+  "title": "Diffusion-BBO Diffusion-Based Inverse Modeling for Online Black-Box Optimization",
+  "url": "wikilink:Diffusion-BBO Diffusion-Based Inverse Modeling for Online Black-Box Optimization",
+  "section": "Generative optimization and learned representations",
+  "details": "2024 · 🟢 NeurIPS 2024 BDU workshop — inverse-model-based online black-box optimization using a diffusion model conditioned on target scores · [Semantic Scholar](https://www.semanticscholar.org/paper/d3e0e933576e485274e66e6df452dd0a0eb78765)",
+  "id": "ub403ef0e56"
  },
  {
   "title": "SMAC3: A Versatile Bayesian Optimization Package for Hyperparameter Optimization",
@@ -805,11 +1134,67 @@
   "id": "u2ddfb87d32"
  },
  {
+  "title": "Masked Diffusion Language Models with Frequency-Informed Training",
+  "url": "https://aclanthology.org/2025.babylm-main.38/",
+  "section": "Discrete diffusion foundations",
+  "details": "2025 · 🟢 BabyLM (EMNLP 2025 workshop) · Kosmopoulou et al. — frequency-informed masking prioritizing rare tokens, two-mode noise schedules, and NELBO noise weighting for data-constrained masked diffusion LM pretraining. · [arXiv 2509.05056](https://arxiv.org/abs/2509.05056) · [Semantic Scholar](https://www.semanticscholar.org/paper/Masked-Diffusion-Language-Models-with-Training-Kosmopoulou-Georgiou/1318f9305d9b95fb5902d56ed3b7722fea5f0e60)",
+  "id": "u1ae128e80c"
+ },
+ {
+  "title": "When i.i.d. Factorization Breaks Language: The Structural Failure of Discrete Diffusion Language Models",
+  "url": "https://aclanthology.org/2026.emnlp-main.193/",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 EMNLP 2026 Main · Koh et al. — analyzes why i.i.d. corruption and factorized sampling cause training instability and structural collapse under sparse context in discrete diffusion LMs, proposing a Dependency-Coupling Principle.",
+  "id": "u1475e366f2"
+ },
+ {
+  "title": "Stop Training for the Worst: Progressive Unmasking Accelerates Masked Diffusion Training",
+  "url": "https://arxiv.org/abs/2602.10314",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 15 · 🟢 ICML 2026 (poster)",
+  "id": "ua00620d218"
+ },
+ {
+  "title": "On Trajectory-Aware Training for Masked Diffusion Language Models",
+  "url": "https://arxiv.org/abs/2609.37974",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 arXiv preprint",
+  "id": "uebcb74215b"
+ },
+ {
+  "title": "Support Before Frequency in Discrete Diffusion",
+  "url": "https://openreview.net/forum?id=n7xCEekbI1",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Small-noise analysis proves discrete diffusion reverse edits separate into a leading support (validity) scale and finer frequency coefficients, differing between uniform and absorbing processes.",
+  "id": "uf25dc98423"
+ },
+ {
+  "title": "Training Optimal Large Diffusion Language Models",
+  "url": "https://openreview.net/forum?id=VV80K0h5rJ",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Quokka: scaling laws for diffusion language models in compute- and data-constrained regimes, plus guidance on masking, schedules, objectives and regularization.",
+  "id": "u54f33232f2"
+ },
+ {
   "title": "Continuous diffusion language models",
   "url": "https://sander.ai/2026/08/24/continuous-dlms.html",
   "section": "Discrete diffusion foundations",
   "details": "2026 · 🟢 blog, Sander Dieleman",
   "id": "uf85d407f07"
+ },
+ {
+  "title": "Some DLM Design Choices (SDDC) — modular PyTorch codebase & ablations across 14 diffusion LM recipes",
+  "url": "https://patrickpynadath1.github.io/blog/diffusion-lm-design-choices/",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 blog & codebase (Patrick Pynadath / Ruqi Zhang, Dec 2026) · [Code](https://github.com/patrickpynadath1/sddc) · [X thread](https://x.com/PatrickPyn35903/status/2130000358441091567) · covers MDLM, SEDD, Duo, GIDD, CDCD, RePlaid, BD3-LM, E2D2, self-conditioning & hybrids",
+  "id": "u1357096253"
+ },
+ {
+  "title": "Basil 1B — 1B-parameter diffusion language model for reasoning trained from scratch on 89B tokens",
+  "url": "https://basil.rhinelab.ai/",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 blog & model release (Rhine AI Lab, University of Basel, 2026) — data-efficient 1B diffusion language model trained from scratch on 89B tokens, covering DLM training recipes, masking/uniform trade-offs, and reasoning performance",
+  "id": "ucb16553c41"
  },
  {
   "title": "Simplified and Generalized Masked Diffusion for Discrete Data",
@@ -910,6 +1295,97 @@
   "id": "ub7d0c8384d"
  },
  {
+  "title": "DiffusionBERT: Improving Generative Masked Language Models with Diffusion Models",
+  "url": "https://aclanthology.org/2023.acl-long.827/",
+  "section": "Discrete diffusion foundations",
+  "details": "2023 · 🟢 ACL 2023 · Full fine-tune of `bert-base-uncased` under absorbing `[MASK]` diffusion; time-agnostic decoding matched explicit `t` embeddings. · [arXiv](https://arxiv.org/abs/2211.15029)",
+  "id": "udc277c9fb3"
+ },
+ {
+  "title": "A Reparameterized Discrete Diffusion Model for Text Generation",
+  "url": "https://arxiv.org/abs/2302.05737",
+  "section": "Discrete diffusion foundations",
+  "details": "2023 · 🟢 ICML 2023 · Reparameterized discrete absorbing/multinomial diffusion transitions for iterative text generation (RDM).",
+  "id": "ufe1c9e8f86"
+ },
+ {
+  "title": "dLLM: Simple Diffusion Language Modeling",
+  "url": "https://arxiv.org/abs/2602.22661",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 arXiv preprint · Open framework and `examples/bert` recipe full-fine-tuning ModernBERT (`ModernBERT-base/large-chat-v0.1`) into a masked diffusion LM. · [Code](https://github.com/ZHZisZZ/dllm/tree/main/examples/bert)",
+  "id": "uab06f9f6e7"
+ },
+ {
+  "title": "BERT Is Already a Denoiser: Cheaply Unlocking Iterative Generation in Masked Language Models",
+  "url": "https://arxiv.org/abs/2610.26601",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 arXiv preprint · Measures unadapted frozen BERT degradation at high mask rates and compares partial unfreezing vs. full fine-tuning for iterative MLM generation.",
+  "id": "u1fa71b2aa4"
+ },
+ {
+  "title": "Seq vs Seq: An Open Suite of Paired Encoders and Decoders",
+  "url": "https://arxiv.org/abs/2507.11412",
+  "section": "Discrete diffusion foundations",
+  "details": "2025 · 🟢 arXiv preprint · Ettin encoder/decoder scaling suite (`17M` to `1B`, ModernBERT architecture, 2T open tokens, 30% → 15% decay masking).",
+  "id": "u04e55e9fe4"
+ },
+ {
+  "title": "Improving Diffusion Language Model Decoding through Joint Search in Generation Order and Token Space",
+  "url": "https://aclanthology.org/2026.emnlp-main.24/",
+  "section": "Sampling order, remasking and diversity",
+  "details": "2026 · 🟢 EMNLP 2026 Main · Shen et al. — Order-Token Search jointly searches unmasking order and token space via a denoising-action likelihood estimator, exploring diverse trajectories without reinforcement learning.",
+  "id": "u2fe048f3f0"
+ },
+ {
+  "title": "CoDR: Training-Free Confidence-Drift Remasking for Diffusion Language Models",
+  "url": "https://aclanthology.org/2026.findings-emnlp.1230/",
+  "section": "Sampling order, remasking and diversity",
+  "details": "2026 · 🟢 Findings of EMNLP 2026 · Wu et al. — sampler-agnostic refinement pass using $k$-partition probing to detect and remask committed tokens whose confidence drops under denser later context.",
+  "id": "u4a7500b506"
+ },
+ {
+  "title": "From Decoding Knobs to Commit Frontiers: Understanding Trajectory Control in Discrete Diffusion Language Models",
+  "url": "https://aclanthology.org/2026.findings-emnlp.2232/",
+  "section": "Sampling order, remasking and diversity",
+  "details": "2026 · 🟢 Findings of EMNLP 2026 · Li et al. — analyzes discrete diffusion trajectories via downstream entropy reduction over unresolved positions and adds zero-extra-pass margin interventions at the commit frontier.",
+  "id": "u3e2b57db2f"
+ },
+ {
+  "title": "What Gets Unmasked First? Trajectory Analysis of Diffusion Models for Graph-to-Text Generation",
+  "url": "https://aclanthology.org/2026.findings-emnlp.1456/",
+  "section": "Sampling order, remasking and diversity",
+  "details": "2026 · 🟢 Findings of EMNLP 2026 · Wang, Devasier & Li — probes masked diffusion unmasking order (entities first, structural tokens last), diagnoses premature structural-token anchoring under supervised fine-tuning, and introduces training-free $\\lambda$-scaled structural decoding.",
+  "id": "u3ddafc6c34"
+ },
+ {
+  "title": "Denoising Time Matters: Diverse Generation in Diffusion Language Models",
+  "url": "https://openreview.net/forum?id=AZvYD2Qmwj",
+  "section": "Sampling order, remasking and diversity",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Time-annealed perturbation sampling exploits that early denoising steps set semantics, boosting diffusion LM output diversity without hurting quality or reasoning.",
+  "id": "u9b2e4b3b99"
+ },
+ {
+  "title": "SIGMA: A Sigmoid-Gated Sampler for Test-Time Scaling in Diffusion Language Models",
+  "url": "https://openreview.net/forum?id=QeHRu4aPnt",
+  "section": "Sampling order, remasking and diversity",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - SIGMA allocates token- and trajectory-level diversity via a sigmoid gate and adaptive temperature, improving test-time scaling for diffusion language models.",
+  "id": "uc2d3e75f5a"
+ },
+ {
+  "title": "On the Error Correcting Effects of Stochasticity in Discrete Diffusion",
+  "url": "https://openreview.net/forum?id=BTRvd3ITHB",
+  "section": "Sampling order, remasking and diversity",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Information-theoretic analysis shows redundant stochastic transitions provably contract sampling error in discrete diffusion, motivating a churn-and-restart sampler with better speed-quality tradeoffs.",
+  "id": "u235fb715ca"
+ },
+ {
+  "title": "Systematic Hazard Sampling: Minimal-Variance Inference for Discrete Diffusion and Flow Models",
+  "url": "https://openreview.net/forum?id=al6oaoCR5A",
+  "section": "Sampling order, remasking and diversity",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Systematic Hazard Sampling triggers token edits at unit-spaced cumulative-hazard thresholds, minimizing jump-count variance and improving uniform-noise discrete diffusion and flow samplers.",
+  "id": "uf56f77894e"
+ },
+ {
   "title": "Masked Diffusion Models are Secretly Learned-Order Autoregressive Models",
   "url": "https://www.alphaxiv.org/abs/2511.19152",
   "section": "Sampling order, remasking and diversity",
@@ -990,7 +1466,7 @@
   "title": "Re-evaluating Confidence Remasking in Masked Diffusion Language Models",
   "url": "https://arxiv.org/abs/2606.12232",
   "section": "Sampling order, remasking and diversity",
-  "details": "2026 · 1 · SPIGM (ICML 2026 workshop) · Evaluate whether revisiting generated fields justifies its cost; compare tuned baselines and diversity.",
+  "details": "2026 · 1 · 🟢 NeurIPS 2026 (poster) · [OpenReview](https://openreview.net/forum?id=2QJmHBOmiB) · SPIGM (ICML 2026 workshop) · Evaluate whether revisiting generated fields justifies its cost; compare tuned baselines and diversity.",
   "id": "ufe514a428d"
  },
  {
@@ -1046,7 +1522,7 @@
   "title": "Free Lunch for Pass@k? Low Cost Diverse Sampling for Diffusion Language Models",
   "url": "https://www.alphaxiv.org/abs/2603.04893",
   "section": "Sampling order, remasking and diversity",
-  "details": "2026 · 🟢 arXiv preprint, no venue listed",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) · [OpenReview](https://openreview.net/forum?id=xpcBxYxoCo)",
   "id": "ub863a2cf30"
  },
  {
@@ -1090,6 +1566,13 @@
   "section": "Sampling order, remasking and diversity",
   "details": "2025 · 🟢 arXiv preprint",
   "id": "u7979d5be9a"
+ },
+ {
+  "title": "NonMBB: Rethinking Synchronous Denoising for Bundle Construction",
+  "url": "https://openreview.net/forum?id=AmxJuunsX7",
+  "section": "Structured generation and application examples",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Asynchronous per-token discrete denoising under a Markov bridge for bundle recommendation, with entropy-guided schedules letting confident slots resolve first.",
+  "id": "ubb1fbcf6fb"
  },
  {
   "title": "Semiprime Factorization with Discrete Diffusion and Beam Search: Scaling Laws",
@@ -1167,6 +1650,55 @@
   "section": "Structured generation and application examples",
   "details": "Saved link",
   "id": "ue9192ab9c7"
+ },
+ {
+  "title": "D-DOIT: Training-free Adaptation of Discrete Diffusion via Doob's h-Transform",
+  "url": "https://openreview.net/forum?id=amRYWewE5M",
+  "section": "Guidance methods",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - D-DOIT derives a discrete Doob h-transform that reweights masked-diffusion reverse transitions using reward values only, giving training-free reward adaptation for DNA and protein design.",
+  "id": "uf8a5216e42"
+ },
+ {
+  "title": "VGB for Masked Diffusion Model: Efficient Test-time Scaling for Reward Satisfaction and Sample Editing",
+  "url": "https://openreview.net/forum?id=8La5KkmM0T",
+  "section": "Guidance methods",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Backtracking random walk sampler for masked diffusion that unmasks and remasks guided by rewards, provably robust with quadratic rather than exponential complexity.",
+  "id": "uab081d5780"
+ },
+ {
+  "title": "Flow-Direct: Feedback-Efficient and Reusable Guidance for Flow Models via Non-Parametric Guidance Field",
+  "url": "https://arxiv.org/abs/2605.16348",
+  "section": "Guidance methods",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) · [OpenReview](https://openreview.net/forum?id=chIrbGRrfT) - Training-free persistent non-parametric guidance field built from accumulated black-box reward evaluations; continuous flow benchmarks only (Stable Diffusion 3.5 images and TRELLIS 3D).",
+  "id": "u7f48b42f09"
+ },
+ {
+  "title": "FluxLite: Inference-Time Proposal Control for Discrete Diffusion Models",
+  "url": "https://openreview.net/forum?id=U53acQOZ93",
+  "section": "Guidance methods",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Training-free proposal control for Feynman-Kac SMC in discrete diffusion, perturbing reverse jump rates with exact compensation to reduce weight degeneracy.",
+  "id": "ue330b6432a"
+ },
+ {
+  "title": "Learnable Chernoff Baselines for Provable Inference-Time Alignment",
+  "url": "https://openreview.net/forum?id=tal8YMD53R",
+  "section": "Guidance methods",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Learnable Chernoff Baselines: adaptive rejection sampling for KL-regularized reward alignment with TV guarantees, shown on continuous and discrete diffusion including a dLLM.",
+  "id": "u3f273dd4db"
+ },
+ {
+  "title": "Spectral Feedback for Test-Time Alignment of Protein Diffusion Models",
+  "url": "https://openreview.net/forum?id=PhVaSdnP4b",
+  "section": "Guidance methods",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Test-time alignment for discrete diffusion inverse folding that learns sparse Fourier value functions to choose which positions to remask and resample.",
+  "id": "u5b02081d28"
+ },
+ {
+  "title": "Discrete-Diffusion Posterior Sampling with Langevin-Inspired Proposals",
+  "url": "https://openreview.net/forum?id=E9UMLvG2aa",
+  "section": "Guidance methods",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Langevin-inspired proposals enable gradient-informed posterior sampling for inverse problems directly in discrete state space with masked or uniform diffusion priors.",
+  "id": "uc13d502bb7"
  },
  {
   "title": "Diffusion Models as Plug-and-Play Priors",
@@ -1295,6 +1827,13 @@
   "id": "uf5d973d96d"
  },
  {
+  "title": "Why Deterministic PRM Guidance Underperforms in Discrete Diffusion Reasoning",
+  "url": "https://openreview.net/forum?id=xogwvIhOYH",
+  "section": "Guidance analysis and correction",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Deterministic process-reward guidance underperforms independent sampling with outcome reranking in diffusion LLMs because PRM signal decays sharply with mask ratio.",
+  "id": "u2a2f652395"
+ },
+ {
   "title": "What Exactly Does Guidance Do in Masked Discrete Diffusion Models",
   "url": "https://api.semanticscholar.org/arXiv:2506.10971",
   "section": "Guidance analysis and correction",
@@ -1363,6 +1902,13 @@
   "section": "Guidance analysis and correction",
   "details": "2026 · 🟢 arXiv preprint, no venue listed",
   "id": "ue8c2e7ed46"
+ },
+ {
+  "title": "The two clocks and the innovation window: When and how generative models learn rules",
+  "url": "https://openreview.net/forum?id=8WJCdo8rks",
+  "section": "Memorization and data replication",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Diffusion (DiT) and GPT models on rule-based discrete tasks learn rules and memorize at distinct timescales, defining a dataset-dependent innovation window.",
+  "id": "u4dca357ba6"
  },
  {
   "title": "Detecting, Explaining, and Mitigating Memorization in Diffusion Models",
@@ -1435,6 +1981,13 @@
   "id": "ucc038e3cca"
  },
  {
+  "title": "Corrective Diffusion Language Models",
+  "url": "https://openreview.net/forum?id=Gteb9OmhzF",
+  "section": "Verification, correction and data mixing",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Post-training that supervises corrupted visible tokens gives masked DLMs error-aware confidence for in-place correction and better parallel decoding; adds a Code Revision Benchmark.",
+  "id": "u39b50809ba"
+ },
+ {
   "title": "Beyond Model Collapse: Scaling Up with Synthesized Data Requires Verification",
   "url": "https://api.semanticscholar.org/arXiv:2406.07515",
   "section": "Verification, correction and data mixing",
@@ -1454,6 +2007,13 @@
   "section": "Verification, correction and data mixing",
   "details": "2024 · 186 · 🟢 COLM 2024",
   "id": "u1100238303"
+ },
+ {
+  "title": "Pushing Biomolecular Utility-Diversity Frontiers with Supergroup Relative Policy Optimization",
+  "url": "https://openreview.net/forum?id=T7f7FXqdfT",
+  "section": "Diversity measurement and diversity-preserving fine-tuning",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - GRPO-style RL with set-level diversity rewards for molecule and protein generators, instantiated on both autoregressive and discrete diffusion models via Coupled-GRPO.",
+  "id": "ub577b19098"
  },
  {
   "title": "The Vendi Score: A Diversity Evaluation Metric for Machine Learning",
@@ -1540,6 +2100,13 @@
   "id": "u70354fdf43"
  },
  {
+  "title": "Stein Kernelized Molecular Dynamics for Active Learning of Interatomic Potentials",
+  "url": "https://arxiv.org/abs/2606.04100",
+  "section": "Active learning and uncertainty sampling",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) · [OpenReview](https://openreview.net/forum?id=PyNQqAofSM) — Zou, Birks, Foster & Marzouk; stochastic SVGD-based enhanced sampling (SKMD) with global descriptor kernels and Boltzmann stationary limit for non-redundant online active learning of ML interatomic potentials.",
+  "id": "u62945ed11b"
+ },
+ {
   "title": "Textual Membership Queries",
   "url": "https://www.ijcai.org/proceedings/2020/0369.pdf",
   "section": "Membership queries and concept learning",
@@ -1578,8 +2145,15 @@
   "title": "Constrained Code Generation with Discrete Diffusion",
   "url": "https://arxiv.org/abs/2605.16829",
   "section": "Constrained diffusion and decoding",
-  "details": "2026 · 1 · 🟢 arXiv preprint, no venue listed",
+  "details": "2026 · 1 · 🟢 NeurIPS 2026 (poster; published as *Constrained Code Generation with Diffusion Language Models*) · [OpenReview](https://openreview.net/forum?id=zoVQ8aHNUH)",
   "id": "u346601f4fd"
+ },
+ {
+  "title": "Search-Augmented Masked Diffusion Models for Constrained Generation",
+  "url": "https://arxiv.org/abs/2602.02727",
+  "section": "Constrained diffusion and decoding",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) · [OpenReview](https://openreview.net/forum?id=HpIle7vItG) — SearchDiff: training-free neurosymbolic informed search inside masked discrete diffusion reverse steps for hard constraints and non-differentiable properties (same Fioretto/Cardei group as *Constrained Code Generation*).",
+  "id": "uf0eafb955b"
  },
  {
   "title": "Constrained Decoding of Diffusion LLMs with Context-Free Grammars",
@@ -1813,6 +2387,13 @@
   "id": "u9a8c7f69d9"
  },
  {
+  "title": "Learning to Search and Latent Belief State Discovery paper",
+  "url": "https://x.com/JohnCLangford/status/2127062971423527116",
+  "section": "Policy learning and game environments",
+  "details": "2025 · John Langford on Learning to Search (hunch.net/~l2s) and Latent Belief State Discovery (arXiv:2511.05963).",
+  "id": "ua641a34146"
+ },
+ {
   "title": "Alpha-Rank Multi-Agent Evaluation by Evolution",
   "url": "wikilink:Alpha-Rank Multi-Agent Evaluation by Evolution",
   "section": "Ranking and evaluation in non-transitive games",
@@ -1930,6 +2511,13 @@
   "section": "Plasticity loss and recovery",
   "details": "2026 · CS312 prediction question, X post",
   "id": "ueed96e2890"
+ },
+ {
+  "title": "Sudden Drops in the Loss: Syntax Acquisition, Phase Transitions, and Simplicity Bias in MLMs",
+  "url": "https://arxiv.org/abs/2309.07311",
+  "section": "Plasticity loss and recovery",
+  "details": "2024 · 147 · 🟢 ICLR 2024 spotlight · For writing the paper on the phase change in the Pokémon text diffusion model",
+  "id": "uf6205adcf9"
  },
  {
   "title": "The Emergence and Sparsification of a Syntactic Circuit",
@@ -2107,11 +2695,25 @@
   "id": "u562b71afb4"
  },
  {
+  "title": "Keller Jordan's solution to undertuned baselines in ML research",
+  "url": "https://x.com/iScienceLuvr/status/2127214621459173571",
+  "section": "Statistical evaluation and non-stationarity",
+  "details": "2026 · Summary of Keller Jordan's proposal for fixing undertuned baselines in ML ablations.",
+  "id": "u4bd060669e"
+ },
+ {
   "title": "Metadata Conditioning Accelerates Language Model Pre-training",
   "url": "https://www.alphaxiv.org/abs/2501.01956",
   "section": "Data mixtures and metadata",
   "details": "2025 · 22 · 🟢 ICML 2025",
   "id": "u4ce31042cb"
+ },
+ {
+  "title": "Looped Diffusion Language Models",
+  "url": "https://openreview.net/forum?id=UqgMsw7AZH",
+  "section": "Looping and depth growth",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - Looping early-middle transformer layers in masked diffusion models matches baseline quality with 3.3x fewer training FLOPs and allows inference-time compute scaling by loop count.",
+  "id": "u023dee4bdc"
  },
  {
   "title": "Why guidance works better on looped LMs",
@@ -2681,6 +3283,13 @@
   "id": "ub88287de56"
  },
  {
+  "title": "GDSD: Reinforcement Learning as Guided Denoiser Self-Distillation for Diffusion Language Models",
+  "url": "https://openreview.net/forum?id=WxO85pTOHz",
+  "section": "Fine-tuning and reward objectives",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) - GDSD casts dLLM reinforcement learning as self-distillation of the denoiser toward an advantage-guided teacher, avoiding ELBO surrogates and improving LLaDA and Dream reasoning.",
+  "id": "u472d80e9a3"
+ },
+ {
   "title": "Model Collapse in the Self-Consuming Chain of Diffusion Finetuning: A Novel Perspective from Quantitative Trait Modeling",
   "url": "https://api.semanticscholar.org/arXiv:2407.17493",
   "section": "Fine-tuning and reward objectives",
@@ -2698,7 +3307,7 @@
   "title": "Sample-Efficient Optimization in the Latent Space of Deep Generative Models via Weighted Retraining",
   "url": "https://arxiv.org/abs/2006.09191",
   "section": "Fine-tuning and reward objectives",
-  "details": "2020 · 190 · 🟢 NeurIPS 2020",
+  "details": "2020 · 190 · 🟢 NeurIPS 2020 · [Author retrospective](https://www.austintripp.ca/research/papers/latent-space-weighted-retraining/index.html)",
   "id": "u02c4a6a4f1"
  },
  {
@@ -2733,7 +3342,7 @@
   "title": "Training Diffusion Language Models for Black-Box Optimization (DiBO)",
   "url": "https://arxiv.org/html/2603.17919v1",
   "section": "Fine-tuning and reward objectives",
-  "details": "2026 · 4 · 2026, arXiv preprint — adds domain adaptation, supervised fine-tuning, and reinforcement learning based on label improvements; examines steering generation through training beyond supplying examples in a prompt. · 2.3 LLMs for Black-Box Optimization<br>Inverse Methods.",
+  "details": "2026 · 4 · 🟢 ICML 2026 Spotlight — adds domain adaptation, supervised fine-tuning, and reinforcement learning based on label improvements; examines steering generation through training beyond supplying examples in a prompt. · 2.3 LLMs for Black-Box Optimization<br>Inverse Methods.",
   "id": "udd29a74692"
  },
  {
@@ -3223,7 +3832,7 @@
   "title": "On the Design Space of Discrete Diffusion Online Adaptation for Molecular Optimization",
   "url": "https://arxiv.org/abs/2607.02834",
   "section": "Rejected readings",
-  "details": "2026 · 0 · arXiv preprint, no venue listed. Rejected 2026-09-02 with the molecular-optimization family.",
+  "details": "2026 · 0 · NeurIPS 2026 (poster; previously arXiv preprint, no venue listed) · [OpenReview](https://openreview.net/forum?id=4utR9RrMnf). Rejected 2026-09-02 with the molecular-optimization family.",
   "id": "u914d4a4f6f"
  },
  {
