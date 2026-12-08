@@ -327,5 +327,37 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         self.assertIn('Training batch-size (no gradient accumulation) & precision sweep', md)
 
 
+    def test_chunked_lm_head_ce_backward_matches_full_loss_and_tied_gradients(self) -> None:
+        import copy
+        import torch
+        import ettin_mdlm_objective as eobj
+
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=4, n_val=2)
+        batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
+        batch, _, _ = batcher.assemble(ds['train_x'][:4], ds['train_w'][:4])
+        m_full = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        m_chunk = copy.deepcopy(m_full)
+        t_vals = torch.tensor([0.25, 0.50, 0.75, 0.90], dtype=torch.float32)
+        u_mask = torch.Generator().manual_seed(7)
+        u = torch.rand(batch.input_ids.shape, generator=u_mask, dtype=torch.float32)
+
+        out = eobj.compute_mdlm_loss(
+            m_full, batch, mask_id=batcher.mask_id, t_values=t_vals, u_mask=u, loss_weighting='inv_t',
+        )
+        out.loss.backward()
+        chunk_loss = eprof.chunked_lm_head_ce_backward(
+            m_chunk, batch, mask_id=batcher.mask_id, t_values=t_vals, u_mask=u,
+            use_amp_bf16=False, loss_weighting='inv_t', chunk_tokens=17,
+        )
+        self.assertAlmostEqual(float(out.loss.item()), chunk_loss, places=5)
+        for (name, p_full), (_, p_chunk) in zip(m_full.named_parameters(), m_chunk.named_parameters(), strict=True):
+            assert p_full.grad is not None and p_chunk.grad is not None, f'missing grad for {name}'
+            self.assertTrue(
+                torch.allclose(p_full.grad, p_chunk.grad, rtol=1e-4, atol=1e-4),
+                f'grad mismatch on {name}: max_diff={float((p_full.grad - p_chunk.grad).abs().max().item())}',
+            )
+
+
 if __name__ == '__main__':
     unittest.main()

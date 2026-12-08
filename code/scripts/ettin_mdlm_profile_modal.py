@@ -129,6 +129,7 @@ def build_profile_cmd(
     phases: str = '',
     train_batch_sweep: str = '',
     precision_sweep: bool = False,
+    opt_sweep: bool = False,
     smoke: bool = False,
 ) -> list[str]:
     cmd = [
@@ -155,6 +156,8 @@ def build_profile_cmd(
         cmd += ['--train-batch-sweep', train_batch_sweep]
     if precision_sweep:
         cmd.append('--precision-sweep')
+    if opt_sweep:
+        cmd.append('--opt-sweep')
     if smoke:
         cmd.append('--smoke')
     else:
@@ -177,6 +180,7 @@ except ImportError:
 if modal is not None:
     image = (
         modal.Image.from_registry('node:22-bookworm-slim', add_python='3.11')
+        .apt_install('build-essential')
         .pip_install(*PACKAGES)
         .env({
             'PYTHONUNBUFFERED': '1',
@@ -230,6 +234,7 @@ if modal is not None:
         phases: str = '',
         train_batch_sweep: str = '',
         precision_sweep: bool = False,
+        opt_sweep: bool = False,
         smoke: bool = False,
     ) -> dict[str, str]:
         out_dir = Path(VOLUME) / VOL_SUBDIR / tag
@@ -260,6 +265,7 @@ if modal is not None:
             phases=phases,
             train_batch_sweep=train_batch_sweep,
             precision_sweep=precision_sweep,
+            opt_sweep=opt_sweep,
             smoke=smoke,
         )
 
@@ -295,6 +301,7 @@ if modal is not None:
         phases: str = '',
         train_batch_sweep: str = '',
         precision_sweep: bool = False,
+        opt_sweep: bool = False,
         smoke: bool = False,
     ) -> None:
         print(
@@ -321,6 +328,7 @@ if modal is not None:
             phases=phases,
             train_batch_sweep=train_batch_sweep,
             precision_sweep=precision_sweep,
+            opt_sweep=opt_sweep,
             smoke=smoke,
         )
         wall_min = (time.time() - t0) / 60.0

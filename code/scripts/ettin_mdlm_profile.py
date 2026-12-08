@@ -116,6 +116,8 @@ class ProfileConfig:
     phases: tuple[str, ...] = ALL_PHASES
     train_batch_sweep: tuple[tuple[int, int], ...] = ()
     precision_sweep: bool = False
+    opt_sweep: bool = False
+    ce_chunk_tokens: int = 2048
     showdown_dir: str | None = None
     with_stack: bool = False
     top_n: int = 20
@@ -1064,6 +1066,196 @@ def _profile_checkpoint_phase(
     }
 
 
+def chunked_lm_head_ce_backward(
+    model: torch.nn.Module,
+    batch: edata.EttinBatch,
+    *,
+    mask_id: int,
+    t_values: torch.Tensor,
+    u_mask: torch.Tensor,
+    use_amp_bf16: bool,
+    loss_weighting: str,
+    chunk_tokens: int = 2048,
+    backbone_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
+) -> float:
+    """Zero-recomputation chunked LM-head + float32 CE backward preserving exact tied-weight gradients."""
+    device = batch.input_ids.device
+    batch_size, seq_len = batch.input_ids.shape
+    maskable = batch.labels != -100
+    masked_mask = (u_mask < t_values.unsqueeze(1).expand(batch_size, seq_len)) & maskable
+    noised_ids = torch.where(masked_mask, torch.full_like(batch.input_ids, int(mask_id)), batch.input_ids)
+    eligible_count = float(max(int(maskable.sum().item()), 1))
+    with eobj._amp_context(device, use_amp_bf16):
+        hidden = (
+            backbone_fn(noised_ids, batch.attention_mask)
+            if backbone_fn is not None
+            else model.model(input_ids=noised_ids, attention_mask=batch.attention_mask).last_hidden_state
+        )
+    h_masked = hidden[masked_mask]
+    n_masked = int(h_masked.shape[0])
+    if n_masked == 0:
+        return 0.0
+    labels_m = batch.labels[masked_mask]
+    weights_m = eobj._loss_weights_grid(t_values, batch_size, seq_len, loss_weighting)[masked_mask]
+    step = max(1, int(chunk_tokens))
+    grad_chunks: list[torch.Tensor] = []
+    total_loss = 0.0
+    for start in range(0, n_masked, step):
+        end = min(start + step, n_masked)
+        h_c = h_masked[start:end].detach().requires_grad_(True)
+        with eobj._amp_context(device, use_amp_bf16):
+            logits_c = model.decoder(model.head(h_c))
+        ce_c = F.cross_entropy(logits_c.float(), labels_m[start:end], reduction='none')
+        loss_c = (ce_c * weights_m[start:end]).sum() / eligible_count
+        loss_c.backward()
+        total_loss += float(loss_c.detach().item())
+        assert h_c.grad is not None
+        grad_chunks.append(h_c.grad)
+    h_masked.backward(torch.cat(grad_chunks, dim=0))
+    return total_loss
+
+
+def _benchmark_one_opt_variant(
+    base_model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    cfg: ProfileConfig,
+    *,
+    device: torch.device,
+    label: str,
+    batch_size: int,
+    weights_dtype: str,
+    use_amp_bf16: bool,
+    use_chunked_ce: bool,
+    use_compile: bool,
+    full_train_rows: int,
+) -> dict[str, Any]:
+    """Benchmark chunked LM-head CE and/or `torch.compile` at single-pass `batch_size` (no accumulation)."""
+    model = copy.deepcopy(base_model).to(device=device, dtype=getattr(torch, weights_dtype)).train()
+    ema_model = copy.deepcopy(model).eval()
+    spec = edata.ETTIN_SCALES[cfg.scale]
+    optimizer = etrain.build_optimizer(model, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
+    objective = eobj.EttinMdlmObjective(
+        batcher, device=device, mask_mix=cfg.mask_mix, loss_weighting=cfg.loss_weighting, use_amp_bf16=use_amp_bf16,
+    )
+    compiled_backbone = (
+        torch.compile(lambda x, m: model.model(input_ids=x, attention_mask=m).last_hidden_state)
+        if use_compile
+        else None
+    )
+    rng = np.random.default_rng(cfg.seed + 60_001)
+    mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 60_002)
+    step_num = [0]
+
+    def _one_step() -> None:
+        sx, sw = etrain._tile_rows(train_x, train_w, batch_size)
+        step_batch, _, _ = batcher.assemble(
+            sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
+            label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT, rng=rng,
+        )
+        optimizer.zero_grad(set_to_none=True)
+        if use_chunked_ce:
+            draw = objective._draw_step_noise(batch_size, int(step_batch.input_ids.shape[1]), generator=mask_gen, fixed_t=None)
+            chunked_lm_head_ce_backward(
+                model, step_batch.to(device), mask_id=batcher.mask_id, t_values=draw.t, u_mask=draw.u,
+                use_amp_bf16=use_amp_bf16, loss_weighting=cfg.loss_weighting,
+                chunk_tokens=cfg.ce_chunk_tokens, backbone_fn=compiled_backbone,
+            )
+        else:
+            objective.accumulate_step(
+                model, step_batch, micro_batch=batch_size, generator=mask_gen, backward=True, track_strata=True,
+            )
+        _ = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item())
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+        step_num[0] += 1
+        etrain.update_ema(ema_model, model, step=step_num[0], decay=0.999)
+
+    try:
+        warmup = max(3 if use_compile else 1, int(cfg.train_warmup_steps))
+        for _ in range(warmup):
+            _one_step()
+        mem_base = _reset_memory_stats(device)
+        n_steps = max(1, int(cfg.train_timing_steps))
+        _, wall_ms, _ = _timed_block(device, lambda: [_one_step() for _ in range(n_steps)])
+        mem = _capture_memory_stats(device, baseline_counts=mem_base)
+        ms_per_step = wall_ms / float(n_steps)
+        full_steps = max(1, math.ceil(int(full_train_rows) / int(batch_size)))
+        proj_sec = (ms_per_step * full_steps) / 1000.0
+        return {
+            'label': label,
+            'global_batch': int(batch_size),
+            'micro_batch': int(batch_size),
+            'grad_accum_steps': 1,
+            'weights_dtype': weights_dtype,
+            'amp_bf16': bool(use_amp_bf16),
+            'chunked_ce': bool(use_chunked_ce),
+            'compiled': bool(use_compile),
+            'oom': False,
+            'ms_per_step': round(ms_per_step, 2),
+            'teams_per_sec': round(float(batch_size) * 1000.0 / max(ms_per_step, 1e-6), 1),
+            'full_epoch_steps': int(full_steps),
+            'projected_epoch_seconds': round(proj_sec, 1),
+            'peak_alloc_mib': mem.get('peak_alloc_mib'),
+            'peak_reserved_mib': mem.get('peak_reserved_mib'),
+            'peak_reserved_pct': mem.get('peak_reserved_pct'),
+        }
+    except torch.OutOfMemoryError:
+        return {
+            'label': label,
+            'global_batch': int(batch_size),
+            'micro_batch': int(batch_size),
+            'grad_accum_steps': 1,
+            'weights_dtype': weights_dtype,
+            'amp_bf16': bool(use_amp_bf16),
+            'chunked_ce': bool(use_chunked_ce),
+            'compiled': bool(use_compile),
+            'oom': True,
+        }
+    finally:
+        if device.type == 'cuda':
+            torch.cuda.empty_cache()
+
+
+def _run_opt_sweep(
+    base_model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    cfg: ProfileConfig,
+    *,
+    device: torch.device,
+    use_amp: bool,
+) -> list[dict[str, Any]]:
+    full_tr = max(len(train_x), DEFAULT_FULL_TRAIN_ROWS) if not cfg.smoke else len(train_x)
+    can_compile = device.type == 'cuda'
+    variants = [
+        ('Baseline (full CE, eager, amp_bf16)', 64, 'float32', use_amp, False, False),
+        ('Baseline (full CE, eager, amp_bf16)', 128, 'float32', use_amp, False, False),
+        ('#1 Chunked CE (2048 tok, eager, amp_bf16)', 64, 'float32', use_amp, True, False),
+        ('#1 Chunked CE (2048 tok, eager, amp_bf16)', 128, 'float32', use_amp, True, False),
+        ('#1 Chunked CE (2048 tok, eager, amp_bf16)', 256, 'float32', use_amp, True, False),
+        ('#1 Chunked CE (2048 tok, eager, amp_bf16)', 512, 'float32', use_amp, True, False),
+    ]
+    if can_compile:
+        variants += [
+            ('#1+#2 Chunked CE + torch.compile (amp_bf16)', 64, 'float32', use_amp, True, True),
+            ('#1+#2 Chunked CE + torch.compile (amp_bf16)', 128, 'float32', use_amp, True, True),
+            ('#1+#2 Chunked CE + torch.compile (amp_bf16)', 256, 'float32', use_amp, True, True),
+            ('#1+#2 Chunked CE + torch.compile (pure bf16)', 128, 'bfloat16', False, True, True),
+            ('#1+#2 Chunked CE + torch.compile (pure bf16)', 256, 'bfloat16', False, True, True),
+        ]
+    return [
+        _benchmark_one_opt_variant(
+            base_model, batcher, train_x, train_w, cfg, device=device, label=lbl,
+            batch_size=bsz, weights_dtype=wdt, use_amp_bf16=amp, use_chunked_ce=chunk,
+            use_compile=comp, full_train_rows=full_tr,
+        )
+        for lbl, bsz, wdt, amp, chunk, comp in variants
+    ]
+
+
 def _benchmark_one_train_variant(
     base_model: torch.nn.Module,
     batcher: edata.EttinFastBatcher,
@@ -1493,6 +1685,8 @@ def run_profile(
         if (cfg.train_batch_sweep or cfg.precision_sweep)
         else []
     )
+    if cfg.opt_sweep:
+        train_sweep.extend(_run_opt_sweep(net, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp))
     prov = eckpt.collect_provenance()
     receipt: dict[str, Any] = {
         'passed': True,
@@ -1600,6 +1794,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help='Comma-separated batch sizes (e.g. 32,64,96,128 or 128:64 for global:micro) to time')
     p.add_argument('--precision-sweep', action='store_true',
                    help='Also time amp_bf16+TF32, pure bf16 weights, fp32+TF32, and pure fp32 on CUDA')
+    p.add_argument('--opt-sweep', action='store_true',
+                   help='Benchmark chunked 50k-vocab LM-head CE (#1) and CUDA torch.compile (#2) across batches 64..512')
+    p.add_argument('--ce-chunk-tokens', type=int, default=2048)
     p.add_argument('--showdown-dir', default=None)
     p.add_argument('--with-stack', action='store_true')
     p.add_argument('--top-n', type=int, default=20)
@@ -1647,6 +1844,8 @@ def config_from_args(args: argparse.Namespace) -> ProfileConfig:
         phases=tuple(args.phases),
         train_batch_sweep=tuple(args.train_batch_sweep),
         precision_sweep=bool(args.precision_sweep),
+        opt_sweep=bool(args.opt_sweep),
+        ce_chunk_tokens=int(args.ce_chunk_tokens),
         showdown_dir=args.showdown_dir,
         with_stack=bool(args.with_stack),
         top_n=int(args.top_n),
