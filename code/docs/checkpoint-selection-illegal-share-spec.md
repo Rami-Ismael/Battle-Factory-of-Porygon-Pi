@@ -2,7 +2,8 @@
 title: Checkpoint selection by lowest unguided illegal share
 status: implemented
 created_at: 2026-12-07
-issues: [499, 505, 572]
+updated_at: 2026-12-08
+issues: [499, 505, 572, 619]
 ---
 
 ## Problem Statement
@@ -38,14 +39,14 @@ Every standard BPE text diffusion trainer maintains two independent trackers:
 
 **Why decoupled:** Early in training, `illegal_share` can remain flat at `1.0` (`100%` illegal) for `3+` epochs while validation loss falls steeply, and on `n = 64` sampled teams it moves in discrete `1/64 = 1.5625%` steps. Driving early stopping from `illegal_share` would risk halting runs at epoch 3 while still at `100%` illegal or stopping on finite-sample noise. Decoupling lets training run until validation loss plateaus while guaranteeing `{run_name}.pt` is the best rule-following checkpoint seen along the trajectory.
 
-### 2. Default stream: unguided illegal share (`ask = None`, `guidance = 1.0`)
+### 2. Default stream: unguided illegal share (`ask = None`, `guidance = 1.0`, random order)
 
 By default across all standard BPE text diffusion trainers (`best_metric = 'unguided_illegal_share'`):
 
-- Unguided table-free generation (`ask = None`, `guidance = 1.0`, `tables = False`, `repair = False`, fixed per-team seed) **must run at every evaluation epoch** (`unguided_legality_teams >= 1`, default `64`).
-- Selecting on **unguided** `illegal_share` prevents Classifier-Free Guidance (`guidance = 2.0`) mode collapse from selecting a checkpoint that gains guided legality by collapsing onto a handful of high-win line-ups (`effective_species` collapse).
-- Guided legality (`illegal_share` at `ask`, `guidance = 2.0`) continues to be logged every epoch for comparison, and `--best-metric guided_illegal_share` (or legacy `--best-metric val_loss` / `val_unweighted_ce`) remains available only as an explicit override for targeted ablations or legacy reproductions.
-- Per-team seeded Gumbel noise ensures `unguided_illegal_share` and `errors_per_team` are invariant to `legality_batch` (matching `AGENTS.md`'s CUDA VRAM auto-batching contract).
+- Unguided table-free generation (`ask = None`, `guidance = 1.0`, `tables = False`, `repair = False`, fixed per-team seed) **must run at every evaluation epoch** (`unguided_legality_teams >= 1`, default `64`) using **random-order unmasking (LLaDA Algorithm 4, `unguided_decoding_order = 'random'`)** (`#619`).
+- Selecting on **unguided** `illegal_share` prevents Classifier-Free Guidance (`guidance = 2.0`) mode collapse from selecting a checkpoint that gains guided legality by collapsing onto a handful of high-win line-ups (`effective_species` collapse). Using **random-order** unmasking on the unguided stream prevents high-confidence `[PAD]` / `[EOS]` token lock-in from masking true generative quality (in `#613`, switching unguided decoding from confidence order to random order lifted legality from `0.0%` to `34.4%` on the 17M pretrained Ettin Warmup–Stable–Decay checkpoint and from `7.8%` to `25.0%` on the 17M `[CLS]`-anchored BPE checkpoint without changing weights).
+- Guided legality (`illegal_share` at `ask`, `guidance = 2.0`) continues to be logged every epoch using **confidence-order** unmasking by default (`guided_decoding_order = 'confidence'`), and `--unguided-decoding-order confidence`, `--guided-decoding-order random`, or `--best-metric guided_illegal_share` / `val_loss` / `val_unweighted_ce` remain available only as explicit CLI overrides for targeted ablations or legacy reproductions.
+- Per-team seeded unmasking permutations (keyed strictly by `(row_seed, 'order')`) and per-team seeded Gumbel noise ensure `unguided_illegal_share`, `unreadable_share`, `errors_per_team`, and `commit_rank` are strictly invariant to `legality_batch` (matching `AGENTS.md`'s CUDA VRAM auto-batching contract). Under random order, only the positions chosen for that step are projected through the LM head (`[B, k_eff, d] -> [B, k_eff, V]` for Ettin, `[B, 1, d] -> [B, 1, V]` for from-scratch BPE 50k).
 
 ### 3. Lexicographic ranking and tie-breaking
 
@@ -83,22 +84,22 @@ where:
   - `TrainingSelection.summary()` returns canonical top-level fields (`best_epoch`, `best_metric`, `best_metric_value`, `best_selection_key`, `best_illegal_share`, `best_unreadable_share`, `best_errors_per_team`, `best_val_loss_at_best_epoch`, `stop_metric`, `best_stop_metric_value`, `best_stop_metric_epoch`, `best_val_loss`, `best_val_loss_epoch`).
   - `TrainingSelection.state_dict()` / `load_state_dict()` / `load_legacy_stopper_state()` use plain JSON/`weights_only=True`-safe primitives and guard against hydrating illegal-share metrics from legacy stopper-only resume files.
   - `selection_key_from_entry(entry, best_metric)` reads unguided metrics from either `entry['unguided_legality']` (`ettin_mdlm_train.py`) or `entry['unguided']` (`net84_bpe_train.py`), raising `ValueError` if required fields are missing.
-- **`code/scripts/ettin_mdlm_train.py`:**
+- **`code/scripts/ettin_mdlm_train.py`, `code/scripts/ettin_mdlm_sample.py`, & `code/scripts/ettin_mdlm_eval.py` (`#619`):**
   - Default `TrainConfig.best_metric` and `--best-metric` to `'unguided_illegal_share'`; `--stop-metric` defaults to `--best-metric` when it is a loss metric (`val_loss` / `val_unweighted_ce`), else `'val_loss'`.
   - Default `TrainConfig.unguided_legality_teams` and `--unguided-legality-teams` to `None`, resolving in `__post_init__` to `int(legality_teams)` (`64` in production, matching smoke/unit `legality_teams` without 32x test blowup). Reject `best_metric == 'unguided_illegal_share'` when `unguided_legality_teams == 0`.
-  - Keep paired `seed = cfg.legality_seed` for unguided legality draws so guided vs. unguided draws share common random numbers and remain directly comparable to `#504`/`#547`/`#559` curves.
-- **`code/scripts/net84_bpe_train.py`:**
-  - Add `best_metric: str = 'unguided_illegal_share'` (`--best-metric`) and `stop_metric: str = 'val_loss'` (`--stop-metric`) to `RunConfig` and CLI, wired through `TrainingSelection`.
+  - Default `unguided_decoding_order = 'random'` (`--unguided-decoding-order`) and `guided_decoding_order = 'confidence'` (`--guided-decoding-order`) in `TrainConfig`, `ettin_mdlm_eval.py stage2`, and WSD cooldown handoff. Keep paired `seed = cfg.legality_seed` for unguided legality draws.
+- **`code/scripts/net84_bpe_train.py` (`#619`):**
+  - Add `best_metric: str = 'unguided_illegal_share'` (`--best-metric`), `stop_metric: str = 'val_loss'` (`--stop-metric`), `unguided_decoding_order: str = 'random'` (`--unguided-decoding-order`), `guided_decoding_order: str = 'confidence'` (`--guided-decoding-order`), and optional `--prepend-cls` to `RunConfig` and CLI, wired through `TrainingSelection`. Random-order unmasking permutes strictly over maskable positions `[prefix_len, seq_len)` so an unmasked `[CLS]` anchor at position `0` stays fixed (`commit_rank[:, 0] == -1`).
 - **`code/scripts/ettin_mdlm_checkpoint.py` & conditional resume provenance:**
-  - `save_ema_checkpoint` stores `best_epoch`, `best_val_loss` (always run-wide minimum `val_loss`), `best_val_loss_at_best_epoch`, `best_metric`, `best_metric_value`, `best_selection_key`, `best_illegal_share`, `best_unreadable_share`, and `best_errors_per_team`.
-  - `load_ema_checkpoint` preserves read-only compatibility with legacy `#504`/`#547`/`#559` checkpoints that omit newer fields (defaulting `best_metric` to `'val_loss'` and `best_epoch` to `epoch`).
-  - `save_resume_state` / `load_resume_state` persist both `stopper_state` and `selection_state`, deriving missing legacy `stop_metric` from saved `best_metric` when it is in `('val_loss', 'val_unweighted_ce')` so legacy `#559` runs do not mix loss scales.
-  - `_resume_provenance` emits legality provenance keys (`unguided_legality_teams` / `legality_teams`, `legality_seed`, `legality_steps`) conditionally only when `best_metric` depends on them.
-- **Run JSON, Weights & Biases (`code/src/wandb_tracking.py`), evaluation (`ettin_mdlm_eval.py`), and Colab supervisors (`colab_ettin_supervisor.py`, `colab_supervisor_559.py`):**
-  - `colab_ettin_supervisor.py` forwards optional `--best-metric`, `--stop-metric`, and explicit `--unguided-legality-teams` (including `0`, defaulting to `None` so trainer defaults apply) and logs `best_illegal_share` in sync/terminal lines. `colab_supervisor_559.py` passes matching `--stop-metric` for scalar loss metrics.
-  - `wandb_tracking.py` adds `best_metric`, `best_metric_value`, `best_selection_key`, `best_illegal_share`, `best_unreadable_share`, `best_errors_per_team`, `best_val_loss_at_best_epoch`, `best_stop_metric_value`, `best_stop_metric_epoch`, `best_val_loss_epoch`, and `stop_metric` to summary metrics, and disambiguates best-epoch snapshots as `best_guided_*` and `best_unguided_*` so guided and unguided metrics never collide.
-  - `ettin_mdlm_eval.py` surfaces `best_metric`, `best_metric_value`, `best_selection_key`, `best_illegal_share`, `best_unreadable_share`, `best_errors_per_team`, and `best_val_loss_epoch` in Stage 1 summaries. (`ettin_mdlm_report.py` visual updates are deferred to a dedicated reporting pass; closed `#566` scripts `net84_bpe_modal.py` and `net84_bpe_report.py` remain untouched.)
-  - `ettin_mdlm_preflight.py` updates its phase-bundle smoke config to exercise the default `best_metric='unguided_illegal_share'` path (`unguided_legality_teams=legality_teams`, `stop_metric='val_unweighted_ce'`).
+  - `save_ema_checkpoint` stores `best_epoch`, `best_val_loss` (always run-wide minimum `val_loss`), `best_val_loss_at_best_epoch`, `best_metric`, `best_metric_value`, `best_selection_key`, `best_illegal_share`, `best_unreadable_share`, `best_errors_per_team`, `guided_decoding_order`, and `unguided_decoding_order`.
+  - `load_ema_checkpoint` preserves read-only compatibility with legacy `#504`/`#547`/`#559` checkpoints that omit newer fields (defaulting `best_metric` to `'val_loss'`, `best_epoch` to `epoch`, and `guided_decoding_order` / `unguided_decoding_order` to `'confidence'`).
+  - `save_resume_state` / `load_resume_state` persist both `stopper_state` and `selection_state`, deriving missing legacy `stop_metric` from saved `best_metric` when it is in `('val_loss', 'val_unweighted_ce')` and defaulting missing legacy `unguided_decoding_order` / `guided_decoding_order` to `'confidence'` so legacy runs refuse silent order splicing unless resumed with explicit `--unguided-decoding-order confidence`.
+  - `_resume_provenance` emits legality provenance keys (`unguided_legality_teams` / `legality_teams`, `unguided_decoding_order` / `guided_decoding_order`, `legality_seed`, `legality_steps`) conditionally only when `best_metric` depends on them.
+- **Run JSON, Weights & Biases (`code/src/wandb_tracking.py`), evaluation (`ettin_mdlm_eval.py`), and Colab supervisors (`colab_ettin_supervisor.py`, `colab_net84_bpe_supervisor.py`):**
+  - Both Colab supervisors omit `--unguided-decoding-order` and `--guided-decoding-order` by default so trainers inherit their own defaults automatically, and forward them when explicitly overridden. `colab_ettin_supervisor.py` also forwards optional `--best-metric`, `--stop-metric`, and explicit `--unguided-legality-teams` and logs `best_illegal_share` in sync/terminal lines.
+  - `wandb_tracking.py` adds `best_metric`, `best_metric_value`, `best_selection_key`, `best_illegal_share`, `best_unreadable_share`, `best_errors_per_team`, `best_val_loss_at_best_epoch`, `best_stop_metric_value`, `best_stop_metric_epoch`, `best_val_loss_epoch`, `stop_metric`, `guided_decoding_order`, and `unguided_decoding_order` to summary metrics, and disambiguates best-epoch snapshots as `best_guided_*` and `best_unguided_*` so guided and unguided metrics never collide.
+  - `ettin_mdlm_eval.py` surfaces `best_metric`, `best_metric_value`, `best_selection_key`, `best_illegal_share`, `best_unreadable_share`, `best_errors_per_team`, and `best_val_loss_epoch` in Stage 1 summaries, and records `decoding_order` in both `unconstrained_256` (default `'confidence'`) and `unguided_256` (default `'random'`) Stage 2 blocks.
+  - `ettin_mdlm_preflight.py` exercises the default `best_metric='unguided_illegal_share'` and `unguided_decoding_order='random'` path in its phase-bundle trunk + cooldown smoke preflight.
 - **Compute & VRAM impact:**
   - Unguided sampling (`guidance = 1.0`, `n = 64`) runs a single forward pass per diffusion step (half the compute and peak activation memory of guided `guidance = 2.0` CFG). Reusing the CUDA autotuned `--legality-batch` (probed under guided CFG) is strictly VRAM-safe with zero extra OOM risk.
 
@@ -127,7 +128,12 @@ All tests run on CPU without network access and are registered in `code/scripts/
 4. **Batch-size invariance, supervisor flags, & W&B/JSON schema (`test_ettin_mdlm.py`, `test_wandb_tracking.py`):**
    - Unguided decoded `raw_text`, `illegal_share`, `unreadable_share`, and `errors_per_team` (`keep_samples=4`) are bit-for-bit identical across `legality_batch = 1` and `4`.
    - `colab_ettin_supervisor.build_train_cmd` omits `--unguided-legality-teams` when `None`, forwards `--unguided-legality-teams 0` when explicitly `0`, and forwards `--best-metric` / `--stop-metric`.
-   - Run JSON and `wandb_tracking.summary_metrics` include `best_epoch`, `best_metric`, `best_metric_value`, `best_selection_key`, `best_illegal_share`, `best_unreadable_share`, `best_errors_per_team`, `best_val_loss`, `best_val_loss_epoch`, `best_guided_illegal_share`, and `best_unguided_illegal_share` without key collisions.
+   - Run JSON and `wandb_tracking.summary_metrics` include `best_epoch`, `best_metric`, `best_metric_value`, `best_selection_key`, `best_illegal_share`, `best_unreadable_share`, `best_errors_per_team`, `best_val_loss`, `best_val_loss_epoch`, `best_guided_illegal_share`, `best_unguided_illegal_share`, `guided_decoding_order`, and `unguided_decoding_order` without key collisions.
+5. **Random-order unguided decoding (`#619`, `test_ettin_mdlm.py`, `test_ettin_mdlm_eval.py`, `test_ettin_mdlm_checkpoint.py`, `test_ettin_mdlm_launch.py`, `test_net84_bpe.py`, `test_wandb_tracking.py`):**
+   - Ettin and from-scratch BPE 50k trainers default unguided validation to `'random'` and guided validation to `'confidence'`, recording `guided_decoding_order` and `unguided_decoding_order` in run JSONs, checkpoints, and W&B summaries.
+   - Under `'random'`, a `[PAD]`-biased synthetic model no longer commits `[PAD]` systematically ahead of content, emits zero `[MASK]` tokens, never overwrites already-visible tokens (including an unmasked `[CLS]` anchor at position `0` with `commit_rank[:, 0] == -1`), and rejects invalid `decoding_order` values with `ValueError`.
+   - Batch-size invariance (`legality_batch = 1` vs. `4`) and interrupt/resume parity hold under `'random'`; mismatched `--unguided-decoding-order` raises `ValueError`, while legacy checkpoints/resume files omitting decoding-order provenance default safely to `'confidence'`.
+   - Ettin Stage 2 evaluation defaults `unguided_256` to `'random'` and `unconstrained_256` to `'confidence'`, honoring explicit CLI overrides, and both Colab supervisors omit decoding-order flags by default and forward explicit overrides.
 
 ## Changes to Repository Rules and Open Issues
 

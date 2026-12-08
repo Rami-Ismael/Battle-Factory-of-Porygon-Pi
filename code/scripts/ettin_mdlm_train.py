@@ -625,10 +625,12 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
             prov['init_from_checkpoint_sha256'] = hashlib.sha256(init_path.read_bytes()).hexdigest()
     if cfg.best_metric == 'unguided_illegal_share':
         prov['unguided_legality_teams'] = int(cfg.unguided_legality_teams or 0)
+        prov['unguided_decoding_order'] = str(cfg.unguided_decoding_order)
         prov['legality_seed'] = int(cfg.legality_seed)
         prov['legality_steps'] = int(cfg.legality_steps)
     elif cfg.best_metric == 'guided_illegal_share':
         prov['legality_teams'] = int(cfg.legality_teams)
+        prov['guided_decoding_order'] = str(cfg.guided_decoding_order)
         prov['legality_seed'] = int(cfg.legality_seed)
         prov['legality_steps'] = int(cfg.legality_steps)
     return prov
@@ -702,6 +704,7 @@ def _run_eval_and_legality(
         known_train_lineups=ctx.known_train_lineups,
         train_name_lengths=ctx.train_name_lengths,
         keep_samples=3 if cfg.smoke else 0,
+        decoding_order=cfg.guided_decoding_order,
     )
     if (cfg.unguided_legality_teams or 0) > 0:
         ung_n = int(cfg.unguided_legality_teams)
@@ -721,6 +724,7 @@ def _run_eval_and_legality(
             known_train_lineups=ctx.known_train_lineups,
             train_name_lengths=ctx.train_name_lengths,
             keep_samples=3 if cfg.smoke else 0,
+            decoding_order=cfg.unguided_decoding_order,
         )
     probe = (
         ctx.objective.evaluate_constraint_probes(
@@ -760,6 +764,8 @@ def _build_run_record(
         'val_nats_1024_excluded': int(ctx.nats_excluded),
         'device': ctx.device.type,
         'amp_dtype': 'bfloat16' if ctx.use_amp else 'float32',
+        'guided_decoding_order': cfg.guided_decoding_order,
+        'unguided_decoding_order': cfg.unguided_decoding_order,
         **ctx.selection.summary(),
         'stopped_epoch': int(stopped_epoch),
         'stop_reason': stop_reason,
@@ -808,6 +814,8 @@ def _save_run_ema_checkpoint(
         best_illegal_share=sel['best_illegal_share'],
         best_unreadable_share=sel['best_unreadable_share'],
         best_errors_per_team=sel['best_errors_per_team'],
+        guided_decoding_order=cfg.guided_decoding_order,
+        unguided_decoding_order=cfg.unguided_decoding_order,
         config=asdict(cfg),
         global_attn_every_n_layers=cfg.global_attn_every_n_layers,
     )

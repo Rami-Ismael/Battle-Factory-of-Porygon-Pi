@@ -708,6 +708,102 @@ class EttinEvalHarnessTests(unittest.TestCase):
         self.assertEqual(mode_rec['distinct_novel_lineups'], 3)
         self.assertEqual(mode_rec['distinct_novel_lineups_legal'], 2)
 
+    def test_stage2_defaults_unguided_random_guided_confidence_and_honors_overrides(self) -> None:
+        from typing import Any
+        from unittest import mock
+
+        import numpy as np
+        import torch
+
+        args_default = eeval.build_arg_parser().parse_args([
+            'stage2', '--checkpoint', 'ck.pt', '--table', 't.npz', '--out', 'out.json',
+        ])
+        self.assertEqual(args_default.guided_decoding_order, 'confidence')
+        self.assertEqual(args_default.unguided_decoding_order, 'random')
+
+        args_override = eeval.build_arg_parser().parse_args([
+            'stage2', '--checkpoint', 'ck.pt', '--table', 't.npz', '--out', 'out.json',
+            '--guided-decoding-order', 'random', '--unguided-decoding-order', 'confidence',
+        ])
+        self.assertEqual(args_override.guided_decoding_order, 'random')
+        self.assertEqual(args_override.unguided_decoding_order, 'confidence')
+
+        calls: list[dict[str, Any]] = []
+
+        def _fake_legality(*_a, **kw):
+            calls.append({
+                'ask': kw.get('ask'),
+                'guidance': kw.get('guidance'),
+                'decoding_order': kw.get('decoding_order'),
+                'n_teams': kw.get('n_teams'),
+            })
+            return {
+                'legal_count': 2,
+                'legality_teams': int(kw['n_teams']),
+                'illegal_share': 0.5,
+                'decoding_order': kw['decoding_order'],
+                'effective_species': 20.0,
+                'effective_species_legal': 18.0,
+                'distinct_lineups': 4,
+                'distinct_lineups_legal': 2,
+                'copied_share': 0.0,
+                'top_lineup_share': 0.25,
+                'rule_shares': {},
+            }
+
+        fake_meta = {
+            'scale': '17m', 'checkpoint_sha256': 'sha',
+            'val_shuffle_slots': True, 'shuffle_moves': True,
+        }
+        fake_data = {
+            'sha256': eeval.edata.EXPECTED_TABLE_SHA256,
+            'train_x': np.zeros((2, 84), dtype=np.int64),
+            'val_x': np.zeros((2, 84), dtype=np.int64),
+        }
+        with (
+            mock.patch.object(eeval.edata, 'EttinFastBatcher', return_value=mock.MagicMock(vocab=None)),
+            mock.patch.object(eeval.eobj, 'EttinMdlmObjective', return_value=mock.MagicMock(evaluate_val=mock.MagicMock(return_value={'loss': 0.5, 'value_ce': 0.4, 'pad_ce': 0.1}))),
+            mock.patch.object(eeval.edata, 'load_nats_check_1024', return_value=(np.zeros((2, 84), dtype=np.int64), eeval.edata.NATS_CHECK_1024_SHA256)),
+            mock.patch.object(eeval.edata, 'load_214k_npz', return_value=fake_data),
+            mock.patch.object(eeval.edata, 'canonical_team_keys_from_npz', return_value=set()),
+            mock.patch.object(eeval.edata, 'canonical_lineups_from_npz', return_value=set()),
+            mock.patch.object(eeval.edata, 'training_name_length_reference', return_value={}),
+            mock.patch.object(eeval.esample, 'evaluate_epoch_legality', side_effect=_fake_legality),
+        ):
+            res_def = eeval.run_stage2_ettin(
+                Path('ck.pt'), table_path=Path('t.npz'), device=torch.device('cpu'),
+                use_amp_bf16=False, n_teams=4, validate_fn=lambda _p: None,
+                model_and_meta=(mock.MagicMock(), fake_meta), tokenizer=mock.MagicMock(),
+            )
+            self.assertEqual(res_def['unconstrained_256']['decoding_order'], 'confidence')
+            self.assertEqual(res_def['unguided_256']['decoding_order'], 'random')
+            self.assertEqual([c['decoding_order'] for c in calls], ['confidence', 'random'])
+
+            # ask=None, guidance=1.0 with differing orders MUST NOT alias the streams.
+            calls.clear()
+            res_diff = eeval.run_stage2_ettin(
+                Path('ck.pt'), table_path=Path('t.npz'), device=torch.device('cpu'),
+                use_amp_bf16=False, n_teams=4, ask=None, guidance=1.0,
+                validate_fn=lambda _p: None,
+                model_and_meta=(mock.MagicMock(), fake_meta), tokenizer=mock.MagicMock(),
+            )
+            self.assertEqual([c['decoding_order'] for c in calls], ['confidence', 'random'])
+            self.assertEqual(res_diff['unconstrained_256']['decoding_order'], 'confidence')
+            self.assertEqual(res_diff['unguided_256']['decoding_order'], 'random')
+
+            # Explicit overrides propagate cleanly, and matching orders reuse when ask=None, guidance=1.0.
+            calls.clear()
+            res_ov = eeval.run_stage2_ettin(
+                Path('ck.pt'), table_path=Path('t.npz'), device=torch.device('cpu'),
+                use_amp_bf16=False, n_teams=4,
+                guided_decoding_order='random', unguided_decoding_order='confidence',
+                validate_fn=lambda _p: None,
+                model_and_meta=(mock.MagicMock(), fake_meta), tokenizer=mock.MagicMock(),
+            )
+            self.assertEqual([c['decoding_order'] for c in calls], ['random', 'confidence'])
+            self.assertEqual(res_ov['unconstrained_256']['decoding_order'], 'random')
+            self.assertEqual(res_ov['unguided_256']['decoding_order'], 'confidence')
+
 
 if __name__ == '__main__':
     unittest.main()
