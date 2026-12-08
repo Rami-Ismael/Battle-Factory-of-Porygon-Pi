@@ -289,7 +289,15 @@ def build_model(
     return model
 
 
-def _select_positions(tensor: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+def _select_positions(
+    tensor: torch.Tensor,
+    positions: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
+) -> torch.Tensor:
+    if isinstance(positions, tuple):
+        if len(positions) != 2:
+            raise ValueError(f'Coordinate tuple positions must have length 2 (row_idx, col_idx), got {len(positions)}')
+        row_idx, col_idx = positions
+        return tensor[row_idx.to(device=tensor.device, dtype=torch.long), col_idx.to(device=tensor.device, dtype=torch.long)]
     if positions.dtype == torch.bool:
         if positions.ndim != 2 or tuple(positions.shape) != tuple(tensor.shape[:2]):
             raise ValueError(
@@ -313,9 +321,9 @@ def sparse_slot_logits(
     model: torch.nn.Module,
     input_ids: torch.Tensor,
     attention_mask: torch.Tensor,
-    positions: torch.Tensor,
+    positions: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
 ) -> torch.Tensor:
-    """Project logits strictly at `positions` (2D bool mask or 1D/2D integer indices) with full-head parity."""
+    """Project logits strictly at `positions` (2D bool mask, `(row_idx, col_idx)` tuple, or 1D/2D integer indices)."""
     if attention_mask.ndim != 2:
         raise ValueError(f'ModernBERT requires a 2D (B, L) attention_mask, got shape {tuple(attention_mask.shape)}')
     if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):

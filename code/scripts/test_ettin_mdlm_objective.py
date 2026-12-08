@@ -589,22 +589,53 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         epoch_acc = eobj.LossAccumulator()
         gen = torch.Generator(device='cpu').manual_seed(123)
 
-        # 4 gradient-accumulation chunks in one global step: only 1 scalar sync at step boundary (finite guard).
+        # 4 gradient-accumulation chunks in one global step:
+        # - <= 1 scalar read at the step boundary (finite guard)
+        # - <= 1 aten::nonzero per chunk (shared across sparse_slot_logits, labels, weights, pad, and strata)
         with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof:
             res = objective.accumulate_step(
                 m, step_batch, micro_batch=2, generator=gen, acc=epoch_acc,
                 backward=True, track_strata=True, materialize_metrics=False,
             )
         self.assertTrue(res.finite)
+        # Unmaterialized scalar fields must be NaN (never silently 0.0).
+        self.assertTrue(np.isnan(res.loss))
+        self.assertTrue(np.isnan(res.unweighted_ce))
         item_calls = sum(
             int(ev.count) for ev in prof.key_averages()
             if ev.key in ('aten::item', 'aten::_local_scalar_dense')
         )
-        # Previously ~50 scalar syncs per chunk (~200 total); now <= 1 scalar read at the step boundary.
+        nonzero_calls = sum(int(ev.count) for ev in prof.key_averages() if ev.key == 'aten::nonzero')
         self.assertLessEqual(item_calls, 2)
+        self.assertLessEqual(nonzero_calls, 4)
         fin = epoch_acc.finalize()
         self.assertGreater(fin['masked_count'], 0)
         self.assertIn('by_stratum', fin)
+
+        # Multi-chunk step with materialize_metrics=False and chunk-2 NaN clears grads and leaves acc untouched.
+        class _NanSecondChunk(nn.Module):
+            def __init__(self, vocab_size: int) -> None:
+                super().__init__()
+                self.bias = nn.Parameter(torch.zeros(vocab_size))
+                self.calls = 0
+
+            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                del attention_mask
+                self.calls += 1
+                b, seq_len = input_ids.shape
+                val = self.bias * float('nan') if self.calls == 2 else self.bias
+                return types.SimpleNamespace(logits=val.view(1, 1, -1).expand(b, seq_len, -1))
+
+        m_nan = _NanSecondChunk(len(self.tok))
+        nan_acc = eobj.LossAccumulator()
+        res_nan = objective.accumulate_step(
+            m_nan, step_batch.slice(0, 4), micro_batch=2, generator=torch.Generator().manual_seed(9),
+            acc=nan_acc, backward=True, fixed_t=0.5, materialize_metrics=False,
+        )
+        self.assertFalse(res_nan.finite)
+        self.assertTrue(all(p.grad is None for p in m_nan.parameters()))
+        self.assertEqual(nan_acc.masked_count, 0.0)
+        self.assertEqual(nan_acc.eligible_count, 0.0)
 
 
 if __name__ == '__main__':

@@ -441,6 +441,51 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
             self.assertEqual(acc_meta['prefetch_batches'], 2)
             self.assertFalse(recs[0]['accelerator']['batch_prefetch'])
 
+    def test_step_batch_prefetcher_error_propagation_early_exit_and_profiler_decoding_order(self) -> None:
+        import torch
+
+        # 1. Worker exception propagates cleanly to consumer and thread terminates.
+        def _boom(idx: int) -> Any:
+            if idx == 1:
+                raise ValueError('synthetic worker failure')
+            return idx
+
+        pf_err = etrain.StepBatchPrefetcher(4, _boom, device=torch.device('cpu'), prefetch_batches=2)
+        with self.assertRaisesRegex(ValueError, 'synthetic worker failure'):
+            with pf_err as it:
+                list(it)
+        self.assertIsNone(pf_err._thread)
+
+        # 2. Consumer exception / early break mid-loop cleanly stops and joins worker thread.
+        produced: list[int] = []
+
+        def _slow_make(idx: int) -> int:
+            produced.append(idx)
+            return idx
+
+        pf_abort = etrain.StepBatchPrefetcher(10, _slow_make, device=torch.device('cpu'), prefetch_batches=2)
+        with self.assertRaisesRegex(RuntimeError, 'consumer stop'):
+            with pf_abort as it:
+                for item in it:
+                    if item == 1:
+                        raise RuntimeError('consumer stop')
+        self.assertIsNone(pf_abort._thread)
+
+        # 3. Profiler uses production decoding orders (confidence for guided, random for unguided).
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=4, n_val=2)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        args = eprof.build_arg_parser().parse_args([
+            '--smoke', '--device', 'cpu', '--phases', 'guided_legality,unguided_legality',
+            '--legality-teams', '2', '--legality-steps', '2', '--profile-decode-steps', '2',
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = eprof.replace(eprof.config_from_args(args), out_dir=tmp, global_attn_every_n_layers=None)
+            receipt = eprof.run_profile(cfg, model=model, tokenizer=tok, dataset=ds, validate_fn=lambda _p: None)
+        self.assertEqual(receipt['phases']['guided_legality']['decoding_order'], 'confidence')
+        self.assertEqual(receipt['phases']['unguided_legality']['decoding_order'], 'random')
+        self.assertEqual(receipt['phases']['unguided_legality']['component_breakdown']['decoding_order'], 'random')
+
 
 if __name__ == '__main__':
     unittest.main()

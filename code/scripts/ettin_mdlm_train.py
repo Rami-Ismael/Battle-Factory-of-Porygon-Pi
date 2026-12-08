@@ -19,6 +19,7 @@ import queue
 import sys
 import threading
 import time
+import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -204,9 +205,16 @@ def optimizer_uses_fused(optimizer: torch.optim.Optimizer) -> bool:
 
 
 def ema_uses_foreach(device: torch.device) -> bool:
-    """Return True when vectorized multi-tensor EMA (`torch._foreach_lerp_`) is active."""
-    del device
-    return hasattr(torch, '_foreach_lerp_')
+    """Probe whether vectorized multi-tensor EMA (`torch._foreach_lerp_`) executes on `device`."""
+    if not hasattr(torch, '_foreach_lerp_'):
+        return False
+    try:
+        probe_dst = [torch.zeros(1, device=device, dtype=torch.float32)]
+        probe_src = [torch.ones(1, device=device, dtype=torch.float32)]
+        torch._foreach_lerp_(probe_dst, probe_src, 0.5)
+        return True
+    except (RuntimeError, NotImplementedError):
+        return False
 
 
 @torch.no_grad()
@@ -319,6 +327,13 @@ class StepBatchPrefetcher:
                     break
         if self._thread is not None:
             self._thread.join(timeout=5.0)
+            if self._thread.is_alive():
+                warnings.warn(
+                    'StepBatchPrefetcher worker thread did not exit within 5.0s; '
+                    'background batch assembly may still be running.',
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
             self._thread = None
 
 

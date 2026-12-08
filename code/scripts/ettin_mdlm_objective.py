@@ -300,7 +300,11 @@ def _compute_mdlm_loss_device(
     field_type_ids: torch.Tensor | None = None,
     strata_t: Sequence[float] = edata.VAL_STRATA_T,
 ) -> _DeviceLossOutput:
-    """Single-forward absorbing MDLM loss with purely device-resident stat accumulation (zero `.item()` syncs)."""
+    """Single-forward absorbing MDLM loss with device-resident stat accumulation (zero `.item()`/stratum syncs).
+
+    Shares a single `torch.nonzero(masked_mask, as_tuple=True)` call across logits, labels, weights, padding,
+    and stratum bucketing (removing all redundant boolean-indexing syncs; static-shape replacement is tracked in `#628`).
+    """
     device = batch.input_ids.device
     batch_size, seq_len = batch.input_ids.shape
     maskable = batch.labels != -100
@@ -319,11 +323,11 @@ def _compute_mdlm_loss_device(
     noised_ids = torch.where(masked_mask, torch.full_like(batch.input_ids, int(mask_id)), batch.input_ids)
     eligible_count_t = maskable.sum(dtype=torch.int64)
     masked_count_t = masked_mask.sum(dtype=torch.int64)
+    row_idx, col_idx = torch.nonzero(masked_mask, as_tuple=True)
 
     with _amp_context(device, use_amp_bf16):
-        logits_masked = eckpt.sparse_slot_logits(model, noised_ids, batch.attention_mask, masked_mask)
+        logits_masked = eckpt.sparse_slot_logits(model, noised_ids, batch.attention_mask, (row_idx, col_idx))
 
-    row_idx, col_idx = torch.nonzero(masked_mask, as_tuple=True)
     token_ce = F.cross_entropy(logits_masked.float(), batch.labels[row_idx, col_idx], reduction='none')
     token_w = _row_loss_weights(t, loss_weighting)[row_idx]
     weighted_nll = token_ce * token_w
@@ -719,10 +723,13 @@ class EttinMdlmObjective:
         backward: bool = True,
         track_strata: bool = True,
         fixed_t: float | None = None,
-        check_finite: bool = True,
         materialize_metrics: bool = True,
     ) -> StepResult:
-        """Draw global-step noise once, accumulate gradients/metrics on-device, and sync only at step boundary."""
+        """Draw global-step noise once, accumulate gradients/metrics on-device, and check finiteness at step boundary.
+
+        When `materialize_metrics=False`, per-step CPU metric finalization is skipped (caller reads `acc.finalize()`
+        at epoch end) and unmaterialized float fields on the returned `StepResult` are `NaN`.
+        """
         mb = int(micro_batch)
         if mb < 1:
             raise ValueError(f'micro_batch must be >= 1, got {micro_batch}')
@@ -753,7 +760,7 @@ class EttinMdlmObjective:
                 (dev_out.loss * (float(micro_end - micro_start) / step_rows)).backward()
             step_acc.add_device(dev_out)
 
-        if check_finite and step_finite_t is not None and not bool(step_finite_t.item()):
+        if step_finite_t is not None and not bool(step_finite_t.item()):
             model.zero_grad(set_to_none=True)
             return _nan_step_result()
 
@@ -763,10 +770,10 @@ class EttinMdlmObjective:
         if not materialize_metrics:
             return StepResult(
                 finite=True,
-                loss=0.0,
-                unweighted_ce=0.0,
-                value_ce=0.0,
-                pad_ce=0.0,
+                loss=float('nan'),
+                unweighted_ce=float('nan'),
+                value_ce=float('nan'),
+                pad_ce=float('nan'),
                 masked_count=0,
                 eligible_count=0,
                 metrics={},
@@ -837,8 +844,10 @@ class EttinMdlmObjective:
                     field_type_ids=self._field_type_ids,
                 )
                 s_acc.add_device(dev_out)
-                total_acc.add_device(dev_out)
+            # Finalize each stratum into Python float64 first, then merge into total_acc (0 extra syncs,
+            # eliminates cross-stratum float32 drift on Apple MPS).
             per_stratum[f't_{t_val:.4f}'] = s_acc.finalize()
+            total_acc.add_accumulator(s_acc)
 
         if was_training:
             model.train()

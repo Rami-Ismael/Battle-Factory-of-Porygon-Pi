@@ -86,6 +86,7 @@ class ProfileConfig:
     out_dir: str = ''
     device: str = 'auto'
     amp_bf16: bool = False
+    tf32: bool = True
     global_attn_every_n_layers: int | None = 1
     grad_checkpointing: bool = False
     global_batch: int = 128
@@ -713,6 +714,8 @@ def _profile_train_phase(
         out_txt=out_dir / 'cprofile/train_cprofile.txt',
         top_n=cfg.top_n,
     )
+    cprof['main_thread_only'] = True
+    cprof['note'] = 'cProfile captures the main thread only; prefetched batch assembly runs on the worker thread.'
     comp = _dissect_train_steps(
         model, ema_model, optimizer, batcher, objective, train_x, train_w, cfg, n_steps=n_prof,
     )
@@ -855,6 +858,117 @@ def _profile_val_phase(
     }
 
 
+def _dissect_decode_step_random(
+    model: torch.nn.Module,
+    hidden_or_logits: torch.Tensor,
+    *,
+    x_cond: torch.Tensor,
+    x_uncond: torch.Tensor | None,
+    slot_idx: torch.Tensor,
+    chosen: torch.Tensor,
+    current: torch.Tensor,
+    still_masked: torch.Tensor,
+    rem_per_row: torch.Tensor,
+    mask_id: int,
+    guidance: float,
+    row_seeds: list[int],
+    step_idx: int,
+    device: torch.device,
+    use_amp_bf16: bool,
+    totals: dict[str, float],
+) -> None:
+    batch_size = int(x_cond.shape[0])
+    chosen_pos = slot_idx[chosen]
+    row_idx = torch.arange(batch_size, device=device).unsqueeze(1)
+
+    def _head_cfg():
+        with esample._autocast_ctx(device, use_amp_bf16):
+            if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
+                sel_h = hidden_or_logits[:batch_size][row_idx, chosen_pos]
+                if x_uncond is not None:
+                    sel_h = torch.cat([sel_h, hidden_or_logits[batch_size:][row_idx, chosen_pos]], dim=0)
+                all_logits = model.decoder(model.head(sel_h))
+            else:
+                sel_l = hidden_or_logits[:batch_size][row_idx, chosen_pos]
+                all_logits = (
+                    torch.cat([sel_l, hidden_or_logits[batch_size:][row_idx, chosen_pos]], dim=0)
+                    if x_uncond is not None
+                    else sel_l
+                )
+        lc = all_logits[:batch_size]
+        lu = all_logits[batch_size:] if x_uncond is not None else None
+        return esample.apply_cfg_and_forbid_mask(lc, lu, guidance=guidance, mask_id=mask_id)
+
+    guided, dt_hcfg, _ = _timed_block(device, _head_cfg)
+    totals['decode_lm_head_and_cfg'] += dt_hcfg
+    picked, dt_gumbel, _ = _timed_block(
+        device, lambda: esample._gumbel_argmax_per_row(guided, 1.0, row_seeds, step_idx),
+    )
+    totals['decode_gumbel_per_row_loop'] += dt_gumbel
+
+    def _scatter():
+        valid_pick = (0 < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
+        updated = current.scatter(1, chosen, torch.where(valid_pick, picked, current.gather(1, chosen)))
+        x_cond[:, slot_idx] = updated
+        if x_uncond is not None:
+            x_uncond[:, slot_idx] = updated
+
+    _, dt_sc, _ = _timed_block(device, _scatter)
+    totals['decode_conf_softmax_topk_scatter'] += dt_sc
+
+
+def _dissect_decode_step_confidence(
+    model: torch.nn.Module,
+    hidden_or_logits: torch.Tensor,
+    *,
+    x_cond: torch.Tensor,
+    x_uncond: torch.Tensor | None,
+    slot_idx: torch.Tensor,
+    current: torch.Tensor,
+    still_masked: torch.Tensor,
+    rem_per_row: torch.Tensor,
+    mask_id: int,
+    guidance: float,
+    row_seeds: list[int],
+    step_idx: int,
+    device: torch.device,
+    use_amp_bf16: bool,
+    totals: dict[str, float],
+) -> None:
+    batch_size = int(x_cond.shape[0])
+
+    def _head_cfg():
+        with esample._autocast_ctx(device, use_amp_bf16):
+            if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
+                all_logits = model.decoder(model.head(hidden_or_logits.index_select(1, slot_idx)))
+            else:
+                all_logits = hidden_or_logits.index_select(1, slot_idx)
+        lc = all_logits[:batch_size]
+        lu = all_logits[batch_size:] if x_uncond is not None else None
+        return esample.apply_cfg_and_forbid_mask(lc, lu, guidance=guidance, mask_id=mask_id)
+
+    guided, dt_hcfg, _ = _timed_block(device, _head_cfg)
+    totals['decode_lm_head_and_cfg'] += dt_hcfg
+    x0, dt_gumbel, _ = _timed_block(
+        device, lambda: esample._gumbel_argmax_per_row(guided, 1.0, row_seeds, step_idx),
+    )
+    totals['decode_gumbel_per_row_loop'] += dt_gumbel
+
+    def _conf_scatter():
+        conf = torch.softmax(guided, dim=-1).gather(-1, x0.unsqueeze(-1)).squeeze(-1)
+        conf = torch.where(still_masked, conf, torch.full_like(conf, -math.inf))
+        chosen = conf.topk(1, dim=1).indices
+        picked = x0.gather(1, chosen)
+        valid_pick = (0 < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
+        updated = current.scatter(1, chosen, torch.where(valid_pick, picked, current.gather(1, chosen)))
+        x_cond[:, slot_idx] = updated
+        if x_uncond is not None:
+            x_uncond[:, slot_idx] = updated
+
+    _, dt_sc, _ = _timed_block(device, _conf_scatter)
+    totals['decode_conf_softmax_topk_scatter'] += dt_sc
+
+
 @torch.no_grad()
 def _dissect_decode_passes(
     model: torch.nn.Module,
@@ -868,7 +982,9 @@ def _dissect_decode_passes(
     batch_size: int,
     steps: int,
     seed: int,
+    decoding_order: str = 'confidence',
 ) -> dict[str, Any]:
+    esample.validate_decoding_order(decoding_order)
     model.eval()
     totals: dict[str, float] = {
         'decode_backbone_fwd': 0.0,
@@ -888,6 +1004,13 @@ def _dissect_decode_passes(
     )
     slot_idx = torch.as_tensor(batcher.slot_indices, dtype=torch.long, device=device)
     row_seeds = [int(seed) + i for i in range(batch_size)]
+    order_perms = (
+        esample._deterministic_order_permutations(
+            len(slot_idx), batch_size, row_seeds=row_seeds, generator=None, device=device,
+        )
+        if decoding_order == 'random'
+        else None
+    )
     seq_len = int(x_cond.shape[1])
     attn_rows = (2 * batch_size) if use_cfg else batch_size
     attn = torch.ones((attn_rows, seq_len), dtype=torch.long, device=device)
@@ -915,37 +1038,20 @@ def _dissect_decode_passes(
         hidden_or_logits, dt_bb, _ = _timed_block(device, _bb_fwd)
         totals['decode_backbone_fwd'] += dt_bb
 
-        def _head_cfg():
-            with esample._autocast_ctx(device, use_amp_bf16):
-                if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
-                    all_logits = model.decoder(model.head(hidden_or_logits.index_select(1, slot_idx)))
-                else:
-                    all_logits = hidden_or_logits.index_select(1, slot_idx)
-            lc = all_logits[:batch_size]
-            lu = all_logits[batch_size:] if x_uncond is not None else None
-            return esample.apply_cfg_and_forbid_mask(lc, lu, guidance=guidance, mask_id=batcher.mask_id)
-
-        guided, dt_hcfg, _ = _timed_block(device, _head_cfg)
-        totals['decode_lm_head_and_cfg'] += dt_hcfg
-
-        x0, dt_gumbel, _ = _timed_block(
-            device, lambda: esample._gumbel_argmax_per_row(guided, 1.0, row_seeds, step_idx),
-        )
-        totals['decode_gumbel_per_row_loop'] += dt_gumbel
-
-        def _conf_scatter():
-            conf = torch.softmax(guided, dim=-1).gather(-1, x0.unsqueeze(-1)).squeeze(-1)
-            conf = torch.where(still_masked, conf, torch.full_like(conf, -math.inf))
-            chosen = conf.topk(1, dim=1).indices
-            picked = x0.gather(1, chosen)
-            valid_pick = (0 < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
-            updated = current.scatter(1, chosen, torch.where(valid_pick, picked, current.gather(1, chosen)))
-            x_cond[:, slot_idx] = updated
-            if x_uncond is not None:
-                x_uncond[:, slot_idx] = updated
-
-        _, dt_sc, _ = _timed_block(device, _conf_scatter)
-        totals['decode_conf_softmax_topk_scatter'] += dt_sc
+        if order_perms is not None and step_idx < int(order_perms.shape[1]):
+            _dissect_decode_step_random(
+                model, hidden_or_logits, x_cond=x_cond, x_uncond=x_uncond, slot_idx=slot_idx,
+                chosen=order_perms[:, step_idx:step_idx + 1], current=current, still_masked=still_masked,
+                rem_per_row=rem_per_row, mask_id=batcher.mask_id, guidance=guidance, row_seeds=row_seeds,
+                step_idx=step_idx, device=device, use_amp_bf16=use_amp_bf16, totals=totals,
+            )
+        else:
+            _dissect_decode_step_confidence(
+                model, hidden_or_logits, x_cond=x_cond, x_uncond=x_uncond, slot_idx=slot_idx,
+                current=current, still_masked=still_masked, rem_per_row=rem_per_row,
+                mask_id=batcher.mask_id, guidance=guidance, row_seeds=row_seeds,
+                step_idx=step_idx, device=device, use_amp_bf16=use_amp_bf16, totals=totals,
+            )
 
     blank_task = edata.make_blank_all6_task()
     built = diffusion_text.in_place_text(blank_task, ask, batcher.tokenizer, edata.TEXT_LIMIT, null_ask=batcher.null_ask)
@@ -954,7 +1060,12 @@ def _dissect_decode_passes(
         lambda: esample.decode_and_judge_samples(x_cond.cpu().numpy(), built, blank_task, batcher.tokenizer, validate_fn),
     )
     totals['decode_d2h_and_showdown_judge'] += dt_judge
-    return {'batch_size': int(batch_size), 'steps': int(steps), 'components': _component_shares(totals)}
+    return {
+        'batch_size': int(batch_size),
+        'steps': int(steps),
+        'decoding_order': decoding_order,
+        'components': _component_shares(totals),
+    }
 
 
 def _profile_legality_phase(
@@ -972,12 +1083,16 @@ def _profile_legality_phase(
 ) -> dict[str, Any]:
     n_teams = max(1, int(cfg.legality_teams))
     bsz = min(max(1, int(cfg.legality_batch)), n_teams)
+    decoding_order = (
+        esample.DEFAULT_UNGUIDED_DECODING_ORDER if ask is None else esample.DEFAULT_GUIDED_DECODING_ORDER
+    )
     mem_base = _reset_memory_stats(device)
     leg_res, wall_ms, cuda_ms = _timed_block(
         device,
         lambda: esample.evaluate_epoch_legality(
             ema_model, batcher, validate_fn, device=device, n_teams=n_teams, ask=ask, guidance=guidance,
             steps=cfg.legality_steps, seed=esample.DEFAULT_LEGALITY_SEED, batch_size=bsz, use_amp_bf16=use_amp,
+            decoding_order=decoding_order,
         ),
     )
     mem_stats = _capture_memory_stats(device, out_dir / f'memory/{phase_name}_memory_summary.txt', baseline_counts=mem_base)
@@ -1004,6 +1119,7 @@ def _profile_legality_phase(
             steps=prof_steps,
             row_seeds=row_seeds,
             use_amp_bf16=use_amp,
+            decoding_order=decoding_order,
         )
 
     torch_prof = _run_torch_profiler(
@@ -1015,7 +1131,7 @@ def _profile_legality_phase(
     )
     comp = _dissect_decode_passes(
         ema_model, batcher, validate_fn, device=device, use_amp_bf16=use_amp, ask=ask, guidance=guidance,
-        batch_size=prof_bsz, steps=prof_steps, seed=esample.DEFAULT_LEGALITY_SEED,
+        batch_size=prof_bsz, steps=prof_steps, seed=esample.DEFAULT_LEGALITY_SEED, decoding_order=decoding_order,
     )
     measured_sec = wall_ms / 1000.0
     scale = (float(DEFAULT_FULL_LEGALITY_TEAMS) / float(n_teams)) * (float(esample.DEFAULT_STEPS) / float(cfg.legality_steps))
@@ -1027,6 +1143,7 @@ def _profile_legality_phase(
         'profile_decode_steps': prof_steps,
         'ask': ask,
         'guidance': float(guidance),
+        'decoding_order': decoding_order,
         'illegal_share': float(leg_res['illegal_share']),
         'measured_wall_seconds': round(measured_sec, 3),
         'measured_cuda_event_seconds': round(cuda_ms / 1000.0, 3) if cuda_ms is not None else None,
@@ -1687,7 +1804,7 @@ def run_profile(
     out_dir.mkdir(parents=True, exist_ok=True)
     device = eckpt.resolve_device(cfg.device)
     use_amp = eckpt.resolve_amp_bf16(cfg.amp_bf16, device)
-    tf32_flags = eckpt.configure_cuda_accelerator(device, enable_tf32=True)
+    tf32_flags = eckpt.configure_cuda_accelerator(device, enable_tf32=cfg.tf32)
     tok = eckpt.load_tokenizer(cfg.scale) if tokenizer is None else tokenizer
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
@@ -1755,6 +1872,7 @@ def run_profile(
             'pinned_memory': use_pin,
             'non_blocking_h2d': use_pin,
             'batch_prefetch': True,
+            'batch_prefetch_scope': 'train_timing_and_profiler_only',
             'prefetch_batches': 2,
             'device_loss_accum': True,
         },
@@ -1827,6 +1945,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--out-dir', default=str(_default_out_dir()))
     p.add_argument('--device', default='auto')
     p.add_argument('--amp-bf16', action='store_true')
+    p.add_argument('--tf32', action=argparse.BooleanOptionalAction, default=True)
     p.add_argument('--global-attn-every-n-layers', type=int, default=1)
     p.add_argument('--grad-checkpointing', action='store_true')
     p.add_argument('--global-batch', type=int, default=128)
@@ -1879,6 +1998,7 @@ def config_from_args(args: argparse.Namespace) -> ProfileConfig:
         out_dir=str(args.out_dir),
         device=str(args.device),
         amp_bf16=bool(args.amp_bf16),
+        tf32=bool(args.tf32),
         global_attn_every_n_layers=args.global_attn_every_n_layers,
         grad_checkpointing=bool(args.grad_checkpointing),
         global_batch=int(args.global_batch),
