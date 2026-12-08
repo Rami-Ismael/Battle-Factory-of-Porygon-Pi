@@ -150,15 +150,38 @@ class EttinBatch:
     attention_mask: torch.Tensor  # [B, L] int64 (1 on real tokens, 0 on batch padding)
     slot_pad_mask: torch.Tensor   # [B, L] bool (True on in-slot [PAD] target tokens)
 
-    def to(self, device: str | torch.device) -> EttinBatch:
+    @property
+    def is_pinned(self) -> bool:
+        return bool(self.input_ids.is_pinned())
+
+    def pin_memory(self) -> EttinBatch:
+        """Pin host batch tensors for asynchronous non-blocking CUDA transfers (no-op without CUDA)."""
+        if self.input_ids.device.type != 'cpu' or not torch.cuda.is_available():
+            return self
         return EttinBatch(
-            self.input_ids.to(device),
-            self.labels.to(device),
-            self.attention_mask.to(device),
-            self.slot_pad_mask.to(device),
+            self.input_ids.pin_memory(),
+            self.labels.pin_memory(),
+            self.attention_mask.pin_memory(),
+            self.slot_pad_mask.pin_memory(),
         )
 
-    def slice(self, start: int, end: int, *, device: str | torch.device | None = None) -> EttinBatch:
+    def to(self, device: str | torch.device, *, non_blocking: bool = False) -> EttinBatch:
+        nb = bool(non_blocking)
+        return EttinBatch(
+            self.input_ids.to(device, non_blocking=nb),
+            self.labels.to(device, non_blocking=nb),
+            self.attention_mask.to(device, non_blocking=nb),
+            self.slot_pad_mask.to(device, non_blocking=nb),
+        )
+
+    def slice(
+        self,
+        start: int,
+        end: int,
+        *,
+        device: str | torch.device | None = None,
+        non_blocking: bool = False,
+    ) -> EttinBatch:
         """Return rows `[start:end]` of this batch, optionally moved to `device`."""
         sliced = EttinBatch(
             self.input_ids[start:end],
@@ -166,7 +189,7 @@ class EttinBatch:
             self.attention_mask[start:end],
             self.slot_pad_mask[start:end],
         )
-        return sliced.to(device) if device is not None else sliced
+        return sliced.to(device, non_blocking=non_blocking) if device is not None else sliced
 
 
 def make_blank_all6_task(team: mask_paste.Team | None = None) -> dict[str, Any]:
@@ -563,6 +586,28 @@ class EttinFastBatcher:
             'moves': length_summary(mv_vals),
         }
 
+    def _build_batch_tensors(self, ids: np.ndarray, *, pin_memory: bool) -> EttinBatch:
+        batch_size = len(ids)
+        slot_idx_t = torch.from_numpy(self.slot_indices)
+        use_pin = bool(pin_memory and torch.cuda.is_available())
+        if use_pin:
+            input_ids = torch.empty((batch_size, self.seq_len), dtype=torch.long, pin_memory=True)
+            input_ids.numpy()[:] = ids
+            labels = torch.empty((batch_size, self.seq_len), dtype=torch.long, pin_memory=True)
+            labels.fill_(-100)
+            labels[:, slot_idx_t] = input_ids[:, slot_idx_t]
+            attention_mask = torch.empty((batch_size, self.seq_len), dtype=torch.long, pin_memory=True)
+            attention_mask.fill_(1)
+            slot_pad_mask = torch.empty((batch_size, self.seq_len), dtype=torch.bool, pin_memory=True)
+            torch.logical_and(labels != -100, input_ids == self.pad_id, out=slot_pad_mask)
+            return EttinBatch(input_ids, labels, attention_mask, slot_pad_mask)
+        input_ids = torch.from_numpy(ids)
+        labels = torch.full((batch_size, self.seq_len), -100, dtype=torch.long)
+        labels[:, slot_idx_t] = input_ids[:, slot_idx_t]
+        attention_mask = torch.ones((batch_size, self.seq_len), dtype=torch.long)
+        slot_pad_mask = (labels != -100) & (input_ids == self.pad_id)
+        return EttinBatch(input_ids, labels, attention_mask, slot_pad_mask)
+
     def assemble(
         self,
         rows_x: np.ndarray,
@@ -573,6 +618,7 @@ class EttinFastBatcher:
         label_noise: float = 0.0,
         ask_dropout: float = 0.0,
         rng: np.random.Generator | None = None,
+        pin_memory: bool = False,
     ) -> tuple[EttinBatch, np.ndarray, np.ndarray]:
         """Assemble a minibatch into `(EttinBatch, shuffled_rows_x, effective_asks)`."""
         rows_np = np.asarray(rows_x, dtype=np.int64)
@@ -591,14 +637,7 @@ class EttinFastBatcher:
         ids = np.broadcast_to(self.blank_ids[None, :], (batch_size, self.seq_len)).copy()
         asks = self._fill_headers(ids, np.asarray(win_rates, dtype=np.float64), rng, label_noise, ask_dropout)
         self._fill_team_slots(ids, rows_np)
-
-        input_ids = torch.from_numpy(ids)
-        labels = torch.full((batch_size, self.seq_len), -100, dtype=torch.long)
-        slot_idx_t = torch.from_numpy(self.slot_indices)
-        labels[:, slot_idx_t] = input_ids[:, slot_idx_t]
-        attention_mask = torch.ones((batch_size, self.seq_len), dtype=torch.long)
-        slot_pad_mask = (labels != -100) & (input_ids == self.pad_id)
-        return EttinBatch(input_ids, labels, attention_mask, slot_pad_mask), rows_np, asks
+        return self._build_batch_tensors(ids, pin_memory=pin_memory), rows_np, asks
 
 
 def _empty_move_mask(moves: np.ndarray, empty_move_id: int) -> np.ndarray:

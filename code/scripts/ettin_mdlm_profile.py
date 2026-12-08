@@ -460,27 +460,23 @@ def _dissect_train_microbatch(
     *,
     step_rows: float,
     totals: dict[str, float],
-) -> None:
+    step_acc: eobj.LossAccumulator,
+) -> torch.Tensor:
     device = objective.device
-    chunk_dev, dt_h2d, _ = _timed_block(device, lambda: chunk.to(device))
+    nb = device.type == 'cuda' and chunk.is_pinned
+    chunk_dev, dt_h2d, _ = _timed_block(device, lambda: chunk.to(device, non_blocking=nb))
     totals['h2d_transfer'] += dt_h2d
 
     def _prep_mask():
         maskable = chunk_dev.labels != -100
         masked = (chunk_draw.u < chunk_draw.t.unsqueeze(1).expand_as(maskable)) & maskable
         noised = torch.where(masked, torch.full_like(chunk_dev.input_ids, objective.batcher.mask_id), chunk_dev.input_ids)
-        return maskable, masked, noised
+        eligible_t = maskable.sum(dtype=torch.int64)
+        masked_t = masked.sum(dtype=torch.int64)
+        return masked, noised, eligible_t, masked_t
 
-    (maskable, masked_mask, noised_ids), dt_mask, _ = _timed_block(device, _prep_mask)
+    (masked_mask, noised_ids, eligible_t, masked_t), dt_mask, _ = _timed_block(device, _prep_mask)
     totals['noise_and_mask_prep'] += dt_mask
-
-    def _counts_sync():
-        return int(maskable.sum().item()), int(masked_mask.sum().item())
-
-    (eligible_count, masked_count), dt_csync, _ = _timed_block(device, _counts_sync)
-    totals['loss_sync_and_stratum_bucketing'] += dt_csync
-    if masked_count == 0:
-        return
 
     def _backbone_fwd():
         with eobj._amp_context(device, objective.use_amp_bf16):
@@ -497,40 +493,48 @@ def _dissect_train_microbatch(
                 logits_m = model.decoder(model.head(hidden_or_logits[masked_mask]))
             else:
                 logits_m = hidden_or_logits[masked_mask]
-        token_ce = F.cross_entropy(logits_m.float(), chunk_dev.labels[masked_mask], reduction='none')
-        token_w = eobj._loss_weights_grid(
-            chunk_draw.t, int(chunk_dev.input_ids.shape[0]), int(chunk_dev.input_ids.shape[1]), objective.loss_weighting
-        )[masked_mask]
+        row_idx, col_idx = torch.nonzero(masked_mask, as_tuple=True)
+        token_ce = F.cross_entropy(logits_m.float(), chunk_dev.labels[row_idx, col_idx], reduction='none')
+        token_w = eobj._row_loss_weights(chunk_draw.t, objective.loss_weighting)[row_idx]
         weighted_nll = token_ce * token_w
-        loss = weighted_nll.sum() / float(max(eligible_count, 1))
-        return token_ce, weighted_nll, loss
+        loss = weighted_nll.sum() / eligible_t.to(dtype=torch.float32).clamp_min(1.0)
+        return row_idx, col_idx, token_ce, weighted_nll, loss
 
-    (token_ce, weighted_nll, loss), dt_head, _ = _timed_block(device, _head_and_ce)
+    (row_idx, col_idx, token_ce, weighted_nll, loss), dt_head, _ = _timed_block(device, _head_and_ce)
     totals['lm_head_and_ce_fwd'] += dt_head
 
-    def _sync_and_strata():
-        is_pad = chunk_dev.slot_pad_mask[masked_mask]
+    def _device_stats_and_strata():
+        is_pad = chunk_dev.slot_pad_mask[row_idx, col_idx]
         is_val = ~is_pad
-        ce_det = token_ce.detach()
-        _ = eobj._bucket_stratum_sums(chunk_draw.t, masked_mask, ce_det, is_pad)
-        _ = (
-            float(weighted_nll.sum().item()),
-            float(token_ce.sum().item()),
-            float(token_ce[is_val].sum().item()),
-            int(is_val.sum().item()),
-            float(weighted_nll[is_val].sum().item()),
-            float(token_ce[is_pad].sum().item()),
-            int(is_pad.sum().item()),
-            float(weighted_nll[is_pad].sum().item()),
-            bool(torch.isfinite(loss)),
+        acc_dtype = eobj._acc_float_dtype(device)
+        ce_acc = token_ce.detach().to(dtype=acc_dtype)
+        wnll_acc = weighted_nll.detach().to(dtype=acc_dtype)
+        zero_acc = ce_acc.new_zeros(())
+        float_sums = torch.stack((
+            wnll_acc.sum(),
+            ce_acc.sum(),
+            torch.where(is_val, ce_acc, zero_acc).sum(),
+            torch.where(is_val, wnll_acc, zero_acc).sum(),
+            torch.where(is_pad, ce_acc, zero_acc).sum(),
+            torch.where(is_pad, wnll_acc, zero_acc).sum(),
+        ))
+        int_counts = torch.stack((eligible_t, masked_t, is_val.sum(dtype=torch.int64), is_pad.sum(dtype=torch.int64)))
+        s_ce, s_cnt = eobj._bucket_stratum_tensors(row_idx, chunk_draw.t, ce_acc, is_pad)
+        step_acc.add_device(
+            eobj._DeviceLossOutput(
+                loss=loss, float_sums=float_sums, int_counts=int_counts,
+                stratum_ce=s_ce, stratum_counts=s_cnt, strata_t=edata.VAL_STRATA_T,
+            )
         )
+        return torch.isfinite(loss.detach())
 
-    _, dt_sync, _ = _timed_block(device, _sync_and_strata)
+    chunk_finite, dt_sync, _ = _timed_block(device, _device_stats_and_strata)
     totals['loss_sync_and_stratum_bucketing'] += dt_sync
 
     scale_w = float(chunk_dev.input_ids.shape[0]) / step_rows
     _, dt_bwd, _ = _timed_block(device, lambda: (loss * scale_w).backward())
     totals['backward'] += dt_bwd
+    return chunk_finite
 
 
 def _dissect_train_steps(
@@ -548,6 +552,9 @@ def _dissect_train_steps(
     """Measure synchronized per-component wall time across `n_steps` global training steps."""
     device = objective.device
     model.train()
+    net_params = tuple(model.parameters())
+    ema_params = tuple(ema_model.parameters())
+    use_pin = device.type == 'cuda' and torch.cuda.is_available()
     totals: dict[str, float] = {
         'cpu_batch_assembly': 0.0,
         'h2d_transfer': 0.0,
@@ -562,13 +569,15 @@ def _dissect_train_steps(
     rng = np.random.default_rng(cfg.seed + 91_001)
     mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 91_002)
     step_count = max(1, int(n_steps))
+    epoch_acc = eobj.LossAccumulator()
     for s_idx in range(step_count):
         sx, sw = etrain._tile_rows(train_x, train_w, cfg.global_batch)
         (step_batch, _, _), dt_asm, _ = _timed_block(
             device,
             lambda: batcher.assemble(
                 sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
-                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT, rng=rng,
+                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT,
+                rng=rng, pin_memory=use_pin,
             ),
         )
         totals['cpu_batch_assembly'] += dt_asm
@@ -579,26 +588,44 @@ def _dissect_train_steps(
             lambda: objective._draw_step_noise(step_n, seq_len, generator=mask_gen, fixed_t=None),
         )
         totals['noise_and_mask_prep'] += dt_draw
+        step_acc = eobj.LossAccumulator()
+        step_finite: torch.Tensor | None = None
         for m_start in range(0, step_n, cfg.micro_batch):
             m_end = min(m_start + cfg.micro_batch, step_n)
-            _dissect_train_microbatch(
+            cf = _dissect_train_microbatch(
                 model,
                 objective,
                 step_batch.slice(m_start, m_end),
                 draw.slice(m_start, m_end),
                 step_rows=float(step_n),
                 totals=totals,
+                step_acc=step_acc,
             )
+            step_finite = cf if step_finite is None else (step_finite & cf)
+
+        def _step_boundary_check():
+            if step_finite is not None and not bool(step_finite.item()):
+                raise RuntimeError('Non-finite loss encountered during training dissection')
+            epoch_acc.add_accumulator(step_acc)
+
+        _, dt_chk, _ = _timed_block(device, _step_boundary_check)
+        totals['loss_sync_and_stratum_bucketing'] += dt_chk
 
         def _optim_step():
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item()
+            _ = torch.nn.utils.clip_grad_norm_(net_params, 1.0)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
 
         _, dt_opt, _ = _timed_block(device, _optim_step)
         totals['grad_clip_and_adamw'] += dt_opt
-        _, dt_ema, _ = _timed_block(device, lambda: etrain.update_ema(ema_model, model, step=s_idx + 1, decay=0.999))
+        _, dt_ema, _ = _timed_block(
+            device,
+            lambda: etrain.update_ema(
+                ema_model, model, step=s_idx + 1, decay=0.999, ema_params=ema_params, model_params=net_params
+            ),
+        )
         totals['ema_update'] += dt_ema
+    _ = epoch_acc.finalize()
     return {'steps': step_count, 'components': _component_shares(totals)}
 
 
@@ -618,52 +645,71 @@ def _profile_train_phase(
     """Profile steady-state training steps (uninstrumented wall/CUDA events, torch.profiler, cProfile, components)."""
     device = objective.device
     model.train()
+    net_params = tuple(model.parameters())
+    ema_params = tuple(ema_model.parameters())
+    use_pin = device.type == 'cuda' and torch.cuda.is_available()
     rng = np.random.default_rng(cfg.seed + 1001)
     mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 1002)
     step_counter = [0]
 
-    def _one_prod_step() -> None:
-        sx, sw = etrain._tile_rows(train_x, train_w, cfg.global_batch)
-        with torch.profiler.record_function('ettin::train_batch_assembly'):
-            step_batch, _, _ = batcher.assemble(
-                sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
-                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT, rng=rng,
-            )
-        optimizer.zero_grad(set_to_none=True)
-        with torch.profiler.record_function('ettin::train_accumulate_step'):
-            res = objective.accumulate_step(
-                model, step_batch, micro_batch=cfg.micro_batch, generator=mask_gen, backward=True, track_strata=True,
-            )
-        if not res.finite:
-            raise RuntimeError('Non-finite loss encountered during training profile')
-        with torch.profiler.record_function('ettin::train_grad_clip_and_optim'):
-            _ = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item())
-            optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
-        step_counter[0] += 1
-        with torch.profiler.record_function('ettin::train_ema_update'):
-            etrain.update_ema(ema_model, model, step=step_counter[0], decay=0.999)
+    def _run_steps(n_steps: int) -> None:
+        acc = eobj.LossAccumulator()
+        last_gn_t: torch.Tensor | None = None
 
-    for _ in range(max(0, int(cfg.train_warmup_steps))):
-        _one_prod_step()
+        def _make_batch(_idx: int) -> edata.EttinBatch:
+            sx, sw = etrain._tile_rows(train_x, train_w, cfg.global_batch)
+            with torch.profiler.record_function('ettin::train_batch_assembly'):
+                step_batch, _, _ = batcher.assemble(
+                    sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
+                    label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT,
+                    rng=rng, pin_memory=use_pin,
+                )
+            return step_batch
+
+        with etrain.StepBatchPrefetcher(n_steps, _make_batch, device=device, prefetch_batches=2) as batches:
+            for step_batch in batches:
+                optimizer.zero_grad(set_to_none=True)
+                with torch.profiler.record_function('ettin::train_accumulate_step'):
+                    res = objective.accumulate_step(
+                        model, step_batch, micro_batch=cfg.micro_batch, generator=mask_gen,
+                        acc=acc, backward=True, track_strata=True, materialize_metrics=False,
+                    )
+                if not res.finite:
+                    raise RuntimeError('Non-finite loss encountered during training profile')
+                with torch.profiler.record_function('ettin::train_grad_clip_and_optim'):
+                    last_gn_t = torch.nn.utils.clip_grad_norm_(net_params, 1.0)
+                    optimizer.step()
+                    optimizer.zero_grad(set_to_none=True)
+                step_counter[0] += 1
+                with torch.profiler.record_function('ettin::train_ema_update'):
+                    etrain.update_ema(
+                        ema_model, model, step=step_counter[0], decay=0.999,
+                        ema_params=ema_params, model_params=net_params,
+                    )
+        if last_gn_t is not None:
+            _ = float(last_gn_t.item())
+        _ = acc.finalize()
+
+    if int(cfg.train_warmup_steps) > 0:
+        _run_steps(int(cfg.train_warmup_steps))
 
     mem_base = _reset_memory_stats(device)
     n_timing = max(1, int(cfg.train_timing_steps))
     with _maybe_cuda_memory_snapshot(device, out_dir / 'memory/train_cuda_memory_snapshot.pickle'):
-        _, wall_ms, cuda_ms = _timed_block(device, lambda: [_one_prod_step() for _ in range(n_timing)])
+        _, wall_ms, cuda_ms = _timed_block(device, lambda: _run_steps(n_timing))
     mem_stats = _capture_memory_stats(device, out_dir / 'memory/train_memory_summary.txt', baseline_counts=mem_base)
 
     n_prof = max(1, int(cfg.train_profile_steps))
     torch_prof = _run_torch_profiler(
         device,
-        lambda: [_one_prod_step() for _ in range(n_prof)],
+        lambda: _run_steps(n_prof),
         trace_path=out_dir / 'traces/train_trace.json',
         top_n=cfg.top_n,
         with_stack=cfg.with_stack,
     )
     cprof = _run_cprofile(
         device,
-        lambda: [_one_prod_step() for _ in range(n_prof)],
+        lambda: _run_steps(n_prof),
         out_txt=out_dir / 'cprofile/train_cprofile.txt',
         top_n=cfg.top_n,
     )
@@ -1641,6 +1687,7 @@ def run_profile(
     out_dir.mkdir(parents=True, exist_ok=True)
     device = eckpt.resolve_device(cfg.device)
     use_amp = eckpt.resolve_amp_bf16(cfg.amp_bf16, device)
+    tf32_flags = eckpt.configure_cuda_accelerator(device, enable_tf32=True)
     tok = eckpt.load_tokenizer(cfg.scale) if tokenizer is None else tokenizer
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
@@ -1688,6 +1735,7 @@ def run_profile(
     if cfg.opt_sweep:
         train_sweep.extend(_run_opt_sweep(net, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp))
     prov = eckpt.collect_provenance()
+    use_pin = bool(device.type == 'cuda' and torch.cuda.is_available())
     receipt: dict[str, Any] = {
         'passed': True,
         'scale': cfg.scale,
@@ -1696,7 +1744,20 @@ def run_profile(
         'device_name': _device_display_name(device),
         'amp_bf16': bool(use_amp),
         'torch_version': str(torch.__version__),
-        'cuda_tf32_matmul': bool(torch.backends.cuda.matmul.allow_tf32) if device.type == 'cuda' else None,
+        'cuda_tf32_matmul': bool(tf32_flags['tf32_matmul']) if device.type == 'cuda' else None,
+        'accelerator': {
+            'device': device.type,
+            'amp_bf16': bool(use_amp),
+            'tf32_matmul': bool(tf32_flags['tf32_matmul']),
+            'tf32_cudnn': bool(tf32_flags['tf32_cudnn']),
+            'fused_adamw': etrain.optimizer_uses_fused(optimizer),
+            'foreach_ema': etrain.ema_uses_foreach(device),
+            'pinned_memory': use_pin,
+            'non_blocking_h2d': use_pin,
+            'batch_prefetch': True,
+            'prefetch_batches': 2,
+            'device_loss_accum': True,
+        },
         'global_attn_every_n_layers': cfg.global_attn_every_n_layers,
         'git_commit': prov['git_commit'],
         'table_sha256': data.get('sha256'),

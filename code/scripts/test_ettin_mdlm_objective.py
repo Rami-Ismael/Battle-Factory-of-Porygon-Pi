@@ -460,6 +460,152 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
                         max_slice_mean = m
             self.assertGreaterEqual(probe_t, max_slice_mean)
 
+    def _run_legacy_reference_chunks(
+        self,
+        model: nn.Module,
+        step_batch: edata.EttinBatch,
+        t_cpu: torch.Tensor,
+        u_cpu: torch.Tensor,
+        *,
+        dev: torch.device,
+        weighting: str,
+    ) -> dict[str, Any]:
+        ref_acc = eobj.LossAccumulator()
+        for s0, s1 in ((0, 4), (4, 8)):
+            ch = step_batch.slice(s0, s1, device=dev)
+            t_c, u_c = t_cpu[s0:s1].to(dev), u_cpu[s0:s1].to(dev)
+            maskable = ch.labels != -100
+            masked = (u_c < t_c.unsqueeze(1).expand_as(maskable)) & maskable
+            noised = torch.where(masked, torch.full_like(ch.input_ids, self.batcher.mask_id), ch.input_ids)
+            logits_m = eckpt.sparse_slot_logits(model, noised, ch.attention_mask, masked)
+            ce = F.cross_entropy(logits_m.float(), ch.labels[masked], reduction='none')
+            w = 1.0 / (t_c + edata.WEIGHT_EPS) if weighting == 'inv_t' else torch.full_like(t_c, 2.0)
+            wnll = ce * w.unsqueeze(1).expand_as(masked)[masked]
+            elig = int(maskable.sum().item())
+            loss = wnll.sum() / float(max(elig, 1))
+            (loss * 0.5).backward()
+            is_pad = ch.slot_pad_mask[masked]
+            is_val = ~is_pad
+            n_st = len(edata.VAL_STRATA_T)
+            tok_bins = torch.clamp((t_c * float(n_st)).long(), 0, n_st - 1).unsqueeze(1).expand_as(masked)[masked]
+            s_dict = {
+                f't_{t_mid:.4f}': (
+                    float(ce[ib & is_val].sum().item()), int((ib & is_val).sum().item()),
+                    float(ce[ib & is_pad].sum().item()), int((ib & is_pad).sum().item()),
+                )
+                for idx_s, t_mid in enumerate(edata.VAL_STRATA_T)
+                if bool((ib := (tok_bins == idx_s)).any())
+            }
+            ref_acc.add(
+                eobj.EttinLossOutput(
+                    loss=loss, weighted_nll_sum=float(wnll.sum().item()),
+                    eligible_count=elig, masked_count=int(masked.sum().item()),
+                    unweighted_ce_sum=float(ce.sum().item()),
+                    value_ce_sum=float(ce[is_val].sum().item()), value_masked_count=int(is_val.sum().item()),
+                    value_weighted_nll_sum=float(wnll[is_val].sum().item()),
+                    pad_ce_sum=float(ce[is_pad].sum().item()), pad_masked_count=int(is_pad.sum().item()),
+                    pad_weighted_nll_sum=float(wnll[is_pad].sum().item()),
+                    stratum_sums=s_dict,
+                )
+            )
+        return ref_acc.finalize()
+
+    def _assert_loss_dict_parity(self, got: dict[str, Any], exp: dict[str, Any], *, tol: float, tag: str) -> None:
+        for key in ('loss', 'unweighted_ce', 'value_ce', 'pad_ce', 'value_weighted_loss', 'pad_weighted_loss'):
+            self.assertAlmostEqual(got[key], exp[key], delta=tol * max(1.0, abs(exp[key])), msg=f'{tag}:{key}')
+        for key in ('masked_count', 'value_masked_count', 'pad_masked_count'):
+            self.assertEqual(got[key], exp[key])
+        self.assertEqual(set(got['by_stratum']), set(exp['by_stratum']))
+        for sk, sv in exp['by_stratum'].items():
+            self.assertEqual(got['by_stratum'][sk]['value_masked_count'], sv['value_masked_count'])
+            self.assertEqual(got['by_stratum'][sk]['pad_masked_count'], sv['pad_masked_count'])
+            self.assertAlmostEqual(got['by_stratum'][sk]['value_ce'], sv['value_ce'], delta=tol * max(1.0, abs(sv['value_ce'])))
+            self.assertAlmostEqual(got['by_stratum'][sk]['pad_ce'], sv['pad_ce'], delta=tol * max(1.0, abs(sv['pad_ce'])))
+
+    def test_device_resident_loss_and_stratum_accumulation_matches_legacy_reference(self) -> None:
+        rows_x = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(8)], axis=0)
+        rows_w = np.linspace(0.2, 0.8, 8, dtype=np.float32)
+        step_batch, _, _ = self.batcher.assemble(rows_x, rows_w)
+
+        torch.manual_seed(19)
+        base = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
+        eckpt.enforce_model_invariants(base)
+        base_state = {k: v.clone() for k, v in base.state_dict().items()}
+        t_cpu = torch.tensor([0.05, 0.18, 0.31, 0.44, 0.56, 0.69, 0.82, 0.94], dtype=torch.float32)
+        u_cpu = torch.rand(step_batch.input_ids.shape, generator=torch.Generator().manual_seed(77), dtype=torch.float32)
+
+        devices = ['cpu'] + (['mps'] if torch.backends.mps.is_available() else [])
+        for dev_name in devices:
+            dev = torch.device(dev_name)
+            tol = 1e-4 if dev.type == 'mps' else 1e-6
+            for weighting in ('inv_t', 'uniform'):
+                m_new = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id).to(dev)
+                m_ref = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id).to(dev)
+                eckpt.enforce_model_invariants(m_new)
+                eckpt.enforce_model_invariants(m_ref)
+                m_new.load_state_dict(base_state)
+                m_ref.load_state_dict(base_state)
+
+                dev_acc = eobj.LossAccumulator()
+                for s0, s1 in ((0, 4), (4, 8)):
+                    out_dev = eobj._compute_mdlm_loss_device(
+                        m_new, step_batch.slice(s0, s1, device=dev), mask_id=self.batcher.mask_id,
+                        t_values=t_cpu[s0:s1].to(dev), u_mask=u_cpu[s0:s1].to(dev),
+                        track_strata=True, loss_weighting=weighting,
+                        field_type_ids=torch.from_numpy(self.batcher.slot_field_type_ids).to(dev),
+                    )
+                    (out_dev.loss * 0.5).backward()
+                    dev_acc.add_device(out_dev)
+                got = dev_acc.finalize()
+                exp = self._run_legacy_reference_chunks(m_ref, step_batch, t_cpu, u_cpu, dev=dev, weighting=weighting)
+                self._assert_loss_dict_parity(got, exp, tol=tol, tag=f'{dev_name}:{weighting}')
+                for (name, p_new), (_, p_ref) in zip(m_new.named_parameters(), m_ref.named_parameters(), strict=True):
+                    self.assertTrue(torch.allclose(p_new.grad, p_ref.grad, atol=tol, rtol=tol), f'grad mismatch {dev_name}:{name}')
+
+        # Zero-masked edge case (t=0 -> 0 masked tokens): zero loss, finite, backward succeeds with zero grads.
+        m_zero = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
+        eckpt.enforce_model_invariants(m_zero)
+        out_zero = eobj._compute_mdlm_loss_device(
+            m_zero, step_batch.slice(0, 2), mask_id=self.batcher.mask_id,
+            t_values=torch.zeros(2), u_mask=torch.full((2, self.batcher.seq_len), 0.5),
+            track_strata=True,
+        )
+        out_zero.loss.backward()
+        self.assertEqual(float(out_zero.loss.item()), 0.0)
+        z_acc = eobj.LossAccumulator()
+        z_acc.add_device(out_zero)
+        z_fin = z_acc.finalize()
+        self.assertEqual(z_fin['masked_count'], 0)
+        self.assertEqual(z_fin['loss'], 0.0)
+
+    def test_accumulate_step_eliminates_per_chunk_scalar_syncs_in_torch_profiler(self) -> None:
+        rows_x = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(8)], axis=0)
+        rows_w = np.linspace(0.2, 0.8, 8, dtype=np.float32)
+        step_batch, _, _ = self.batcher.assemble(rows_x, rows_w)
+
+        m = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
+        eckpt.enforce_model_invariants(m)
+        objective = eobj.EttinMdlmObjective(self.batcher, device='cpu')
+        epoch_acc = eobj.LossAccumulator()
+        gen = torch.Generator(device='cpu').manual_seed(123)
+
+        # 4 gradient-accumulation chunks in one global step: only 1 scalar sync at step boundary (finite guard).
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof:
+            res = objective.accumulate_step(
+                m, step_batch, micro_batch=2, generator=gen, acc=epoch_acc,
+                backward=True, track_strata=True, materialize_metrics=False,
+            )
+        self.assertTrue(res.finite)
+        item_calls = sum(
+            int(ev.count) for ev in prof.key_averages()
+            if ev.key in ('aten::item', 'aten::_local_scalar_dense')
+        )
+        # Previously ~50 scalar syncs per chunk (~200 total); now <= 1 scalar read at the step boundary.
+        self.assertLessEqual(item_calls, 2)
+        fin = epoch_acc.finalize()
+        self.assertGreater(fin['masked_count'], 0)
+        self.assertIn('by_stratum', fin)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -358,6 +358,89 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
                 f'grad mismatch on {name}: max_diff={float((p_full.grad - p_chunk.grad).abs().max().item())}',
             )
 
+    def test_foreach_ema_prefetch_determinism_and_accelerator_metadata_parity(self) -> None:
+        import copy
+        import torch
+        import checkpoints as ckpt_io
+        import ettin_mdlm_checkpoint as eckpt
+
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=12, n_val=2)
+
+        # 1. Vectorized _foreach_lerp_ EMA matches per-parameter loop & preserves tied weights.
+        m_live = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        eckpt.enforce_model_invariants(m_live)
+        ema_vec = copy.deepcopy(m_live)
+        ema_ref = copy.deepcopy(m_live)
+        with torch.no_grad():
+            for p in m_live.parameters():
+                p.add_(torch.randn_like(p, generator=torch.Generator().manual_seed(5)) * 0.1)
+        for step in (1, 2, 10):
+            etrain.update_ema(ema_vec, m_live, step=step, decay=0.999)
+            d = min(0.999, (1.0 + float(step)) / (10.0 + float(step)))
+            with torch.no_grad():
+                for ep, p in zip(ema_ref.parameters(), m_live.parameters(), strict=True):
+                    ep.data.mul_(d).add_(p.data, alpha=1.0 - d)
+        self.assertEqual(
+            ema_vec.model.embeddings.tok_embeddings.weight.data_ptr(),
+            ema_vec.decoder.weight.data_ptr(),
+        )
+        for (n, pv), (_, pr) in zip(ema_vec.named_parameters(), ema_ref.named_parameters(), strict=True):
+            self.assertTrue(torch.allclose(pv, pr, atol=1e-6, rtol=1e-6), f'EMA mismatch on {n}')
+
+        # 2. Training with prefetch_batches=2 vs prefetch_batches=0 produces identical losses, strata, weights, EMA & resume.
+        base_model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        eckpt.enforce_model_invariants(base_model)
+        with tempfile.TemporaryDirectory() as tmp:
+            recs = {}
+            models = {}
+            for pf in (0, 2):
+                m_run = copy.deepcopy(base_model)
+                cfg = etrain.TrainConfig(
+                    scale='17m', init_mode='random', table_path='in_memory',
+                    out_dir=str(Path(tmp) / f'pf_{pf}'), run_name=f'pf_{pf}',
+                    epochs=1, global_batch=4, micro_batch=2, val_batch=2,
+                    peak_lr=3e-4, min_lr=3e-5, warmup_steps=1, patience=0, seed=11,
+                    device='cpu', legality_teams=2, unguided_legality_teams=2,
+                    legality_steps=2, legality_batch=2, val_strata_t=(0.25, 0.75),
+                    matched_epochs=(1,), constraint_probe_teams=0,
+                    shuffle_slots=True, shuffle_moves=True, val_shuffle_slots=True,
+                    prefetch_batches=pf,
+                )
+                recs[pf] = etrain.train_ettin_mdlm(
+                    cfg, model=m_run, tokenizer=tok, dataset=ds, validate_fn=lambda _p: None,
+                )
+                models[pf] = m_run
+
+            ep_sync = recs[0]['curves'][1]
+            ep_pref = recs[2]['curves'][1]
+            self.assertAlmostEqual(ep_sync['train_loss'], ep_pref['train_loss'], places=6)
+            self.assertAlmostEqual(ep_sync['train_value_ce'], ep_pref['train_value_ce'], places=6)
+            self.assertAlmostEqual(ep_sync['train_pad_ce'], ep_pref['train_pad_ce'], places=6)
+            self.assertAlmostEqual(ep_sync['grad_norm'], ep_pref['grad_norm'], places=6)
+            self.assertEqual(ep_sync['train_by_stratum'], ep_pref['train_by_stratum'])
+            for (n, p0), (_, p2) in zip(models[0].named_parameters(), models[2].named_parameters(), strict=True):
+                self.assertTrue(torch.equal(p0, p2), f'weight mismatch on {n}')
+            ck0 = ckpt_io.load_checkpoint(Path(tmp) / 'pf_0/pf_0_final.pt', trusted_objects=True, map_location='cpu')
+            ck2 = ckpt_io.load_checkpoint(Path(tmp) / 'pf_2/pf_2_final.pt', trusted_objects=True, map_location='cpu')
+            for k in ck0['model_state_dict']:
+                self.assertTrue(torch.equal(ck0['model_state_dict'][k], ck2['model_state_dict'][k]), f'EMA ckpt mismatch on {k}')
+
+            # 3. Accelerator metadata is recorded cleanly in run JSON.
+            acc_meta = recs[2].get('accelerator')
+            self.assertIsInstance(acc_meta, dict)
+            for key in (
+                'device', 'amp_bf16', 'tf32_matmul', 'tf32_cudnn',
+                'fused_adamw', 'foreach_ema', 'pinned_memory', 'non_blocking_h2d',
+                'batch_prefetch', 'prefetch_batches', 'device_loss_accum',
+            ):
+                self.assertIn(key, acc_meta)
+            self.assertTrue(acc_meta['device_loss_accum'])
+            self.assertTrue(acc_meta['foreach_ema'])
+            self.assertTrue(acc_meta['batch_prefetch'])
+            self.assertEqual(acc_meta['prefetch_batches'], 2)
+            self.assertFalse(recs[0]['accelerator']['batch_prefetch'])
+
 
 if __name__ == '__main__':
     unittest.main()
