@@ -1,7 +1,7 @@
 """Automated Google Colab GPU runner for the #521 OLMo 2 / OLMo 3 checkpoint sweep.
 
 Patterned after `code/scripts/colab_net84_edm2_diag.py`. Cooperates via
-`~/vgc-data/ettin_17m_runs/colab_cli.lock`, streams each checkpoint ephemerally
+the shared Colab CLI flock file, streams each checkpoint ephemerally
 (`HF_XET_HIGH_PERFORMANCE=1`, fresh subprocess per checkpoint, immediate `rm -rf` of
 `/tmp/hf_ckpt_cache`), downloads each `raw_eval.json` immediately to
 `~/vgc-data/olmo_sweep_521/checkpoints/<key>/raw_eval.json` (100% resumable), and stops
@@ -14,16 +14,19 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import contextlib
-import fcntl
 import json
-import os
-import subprocess
-import tarfile
+import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / "src")
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from bundle_archive import write_bundle
+from colab_transport import ColabSession, SubprocessColabCli, log, resolve_lock_file
 
 ROOT = Path(__file__).resolve().parents[2]
 CODE_DIR = ROOT / "code"
@@ -31,52 +34,8 @@ HOME = Path.home()
 OUT_DIR = HOME / "vgc-data" / "olmo_sweep_521"
 BENCHMARK_LOCAL = OUT_DIR / "benchmark_521.json"
 BUNDLE_LOCAL = OUT_DIR / "olmo_sweep_521_colab_bundle.tar.gz"
-LOCK_FILE = HOME / "vgc-data" / "ettin_17m_runs" / "colab_cli.lock"
-COLAB_BIN = "/Users/ramiismael/.local/bin/colab"
+LOCK_FILE = resolve_lock_file()
 REMOTE_WORK = "/content/olmo_sweep_521"
-
-
-def log(msg: str) -> None:
-    print(f"[{time.strftime('%m-%d %H:%M:%S')}] {msg}", flush=True)
-
-
-@contextlib.contextmanager
-def colab_lock():
-    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(LOCK_FILE, "w") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-
-
-def run_colab(
-    args: list[str],
-    *,
-    stdin_text: str | None = None,
-    timeout: int = 300,
-    check: bool = True,
-) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ)
-    env.setdefault("COLAB_CLI_REQUEST_TIMEOUT", "65")
-    env.setdefault("COLAB_CLI_ASSIGN_RETRIES", "2")
-    env.setdefault("COLAB_CLI_RETRY_BACKOFF", "10")
-    with colab_lock():
-        proc = subprocess.run(
-            [COLAB_BIN, *args],
-            input=stdin_text,
-            text=True,
-            capture_output=True,
-            timeout=timeout,
-            env=env,
-        )
-    if check and proc.returncode != 0:
-        raise RuntimeError(
-            f"colab {' '.join(args)} failed (rc={proc.returncode}):\n"
-            f"STDOUT: {proc.stdout[-800:]}\nSTDERR: {proc.stderr[-800:]}"
-        )
-    return proc
 
 
 def build_bundle(benchmark_path: Path = BENCHMARK_LOCAL, out_path: Path = BUNDLE_LOCAL) -> Path:
@@ -89,40 +48,27 @@ def build_bundle(benchmark_path: Path = BENCHMARK_LOCAL, out_path: Path = BUNDLE
         (CODE_DIR / "scripts" / "eval_olmo_checkpoint_521.py", "code/scripts/eval_olmo_checkpoint_521.py"),
         (benchmark_path, "benchmark_521.json"),
     ]
-    missing = [str(p) for p, _ in items if not p.exists()]
-    if missing:
-        raise FileNotFoundError(f"Missing bundle inputs: {missing}")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_path.with_suffix(".tar.gz.tmp")
-    with tarfile.open(tmp, "w:gz", compresslevel=6) as tf:
-        for src, arc in items:
-            tf.add(src, arcname=arc)
-    tmp.replace(out_path)
+    write_bundle(items, out_path, manifest=None)
     log(f"Built Colab bundle {out_path} ({out_path.stat().st_size / 1e6:.2f} MB)")
     return out_path
 
 
-def provision_session(session: str, gpu: str) -> str:
+def provision_session(vm: ColabSession, gpu: str) -> str:
     """Reuse an existing session or provision a new Colab GPU session."""
-    st = run_colab(["status", "-s", session], timeout=45, check=False)
-    if st.returncode == 0 and "not found" not in (st.stdout + st.stderr).lower():
-        log(f"Reusing existing Colab session {session!r}.")
+    order = [gpu, *[g for g in ("A100", "L4") if g != gpu]]
+    prov = vm.provision(order, new_timeout=180)
+    if prov.reused:
+        log(f"Reusing existing Colab session {vm.name!r}.")
         return gpu
-    order = [gpu] + [g for g in ("A100", "L4") if g != gpu]
-    for cand in order:
-        log(f"Provisioning Colab {cand} session {session!r}...")
-        res = run_colab(["new", "-s", session, "--gpu", cand], timeout=180, check=False)
-        if res.returncode == 0:
-            log(f"Provisioned Colab session {session!r} on {cand}.")
-            return cand
-        log(f"GPU {cand} unavailable: {(res.stderr or res.stdout)[-240:]}")
-    raise RuntimeError(f"Could not provision Colab GPU session {session!r}")
+    assert prov.gpu is not None
+    log(f"Provisioned Colab session {vm.name!r} on {prov.gpu}.")
+    return prov.gpu
 
 
-def setup_remote(session: str, bundle_path: Path) -> dict[str, Any]:
+def setup_remote(vm: ColabSession, bundle_path: Path) -> dict[str, Any]:
     """Upload bundle, unpack, ensure transformers>=4.57.3 (for Olmo3ForCausalLM), and probe hardware."""
     log("Uploading bundle to Colab VM...")
-    run_colab(["upload", "-s", session, str(bundle_path), "/content/olmo_sweep_521_bundle.tar.gz"], timeout=180)
+    vm.upload(bundle_path, "/content/olmo_sweep_521_bundle.tar.gz")
     setup_py = f"""
 import json, os, shutil, subprocess, sys, tarfile, torch
 
@@ -165,7 +111,7 @@ info = {{
 }}
 print('SETUP_JSON:' + json.dumps(info), flush=True)
 """
-    res = run_colab(["exec", "-s", session, "--timeout", "300"], stdin_text=setup_py, timeout=330)
+    res = vm.exec_python(setup_py, remote_timeout=300, timeout=330, check=True)
     for line in res.stdout.splitlines():
         if line.startswith("SETUP_JSON:"):
             info = json.loads(line.split("SETUP_JSON:", 1)[1])
@@ -175,7 +121,7 @@ print('SETUP_JSON:' + json.dumps(info), flush=True)
 
 
 def run_one_remote_checkpoint(
-    session: str,
+    vm: ColabSession,
     ckpt: dict[str, Any],
     *,
     local_out_json: Path,
@@ -221,16 +167,13 @@ if proc.returncode != 0:
 print('CKPT_DONE', {ckey!r}, flush=True)
 """
     log(f"Running remote checkpoint {ckey} ({ckpt['hf_repo']}@{ckpt['revision']}, smoke={smoke})...")
-    res = run_colab(["exec", "-s", session, "--timeout", str(exec_timeout)], stdin_text=launch_py, timeout=exec_timeout + 60)
+    res = vm.exec_python(launch_py, remote_timeout=exec_timeout, timeout=exec_timeout + 60, check=True)
     if smoke:
         print(res.stdout, flush=True)
     if "CKPT_DONE" not in res.stdout:
         raise RuntimeError(f"Checkpoint {ckey} did not finish cleanly:\n{res.stdout[-1200:]}\n{res.stderr[-800:]}")
 
-    local_out_json.parent.mkdir(parents=True, exist_ok=True)
-    tmp_local = local_out_json.with_suffix(".json.tmp")
-    run_colab(["download", "-s", session, remote_out, str(tmp_local)], timeout=180)
-    tmp_local.replace(local_out_json)
+    vm.download(remote_out, local_out_json, required=True, timeout=180)
     log(f"Downloaded {local_out_json} ({local_out_json.stat().st_size / 1e6:.2f} MB)")
     return local_out_json
 
@@ -260,7 +203,7 @@ def _select_checkpoints(
 
 
 def _run_checkpoint_with_retries(
-    session: str,
+    vm: ColabSession,
     gpu: str,
     bundle: Path,
     ckpt: dict[str, Any],
@@ -270,15 +213,15 @@ def _run_checkpoint_with_retries(
     timeout = 1800 if ckpt["params_b"] < 15.0 else 2400
     for attempt in range(1, 4):
         try:
-            run_one_remote_checkpoint(session, ckpt, local_out_json=local_json, smoke=False, exec_timeout=timeout)
+            run_one_remote_checkpoint(vm, ckpt, local_out_json=local_json, smoke=False, exec_timeout=timeout)
             return
         except Exception as exc:
             log(f"{label} Attempt {attempt}/3 failed for {ckpt['key']}: {str(exc)[-240:]}")
             if attempt == 3:
                 raise
             time.sleep(15)
-            provision_session(session, gpu)
-            setup_remote(session, bundle)
+            provision_session(vm, gpu)
+            setup_remote(vm, bundle)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -298,14 +241,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     bench = json.loads(bench_path.read_text())
     bundle = build_bundle(bench_path, args.out_dir / "olmo_sweep_521_colab_bundle.tar.gz")
 
-    provision_session(args.session, args.gpu)
+    vm = ColabSession(args.session, SubprocessColabCli(lock_file=LOCK_FILE))
+    provision_session(vm, args.gpu)
     try:
-        info = setup_remote(args.session, bundle)
+        info = setup_remote(vm, bundle)
         if args.smoke:
             smoke_keys = {"olmo2_1b__main", "olmo3_7b__main"}
             for ckpt in [c for c in bench["checkpoint_ladder"] if c["key"] in smoke_keys]:
                 out_json = args.out_dir / "smoke" / ckpt["key"] / "raw_eval.json"
-                run_one_remote_checkpoint(args.session, ckpt, local_out_json=out_json, smoke=True, exec_timeout=600)
+                run_one_remote_checkpoint(vm, ckpt, local_out_json=out_json, smoke=True, exec_timeout=600)
             return 0
 
         models = {m.strip() for m in args.models.split(",") if m.strip()} or None
@@ -321,12 +265,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if local_json.exists():
                 log(f"[{idx}/{len(selected)}] Already done: {ckpt['key']} (resuming)")
                 continue
-            _run_checkpoint_with_retries(args.session, args.gpu, bundle, ckpt, local_json, f"[{idx}/{len(selected)}]")
+            _run_checkpoint_with_retries(vm, args.gpu, bundle, ckpt, local_json, f"[{idx}/{len(selected)}]")
             log(f"[{idx}/{len(selected)}] Completed {ckpt['key']}")
     finally:
         if not args.keep_session:
             log(f"Stopping Colab session {args.session!r}...")
-            run_colab(["stop", "-s", args.session], timeout=90, check=False)
+            vm.stop(timeout=90)
     return 0
 
 
