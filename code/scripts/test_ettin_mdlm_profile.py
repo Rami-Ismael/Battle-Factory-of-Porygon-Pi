@@ -461,12 +461,13 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         self.assertTrue(eprof._is_sync_op('aten::item'))
         self.assertTrue(eprof._is_sync_op('cudaStreamSynchronize'))
 
+        # 5 aten::item + 3 direct bool(tensor) calls => 8 aten::_local_scalar_dense total; + 2 nonzero = 10.
         cpu_rows = [
             {'name': 'aten::item', 'count': 5},
-            {'name': 'aten::_local_scalar_dense', 'count': 5},
+            {'name': 'aten::_local_scalar_dense', 'count': 8},
             {'name': 'aten::nonzero', 'count': 2},
         ]
-        self.assertEqual(eprof._count_sync_calls(cpu_rows), 7)
+        self.assertEqual(eprof._count_sync_calls(cpu_rows), 10)
 
         cuda_rows = [*cpu_rows, {'name': 'cudaStreamSynchronize', 'count': 6}]
         self.assertEqual(eprof._count_sync_calls(cuda_rows), 6)
@@ -543,6 +544,8 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
             eprof._parse_phases('train,bogus_phase')
         with self.assertRaises(argparse.ArgumentTypeError):
             eprof._parse_batch_sweep('64:128')
+        with self.assertRaises(argparse.ArgumentTypeError):
+            eprof._parse_batch_sweep('128:96')
         bad_args = eprof.build_arg_parser().parse_args(['--global-batch', '0'])
         with self.assertRaises(ValueError):
             eprof.config_from_args(bad_args)
@@ -557,6 +560,88 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
             etrain._reconcile_resumed_curve_timings(resumed_curves, res_json)
         self.assertEqual(resumed_curves[0]['checkpoint_seconds'], 1.25)
         self.assertEqual(resumed_curves[0]['epoch_seconds'], 20.5)
+
+    def test_train_phase_restores_initial_weights_before_val(self) -> None:
+        import copy
+        import torch
+
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=4, n_val=2)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        initial_weights = copy.deepcopy(model.state_dict())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = eprof.ProfileConfig(
+                scale='17m', init_mode='random', table_path='synthetic', out_dir=tmp, device='cpu',
+                global_attn_every_n_layers=None, global_batch=4, micro_batch=2, val_batch=2, auto_batch=False,
+                train_warmup_steps=1, train_timing_steps=1, train_profile_steps=1,
+                val_rows=2, val_profile_rows=2, val_profile_strata=1, val_strata_t=(0.25, 0.75),
+                phases=('train', 'val'), smoke=True,
+            )
+            eprof.run_profile(cfg, model=model, tokenizer=tok, dataset=ds)
+
+        for key, ref in initial_weights.items():
+            self.assertTrue(torch.equal(model.state_dict()[key], ref), f'weight {key} was not restored after train')
+
+    def test_standalone_checkpoint_phase_populates_optimizer_state(self) -> None:
+        tok = FakeEttinTokenizer()
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        opt = etrain.build_optimizer(model, lr=1e-4, weight_decay=0.01, beta2=0.98)
+        self.assertEqual(len(opt.state), 0)
+        cfg = eprof.ProfileConfig(scale='17m', init_mode='random', out_dir='.', device='cpu')
+        _, populated_opt = eprof._ensure_populated_optimizer(model, opt, cfg)
+        self.assertGreater(len(populated_opt.state), 0)
+        self.assertEqual(len(opt.state), 0)
+
+    def test_dissect_val_phase_scales_strata_without_scaling_shuffle(self) -> None:
+        import torch
+        import ettin_mdlm_objective as eobj
+
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=4, n_val=4)
+        batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        obj = eobj.EttinMdlmObjective(batcher, device=torch.device('cpu'), use_amp_bf16=False)
+        comp = eprof._dissect_val_phase(
+            model, batcher, obj, ds['val_x'], ds['val_w'], batch_size=2,
+            strata_t=(0.25,), val_slots=False, val_moves=False, full_strata=8,
+        )
+        self.assertEqual(comp['strata'], 1)
+        self.assertEqual(comp['scaled_to_strata'], 8)
+        self.assertAlmostEqual(sum(v['share_pct'] for v in comp['components'].values()), 100.0, delta=0.2)
+
+    def test_format_markdown_sanitizes_multiline_errors_and_init_mode(self) -> None:
+        fake_receipt = {
+            'scale': '17m', 'init_mode': 'random', 'device': 'cuda', 'device_name': 'NVIDIA L4', 'amp_bf16': True,
+            'torch_version': '2.7.1', 'global_attn_every_n_layers': 1, 'n_train': 8, 'n_val': 4,
+            'batches': {'global_batch': 4, 'micro_batch': 4, 'val_batch': 2, 'legality_batch': 2},
+            'summary': {'projected_total_epoch_seconds': 0.0, 'projected_total_epoch_minutes': 0.0,
+                        'phases_ranked': [], 'components_ranked': []},
+            'train_sweep': [{
+                'label': 'Compiled variant', 'global_batch': 64, 'micro_batch': 64,
+                'oom': False, 'error': 'InductorError: bad | pipe\nline2 `backtick`',
+            }],
+        }
+        md = eprof.format_profile_markdown(fake_receipt)
+        self.assertIn('# Random-init Ettin 17M', md)
+        error_lines = [ln for ln in md.splitlines() if 'Compiled variant' in ln]
+        self.assertEqual(len(error_lines), 1)
+        self.assertNotIn('`backtick`', error_lines[0])
+        self.assertEqual(error_lines[0].count('|'), 8)
+
+    def test_modal_stream_periodic_commit_fires_while_subprocess_is_silent(self) -> None:
+        commits = [0]
+        with tempfile.TemporaryDirectory() as tmp:
+            rc = eprof_modal._stream(
+                [sys.executable, '-c', 'import time; time.sleep(0.15)'],
+                Path(tmp) / 'silent.log',
+                {},
+                lambda: commits.__setitem__(0, commits[0] + 1),
+                commit_interval=0.04,
+                cwd=tmp,
+            )
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(commits[0], 2)
 
 
 if __name__ == '__main__':

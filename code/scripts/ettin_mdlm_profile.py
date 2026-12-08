@@ -270,11 +270,13 @@ def _count_sync_calls(sync_rows: Sequence[dict[str, Any]]) -> int:
     runtime_rows = [r for r in sync_rows if _is_runtime_sync_op(r['name'])]
     if runtime_rows:
         return sum(int(r['count']) for r in runtime_rows)
-    has_item = any(r['name'].lower() == 'aten::item' for r in sync_rows)
+    # On CPU/MPS, every aten::item calls aten::_local_scalar_dense, while bool(tensor) calls
+    # aten::_local_scalar_dense directly; prefer _local_scalar_dense to include both without double-counting.
+    has_dense = any(r['name'].lower() == 'aten::_local_scalar_dense' for r in sync_rows)
     return sum(
         int(r['count'])
         for r in sync_rows
-        if not (has_item and r['name'].lower() == 'aten::_local_scalar_dense')
+        if not (has_dense and r['name'].lower() == 'aten::item')
     )
 
 
@@ -443,9 +445,9 @@ def _run_cprofile(
     pr.enable()
     try:
         fn()
-        _sync_device(device)
     finally:
         pr.disable()
+    _sync_device(device)
     wall_ms = (time.perf_counter() - t0) * 1000.0
     buf = io.StringIO()
     buf.write('=== Sorted by cumtime ===\n')
@@ -827,12 +829,13 @@ def _profile_val_phase(
         device, _prof_val, trace_path=out_dir / 'traces/val_trace.json', top_n=cfg.top_n, with_stack=cfg.with_stack,
     )
     cprof = _run_cprofile(device, _prof_val, out_txt=out_dir / 'cprofile/val_cprofile.txt', top_n=cfg.top_n)
+    full_strata_n = len(edata.VAL_STRATA_T)
     comp = _dissect_val_phase(
         ema_model, batcher, objective, px, pw, batch_size=cfg.val_batch, strata_t=prof_strata,
-        val_slots=val_slots, val_moves=val_moves, full_strata=len(cfg.val_strata_t),
+        val_slots=val_slots, val_moves=val_moves, full_strata=full_strata_n,
     )
     measured_sec = wall_ms / 1000.0
-    scale = (float(full_val_rows) / float(max(n_timing, 1))) * (8.0 / float(max(len(cfg.val_strata_t), 1)))
+    scale = (float(full_val_rows) / float(max(n_timing, 1))) * (float(full_strata_n) / float(max(len(cfg.val_strata_t), 1)))
     return {
         'rows_timed': int(n_timing),
         'strata_timed': len(cfg.val_strata_t),
@@ -841,7 +844,7 @@ def _profile_val_phase(
         'measured_wall_seconds': round(measured_sec, 3),
         'measured_cuda_event_seconds': round(cuda_ms / 1000.0, 3) if cuda_ms is not None else None,
         'projected_full_epoch_seconds': round(measured_sec * scale, 2),
-        'is_full_epoch_measured': bool(n_timing == full_val_rows and len(cfg.val_strata_t) == 8),
+        'is_full_epoch_measured': bool(n_timing == full_val_rows and len(cfg.val_strata_t) == full_strata_n),
         'memory': mem_stats,
         'component_breakdown': comp,
         'torch_profiler': torch_prof,
@@ -1073,7 +1076,7 @@ def _profile_legality_phase(
     )
     comp = _dissect_decode_passes(
         ema_model, batcher, validate_fn, device=device, use_amp_bf16=use_amp, ask=ask, guidance=guidance,
-        batch_size=prof_bsz, steps=prof_steps, seed=esample.DEFAULT_LEGALITY_SEED, full_steps=cfg.legality_steps,
+        batch_size=prof_bsz, steps=prof_steps, seed=esample.DEFAULT_LEGALITY_SEED, full_steps=esample.DEFAULT_STEPS,
     )
     measured_sec = wall_ms / 1000.0
     judge_est_sec = min(measured_sec, (float(comp.get('judge_ms_per_team', 0.0)) * float(n_teams)) / 1000.0)
@@ -1125,11 +1128,17 @@ def _profile_probe_phase(
         and int(cfg.constraint_probe_teams) >= DEFAULT_CONSTRAINT_PROBE_TEAMS
         and n_timed >= min(DEFAULT_CONSTRAINT_PROBE_TEAMS, len(val_x))
     )
+    measured_sec = wall_ms / 1000.0
+    proj_sec = (
+        measured_sec
+        if (is_full or n_timed <= 0)
+        else measured_sec * (float(DEFAULT_CONSTRAINT_PROBE_TEAMS) / float(n_timed))
+    )
     return {
         'teams_timed': n_timed,
-        'measured_wall_seconds': round(wall_ms / 1000.0, 3),
+        'measured_wall_seconds': round(measured_sec, 3),
         'measured_cuda_event_seconds': round(cuda_ms / 1000.0, 3) if cuda_ms is not None else None,
-        'projected_full_epoch_seconds': round(wall_ms / 1000.0, 3),
+        'projected_full_epoch_seconds': round(proj_sec, 3),
         'is_full_epoch_measured': is_full,
         'memory': mem_stats,
     }
@@ -1215,6 +1224,8 @@ def chunked_lm_head_ce_backward(
     """Zero-recomputation chunked LM-head + float32 CE backward preserving exact tied-weight gradients."""
     device = batch.input_ids.device
     batch_size, seq_len = batch.input_ids.shape
+    t_values = t_values.to(device=device, dtype=torch.float32)
+    u_mask = u_mask.to(device=device, dtype=torch.float32)
     maskable = batch.labels != -100
     masked_mask = (u_mask < t_values.unsqueeze(1).expand(batch_size, seq_len)) & maskable
     noised_ids = torch.where(masked_mask, torch.full_like(batch.input_ids, int(mask_id)), batch.input_ids)
@@ -1250,7 +1261,8 @@ def chunked_lm_head_ce_backward(
 
 
 def _is_oom_error(exc: BaseException) -> bool:
-    return isinstance(exc, torch.OutOfMemoryError) or vram_tune._is_cuda_oom(exc)
+    oom_cls = getattr(torch, 'OutOfMemoryError', ())
+    return (bool(oom_cls) and isinstance(exc, oom_cls)) or vram_tune._is_cuda_oom(exc)
 
 
 def _sweep_failure_row(base: dict[str, Any], exc: BaseException) -> dict[str, Any]:
@@ -1290,7 +1302,6 @@ def _benchmark_one_opt_variant(
     ema_model: torch.nn.Module | None = None
     optimizer: torch.optim.Optimizer | None = None
     compiled_backbone: Any = None
-    active_model: Any = None
     try:
         model = copy.deepcopy(base_model).to(device=device, dtype=getattr(torch, weights_dtype)).train()
         ema_model = copy.deepcopy(model).eval()
@@ -1299,13 +1310,13 @@ def _benchmark_one_opt_variant(
         objective = eobj.EttinMdlmObjective(
             batcher, device=device, mask_mix=cfg.mask_mix, loss_weighting=cfg.loss_weighting, use_amp_bf16=use_amp_bf16,
         )
-        if use_compile and use_chunked_ce:
-            compiled_backbone = torch.compile(lambda x, m: model.model(input_ids=x, attention_mask=m).last_hidden_state)
-            active_model = model
-        elif use_compile:
-            active_model = torch.compile(model)
-        else:
-            active_model = model
+        if use_compile and not use_chunked_ce:
+            raise ValueError('use_compile=True requires use_chunked_ce=True in _benchmark_one_opt_variant')
+        compiled_backbone = (
+            torch.compile(lambda x, m: model.model(input_ids=x, attention_mask=m).last_hidden_state)
+            if use_compile
+            else None
+        )
         rng = np.random.default_rng(cfg.seed + 60_001)
         mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 60_002)
         step_num = [0]
@@ -1330,8 +1341,8 @@ def _benchmark_one_opt_variant(
                     raise RuntimeError(f'Non-finite loss in variant {label}')
             else:
                 res = objective.accumulate_step(
-                    active_model, step_batch, micro_batch=batch_size, generator=mask_gen,
-                    backward=True, track_strata=True,
+                    model, step_batch, micro_batch=batch_size, generator=mask_gen,
+                    backward=True, track_strata=False,
                 )
                 if not res.finite:
                     raise RuntimeError(f'Non-finite loss in variant {label}')
@@ -1365,8 +1376,18 @@ def _benchmark_one_opt_variant(
     except Exception as exc:
         return _sweep_failure_row(meta, exc)
     finally:
-        model = ema_model = optimizer = compiled_backbone = active_model = None
+        model = ema_model = optimizer = compiled_backbone = None
         _cleanup_sweep_state(device, reset_dynamo=use_compile)
+
+
+def _log_sweep_progress(row: dict[str, Any]) -> None:
+    if row.get('oom'):
+        status = 'OOM'
+    elif row.get('error'):
+        status = f"Error ({row['error'][:80]})"
+    else:
+        status = f"{row['projected_epoch_seconds']}s/ep ({row['ms_per_step']} ms/step)"
+    print(f"[ettin_mdlm_profile] sweep {row['label']} batch={row['global_batch']}/{row['micro_batch']}: {status}", flush=True)
 
 
 def _run_opt_sweep(
@@ -1378,6 +1399,7 @@ def _run_opt_sweep(
     *,
     device: torch.device,
     use_amp: bool,
+    on_row: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
     full_tr = max(len(train_x), DEFAULT_FULL_TRAIN_ROWS) if not cfg.smoke else len(train_x)
     can_compile = device.type == 'cuda'
@@ -1399,14 +1421,18 @@ def _run_opt_sweep(
             (f'Chunked LM-head cross-entropy ({chunk_tok}) + torch.compile (pure BF16 weights)', 128, 'bfloat16', False, True, True),
             (f'Chunked LM-head cross-entropy ({chunk_tok}) + torch.compile (pure BF16 weights)', 256, 'bfloat16', False, True, True),
         ]
-    return [
-        _benchmark_one_opt_variant(
+    rows: list[dict[str, Any]] = []
+    for lbl, bsz, wdt, amp, chunk, comp in variants:
+        row = _benchmark_one_opt_variant(
             base_model, batcher, train_x, train_w, cfg, device=device, label=lbl,
             batch_size=bsz, weights_dtype=wdt, use_amp_bf16=amp, use_chunked_ce=chunk,
             use_compile=comp, full_train_rows=full_tr,
         )
-        for lbl, bsz, wdt, amp, chunk, comp in variants
-    ]
+        rows.append(row)
+        _log_sweep_progress(row)
+        if on_row is not None:
+            on_row(row)
+    return rows
 
 
 def _benchmark_one_train_variant(
@@ -1512,41 +1538,37 @@ def _run_train_sweeps(
     *,
     device: torch.device,
     use_amp: bool,
+    on_row: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
     full_tr = max(len(train_x), DEFAULT_FULL_TRAIN_ROWS) if not cfg.smoke else len(train_x)
     amp_tag = 'FP32 weights + BF16 mixed precision' if use_amp else 'FP32 weights'
-    rows: list[dict[str, Any]] = []
+    specs: list[tuple[str, int, int, str, bool, bool]] = []
     for gb, mb in cfg.train_batch_sweep:
         accum_tag = (
             'no gradient accumulation'
             if gb == mb
             else f'{math.ceil(gb / mb)}x gradient accumulation (per-pass batch {mb})'
         )
-        rows.append(
-            _benchmark_one_train_variant(
-                base_model, batcher, train_x, train_w, cfg, device=device,
-                label=f'Batch size {gb} ({accum_tag}), {amp_tag}',
-                global_batch=gb, micro_batch=mb, weights_dtype='float32',
-                use_amp_bf16=use_amp, allow_tf32=False, full_train_rows=full_tr,
-            )
-        )
+        specs.append((f'Batch size {gb} ({accum_tag}), {amp_tag}', gb, mb, 'float32', use_amp, False))
     if cfg.precision_sweep and device.type == 'cuda':
-        ref_gb, ref_mb = (64, 64)
-        variants = (
-            ('Batch size 64 (no gradient accumulation), FP32 weights + BF16 mixed precision + TF32', ref_gb, ref_mb, 'float32', True, True),
-            ('Batch size 64 (no gradient accumulation), pure BF16 weights', ref_gb, ref_mb, 'bfloat16', False, False),
+        specs.extend((
+            ('Batch size 64 (no gradient accumulation), FP32 weights + BF16 mixed precision + TF32', 64, 64, 'float32', True, True),
+            ('Batch size 64 (no gradient accumulation), pure BF16 weights', 64, 64, 'bfloat16', False, False),
             ('Batch size 128 (no gradient accumulation), pure BF16 weights', 128, 128, 'bfloat16', False, False),
-            ('Batch size 64 (no gradient accumulation), FP32 weights + TF32', ref_gb, ref_mb, 'float32', False, True),
-            ('Batch size 64 (no gradient accumulation), pure FP32 weights', ref_gb, ref_mb, 'float32', False, False),
+            ('Batch size 64 (no gradient accumulation), FP32 weights + TF32', 64, 64, 'float32', False, True),
+            ('Batch size 64 (no gradient accumulation), pure FP32 weights', 64, 64, 'float32', False, False),
+        ))
+    rows: list[dict[str, Any]] = []
+    for label, gb, mb, wdt, amp, tf32 in specs:
+        row = _benchmark_one_train_variant(
+            base_model, batcher, train_x, train_w, cfg, device=device,
+            label=label, global_batch=gb, micro_batch=mb, weights_dtype=wdt,
+            use_amp_bf16=amp, allow_tf32=tf32, full_train_rows=full_tr,
         )
-        for label, gb, mb, wdt, amp, tf32 in variants:
-            rows.append(
-                _benchmark_one_train_variant(
-                    base_model, batcher, train_x, train_w, cfg, device=device,
-                    label=label, global_batch=gb, micro_batch=mb, weights_dtype=wdt,
-                    use_amp_bf16=amp, allow_tf32=tf32, full_train_rows=full_tr,
-                )
-            )
+        rows.append(row)
+        _log_sweep_progress(row)
+        if on_row is not None:
+            on_row(row)
     return rows
 
 
@@ -1599,6 +1621,11 @@ def _build_ranked_bottlenecks(phases: dict[str, dict[str, Any]]) -> dict[str, An
     }
 
 
+def _sanitize_markdown_cell(text: str, *, max_len: int = 140) -> str:
+    clean = ' '.join(str(text).split()).replace('|', '/').replace('`', "'")
+    return clean if len(clean) <= max_len else clean[: max_len - 3] + '...'
+
+
 def _format_train_sweep_markdown(sweep_rows: Sequence[dict[str, Any]]) -> list[str]:
     if not sweep_rows:
         return []
@@ -1615,7 +1642,8 @@ def _format_train_sweep_markdown(sweep_rows: Sequence[dict[str, Any]]) -> list[s
             out.append(f"| {r['label']} | `{b_str}` | — | OOM | — | — | OOM |")
             continue
         if r.get('error'):
-            out.append(f"| {r['label']} | `{b_str}` | — | Error | — | — | `{r['error']}` |")
+            err_cell = _sanitize_markdown_cell(str(r['error']))
+            out.append(f"| {r['label']} | `{b_str}` | — | Error | — | — | `{err_cell}` |")
             continue
         if r.get('peak_alloc_mib') is not None:
             vram = f"{r['peak_alloc_mib']:.0f} MiB allocated ({r['peak_reserved_pct']:.1f}% reserved GPU memory)"
@@ -1631,12 +1659,10 @@ def _format_train_sweep_markdown(sweep_rows: Sequence[dict[str, Any]]) -> list[s
 def format_profile_markdown(receipt: dict[str, Any]) -> str:
     """Render a skim-ready Markdown bottleneck report from a `profile_receipt.json` dict."""
     summary = receipt['summary']
-    cfg_d = receipt.get('config') or {}
-    val_strata_n = len(cfg_d.get('val_strata_t') or edata.VAL_STRATA_T)
-    leg_teams = int(cfg_d.get('legality_teams', DEFAULT_FULL_LEGALITY_TEAMS))
-    leg_steps = int(cfg_d.get('legality_steps', esample.DEFAULT_STEPS))
+    init_label = 'Pretrained' if receipt.get('init_mode', 'pretrained') == 'pretrained' else 'Random-init'
+    val_strata_n = len(edata.VAL_STRATA_T)
     lines = [
-        f"# Pretrained Ettin {receipt['scale'].upper()} Diagnostic Profile Baseline (`#620`)",
+        f"# {init_label} Ettin {receipt['scale'].upper()} Diagnostic Profile Baseline (`#620`)",
         '',
         f"- **Device:** `{receipt['device_name']}` (`{receipt['device']}`, `amp_bf16={receipt['amp_bf16']}`, "
         f"`torch={receipt['torch_version']}`)",
@@ -1647,7 +1673,7 @@ def format_profile_markdown(receipt: dict[str, Any]) -> str:
     if summary['phases_ranked']:
         lines += [
             f"- **Estimated full epoch (`{receipt['n_train']:,}` train / `{receipt['n_val']:,}` validation × {val_strata_n} / "
-            f"`{leg_teams}` guided + `{leg_teams}` unguided {leg_steps}-pass):** "
+            f"`{DEFAULT_FULL_LEGALITY_TEAMS}` guided + `{DEFAULT_FULL_LEGALITY_TEAMS}` unguided {esample.DEFAULT_STEPS}-pass):** "
             f"**{summary['projected_total_epoch_seconds']:.1f} s ({summary['projected_total_epoch_minutes']:.2f} min)**",
             '',
             '## Ranked phase breakdown',
@@ -1753,6 +1779,14 @@ def _device_display_name(device: torch.device) -> str:
     return 'CPU'
 
 
+def _log_phase_done(name: str, rec: dict[str, Any]) -> None:
+    print(
+        f"[ettin_mdlm_profile] phase {name} done: measured={rec.get('measured_wall_seconds')}s "
+        f"projected_epoch={rec.get('projected_full_epoch_seconds')}s",
+        flush=True,
+    )
+
+
 def _run_selected_phases(
     cfg: ProfileConfig,
     *,
@@ -1778,6 +1812,7 @@ def _run_selected_phases(
         phases_out['train'] = _profile_train_phase(
             model, ema_model, optimizer, batcher, objective, train_x, train_w, cfg, out_dir, full_train_rows=full_tr,
         )
+        _log_phase_done('train', phases_out['train'])
         # Restore exact starting weights so validation, legality, and probes evaluate the unperturbed checkpoint.
         model.load_state_dict(init_state)
         ema_model.load_state_dict(init_state)
@@ -1785,20 +1820,25 @@ def _run_selected_phases(
         phases_out['val'] = _profile_val_phase(
             ema_model, batcher, objective, val_x, val_w, cfg, out_dir, full_val_rows=full_va,
         )
+        _log_phase_done('val', phases_out['val'])
     if 'guided_legality' in cfg.phases:
         phases_out['guided_legality'] = _profile_legality_phase(
             ema_model, batcher, val_callable, cfg, out_dir, phase_name='guided_legality',
             ask=cfg.legality_ask, guidance=cfg.legality_guidance, device=device, use_amp=use_amp,
         )
+        _log_phase_done('guided_legality', phases_out['guided_legality'])
     if 'unguided_legality' in cfg.phases:
         phases_out['unguided_legality'] = _profile_legality_phase(
             ema_model, batcher, val_callable, cfg, out_dir, phase_name='unguided_legality',
             ask=None, guidance=1.0, device=device, use_amp=use_amp,
         )
+        _log_phase_done('unguided_legality', phases_out['unguided_legality'])
     if 'probe' in cfg.phases and cfg.constraint_probe_teams > 0:
         phases_out['probe'] = _profile_probe_phase(ema_model, objective, val_x, val_w, cfg, out_dir)
+        _log_phase_done('probe', phases_out['probe'])
     if 'checkpoint' in cfg.phases:
         phases_out['checkpoint'] = _profile_checkpoint_phase(model, ema_model, optimizer, cfg, out_dir, device=device)
+        _log_phase_done('checkpoint', phases_out['checkpoint'])
     return phases_out
 
 
@@ -1904,29 +1944,34 @@ def run_profile(
             owned_val.close()
 
     prov = eckpt.collect_provenance()
-    if phases_out:
-        _write_profile_receipt(
+    train_sweep: list[dict[str, Any]] = []
+
+    def _save_receipt() -> dict[str, Any]:
+        return _write_profile_receipt(
             out_dir, cfg=cfg, device=device, use_amp=use_amp, prov=prov, data=data,
             n_train=len(train_x), n_val=len(val_x), vram_autotune=vram_autotune,
-            t_start=t_start, phases_out=phases_out, train_sweep=[],
+            t_start=t_start, phases_out=phases_out, train_sweep=train_sweep,
         )
 
-    train_sweep: list[dict[str, Any]] = []
+    if phases_out:
+        _save_receipt()
+
     if cfg.train_batch_sweep or cfg.precision_sweep or cfg.opt_sweep:
-        base_cpu = net.to('cpu')
+        base_cpu = copy.deepcopy(net).to('cpu') if model is not None else net.to('cpu')
         base_cpu.load_state_dict(init_state)
         del net, ema_net, optimizer
         _cleanup_sweep_state(device)
-        if cfg.train_batch_sweep or cfg.precision_sweep:
-            train_sweep.extend(_run_train_sweeps(base_cpu, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp))
-        if cfg.opt_sweep:
-            train_sweep.extend(_run_opt_sweep(base_cpu, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp))
 
-    return _write_profile_receipt(
-        out_dir, cfg=cfg, device=device, use_amp=use_amp, prov=prov, data=data,
-        n_train=len(train_x), n_val=len(val_x), vram_autotune=vram_autotune,
-        t_start=t_start, phases_out=phases_out, train_sweep=train_sweep,
-    )
+        def _on_sweep_row(row: dict[str, Any]) -> None:
+            train_sweep.append(row)
+            _save_receipt()
+
+        if cfg.train_batch_sweep or cfg.precision_sweep:
+            _run_train_sweeps(base_cpu, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp, on_row=_on_sweep_row)
+        if cfg.opt_sweep:
+            _run_opt_sweep(base_cpu, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp, on_row=_on_sweep_row)
+
+    return _save_receipt()
 
 
 def _parse_phases(raw: str) -> tuple[str, ...]:
@@ -1952,8 +1997,10 @@ def _parse_batch_sweep(raw: str) -> tuple[tuple[int, int], ...]:
             gb, mb = int(g_s), int(m_s)
         else:
             gb = mb = int(tok)
-        if gb < 1 or mb < 1 or mb > gb:
-            raise argparse.ArgumentTypeError(f'Invalid batch spec {tok!r}; need 1 <= micro <= global')
+        if gb < 1 or mb < 1 or mb > gb or gb % mb != 0:
+            raise argparse.ArgumentTypeError(
+                f'Invalid batch spec {tok!r}; need 1 <= per-pass <= global and global % per-pass == 0'
+            )
         pairs.append((gb, mb))
     return tuple(pairs)
 

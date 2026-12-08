@@ -1047,8 +1047,11 @@ def _reconcile_resumed_curve_timings(
     if not resumed or not curves or not results_path.is_file():
         return
     try:
-        saved_curves = json.loads(results_path.read_text()).get('curves') or ()
+        raw = json.loads(results_path.read_text())
     except (OSError, ValueError):
+        return
+    saved_curves = raw.get('curves') if isinstance(raw, dict) else ()
+    if not isinstance(saved_curves, list):
         return
     by_key = {
         (int(row['epoch']), int(row.get('step', 0))): row
@@ -1166,6 +1169,7 @@ def _abort_non_finite_epoch(
             best_val_loss=ctx.selection.best_val_loss,
             best_illegal_share=ctx.selection.summary()['best_illegal_share'],
         )
+    # Note: resume.pt records checkpoint_seconds prior to its own write; normal resumes reconcile from {run_name}.json.
     eckpt.save_resume_state(
         ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.selection,
         epoch=epoch, step=step, curves=curves, provenance=ctx.provenance,
@@ -1231,6 +1235,7 @@ def _step_epoch(
     _save_epoch_checkpoints(ctx, epoch=epoch, step=step, is_best=decision.is_best, best_val_loss=best_vl_num)
     entry['checkpoint_seconds'] = round(time.perf_counter() - t_ckpt, 3)
     entry['epoch_seconds'] = round(time.perf_counter() - t_ep, 3)
+    # Note: resume.pt records checkpoint_seconds prior to its own write; normal resumes reconcile from {run_name}.json.
     eckpt.save_resume_state(
         ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.selection,
         epoch=epoch, step=step, curves=curves, provenance=ctx.provenance,
