@@ -306,5 +306,26 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         self.assertIn('324', cmd)
 
 
+    def test_train_batch_sweep_runs_with_phases_none(self) -> None:
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=8, n_val=2)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        args = eprof.build_arg_parser().parse_args([
+            '--smoke', '--device', 'cpu', '--phases', 'none',
+            '--train-batch-sweep', '2,4,4:2',
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = eprof.config_from_args(args)
+            cfg = eprof.replace(
+                cfg, out_dir=tmp, global_attn_every_n_layers=None, train_warmup_steps=1, train_timing_steps=1,
+            )
+            receipt = eprof.run_profile(cfg, model=model, tokenizer=tok, dataset=ds)
+            md = (Path(tmp) / 'profile_summary.md').read_text()
+        self.assertEqual(receipt['phases'], {})
+        self.assertEqual(len(receipt['train_sweep']), 3)
+        self.assertEqual([(r['global_batch'], r['micro_batch']) for r in receipt['train_sweep']], [(2, 2), (4, 4), (4, 2)])
+        self.assertIn('Training batch-size (no gradient accumulation) & precision sweep', md)
+
+
 if __name__ == '__main__':
     unittest.main()

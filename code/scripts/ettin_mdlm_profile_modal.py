@@ -126,6 +126,9 @@ def build_profile_cmd(
     legality_teams: int = 64,
     legality_steps: int = 324,
     profile_decode_steps: int = 16,
+    phases: str = '',
+    train_batch_sweep: str = '',
+    precision_sweep: bool = False,
     smoke: bool = False,
 ) -> list[str]:
     cmd = [
@@ -146,6 +149,12 @@ def build_profile_cmd(
         '--target-vram-frac', str(float(target_vram_frac)),
         '--showdown-dir', REMOTE_VALIDATOR,
     ]
+    if phases:
+        cmd += ['--phases', phases]
+    if train_batch_sweep:
+        cmd += ['--train-batch-sweep', train_batch_sweep]
+    if precision_sweep:
+        cmd.append('--precision-sweep')
     if smoke:
         cmd.append('--smoke')
     else:
@@ -218,6 +227,9 @@ if modal is not None:
         legality_teams: int = 64,
         legality_steps: int = 324,
         profile_decode_steps: int = 16,
+        phases: str = '',
+        train_batch_sweep: str = '',
+        precision_sweep: bool = False,
         smoke: bool = False,
     ) -> dict[str, str]:
         out_dir = Path(VOLUME) / VOL_SUBDIR / tag
@@ -245,6 +257,9 @@ if modal is not None:
             legality_teams=legality_teams,
             legality_steps=legality_steps,
             profile_decode_steps=profile_decode_steps,
+            phases=phases,
+            train_batch_sweep=train_batch_sweep,
+            precision_sweep=precision_sweep,
             smoke=smoke,
         )
 
@@ -277,6 +292,9 @@ if modal is not None:
         legality_teams: int = 64,
         legality_steps: int = 324,
         profile_decode_steps: int = 16,
+        phases: str = '',
+        train_batch_sweep: str = '',
+        precision_sweep: bool = False,
         smoke: bool = False,
     ) -> None:
         print(
@@ -300,6 +318,9 @@ if modal is not None:
             legality_teams=legality_teams,
             legality_steps=legality_steps,
             profile_decode_steps=profile_decode_steps,
+            phases=phases,
+            train_batch_sweep=train_batch_sweep,
+            precision_sweep=precision_sweep,
             smoke=smoke,
         )
         wall_min = (time.time() - t0) / 60.0
