@@ -15,9 +15,12 @@ import hashlib
 import json
 import math
 import os
+import queue
 import sys
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+import warnings
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -165,8 +168,9 @@ def build_optimizer(
     lr: float,
     weight_decay: float,
     beta2: float = 0.98,
+    fused: bool | None = None,
 ) -> torch.optim.AdamW:
-    """AdamW `(0.9, beta2)`, `eps=1e-6`, excluding biases & LayerNorms from weight decay (Ettin/WSD recipe)."""
+    """AdamW `(0.9, beta2)`, `eps=1e-6`, excluding biases & LayerNorms from weight decay (fused on CUDA, `#621`)."""
     decay_params: list[torch.nn.Parameter] = []
     no_decay_params: list[torch.nn.Parameter] = []
     for name, param in model.named_parameters():
@@ -180,15 +184,157 @@ def build_optimizer(
         {'params': decay_params, 'weight_decay': float(weight_decay)},
         {'params': no_decay_params, 'weight_decay': 0.0},
     ]
+    all_params = decay_params + no_decay_params
+    all_cuda = bool(all_params) and all(p.is_cuda for p in all_params)
+    want_fused = all_cuda if fused is None else bool(fused)
+    if want_fused:
+        try:
+            return torch.optim.AdamW(groups, lr=float(lr), betas=(0.9, float(beta2)), eps=1e-6, fused=True)
+        except (RuntimeError, TypeError, ValueError):
+            if fused is True:
+                raise
     return torch.optim.AdamW(groups, lr=float(lr), betas=(0.9, float(beta2)), eps=1e-6)
 
 
+def optimizer_uses_fused(optimizer: torch.optim.Optimizer) -> bool:
+    """Return True when the optimizer runs CUDA fused updates."""
+    defaults = getattr(optimizer, 'defaults', None)
+    if isinstance(defaults, dict) and 'fused' in defaults:
+        return bool(defaults['fused'])
+    return any(bool(g.get('fused', False)) for g in optimizer.param_groups)
+
+
+def ema_uses_foreach(device: torch.device) -> bool:
+    """Probe whether vectorized multi-tensor EMA (`torch._foreach_lerp_`) executes on `device`."""
+    if not hasattr(torch, '_foreach_lerp_'):
+        return False
+    try:
+        probe_dst = [torch.zeros(1, device=device, dtype=torch.float32)]
+        probe_src = [torch.ones(1, device=device, dtype=torch.float32)]
+        torch._foreach_lerp_(probe_dst, probe_src, 0.5)
+        return True
+    except (RuntimeError, NotImplementedError):
+        return False
+
+
 @torch.no_grad()
-def update_ema(ema_model: torch.nn.Module, model: torch.nn.Module, *, step: int, decay: float) -> None:
-    """EMA update with warmup `min(decay, (1 + step) / (10 + step))` matching `diffusion84.py`."""
+def update_ema(
+    ema_model: torch.nn.Module,
+    model: torch.nn.Module,
+    *,
+    step: int,
+    decay: float,
+    ema_params: Sequence[torch.Tensor] | None = None,
+    model_params: Sequence[torch.Tensor] | None = None,
+) -> None:
+    """Vectorized EMA update with warmup `min(decay, (1 + step) / (10 + step))` matching `diffusion84.py`."""
     d = min(float(decay), (1.0 + float(step)) / (10.0 + float(step)))
-    for ema_p, p in zip(ema_model.parameters(), model.parameters(), strict=True):
-        ema_p.data.mul_(d).add_(p.data, alpha=1.0 - d)
+    alpha = 1.0 - d
+    dst = list(ema_model.parameters()) if ema_params is None else list(ema_params)
+    src = list(model.parameters()) if model_params is None else list(model_params)
+    if len(dst) != len(src):
+        raise ValueError(f'EMA parameter count mismatch: {len(dst)} vs {len(src)}')
+    if not dst:
+        return
+    if hasattr(torch, '_foreach_lerp_'):
+        try:
+            torch._foreach_lerp_(dst, src, alpha)
+            return
+        except (RuntimeError, NotImplementedError):
+            pass
+    for ema_p, p in zip(dst, src, strict=True):
+        ema_p.data.mul_(d).add_(p.data, alpha=alpha)
+
+
+class StepBatchPrefetcher:
+    """Single-worker deterministic batch prefetcher overlapping CPU assembly/pinning with GPU compute (`#621`).
+
+    Calls `make_batch(step_idx)` strictly sequentially in order `0 .. n_steps - 1` on one producer thread so
+    stateful `np.random.Generator` calls produce bit-for-bit identical batches to synchronous iteration.
+    """
+
+    _SENTINEL = object()
+
+    def __init__(
+        self,
+        n_steps: int,
+        make_batch: Callable[[int], edata.EttinBatch],
+        *,
+        device: torch.device,
+        prefetch_batches: int = 2,
+    ) -> None:
+        self._n_steps = max(0, int(n_steps))
+        self._make_batch = make_batch
+        self._device = device
+        self._prefetch = max(0, int(prefetch_batches))
+        self._use_thread = self._prefetch > 0 and self._n_steps > 1
+        self._q: queue.Queue[Any] | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _put(self, item: Any) -> bool:
+        assert self._q is not None
+        while not self._stop.is_set():
+            try:
+                self._q.put(item, timeout=0.05)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _worker(self) -> None:
+        try:
+            if self._device.type == 'cuda' and torch.cuda.is_available():
+                dev_idx = 0 if self._device.index is None else int(self._device.index)
+                torch.cuda.set_device(dev_idx)
+            for idx in range(self._n_steps):
+                if self._stop.is_set():
+                    return
+                batch = self._make_batch(idx)
+                if not self._put(('ok', batch)):
+                    return
+            self._put(('done', self._SENTINEL))
+        except BaseException as exc:
+            self._put(('err', exc))
+
+    def __enter__(self) -> Iterator[edata.EttinBatch]:
+        if not self._use_thread:
+            return (self._make_batch(i) for i in range(self._n_steps))
+        self._q = queue.Queue(maxsize=self._prefetch)
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._worker, name='ettin-batch-prefetch', daemon=True)
+        self._thread.start()
+        return self._iter_queue()
+
+    def _iter_queue(self) -> Iterator[edata.EttinBatch]:
+        assert self._q is not None
+        while True:
+            tag, payload = self._q.get()
+            if tag == 'ok':
+                yield payload
+            elif tag == 'done':
+                return
+            else:
+                raise payload
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self._stop.set()
+        if self._q is not None:
+            while True:
+                try:
+                    self._q.get_nowait()
+                except queue.Empty:
+                    break
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+            if self._thread.is_alive():
+                warnings.warn(
+                    'StepBatchPrefetcher worker thread did not exit within 5.0s; '
+                    'background batch assembly may still be running.',
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            self._thread = None
 
 
 def _tile_rows(rows_x: np.ndarray, rows_w: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
@@ -222,7 +368,7 @@ def _make_train_vram_workload(
         try:
             with torch.random.fork_rng(**fork_kw):
                 sx, sw = _tile_rows(train_x, train_w, bsz)
-                batch, _, _ = batcher.assemble(sx, sw)
+                batch, _, _ = batcher.assemble(sx, sw, pin_memory=(objective.device.type == 'cuda'))
                 objective.accumulate_step(
                     model,
                     batch,
@@ -231,6 +377,7 @@ def _make_train_vram_workload(
                     backward=True,
                     track_strata=False,
                     fixed_t=eobj.train_probe_t(bsz, global_batch),
+                    materialize_metrics=False,
                 )
         finally:
             model.zero_grad(set_to_none=True)
@@ -423,7 +570,10 @@ class _RunContext:
     train_name_lengths: dict[str, dict[str, float]]
     net: torch.nn.Module
     ema_net: torch.nn.Module
+    net_params: tuple[torch.nn.Parameter, ...]
+    ema_params: tuple[torch.nn.Parameter, ...]
     optimizer: torch.optim.Optimizer
+    accelerator: dict[str, Any]
     selection: TrainingSelection
     control_guard: ControlCurveGuard
     lr_at: Callable[[int], float]
@@ -442,15 +592,18 @@ def _train_one_epoch(
     epoch_rng: np.random.Generator,
     mask_gen: torch.Generator,
 ) -> tuple[dict[str, Any], int, float, float]:
-    """Run one epoch delegating global-step mixed-mask drawing and accumulation to `EttinMdlmObjective`."""
+    """Run one epoch with device-resident loss/stratum accumulation, pinned async H2D, fused AdamW, and foreach EMA."""
     ctx.net.train()
     n_train = len(ctx.train_x)
     perm = epoch_rng.permutation(n_train)
     acc = eobj.LossAccumulator()
     last_lr = float(ctx.lr_at(step))
-    last_grad_norm = 0.0
+    last_grad_norm_t: torch.Tensor | None = None
+    step_starts = list(range(0, n_train, ctx.cfg.global_batch))
+    use_pin = bool(ctx.accelerator.get('pinned_memory', False))
 
-    for step_start in range(0, n_train, ctx.cfg.global_batch):
+    def _assemble_step(step_i: int) -> edata.EttinBatch:
+        step_start = step_starts[step_i]
         step_idx = perm[step_start:step_start + ctx.cfg.global_batch]
         step_batch, _, _ = ctx.batcher.assemble(
             ctx.train_x[step_idx],
@@ -460,30 +613,46 @@ def _train_one_epoch(
             label_noise=ctx.cfg.label_noise,
             ask_dropout=ctx.cfg.ask_dropout,
             rng=epoch_rng,
+            pin_memory=use_pin,
         )
-        ctx.optimizer.zero_grad(set_to_none=True)
-        step_res = ctx.objective.accumulate_step(
-            ctx.net,
-            step_batch,
-            micro_batch=ctx.cfg.micro_batch,
-            generator=mask_gen,
-            acc=acc,
-            backward=True,
-            track_strata=True,
-        )
-        if not step_res.finite:
+        return step_batch
+
+    with StepBatchPrefetcher(
+        len(step_starts), _assemble_step, device=ctx.device, prefetch_batches=ctx.cfg.prefetch_batches
+    ) as batches:
+        for step_batch in batches:
             ctx.optimizer.zero_grad(set_to_none=True)
-            return step_res.metrics, step, last_lr, float('nan')
+            step_res = ctx.objective.accumulate_step(
+                ctx.net,
+                step_batch,
+                micro_batch=ctx.cfg.micro_batch,
+                generator=mask_gen,
+                acc=acc,
+                backward=True,
+                track_strata=True,
+                materialize_metrics=False,
+            )
+            if not step_res.finite:
+                ctx.optimizer.zero_grad(set_to_none=True)
+                return step_res.metrics, step, last_lr, float('nan')
 
-        last_lr = float(ctx.lr_at(step))
-        for group in ctx.optimizer.param_groups:
-            group['lr'] = last_lr
-        last_grad_norm = float(torch.nn.utils.clip_grad_norm_(ctx.net.parameters(), ctx.cfg.grad_clip).item())
-        ctx.optimizer.step()
-        ctx.optimizer.zero_grad(set_to_none=True)
-        step += 1
-        update_ema(ctx.ema_net, ctx.net, step=step, decay=ctx.cfg.ema_decay)
+            last_lr = float(ctx.lr_at(step))
+            for group in ctx.optimizer.param_groups:
+                group['lr'] = last_lr
+            last_grad_norm_t = torch.nn.utils.clip_grad_norm_(ctx.net_params, ctx.cfg.grad_clip)
+            ctx.optimizer.step()
+            ctx.optimizer.zero_grad(set_to_none=True)
+            step += 1
+            update_ema(
+                ctx.ema_net,
+                ctx.net,
+                step=step,
+                decay=ctx.cfg.ema_decay,
+                ema_params=ctx.ema_params,
+                model_params=ctx.net_params,
+            )
 
+    last_grad_norm = float(last_grad_norm_t.item()) if last_grad_norm_t is not None else 0.0
     return acc.finalize(), step, last_lr, last_grad_norm
 
 
@@ -665,10 +834,12 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
             prov['init_from_checkpoint_sha256'] = hashlib.sha256(init_path.read_bytes()).hexdigest()
     if cfg.best_metric == 'unguided_illegal_share':
         prov['unguided_legality_teams'] = int(cfg.unguided_legality_teams or 0)
+        prov['unguided_decoding_order'] = str(cfg.unguided_decoding_order)
         prov['legality_seed'] = int(cfg.legality_seed)
         prov['legality_steps'] = int(cfg.legality_steps)
     elif cfg.best_metric == 'guided_illegal_share':
         prov['legality_teams'] = int(cfg.legality_teams)
+        prov['guided_decoding_order'] = str(cfg.guided_decoding_order)
         prov['legality_seed'] = int(cfg.legality_seed)
         prov['legality_steps'] = int(cfg.legality_steps)
     return prov
@@ -747,6 +918,7 @@ def _run_eval_and_legality(
             known_train_lineups=ctx.known_train_lineups,
             train_name_lengths=ctx.train_name_lengths,
             keep_samples=3 if cfg.smoke else 0,
+            decoding_order=cfg.guided_decoding_order,
         ),
     )
     unguided_legality_seconds = 0.0
@@ -770,6 +942,7 @@ def _run_eval_and_legality(
                 known_train_lineups=ctx.known_train_lineups,
                 train_name_lengths=ctx.train_name_lengths,
                 keep_samples=3 if cfg.smoke else 0,
+                decoding_order=cfg.unguided_decoding_order,
             ),
         )
         legality['unguided_legality'] = ung_leg
@@ -819,6 +992,9 @@ def _build_run_record(
         'val_nats_1024_excluded': int(ctx.nats_excluded),
         'device': ctx.device.type,
         'amp_dtype': 'bfloat16' if ctx.use_amp else 'float32',
+        'accelerator': dict(ctx.accelerator),
+        'guided_decoding_order': cfg.guided_decoding_order,
+        'unguided_decoding_order': cfg.unguided_decoding_order,
         **ctx.selection.summary(),
         'stopped_epoch': int(stopped_epoch),
         'stop_reason': stop_reason,
@@ -867,6 +1043,8 @@ def _save_run_ema_checkpoint(
         best_illegal_share=sel['best_illegal_share'],
         best_unreadable_share=sel['best_unreadable_share'],
         best_errors_per_team=sel['best_errors_per_team'],
+        guided_decoding_order=cfg.guided_decoding_order,
+        unguided_decoding_order=cfg.unguided_decoding_order,
         config=asdict(cfg),
         global_attn_every_n_layers=cfg.global_attn_every_n_layers,
     )
@@ -1273,12 +1451,15 @@ def _build_run_context(
     out_dir.mkdir(parents=True, exist_ok=True)
     device = eckpt.resolve_device(cfg.device)
     use_amp = eckpt.resolve_amp_bf16(cfg.amp_bf16, device)
+    tf32_flags = eckpt.configure_cuda_accelerator(device, enable_tf32=cfg.tf32)
     tok = eckpt.load_tokenizer(cfg.scale) if tokenizer is None else tokenizer
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
     train_x, train_w, val_x, val_w = _slice_dataset(data, cfg)
     net, cfg = _build_or_load_model(cfg, model, device=device)
     ema_net = copy.deepcopy(net).eval()
+    net_params = tuple(net.parameters())
+    ema_params = tuple(ema_net.parameters())
     objective = eobj.EttinMdlmObjective(
         batcher,
         device=device,
@@ -1287,6 +1468,22 @@ def _build_run_context(
         use_amp_bf16=use_amp,
     )
     optimizer = build_optimizer(net, lr=cfg.peak_lr, weight_decay=cfg.weight_decay, beta2=cfg.adam_beta2)
+    use_pin = bool(device.type == 'cuda' and cfg.pin_memory and torch.cuda.is_available())
+    accelerator: dict[str, Any] = {
+        'device': device.type,
+        'amp_bf16': bool(use_amp),
+        'tf32_matmul': bool(tf32_flags['tf32_matmul']),
+        'tf32_cudnn': bool(tf32_flags['tf32_cudnn']),
+        'fused_adamw': optimizer_uses_fused(optimizer),
+        'foreach_ema': ema_uses_foreach(device),
+        'pinned_memory': use_pin,
+        'non_blocking_h2d': use_pin,
+        'batch_prefetch': bool(cfg.prefetch_batches > 0),
+        'prefetch_batches': int(cfg.prefetch_batches),
+        'device_loss_accum': True,
+    }
+    if tracker is not None and hasattr(tracker, 'start'):
+        tracker.start(config={f'accel_{k}': v for k, v in accelerator.items()})
     selection = TrainingSelection(
         best_metric=cfg.best_metric,
         stop_metric=cfg.stop_metric,
@@ -1334,7 +1531,10 @@ def _build_run_context(
         train_name_lengths=edata.training_name_length_reference(batcher, train_x),
         net=net,
         ema_net=ema_net,
+        net_params=net_params,
+        ema_params=ema_params,
         optimizer=optimizer,
+        accelerator=accelerator,
         selection=selection,
         control_guard=control_guard,
         lr_at=lr_at,

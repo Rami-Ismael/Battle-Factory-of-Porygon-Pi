@@ -6,6 +6,7 @@ the Rank cells of Papers/Reading List.md.
 
     python scripts/reading_rank.py items      parse Papers/Reading List.md into items.json
     python scripts/reading_rank.py cards      fetch an abstract or post text per item into cards.json (cached)
+    python scripts/reading_rank.py continuity check via Semantic Scholar batch API if each paper's authors continued the work -> continuity.json
     python scripts/reading_rank.py pilot      30 random pairs in both orders: order agreement and cost
     python scripts/reading_rank.py rank       stable merge sort of every item, then one Bradley-Terry fit -> ranking.json
     python scripts/reading_rank.py axes       each item scored 0 to 4 on the decision matrix's two axes (#260) -> axes.json
@@ -14,6 +15,7 @@ the Rank cells of Papers/Reading List.md.
     python scripts/reading_rank.py fill       write each item's current rank (#r) into the Reading List's Rank column
 """
 
+import datetime
 import hashlib
 import html
 import json
@@ -39,9 +41,10 @@ WIKI = 'wikilink:'                                              # url of a Readi
 QUESTION = 'Which would help the counter-team search more if read next?'
 BRIEF = (
     'The reader builds a search for Pokemon VGC (Regulation M-B) teams that beat the current top-50 meta teams. '
-    'Two generators are tested: an 84-field discrete diffusion model (absorbing mask and uniform noise variants) '
-    'conditioned on an asked win rate, and pretrained masked text diffusion language models (such as DiffuGPT and '
-    'Inkling 2 Mini) adapted with LoRA fine-tuning, in-place masked completion, and DSPy prompt optimization. '
+    'Research focuses on a standard Byte-Pair Encoding (BPE) masked text diffusion stack (such as Ettin, DiffuGPT, '
+    'and Inkling 2 Mini) adapted with LoRA fine-tuning, in-place masked completion, DSPy prompt optimization, and '
+    'checkpoint selection by lowest unguided illegal share; the older 84-field atomic discrete diffusion model is '
+    'frozen as a historical reference baseline and bespoke-tokenizer atomic phase-shift research is closed. '
     'An offline search-based battle bot (Foul Play in Rust) plus a ridge matchup predictor with uncertainty labels '
     'candidates, with deep re-battling to measure flip rate and ranking noise. Hard VGC legality rules are already '
     'handled by exact lookup tables and the Showdown validator, so constrained decoding is not the main bottleneck. '
@@ -50,16 +53,26 @@ BRIEF = (
     'and labeling candidates under noisy battles, fine-tuning and prompting text diffusion models for black-box '
     'optimization, and planning which readings to tackle next. The reader learns by working problems and prefers '
     'blogs before papers. '
-    'Rank closest to the search itself first: building teams or decks in games, black-box optimization that finds '
-    'strong candidates beyond the training data, novelty and diversity of what a generator proposes, and judging, '
-    'battling or evaluating candidates under noise. Discrete and text diffusion technique ranks next when it changes '
-    'ask-conditioned steering, remasking or masking schedules, or fine-tuning and prompting for optimization; '
-    'constrained decoding, general machine-learning theory, personal index notes and workflow advice rank below both '
+    'Rank closest to the current work first: (1) text discrete diffusion model design choices, training and sampling '
+    'recipes, modular cross-recipe ablations, self-conditioning, block diffusion, ask-conditioned steering, remasking '
+    'or masking schedules, and fine-tuning or prompting text diffusion models (especially practical blogs and codebases '
+    'that teach new DLM implementation and recipe details, since the reader is actively learning these details); and '
+    '(2) building teams or decks in games, black-box optimization that finds strong candidates beyond the training '
+    'data, novelty and diversity of what a generator proposes, and judging, battling or evaluating candidates under noise. '
+    'LLM code-evolution / strategy-program synthesis (such as Beyond Static Evaluation / FAMOU, OpenEvolve, or '
+    'ShinkaEvolve), constrained decoding, bespoke-tokenizer atomic phase-shift studies, general machine-learning '
+    'theory, personal index notes and workflow advice rank below both '
     '(owner picks: 2026-11-11 Q-DeckRec and Verifier-Constrained Flow Expansion over diffusion-guidance papers; '
-    '2026-11-29 team/deck search and black-box optimization over Constrained Discrete Diffusion). '
-    'Judge each option on two things: after its abstract, does it have a future for the counter-team search; and while '
-    'reading, how much of it would be new to someone who already knows masked and uniform discrete diffusion, '
-    'classifier-free guidance, quality diversity and black-box optimisation.'
+    '2026-11-29 team/deck search and black-box optimization over Constrained Discrete Diffusion; '
+    '2026-12-07 diffusion black-box optimization and team search over LLM code-evolution like Beyond Static Evaluation, '
+    'which should not be in the top 10; 2026-12-07 prefer lines of work actively continued by their authors or recently '
+    'published at top venues over stalled preprints/workshops like Diffusion-BBO where the authors moved on; '
+    '2026-12-08 practical text discrete diffusion design-space blogs and codebases like Some DLM Design Choices (SDDC) '
+    'belong in the top 10 because the reader is actively learning the new details of text discrete diffusion models). '
+    'Judge each option on three things: after its abstract, does it have a future for the counter-team search or '
+    'text discrete diffusion generator; while reading, how much of it teaches newer details beyond the basics of '
+    'masked diffusion, classifier-free guidance, quality diversity and black-box optimisation; and whether the authors '
+    'continued the line of work rather than abandoning a stalled preprint.'
 )
 
 
@@ -226,29 +239,48 @@ def page_text(url: str) -> str:
         ab = (notes[0].get('content') or {}).get('abstract')
         return (ab.get('value') if isinstance(ab, dict) else ab) or ''
     doc = get(url).decode('utf-8', 'replace')
+    meta_desc = ''
     for pat in (r'<meta[^>]+(?:name|property)=["\'](?:og:description|description|citation_abstract)["\'][^>]+content=["\']([^"\']+)',
                 r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:name|property)=["\'](?:og:description|description)["\']'):
         m = re.search(pat, doc, re.I)
         if m and len(m.group(1)) > 60:
-            return html.unescape(m.group(1))
+            meta_desc = html.unescape(' '.join(m.group(1).split()))
+            break
+    if len(meta_desc) >= 450:
+        return meta_desc[:CARD_CHARS]
     doc = re.sub(r'<(script|style|nav|header|footer|aside|form|noscript)\b.*?</\1>', ' ', doc, flags=re.S | re.I)
     body = (re.search(r'<article\b.*?</article>', doc, re.S | re.I) or re.search(r'<main\b.*?</main>', doc, re.S | re.I))
-    paras = [re.sub(r'<[^>]+>', '', p) for p in re.findall(r'<p[^>]*>(.*?)</p>', body.group(0) if body else doc, re.S | re.I)]
-    return html.unescape(' '.join(' '.join(p.split()) for p in paras if len(p.split()) >= 15))[:CARD_CHARS]
+    paras = [html.unescape(' '.join(re.sub(r'<[^>]+>', '', p).split()))
+             for p in re.findall(r'<p[^>]*>(.*?)</p>', body.group(0) if body else doc, re.S | re.I)]
+    prose = ' '.join(p for p in paras if len(p.split()) >= 15 and p.count('.') >= 1)
+    if meta_desc and prose and meta_desc[:60].lower() not in prose[:200].lower():
+        return f'{meta_desc} {prose}'[:CARD_CHARS]
+    return (prose or meta_desc)[:CARD_CHARS]
 
 
 def cards() -> None:
     its = json.loads((OUT / 'items.json').read_text())
     path = OUT / 'cards.json'
     have = json.loads(path.read_text()) if path.exists() else {}
-    todo = [it for it in its if it['id'] not in have or not have[it['id']].get('text')]
-    ids = {it['id']: arxiv_id(it['url']) for it in todo}
+    refs = {it['id']: extract_paper_ref(it) for it in its}
+    # Re-fetch if missing, empty, OR a wikilink paper that was previously cached from personal vault notes instead of its abstract
+    todo = [
+        it for it in its
+        if it['id'] not in have
+        or not have[it['id']].get('text')
+        or (it['url'].startswith(WIKI) and refs[it['id']][0] and (refs[it['id']][2] or refs[it['id']][1])
+            and have[it['id']].get('source') == 'page')
+    ]
+    ids = {it['id']: (arxiv_id(it['url']) or refs[it['id']][2]) for it in todo}
     try:
         abstracts = arxiv_abstracts(sorted({a for a in ids.values() if a}))
     except (OSError, ET.ParseError) as err:                    # arXiv down: each item falls back to its page
         print(f'arXiv unavailable ({type(err).__name__}); using pages')
         abstracts = {}
-    s2 = {it['id']: s2_id(it['url']) for it in todo if not ids[it['id']]}
+    s2 = {
+        it['id']: (s2_id(it['url']) or (refs[it['id']][1] if refs[it['id']][1] and not refs[it['id']][1].startswith(('ARXIV:', 'ACL:')) else None))
+        for it in todo if not ids[it['id']]
+    }
     s2_text = s2_abstracts(sorted({v for v in s2.values() if v}))
 
     def one(it):
@@ -272,15 +304,384 @@ def cards() -> None:
     print(f'{n} of {len(its)} items have text; {len(its) - n} title only')
 
 
-def card(it: dict, c: dict) -> str:
+def card(it: dict, c: dict, cont: dict | None = None) -> str:
     body = c.get('text') or '(no abstract: judge from the title and details)'
-    return f"{it['title']}. Shelf: {it['section']}. {('Details: ' + it['details'] + '. ') if it['details'] else ''}Summary: {body}"
+    note = continuity_note(cont) if cont else ''
+    return f"{it['title']}. Shelf: {it['section']}. {('Details: ' + it['details'] + '. ') if it['details'] else ''}{note}Summary: {body}"
 
 
-def ask(chooser, pairs: list[tuple[dict, dict]], cs: dict, run_id: str | None = None) -> list[float]:
+_STOP_WORDS = {
+    'a', 'an', 'the', 'of', 'for', 'in', 'on', 'to', 'and', 'with', 'via', 'from', 'by', 'as', 'at',
+    'is', 'are', 'be', 'using', 'based', 'models', 'model', 'learning', 'neural', 'deep', 'towards',
+    'toward', 'over', 'into', 'under', 'new', 'large', 'via', 'approach', 'method', 'methods',
+    'framework', 'study', 'analysis', 'efficient', 'scalable', 'improving', 'improved',
+}
+_PREPRINT_VENUES = ('arxiv', 'biorxiv', 'medrxiv', 'ssrn', 'zenodo', 'research square', 'preprints', 'chemrxiv', 'openreview')
+_NON_PAPER_HOSTS = ('x.com', 'twitter.com', 'youtube.com', 'youtu.be', 'learning.oreilly.com', 'oreilly.com', 'github.com', 'docs.google.com')
+_SCHOLARLY_HOSTS = (
+    'arxiv.org', 'alphaxiv.org', 'openreview.net', 'semanticscholar.org', 'doi.org', 'proceedings.mlr.press',
+    'proceedings.neurips.cc', 'papers.nips.cc', 'proceedings.iclr.cc', 'aclanthology.org', 'link.springer.com',
+    'dl.acm.org', 'ieeexplore.ieee.org', 'nature.com', 'sciencedirect.com', 'jair.org', 'ijcai.org',
+    'aaai.org', 'rlj.cs.umass.edu', 'ojs.aaai.org', 'ceur-ws.org',
+)
+_OA_SELECT = 'id,title,publication_date,publication_year,cited_by_count,primary_location,locations,authorships'
+
+
+def _norm_title(s: str) -> str:
+    return re.sub(r'[^a-z0-9]+', ' ', (s or '').lower()).strip()
+
+
+def _content_tokens(s: str) -> set[str]:
+    return {t for t in _norm_title(s).split() if len(t) >= 3 and t not in _STOP_WORDS}
+
+
+def _doi_from_text(text: str) -> str | None:
+    m = re.search(r'(?:doi\.org/|DOI:\s*)(10\.\d{4,9}/[^\s)\]>]+)', text, re.I)
+    return m.group(1).rstrip('.,;') if m else None
+
+
+_VAULT_INDEX_CACHE: tuple[Path, dict[str, Path]] | None = None
+
+
+def _vault_note_path(name: str) -> Path | None:
+    global _VAULT_INDEX_CACHE
+    if _VAULT_INDEX_CACHE is None or _VAULT_INDEX_CACHE[0] != VAULT:
+        idx: dict[str, Path] = {}
+        if VAULT.exists():
+            for q in sorted(VAULT.rglob('*.md'), key=lambda p: len(p.parts)):
+                idx.setdefault(q.stem, q)
+        _VAULT_INDEX_CACHE = (VAULT, idx)
+    return _VAULT_INDEX_CACHE[1].get(name)
+
+
+def _vault_note_urls(name: str) -> list[str]:
+    hit = _vault_note_path(name)
+    if not hit:
+        return []
+    text = hit.read_text(errors='replace')[:4000]
+    return re.findall(r'https?://[^\s)\]>]+', text)
+
+
+def _acl_id(url: str) -> str | None:
+    m = re.search(r'aclanthology\.org/([A-Za-z0-9.\-]+?)(?:\.pdf)?/?(?:[#?]|$)', url)
+    return m.group(1) if m else None
+
+
+def extract_paper_ref(it: dict) -> tuple[bool, str | None, str | None, str | None]:
+    """Return (is_paper, s2_lookup_id, arxiv_id, doi) for a Reading List item."""
+    url = it.get('url', '')
+    details = it.get('details', '')
+    urls = [url, *re.findall(r'https?://[^\s)\]>]+', details)]
+    if url.startswith(WIKI):
+        if it.get('section', '').lower() in ('sources and reading notes', 'obsidian'):
+            return False, None, None, None
+        urls += _vault_note_urls(url[len(WIKI):])
+    aid = next((a for u in urls if (a := arxiv_id(u))), None)
+    doi = next((d for u in urls if (d := _doi_from_text(u))), None) or _doi_from_text(details)
+    s2hex = next((m.group(1) for u in urls if (m := re.search(r'semanticscholar\.org/paper/(?:[^/]+/)?([0-9a-f]{40})', u))), None)
+    acl = next((a for u in urls if (a := _acl_id(u))), None)
+    s2_lookup = f'ARXIV:{aid}' if aid else (s2hex if s2hex else (f'DOI:{doi}' if doi else (f'ACL:{acl}' if acl else None)))
+    if s2_lookup:
+        return True, s2_lookup, aid, doi
+    if any(h in url.lower() for h in _NON_PAPER_HOSTS):
+        return False, None, None, None
+    if any(h in u.lower() for u in urls for h in _SCHOLARLY_HOSTS):
+        return True, None, None, None
+    if re.search(r'\b(NeurIPS|ICML|ICLR|AAAI|IJCAI|GECCO|EMNLP|ACL|AISTATS|UAI|ECCV|CVPR|JMLR|TMLR|IEEE|ACM|Nature)\s+20\d\d\b', details):
+        return True, None, None, None
+    return False, None, None, None
+
+
+def _s2_post(endpoint: str, payload: dict, timeout: float = 35) -> list:
+    """POST to Semantic Scholar's batch API with polite retry/backoff on 429/5xx."""
+    import os
+    headers = {**AGENT, 'Content-Type': 'application/json'}
+    api_key = os.environ.get('S2_API_KEY', '').strip()
+    if api_key:
+        headers['x-api-key'] = api_key
+    url = f'https://api.semanticscholar.org/graph/v1/{endpoint.lstrip("/")}'
+    data = json.dumps(payload).encode()
+    for attempt in range(5):
+        try:
+            req = urllib.request.Request(url, data=data, headers=headers)
+            return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+        except urllib.error.HTTPError as err:
+            if err.code in (429, 500, 502, 503, 504) and attempt < 4:
+                time.sleep(3.0 * (attempt + 1))
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if attempt < 4:
+                time.sleep(2.5 * (attempt + 1))
+                continue
+            raise
+    return []
+
+
+def s2_papers_batch(lookup_ids: list[str], batch_size: int = 40) -> dict[str, dict]:
+    """Fetch paper metadata, authors, and citing papers (with citing authors) in batches."""
+    fields = 'title,year,publicationDate,venue,citationCount,authors,citations.title,citations.year,citations.publicationDate,citations.venue,citations.authors'
+    out: dict[str, dict] = {}
+    unique = sorted({k for k in lookup_ids if k})
+    for i in range(0, len(unique), batch_size):
+        chunk = unique[i:i + batch_size]
+        if i > 0:
+            time.sleep(2.2)
+        try:
+            got = _s2_post(f'paper/batch?fields={fields}', {'ids': chunk})
+        except Exception as err:
+            print(f'  S2 paper batch {i}-{i + len(chunk)} failed ({type(err).__name__}: {err})', flush=True)
+            continue
+        for k, rec in zip(chunk, got):
+            if rec:
+                out[k] = rec
+        print(f'  S2 papers: {min(i + batch_size, len(unique))}/{len(unique)} queried ({len(out)} matched)', flush=True)
+    return out
+
+
+def s2_authors_batch(author_ids: list[str], batch_size: int = 80) -> dict[str, dict]:
+    """Fetch author publication lists in batches to detect topic follow-ups and whether authors moved on."""
+    fields = 'name,papers.title,papers.year,papers.publicationDate,papers.venue'
+    out: dict[str, dict] = {}
+    unique = sorted({k for k in author_ids if k})
+    for i in range(0, len(unique), batch_size):
+        chunk = unique[i:i + batch_size]
+        if i > 0:
+            time.sleep(2.2)
+        try:
+            got = _s2_post(f'author/batch?fields={fields}', {'ids': chunk})
+        except Exception as err:
+            print(f'  S2 author batch {i}-{i + len(chunk)} failed ({type(err).__name__}: {err})', flush=True)
+            continue
+        for k, rec in zip(chunk, got):
+            if rec:
+                out[k] = rec
+        print(f'  S2 authors: {min(i + batch_size, len(unique))}/{len(unique)} queried ({len(out)} matched)', flush=True)
+    return out
+
+
+def _is_peer_venue(venue: str | None) -> bool:
+    if not venue or not venue.strip():
+        return False
+    low = venue.lower()
+    return not any(p in low for p in _PREPRINT_VENUES)
+
+
+def _s2_pub_date(rec: dict) -> str:
+    return rec.get('publicationDate') or (f"{rec['year']}-01-01" if rec.get('year') else '')
+
+
+def _s2_self_cites(paper: dict, pub: str, auth_ids: set[str], auth_names: set[str], seen_titles: set[str]) -> list[dict]:
+    self_cites: list[dict] = []
+    for c in (paper.get('citations') or []):
+        ct = c.get('title') or ''
+        cnt = _norm_title(ct)
+        if not cnt or cnt in seen_titles:
+            continue
+        c_ids = {a['authorId'] for a in (c.get('authors') or []) if a.get('authorId')}
+        c_names = {_norm_title(a.get('name', '')) for a in (c.get('authors') or []) if a.get('name')}
+        c_pub = _s2_pub_date(c)
+        if ((auth_ids & c_ids) or (auth_names & c_names)) and (not pub or not c_pub or c_pub >= pub):
+            seen_titles.add(cnt)
+            self_cites.append(dict(title=ct, date=c_pub, venue=(c.get('venue') or None), signal='self_cite'))
+    self_cites.sort(key=lambda x: x.get('date') or '', reverse=True)
+    return self_cites
+
+
+def _s2_author_topic_followups(authors: list[dict], author_map: dict[str, dict], pub: str,
+                               tt: set[str], seen_titles: set[str]) -> tuple[list[dict], int]:
+    key_ids = list(dict.fromkeys(
+        a['authorId'] for a in (authors[:1] + authors[-1:]) if a.get('authorId')
+    ))
+    topic_followups: list[dict] = []
+    later_other_count = 0
+    for aid in key_ids:
+        for ap in ((author_map.get(aid) or {}).get('papers') or []):
+            at = ap.get('title') or ''
+            ant = _norm_title(at)
+            a_pub = _s2_pub_date(ap)
+            if not ant or ant in seen_titles or not a_pub or (pub and a_pub <= pub):
+                continue
+            overlap = sorted(tt & _content_tokens(at))
+            if len(tt) >= 2 and len(overlap) >= 2:
+                seen_titles.add(ant)
+                topic_followups.append(dict(title=at, date=a_pub, venue=(ap.get('venue') or None),
+                                            signal='author_topic', overlap=overlap))
+            else:
+                later_other_count += 1
+    topic_followups.sort(key=lambda x: x.get('date') or '', reverse=True)
+    return topic_followups, later_other_count
+
+
+def analyze_s2_continuity(it: dict, paper: dict, author_map: dict[str, dict],
+                          today: datetime.date | None = None) -> dict:
+    """Analyze author continuation from a Semantic Scholar paper record + author publication lists."""
+    title = paper.get('title') or it['title']
+    nt, tt = _norm_title(title), _content_tokens(title)
+    pub = _s2_pub_date(paper)
+    venue = (paper.get('venue') or '').strip() or None
+    details = it.get('details', '')
+    detail_conf = re.search(r'\b(NeurIPS|ICML|ICLR|AAAI|IJCAI|GECCO|EMNLP|ACL|AISTATS|UAI|ECCV|CVPR|JMLR|TMLR|GPTP|IEEE|ACM|Nature)\s+(?:[XVI]+\s+)?20\d\d\b', details)
+    has_detail_conf = bool(detail_conf) and 'workshop' not in details.lower()
+    is_peer = _is_peer_venue(venue) or has_detail_conf
+    if not _is_peer_venue(venue) and has_detail_conf:
+        venue = detail_conf.group(0)
+    cites = paper.get('citationCount')
+    authors = paper.get('authors') or []
+    auth_ids = {a['authorId'] for a in authors if a.get('authorId')}
+    auth_names = {_norm_title(a.get('name', '')) for a in authors if a.get('name')}
+
+    seen_titles = {nt}
+    self_cites = _s2_self_cites(paper, pub, auth_ids, auth_names, seen_titles)
+    topic_followups, later_other_count = _s2_author_topic_followups(authors, author_map, pub, tt, seen_titles)
+
+    status = classify_continuity(pub, is_peer, cites, self_cites, topic_followups, today=today)
+    return dict(
+        status=status, source='semantic_scholar', matched_title=title, publication_date=pub,
+        venue=venue, peer_reviewed=is_peer, cited_by_count=cites,
+        authors=[a['name'] for a in authors[:5] if a.get('name')],
+        self_citing_followups=self_cites[:5], author_topic_followups=topic_followups[:5],
+        authors_published_other_work_later=later_other_count > 0,
+        later_other_papers_count=later_other_count,
+        checked=str(today or datetime.date.today()),
+    )
+
+
+def classify_continuity(pub_date: str | None, is_peer_reviewed: bool, citations: int | None,
+                        self_cites: list[dict], topic_followups: list[dict],
+                        today: datetime.date | None = None) -> str:
+    """Classify author continuation status from verified follow-ups, publication age, venue, and citations."""
+    if self_cites or topic_followups:
+        return 'continued'
+    ref_day = today or datetime.date.today()
+    age_days = None
+    if pub_date and len(pub_date) >= 10:
+        try:
+            age_days = (ref_day - datetime.date.fromisoformat(pub_date[:10])).days
+        except ValueError:
+            age_days = None
+    if age_days is not None and age_days < 365:
+        return 'recent'
+    if is_peer_reviewed or (citations is not None and citations >= 20):
+        return 'no_author_followup'
+    return 'stalled'
+
+
+def continuity_note(rec: dict) -> str:
+    """Short factual line appended to a Jev card when continuity data is available."""
+    st = rec.get('status')
+    cites = rec.get('cited_by_count')
+    cite_str = f'{cites} citations' if cites is not None else 'citations unknown'
+    pub = (rec.get('publication_date') or '')[:7]
+    if st == 'continued':
+        fups = (rec.get('self_citing_followups') or []) + (rec.get('author_topic_followups') or [])
+        top = fups[0]
+        return f'Author continuity: continued by authors (e.g. "{top["title"]}", {(top.get("date") or "")[:7]}); {cite_str}. '
+    if st == 'stalled':
+        venue = rec.get('venue') or 'preprint'
+        moved = '; authors published later work on other topics' if rec.get('authors_published_other_work_later') else ''
+        return f'Author continuity: no author follow-up found since {pub} ({venue}, {cite_str}{moved}; appears stalled). '
+    if st == 'no_author_followup':
+        venue = rec.get('venue') or 'published'
+        return f'Author continuity: no subsequent author follow-up found since {pub} ({venue}, {cite_str}). '
+    if st == 'recent':
+        return f'Author continuity: recent ({pub}, {cite_str}). '
+    return ''
+
+
+def load_continuity() -> dict:
+    path = OUT / 'continuity.json'
+    return json.loads(path.read_text()).get('items', {}) if path.exists() else {}
+
+
+def _continuity_targets(its: list[dict], top: int | None) -> tuple[list[dict], dict[str, int]]:
+    by_id = {it['id']: it for it in its}
+    if not (OUT / 'ranking.json').exists():
+        return (its[:top] if top else its), {}
+    rk = json.loads((OUT / 'ranking.json').read_text()).get('ranking', [])
+    rank_pos = {x['id']: x['rank'] for x in rk}
+    ordered = [by_id[x['id']] for x in rk if x['id'] in by_id] + [it for it in its if it['id'] not in rank_pos]
+    return (ordered[:top] if top else ordered), rank_pos
+
+
+def _print_continuity_report(target: list[dict], cleaned: dict, rank_pos: dict[str, int], counts: dict[str, int]) -> None:
+    print('summary:', json.dumps(counts))
+    stalled = [it for it in target if cleaned.get(it['id'], {}).get('status') == 'stalled']
+    if stalled:
+        print(f'\nStalled preprints/workshops with no author follow-up ({len(stalled)}):')
+        for it in stalled[:25]:
+            r = cleaned[it['id']]
+            rk_str = f"#{rank_pos[it['id']]:>3}" if it['id'] in rank_pos else '   -'
+            moved = ' [authors moved to other topics]' if r.get('authors_published_other_work_later') else ''
+            print(f"  {rk_str}  {it['title']}  ({r.get('publication_date', '')[:7]}, {r.get('venue') or 'preprint'}, cites={r.get('cited_by_count')}){moved}")
+    continued = [it for it in target if cleaned.get(it['id'], {}).get('status') == 'continued']
+    if continued:
+        print(f'\nTop continued lines of work ({len(continued)} total):')
+        for it in continued[:15]:
+            r = cleaned[it['id']]
+            fups = (r.get('self_citing_followups') or []) + (r.get('author_topic_followups') or [])
+            rk_str = f"#{rank_pos[it['id']]:>3}" if it['id'] in rank_pos else '   -'
+            print(f"  {rk_str}  {it['title']}  -> {fups[0]['title']} ({(fups[0].get('date') or '')[:7]}, {fups[0]['signal']})")
+
+
+def _continuity_record(it: dict, ref: tuple[bool, str | None, str | None, str | None],
+                       paper_map: dict[str, dict], author_map: dict[str, dict], today: datetime.date) -> dict:
+    is_p, s2k, aid, _ = ref
+    if not is_p:
+        return dict(status='non_paper', checked=str(today))
+    if s2k and s2k in paper_map:
+        return analyze_s2_continuity(it, paper_map[s2k], author_map, today=today)
+    yr_m = re.search(r'\b(202[56])\b', it.get('details', ''))
+    if yr_m and int(yr_m.group(1)) >= today.year:
+        return dict(status='recent', source='reading_list_metadata',
+                    publication_date=f'{yr_m.group(1)}-01-01', checked=str(today))
+    return dict(status='unresolved', arxiv_id=aid, checked=str(today))
+
+
+def continuity(top: int | None = None, refresh: bool = False) -> None:
+    """Check via Semantic Scholar batch APIs whether each Reading List paper's authors continued the work."""
+    items()
+    its = json.loads((OUT / 'items.json').read_text())
+    target, rank_pos = _continuity_targets(its, top)
+    path = OUT / 'continuity.json'
+    have = json.loads(path.read_text()).get('items', {}) if path.exists() else {}
+    todo = [it for it in target if refresh or it['id'] not in have or have[it['id']].get('status') == 'error']
+    print(f'checking author continuity for {len(todo)} of {len(target)} items ({len(target) - len(todo)} cached)', flush=True)
+
+    today = datetime.date.today()
+    refs = {it['id']: extract_paper_ref(it) for it in todo}
+    s2_ids = [s2k for is_p, s2k, _, _ in refs.values() if is_p and s2k]
+    paper_map = s2_papers_batch(s2_ids) if s2_ids else {}
+    author_ids_needed = [
+        a['authorId']
+        for it in todo
+        for p in ([paper_map[refs[it['id']][1]]] if refs[it['id']][0] and refs[it['id']][1] in paper_map else [])
+        for a in ((p.get('authors') or [])[:1] + (p.get('authors') or [])[-1:])
+        if a.get('authorId')
+    ]
+    author_map = s2_authors_batch(author_ids_needed) if author_ids_needed else {}
+    for it in todo:
+        have[it['id']] = _continuity_record(it, refs[it['id']], paper_map, author_map, today)
+
+    active_ids = {it['id'] for it in its}
+    cleaned = {k: v for k, v in have.items() if k in active_ids}
+    counts: dict[str, int] = {}
+    for it in target:
+        st = cleaned.get(it['id'], {}).get('status', 'unchecked')
+        counts[st] = counts.get(st, 0) + 1
+    out = dict(updated=time.strftime('%Y-%m-%d %H:%M'), checked_count=len(cleaned), summary=counts, items=cleaned)
+    tmp = OUT / 'continuity.json.tmp'
+    tmp.write_text(json.dumps(out, indent=1, ensure_ascii=False))
+    tmp.replace(path)
+    _print_continuity_report(target, cleaned, rank_pos, counts)
+
+
+def ask(chooser, pairs: list[tuple[dict, dict]], cs: dict, run_id: str | None = None, cont: dict | None = None) -> list[float]:
     """P(first item preferred) per pair, from one Jev request holding every pair as its own question."""
+    cont = cont or {}
     questions = {f'p{i}': {'type': 'choice', 'instructions': QUESTION,
-                           'criteria': {'A': card(a, cs[a['id']]), 'B': card(b, cs[b['id']])}} for i, (a, b) in enumerate(pairs)}
+                           'criteria': {'A': card(a, cs[a['id']], cont.get(a['id'])),
+                                        'B': card(b, cs[b['id']], cont.get(b['id']))}} for i, (a, b) in enumerate(pairs)}
     state = {'asking_about': 'reading-list ranking', 'project': BRIEF}
     if run_id:
         state['run_id'] = run_id
@@ -317,13 +718,13 @@ def pilot(n: int = 30) -> None:
 BATCH, PRIOR, SEED = 40, 0.1, 40301
 
 
-def judge(chooser, pairs: list[tuple[dict, dict]], cs: dict, log, run_id: str | None = None) -> list[float]:
+def judge(chooser, pairs: list[tuple[dict, dict]], cs: dict, log, run_id: str | None = None, cont: dict | None = None) -> list[float]:
     """P(first preferred) per pair, averaged over both orders; every judgment appended to log."""
     out = []
     for i in range(0, len(pairs), BATCH):
         chunk = pairs[i:i + BATCH]
-        f = ask(chooser, chunk, cs, run_id=run_id)
-        r = ask(chooser, [(b, a) for a, b in chunk], cs, run_id=run_id)
+        f = ask(chooser, chunk, cs, run_id=run_id, cont=cont)
+        r = ask(chooser, [(b, a) for a, b in chunk], cs, run_id=run_id, cont=cont)
         for (a, b), pf, pr in zip(chunk, f, r):
             p = (pf + 1 - pr) / 2
             rec = dict(a=a['id'], b=b['id'], p_forward=pf, p_reversed_b=pr, p_a=p)
@@ -355,6 +756,7 @@ def rank() -> None:
     cards()
     its = json.loads((OUT / 'items.json').read_text())
     cs = json.loads((OUT / 'cards.json').read_text())
+    cont = load_continuity()
     order = its[:]
     random.Random(SEED).shuffle(order)                         # mix shelves before sorting
     run_id = f"rank-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -369,7 +771,7 @@ def rank() -> None:
                 live = [m for m in merges if m[2] < len(m[0]) and m[3] < len(m[1])]
                 if not live:
                     break
-                ps = judge(chooser, [(m[0][m[2]], m[1][m[3]]) for m in live], cs, log, run_id=run_id)
+                ps = judge(chooser, [(m[0][m[2]], m[1][m[3]]) for m in live], cs, log, run_id=run_id, cont=cont)
                 for m, p in zip(live, ps):
                     if p >= 0.5:
                         m[4].append(m[0][m[2]]); m[2] += 1
@@ -423,9 +825,10 @@ def axes() -> None:
     import jev_client
     its = json.loads((OUT / 'items.json').read_text())
     cs = json.loads((OUT / 'cards.json').read_text())
+    cont = load_continuity()
     run_id = f"axes-{time.strftime('%Y%m%d-%H%M%S')}"
     chooser = jev_client.JevChooser(OUT / 'jev-calls.jsonl')
-    out = score_axes(chooser, its, cs, run_id=run_id)
+    out = score_axes(chooser, its, cs, run_id=run_id, cont=cont)
     tmp = OUT / 'axes.json.tmp'
     tmp.write_text(json.dumps(dict(run_id=run_id, updated=time.strftime('%Y-%m-%d %H:%M'),
                                    axes={k: dict(question=q, levels=l) for k, (q, l) in AXES.items()},
@@ -434,11 +837,12 @@ def axes() -> None:
     print(f'{len(out)} items scored, {chooser.usage["calls"]} calls, ${chooser.dollars():.3f}')
 
 
-def score_axes(chooser, its: list[dict], cs: dict, run_id: str | None = None) -> dict:
+def score_axes(chooser, its: list[dict], cs: dict, run_id: str | None = None, cont: dict | None = None) -> dict:
+    cont = cont or {}
     out = {}
     for i in range(0, len(its), 20):
         chunk = its[i:i + 20]
-        qs = {f'{ax}_{it["id"]}': {'type': 'score', 'instructions': f'{q} Item: {card(it, cs[it["id"]])}',
+        qs = {f'{ax}_{it["id"]}': {'type': 'score', 'instructions': f'{q} Item: {card(it, cs[it["id"]], cont.get(it["id"]))}',
                                    'criteria': {str(n): lv for n, lv in enumerate(levels)}}
               for it in chunk for ax, (q, levels) in AXES.items()}
         state = {'asking_about': 'reading-list decision matrix', 'project': BRIEF}
@@ -505,13 +909,13 @@ def audit_pairs(order: list[str], its: dict, comps: list[dict] | None = None) ->
 
 
 def place(chooser, its: dict, cs: dict, order: list[str], new: list[str], staged: list[dict],
-          existing: list[dict], run_id: str | None = None) -> list[str]:
+          existing: list[dict], run_id: str | None = None, cont: dict | None = None) -> list[str]:
     """Binary-search every new item into order in lockstep, then judge each against its two new neighbours."""
     lo, hi = {k: 0 for k in new}, {k: len(order) for k in new}
     while any(lo[k] < hi[k] for k in new):
         live = [k for k in new if lo[k] < hi[k]]
         mids = {k: (lo[k] + hi[k]) // 2 for k in live}
-        for k, p in zip(live, judge(chooser, [(its[k], its[order[mids[k]]]) for k in live], cs, staged, run_id=run_id)):
+        for k, p in zip(live, judge(chooser, [(its[k], its[order[mids[k]]]) for k in live], cs, staged, run_id=run_id, cont=cont)):
             if p >= 0.5:
                 hi[k] = mids[k]
             else:
@@ -523,7 +927,7 @@ def place(chooser, its: dict, cs: dict, order: list[str], new: list[str], staged
     nb = [(its[k], its[placed[j]]) for k in new for j in (placed.index(k) - 1, placed.index(k) + 1)
           if 0 <= j < len(placed) and (k, placed[j]) not in done and (placed[j], k) not in done]
     if nb:
-        judge(chooser, nb, cs, staged, run_id=run_id)
+        judge(chooser, nb, cs, staged, run_id=run_id, cont=cont)
     return placed
 
 
@@ -540,6 +944,7 @@ def insert() -> None:
     cards()
     its = {it['id']: it for it in json.loads((OUT / 'items.json').read_text())}
     cs = json.loads((OUT / 'cards.json').read_text())
+    cont = load_continuity()
     order = [x['id'] for x in old['ranking'] if x['id'] in its]
     removed = [x['id'] for x in old['ranking'] if x['id'] not in its]
     new = [k for k in its if k not in set(order)]
@@ -547,12 +952,12 @@ def insert() -> None:
     staged: list[dict] = []
     run_id = f"insert-{time.strftime('%Y%m%d-%H%M%S')}"
     chooser = jev_client.JevChooser(OUT / 'jev-calls.jsonl')
-    placed = place(chooser, its, cs, order, new, staged, existing_comps, run_id=run_id) if new else order[:]
-    judge(chooser, audit_pairs(placed, its, existing_comps + staged), cs, staged, run_id=run_id)
+    placed = place(chooser, its, cs, order, new, staged, existing_comps, run_id=run_id, cont=cont) if new else order[:]
+    judge(chooser, audit_pairs(placed, its, existing_comps + staged), cs, staged, run_id=run_id, cont=cont)
     ax = json.loads((OUT / 'axes.json').read_text())
     if new:
         calls_before, dollars_before = chooser.usage['calls'], chooser.dollars()
-        ax['scores'].update(score_axes(chooser, [its[k] for k in new], cs, run_id=run_id))
+        ax['scores'].update(score_axes(chooser, [its[k] for k in new], cs, run_id=run_id, cont=cont))
         ax['calls'] = ax.get('calls', 0) + (chooser.usage['calls'] - calls_before)
         ax['dollars'] = ax.get('dollars', 0.0) + (chooser.dollars() - dollars_before)
         ax['updated'] = time.strftime('%Y-%m-%d %H:%M')
@@ -596,6 +1001,13 @@ def save() -> None:
     cards_tmp = dest / 'cards.json.tmp'
     cards_tmp.write_text(json.dumps(filtered_cards, indent=1, ensure_ascii=False))
     cards_tmp.replace(dest / 'cards.json')
+    if (OUT / 'continuity.json').exists():
+        cont_raw = json.loads((OUT / 'continuity.json').read_text())
+        cont_raw['items'] = {k: v for k, v in cont_raw.get('items', {}).items() if k in active_ids}
+        cont_raw['checked_count'] = len(cont_raw['items'])
+        cont_tmp = dest / 'continuity.json.tmp'
+        cont_tmp.write_text(json.dumps(cont_raw, indent=1, ensure_ascii=False))
+        cont_tmp.replace(dest / 'continuity.json')
     gz_tmp = dest / 'jev-calls.jsonl.gz.tmp'
     with (OUT / 'jev-calls.jsonl').open('rb') as src, gzip.open(gz_tmp, 'wb') as gz:
         shutil.copyfileobj(src, gz)                             # every question Jev saw and every probability it gave
@@ -638,5 +1050,15 @@ def fill() -> None:
     print(f'{changed} Rank cells updated')
 
 
+def _cli_continuity() -> None:
+    args = sys.argv[2:]
+    top = None
+    refresh = '--refresh' in args
+    if '--top' in args:
+        top = int(args[args.index('--top') + 1])
+    continuity(top=top, refresh=refresh)
+
+
 if __name__ == '__main__':
-    {'items': items, 'cards': cards, 'pilot': pilot, 'rank': rank, 'axes': axes, 'insert': insert, 'save': save, 'fill': fill}[sys.argv[1]]()
+    {'items': items, 'cards': cards, 'continuity': _cli_continuity, 'pilot': pilot, 'rank': rank, 'axes': axes,
+     'insert': insert, 'save': save, 'fill': fill}[sys.argv[1]]()

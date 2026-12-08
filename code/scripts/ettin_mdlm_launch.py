@@ -361,6 +361,21 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         help='Enable CUDA amp_bf16 (forbidden on MPS)',
     ),
     _KnobSpec(
+        field='tf32', flag='--tf32', scopes=frozenset({'train', 'supervisor'}),
+        kind='bool_optional', default=True, render_policy='if_non_default',
+        help='Enable CUDA TensorFloat-32 matmul/cuDNN precision for float32 ops (default: True; no-op on CPU/MPS)',
+    ),
+    _KnobSpec(
+        field='pin_memory', flag='--pin-memory', scopes=frozenset({'train', 'supervisor'}),
+        kind='bool_optional', default=True, render_policy='if_non_default',
+        help='Pin host batch memory for non-blocking CUDA transfers (default: True; no-op on CPU/MPS)',
+    ),
+    _KnobSpec(
+        field='prefetch_batches', flag='--prefetch-batches', scopes=frozenset({'train', 'supervisor'}),
+        arg_type=_nonneg_int, default=2, render_policy='if_non_default',
+        help='Background batch prefetch queue depth (0 disables background prefetching; default: 2)',
+    ),
+    _KnobSpec(
         field='grad_checkpointing', flag='--grad-checkpointing',
         scopes=frozenset({'train', 'supervisor', 'preflight'}),
         kind='store_true', default=False, render_policy='if_non_default',
@@ -392,6 +407,18 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         field='unguided_legality_teams', flag='--unguided-legality-teams', scopes=frozenset({'train', 'supervisor'}),
         arg_type=_nonneg_int, default=None, render_policy='always',
         help='Unguided (ask=n/a, g=1.0) paired-seed teams sampled per epoch for checkpoint selection',
+    ),
+    _KnobSpec(
+        field='guided_decoding_order', flag='--guided-decoding-order', scopes=frozenset({'train', 'supervisor'}),
+        choices=esample.DECODING_ORDERS, default=esample.DEFAULT_GUIDED_DECODING_ORDER,
+        render_policy='if_non_default',
+        help='Decoding order for guided per-epoch legality sampling (default: confidence)',
+    ),
+    _KnobSpec(
+        field='unguided_decoding_order', flag='--unguided-decoding-order', scopes=frozenset({'train', 'supervisor'}),
+        choices=esample.DECODING_ORDERS, default=esample.DEFAULT_UNGUIDED_DECODING_ORDER,
+        render_policy='if_non_default',
+        help='Decoding order for unguided per-epoch legality sampling and checkpoint selection (default: random)',
     ),
     _KnobSpec(
         field='max_train_rows', flag='--max-train-rows', scopes=frozenset({'train'}),
@@ -460,6 +487,8 @@ def _validate_batch_and_horizon(cfg: TrainConfig) -> None:
         raise ValueError(f'worse_than_control_patience must be >= 1, got {cfg.worse_than_control_patience}')
     if int(cfg.worse_than_control_after_epoch) < 0:
         raise ValueError(f'worse_than_control_after_epoch must be >= 0, got {cfg.worse_than_control_after_epoch}')
+    if int(cfg.prefetch_batches) < 0:
+        raise ValueError(f'prefetch_batches must be >= 0, got {cfg.prefetch_batches}')
 
 
 def _validate_lr_schedule(cfg: TrainConfig) -> None:
@@ -500,6 +529,8 @@ def _validate_recipe_and_selection(cfg: TrainConfig) -> None:
             'best_metric="unguided_illegal_share" requires unguided_legality_teams >= 1 '
             f'(got {cfg.unguided_legality_teams})'
         )
+    esample.validate_decoding_order(cfg.guided_decoding_order)
+    esample.validate_decoding_order(cfg.unguided_decoding_order)
     if cfg.global_attn_every_n_layers is not None and int(cfg.global_attn_every_n_layers) < 1:
         raise ValueError(f'global_attn_every_n_layers must be >= 1 or None, got {cfg.global_attn_every_n_layers}')
     eobj.validate_mask_mix(cfg.mask_mix)
@@ -654,6 +685,9 @@ class TrainConfig:
     seed: int = 0
     device: str = 'auto'
     amp_bf16: bool = False
+    tf32: bool = True
+    pin_memory: bool = True
+    prefetch_batches: int = 2
     grad_checkpointing: bool = False
     legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS
     legality_steps: int = esample.DEFAULT_STEPS
@@ -662,6 +696,8 @@ class TrainConfig:
     legality_guidance: float = esample.DEFAULT_GUIDANCE
     legality_seed: int = esample.DEFAULT_LEGALITY_SEED
     unguided_legality_teams: int | None = None
+    guided_decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER
+    unguided_decoding_order: str = esample.DEFAULT_UNGUIDED_DECODING_ORDER
     matched_epochs: tuple[int, ...] = edata.MATCHED_EPOCHS
     max_train_rows: int | None = None
     max_val_rows: int | None = None
@@ -1200,6 +1236,10 @@ class EttinLaunch:
         ]
         if self.amp_bf16:
             cmd.append('--amp-bf16')
+        if self.config.guided_decoding_order != esample.DEFAULT_GUIDED_DECODING_ORDER:
+            cmd.extend(['--guided-decoding-order', self.config.guided_decoding_order])
+        if self.config.unguided_decoding_order != esample.DEFAULT_UNGUIDED_DECODING_ORDER:
+            cmd.extend(['--unguided-decoding-order', self.config.unguided_decoding_order])
         cmd.extend([
             '--auto-batch',
             '--target-vram-frac', str(float(self.config.target_vram_frac)),

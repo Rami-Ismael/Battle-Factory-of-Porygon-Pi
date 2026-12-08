@@ -951,6 +951,9 @@ def run_phase_bundle_smoke(
     passed = bool(
         sep['passed']
         and loaded_meta.get('global_attn_every_n_layers') == 1
+        and loaded_meta.get('unguided_decoding_order') == esample.DEFAULT_UNGUIDED_DECODING_ORDER
+        and trunk_rec.get('unguided_decoding_order') == esample.DEFAULT_UNGUIDED_DECODING_ORDER
+        and cd_rec.get('unguided_decoding_order') == esample.DEFAULT_UNGUIDED_DECODING_ORDER
         and len(loaded_meta.get('layer_types') or ()) == 7
         and all(lt == 'full_attention' for lt in (loaded_meta.get('layer_types') or ()))
         and np.isfinite(last['val_loss'])
@@ -970,6 +973,8 @@ def run_phase_bundle_smoke(
             'best_epoch': trunk_rec['best_epoch'],
             'best_metric': trunk_rec['best_metric'],
             'best_metric_value': trunk_rec['best_metric_value'],
+            'guided_decoding_order': trunk_rec.get('guided_decoding_order'),
+            'unguided_decoding_order': trunk_rec.get('unguided_decoding_order'),
             'ep0_val_unweighted_ce': trunk_rec['curves'][0]['val_unweighted_ce'],
             'final_val_unweighted_ce': last['val_unweighted_ce'],
             'final_val_loss': last['val_loss'],
@@ -979,6 +984,8 @@ def run_phase_bundle_smoke(
             'final_illegal_share': last.get('illegal_share'),
         },
         'cooldown_summary': {
+            'guided_decoding_order': cd_rec.get('guided_decoding_order'),
+            'unguided_decoding_order': cd_rec.get('unguided_decoding_order'),
             'ep0_val_unweighted_ce': cd_rec['curves'][0]['val_unweighted_ce'],
             'final_val_unweighted_ce': cd_last['val_unweighted_ce'],
             'final_lr': cd_last.get('learning_rate'),

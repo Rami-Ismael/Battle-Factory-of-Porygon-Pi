@@ -45,6 +45,8 @@ _LEGACY_PROVENANCE_DEFAULTS: dict[str, Any] = {
     'mask_mix': [0.0, 0.0, 1.0],
     'loss_weighting': 'inv_t',
     'init_from_checkpoint': None,
+    'guided_decoding_order': 'confidence',
+    'unguided_decoding_order': 'confidence',
 }
 _SCALAR_STOP_METRICS = frozenset({'val_loss', 'val_unweighted_ce'})
 
@@ -118,6 +120,22 @@ def resolve_amp_bf16(requested: bool, device: torch.device) -> bool:
     if device.type == 'cuda':
         return bool(requested and torch.cuda.is_bf16_supported())
     return False
+
+
+def configure_cuda_accelerator(device: torch.device, *, enable_tf32: bool = True) -> dict[str, bool]:
+    """Configure CUDA TensorFloat-32 matmul/cuDNN precision and report active TF32 flags (`#621`)."""
+    if device.type != 'cuda':
+        return {'tf32_matmul': False, 'tf32_cudnn': False}
+    flag = bool(enable_tf32)
+    torch.backends.cuda.matmul.allow_tf32 = flag
+    if hasattr(torch.backends, 'cudnn'):
+        torch.backends.cudnn.allow_tf32 = flag
+    if hasattr(torch, 'set_float32_matmul_precision'):
+        torch.set_float32_matmul_precision('high' if flag else 'highest')
+    return {
+        'tf32_matmul': bool(torch.backends.cuda.matmul.allow_tf32),
+        'tf32_cudnn': bool(getattr(getattr(torch.backends, 'cudnn', None), 'allow_tf32', False)),
+    }
 
 
 def _tok_embeddings(model: torch.nn.Module) -> torch.nn.Module | None:
@@ -271,7 +289,15 @@ def build_model(
     return model
 
 
-def _select_positions(tensor: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+def _select_positions(
+    tensor: torch.Tensor,
+    positions: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
+) -> torch.Tensor:
+    if isinstance(positions, tuple):
+        if len(positions) != 2:
+            raise ValueError(f'Coordinate tuple positions must have length 2 (row_idx, col_idx), got {len(positions)}')
+        row_idx, col_idx = positions
+        return tensor[row_idx.to(device=tensor.device, dtype=torch.long), col_idx.to(device=tensor.device, dtype=torch.long)]
     if positions.dtype == torch.bool:
         if positions.ndim != 2 or tuple(positions.shape) != tuple(tensor.shape[:2]):
             raise ValueError(
@@ -295,9 +321,9 @@ def sparse_slot_logits(
     model: torch.nn.Module,
     input_ids: torch.Tensor,
     attention_mask: torch.Tensor,
-    positions: torch.Tensor,
+    positions: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
 ) -> torch.Tensor:
-    """Project logits strictly at `positions` (2D bool mask or 1D/2D integer indices) with full-head parity."""
+    """Project logits strictly at `positions` (2D bool mask, `(row_idx, col_idx)` tuple, or 1D/2D integer indices)."""
     if attention_mask.ndim != 2:
         raise ValueError(f'ModernBERT requires a 2D (B, L) attention_mask, got shape {tuple(attention_mask.shape)}')
     if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
@@ -419,6 +445,8 @@ def save_ema_checkpoint(
     best_unreadable_share: float | None = None,
     best_errors_per_team: float | None = None,
     best_val_loss_at_best_epoch: float | None = None,
+    guided_decoding_order: str | None = None,
+    unguided_decoding_order: str | None = None,
     config: dict[str, Any] | None = None,
     global_attn_every_n_layers: int | None = None,
 ) -> Path:
@@ -427,6 +455,9 @@ def save_ema_checkpoint(
     mcfg = getattr(ema_model, 'config', None)
     attn_n = getattr(mcfg, 'global_attn_every_n_layers', global_attn_every_n_layers)
     layer_types = list(getattr(mcfg, 'layer_types', ()) or ()) or None
+    cfg_dict = dict(config) if config is not None else {}
+    eff_guided_order = guided_decoding_order or cfg_dict.get('guided_decoding_order') or 'confidence'
+    eff_unguided_order = unguided_decoding_order or cfg_dict.get('unguided_decoding_order') or 'confidence'
     payload: dict[str, Any] = {
         'model_state_dict': _cpu_state_dict(ema_model),
         'scale': scale,
@@ -449,7 +480,9 @@ def save_ema_checkpoint(
         'best_illegal_share': None if best_illegal_share is None else float(best_illegal_share),
         'best_unreadable_share': None if best_unreadable_share is None else float(best_unreadable_share),
         'best_errors_per_team': None if best_errors_per_team is None else float(best_errors_per_team),
-        'config': dict(config) if config is not None else {},
+        'guided_decoding_order': str(eff_guided_order),
+        'unguided_decoding_order': str(eff_unguided_order),
+        'config': cfg_dict,
     }
     return atomic_save_torch(path, payload)
 
@@ -542,6 +575,8 @@ def _build_checkpoint_meta(
         'best_illegal_share': ck.get('best_illegal_share'),
         'best_unreadable_share': ck.get('best_unreadable_share'),
         'best_errors_per_team': ck.get('best_errors_per_team'),
+        'guided_decoding_order': str(ck.get('guided_decoding_order') or ck_cfg.get('guided_decoding_order') or 'confidence'),
+        'unguided_decoding_order': str(ck.get('unguided_decoding_order') or ck_cfg.get('unguided_decoding_order') or 'confidence'),
         'null_ask': null_ask,
         'shuffle_moves': bool(ck_cfg['shuffle_moves']) if 'shuffle_moves' in ck_cfg else None,
         'val_shuffle_slots': bool(ck_cfg['val_shuffle_slots']) if 'val_shuffle_slots' in ck_cfg else None,
@@ -686,6 +721,29 @@ def save_resume_state(
     )
 
 
+def _reconcile_optimizer_state(optimizer: torch.optim.Optimizer) -> None:
+    """Preserve target optimizer's `fused`/`foreach` policy and align `step` tensor device across resume (`#621`)."""
+    defaults = getattr(optimizer, 'defaults', None)
+    has_fused = isinstance(defaults, dict) and 'fused' in defaults
+    has_foreach = isinstance(defaults, dict) and 'foreach' in defaults
+    for group in optimizer.param_groups:
+        if has_fused:
+            group['fused'] = defaults['fused']
+        if has_foreach:
+            group['foreach'] = defaults['foreach']
+        want_device_step = bool(group.get('fused')) or bool(group.get('capturable'))
+        for param in group.get('params', ()):
+            st = optimizer.state.get(param)
+            if not isinstance(st, dict):
+                continue
+            step_t = st.get('step')
+            if isinstance(step_t, torch.Tensor):
+                if want_device_step:
+                    st['step'] = step_t.to(device=param.device, dtype=torch.float32)
+                elif step_t.device.type != 'cpu':
+                    st['step'] = step_t.to(device='cpu')
+
+
 def load_resume_state(
     resume_path: str | Path,
     model: torch.nn.Module,
@@ -709,6 +767,7 @@ def load_resume_state(
     model.to(dev)
     ema_model.to(dev)
     optimizer.load_state_dict(ck['optimizer_state_dict'])
+    _reconcile_optimizer_state(optimizer)
     if hasattr(stopper, 'load_legacy_stopper_state'):
         if isinstance(ck.get('selection_state'), dict):
             stopper.load_state_dict(ck['selection_state'])

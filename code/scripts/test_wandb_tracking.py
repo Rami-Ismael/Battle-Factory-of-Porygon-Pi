@@ -249,6 +249,8 @@ class WandbHelpers(unittest.TestCase):
             "best_errors_per_team": 0.75,
             "best_val_loss_at_best_epoch": 1.6,
             "stop_metric": "val_loss",
+            "guided_decoding_order": "confidence",
+            "unguided_decoding_order": "random",
             "best_val_loss": 1.2,
             "best_val_loss_epoch": 3,
             "stopped_epoch": 3,
@@ -258,6 +260,8 @@ class WandbHelpers(unittest.TestCase):
         self.assertEqual(sm["best_epoch"], 1)
         self.assertEqual(sm["best_metric"], "unguided_illegal_share")
         self.assertEqual(sm["stop_metric"], "val_loss")
+        self.assertEqual(sm["guided_decoding_order"], "confidence")
+        self.assertEqual(sm["unguided_decoding_order"], "random")
         self.assertEqual(sm["best_selection_key"], [0.375, 0.0, 0.75, 1.6])
         self.assertAlmostEqual(sm["best_metric_value"], 0.375)
         self.assertAlmostEqual(sm["best_illegal_share"], 0.375)

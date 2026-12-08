@@ -1,6 +1,6 @@
 {
- "run_id": "axes-20261129-171546",
- "updated": "2026-11-29 17:15",
+ "run_id": "axes-20261208-111529",
+ "updated": "2026-12-08 11:34",
  "axes": {
   "future": {
    "question": "After reading only its abstract: how much of a future does it have for the counter-team search?",
@@ -23,1944 +23,2292 @@
    ]
   }
  },
- "calls": 25,
- "dollars": 0.01116843,
+ "calls": 30,
+ "dollars": 0.015150366000000002,
  "scores": {
-  "u65ecb3945a": {
-   "future": 1.13,
-   "new": 0.82
-  },
-  "u1d659b1d99": {
-   "future": 0.12,
-   "new": 2.3
-  },
-  "u718c9c627d": {
-   "future": 1.4,
-   "new": 2.12
-  },
-  "ud8da2629e7": {
-   "future": 0.83,
-   "new": 2.01
-  },
-  "uaf1f4aefdd": {
-   "future": 1.23,
-   "new": 2.28
-  },
-  "u6d9c899168": {
-   "future": 0.8,
-   "new": 2.22
-  },
-  "ub9983cbb2d": {
-   "future": 0.31,
-   "new": 1.27
-  },
-  "u916e07f516": {
-   "future": 0.66,
+  "ubcf5eb40a6": {
+   "future": 2.74,
    "new": 2.49
   },
-  "u9bcb46d1f4": {
-   "future": 0.72,
-   "new": 2.27
-  },
-  "u47b7d44226": {
-   "future": 1.16,
-   "new": 1.2
-  },
-  "u75be30c6ca": {
-   "future": 2.19,
-   "new": 1.95
-  },
-  "ub3021d8bb3": {
-   "future": 0.5,
-   "new": 1.82
-  },
-  "uc7e06739cf": {
-   "future": 0.6,
-   "new": 1.19
-  },
-  "ua127ed0d45": {
-   "future": 0.09,
-   "new": 1.17
-  },
-  "ua73733f9b6": {
-   "future": 0.94,
+  "u80d4fb2527": {
+   "future": 0.65,
    "new": 2.25
   },
-  "u80419f68a6": {
-   "future": 0.81,
-   "new": 1.37
+  "ua87f32854c": {
+   "future": 1.99,
+   "new": 2.51
   },
-  "u950321804d": {
-   "future": 0.22,
-   "new": 2.25
-  },
-  "u25d2797a53": {
-   "future": 2.49,
-   "new": 1.8
-  },
-  "uc676808606": {
-   "future": 0.15,
-   "new": 2.77
-  },
-  "ufa3d5ef9b4": {
-   "future": 0.58,
-   "new": 1.32
-  },
-  "ueaabfd3233": {
-   "future": 0.55,
-   "new": 2.02
-  },
-  "u7293eef440": {
-   "future": 0.45,
-   "new": 2.03
-  },
-  "ufd1a06bcc1": {
-   "future": 0.6,
-   "new": 1.63
-  },
-  "uf065cb94bc": {
-   "future": 0.06,
-   "new": 1.95
-  },
-  "u362c750b1a": {
-   "future": 0.06,
-   "new": 2.27
-  },
-  "uc9ef749caf": {
-   "future": 1.1,
-   "new": 0.99
-  },
-  "u5b7473801a": {
-   "future": 1.37,
-   "new": 2.44
-  },
-  "u4f32ae7ac8": {
-   "future": 1.33,
-   "new": 2.08
-  },
-  "u366ceeca92": {
-   "future": 1.21,
-   "new": 1.4
-  },
-  "u2f51b17101": {
-   "future": 0.21,
-   "new": 2.29
-  },
-  "u4bec733a68": {
-   "future": 2.09,
-   "new": 1.41
-  },
-  "uf5002677ff": {
-   "future": 1.53,
-   "new": 1.62
-  },
-  "u8f4c98f52a": {
-   "future": 0.86,
-   "new": 0.58
-  },
-  "ua8e918d824": {
-   "future": 0.98,
-   "new": 1.47
-  },
-  "u188a0eb125": {
-   "future": 1.74,
-   "new": 1.8
-  },
-  "u3fa11dfa47": {
-   "future": 2.34,
-   "new": 1.89
-  },
-  "ufa9ebb4a32": {
-   "future": 1.95,
-   "new": 1.63
-  },
-  "u7673ac2876": {
-   "future": 2.16,
-   "new": 1.92
-  },
-  "uaa37d49a8a": {
-   "future": 1.74,
-   "new": 2.38
-  },
-  "u2e22216e9c": {
-   "future": 2.04,
-   "new": 2.13
-  },
-  "ucd7f542f52": {
-   "future": 2.01,
-   "new": 2.07
-  },
-  "u409247045b": {
-   "future": 1.72,
-   "new": 2.09
-  },
-  "ub223ac7048": {
-   "future": 1.47,
-   "new": 1.79
-  },
-  "ud5a7b970a1": {
-   "future": 1.79,
-   "new": 2.16
-  },
-  "u3bb67d5e6e": {
-   "future": 2.07,
-   "new": 1.76
-  },
-  "u8179799408": {
-   "future": 3.0,
-   "new": 1.39
-  },
-  "u45d8fe7389": {
-   "future": 2.64,
-   "new": 1.61
-  },
-  "uc7f5b845a7": {
-   "future": 2.22,
-   "new": 1.59
-  },
-  "u6f44f5cd80": {
-   "future": 2.15,
-   "new": 1.43
-  },
-  "u74daeef721": {
-   "future": 2.27,
-   "new": 1.8
-  },
-  "u9f75be822c": {
-   "future": 2.37,
-   "new": 1.78
-  },
-  "uc6b33a92a9": {
-   "future": 2.27,
-   "new": 1.82
-  },
-  "uf1cc7e3c24": {
-   "future": 1.95,
-   "new": 1.5
-  },
-  "u98813a469b": {
-   "future": 2.24,
-   "new": 1.84
-  },
-  "u816e7b63cc": {
-   "future": 2.15,
-   "new": 1.81
-  },
-  "ub881d0059c": {
-   "future": 1.88,
-   "new": 1.88
-  },
-  "u9932a37cdb": {
-   "future": 1.78,
-   "new": 2.12
-  },
-  "ucffc09e4f4": {
-   "future": 1.06,
-   "new": 1.95
-  },
-  "ub17498864a": {
-   "future": 2.45,
-   "new": 2.01
-  },
-  "u97f8977a4c": {
-   "future": 2.28,
-   "new": 1.65
-  },
-  "u747b8c8b23": {
-   "future": 1.79,
-   "new": 1.88
-  },
-  "uaa7f34eea0": {
-   "future": 2.32,
-   "new": 1.02
-  },
-  "ue187be70b1": {
-   "future": 2.59,
+  "ud6c44ec474": {
+   "future": 1.7,
    "new": 1.77
   },
-  "ueb30466c8f": {
-   "future": 2.18,
-   "new": 2.01
+  "u65b16921aa": {
+   "future": 0.32,
+   "new": 2.74
   },
-  "u71db9cf77e": {
-   "future": 1.86,
-   "new": 2.05
+  "uc672ded5e3": {
+   "future": 1.63,
+   "new": 1.45
   },
-  "ub4d572dae6": {
-   "future": 2.16,
-   "new": 1.72
+  "uf489a7ba23": {
+   "future": 1.48,
+   "new": 2.69
   },
-  "udc7c0f56bb": {
-   "future": 2.1,
-   "new": 1.92
+  "uaaa1b3db56": {
+   "future": 1.59,
+   "new": 2.35
   },
-  "uae21e5ffa2": {
-   "future": 1.45,
-   "new": 2.23
-  },
-  "uf1acb86253": {
-   "future": 2.82,
-   "new": 1.65
-  },
-  "u969d5cb038": {
-   "future": 2.93,
-   "new": 1.77
-  },
-  "udf3c82aa26": {
-   "future": 2.77,
-   "new": 1.85
-  },
-  "ud210a8b252": {
-   "future": 2.31,
-   "new": 1.83
-  },
-  "uef58a93188": {
-   "future": 2.15,
-   "new": 2.22
-  },
-  "u5e89d9c2aa": {
-   "future": 3.4,
-   "new": 1.79
-  },
-  "uaab9d09aff": {
-   "future": 1.52,
-   "new": 1.5
-  },
-  "u2771ea526f": {
-   "future": 2.32,
-   "new": 1.58
-  },
-  "u618a8554d3": {
-   "future": 2.63,
-   "new": 2.0
-  },
-  "u01fa1f00f1": {
-   "future": 2.92,
-   "new": 1.84
-  },
-  "u556e34b77e": {
-   "future": 1.66,
-   "new": 1.84
-  },
-  "u7aafd36298": {
-   "future": 1.36,
-   "new": 1.99
-  },
-  "ud372a55d78": {
-   "future": 1.83,
-   "new": 1.65
-  },
-  "u5972da352b": {
-   "future": 2.55,
-   "new": 1.42
-  },
-  "uc006c26a16": {
-   "future": 2.91,
-   "new": 1.63
-  },
-  "ua5f3bfc81e": {
-   "future": 2.32,
-   "new": 1.83
-  },
-  "u3b74563cbd": {
-   "future": 2.13,
-   "new": 1.97
-  },
-  "ubcee6055b0": {
-   "future": 2.03,
-   "new": 1.41
-  },
-  "u3969255a3c": {
-   "future": 2.56,
-   "new": 1.56
-  },
-  "ud17f33ac88": {
-   "future": 2.38,
-   "new": 1.43
-  },
-  "u14a4852746": {
-   "future": 2.61,
-   "new": 1.7
-  },
-  "u9d441669bf": {
-   "future": 2.63,
-   "new": 1.67
-  },
-  "u5494b279c9": {
-   "future": 2.81,
-   "new": 1.54
-  },
-  "u1c300ca0e6": {
-   "future": 3.01,
-   "new": 1.72
-  },
-  "u852431f2ec": {
-   "future": 2.67,
-   "new": 1.77
-  },
-  "u97da5d0b69": {
-   "future": 2.82,
-   "new": 1.99
-  },
-  "u0410bd8656": {
-   "future": 2.79,
-   "new": 1.59
-  },
-  "u353d21772e": {
-   "future": 2.32,
-   "new": 1.75
-  },
-  "u2d81c01299": {
-   "future": 2.78,
-   "new": 1.86
-  },
-  "ud1497131ba": {
-   "future": 2.69,
-   "new": 1.84
-  },
-  "u1315d5ee77": {
-   "future": 2.2,
-   "new": 1.65
-  },
-  "u559e982548": {
-   "future": 2.05,
-   "new": 1.83
-  },
-  "u56fc73f99b": {
-   "future": 1.85,
-   "new": 1.71
-  },
-  "u6df0d1eaf1": {
-   "future": 1.33,
-   "new": 1.71
-  },
-  "u23118dee5e": {
-   "future": 1.65,
-   "new": 1.92
-  },
-  "ue79cdd524a": {
-   "future": 2.59,
-   "new": 1.64
-  },
-  "ub8767eb60e": {
-   "future": 2.03,
-   "new": 1.86
-  },
-  "uea84ee7fe9": {
-   "future": 2.25,
-   "new": 1.96
-  },
-  "u48a3a83118": {
-   "future": 1.76,
-   "new": 2.19
-  },
-  "u8361929ff0": {
-   "future": 1.68,
-   "new": 2.3
-  },
-  "u1e531d7b71": {
+  "u50a3a5967b": {
    "future": 1.93,
-   "new": 2.11
-  },
-  "u560bda5611": {
-   "future": 1.16,
-   "new": 1.91
-  },
-  "u18cfe242c2": {
-   "future": 1.69,
-   "new": 1.92
-  },
-  "uca0ac6f0ca": {
-   "future": 2.2,
-   "new": 1.91
-  },
-  "u51360d90e5": {
-   "future": 2.36,
-   "new": 1.54
-  },
-  "uae8dcf79b6": {
-   "future": 2.04,
-   "new": 2.15
-  },
-  "u2ddfb87d32": {
-   "future": 1.66,
-   "new": 1.66
-  },
-  "uf85d407f07": {
-   "future": 1.55,
-   "new": 1.72
-  },
-  "u3031072d3d": {
-   "future": 2.44,
-   "new": 1.4
-  },
-  "u0395d29660": {
-   "future": 2.02,
-   "new": 1.08
-  },
-  "u406ba57b8f": {
-   "future": 2.21,
-   "new": 1.34
-  },
-  "u72691969d5": {
-   "future": 1.53,
-   "new": 1.33
-  },
-  "uf6d07c1038": {
-   "future": 1.38,
-   "new": 1.66
-  },
-  "ubc16a51877": {
-   "future": 1.84,
-   "new": 1.63
-  },
-  "ua9e00d6604": {
-   "future": 1.43,
-   "new": 1.37
-  },
-  "ub11d106028": {
-   "future": 1.47,
-   "new": 1.04
-  },
-  "u407b097548": {
-   "future": 2.0,
-   "new": 1.63
-  },
-  "u25329b5382": {
-   "future": 2.27,
-   "new": 1.83
-  },
-  "ufa1b244b51": {
-   "future": 1.85,
-   "new": 1.67
-  },
-  "ub765cf1627": {
-   "future": 2.33,
-   "new": 2.11
-  },
-  "ud1d4ac0db8": {
-   "future": 1.27,
-   "new": 2.18
-  },
-  "ub7d0c8384d": {
-   "future": 2.08,
-   "new": 1.83
-  },
-  "u7d30cd3a99": {
-   "future": 2.81,
    "new": 1.9
   },
-  "u2f01246729": {
-   "future": 1.79,
-   "new": 1.38
+  "uebd7428ded": {
+   "future": 1.33,
+   "new": 2.61
   },
-  "u1f3800915b": {
-   "future": 1.32,
-   "new": 1.1
+  "ud649999914": {
+   "future": 0.73,
+   "new": 2.21
   },
-  "u32ee120d3c": {
-   "future": 2.54,
-   "new": 1.93
-  },
-  "ubed6b2b8a9": {
-   "future": 2.02,
-   "new": 2.02
-  },
-  "u851da3344e": {
-   "future": 1.66,
-   "new": 1.38
-  },
-  "ud998a93005": {
-   "future": 2.15,
-   "new": 1.87
-  },
-  "ucb93f9f22c": {
-   "future": 1.29,
-   "new": 1.64
-  },
-  "u5f774a4748": {
-   "future": 2.14,
-   "new": 1.76
-  },
-  "u8b84a9c9d6": {
-   "future": 3.12,
-   "new": 1.92
-  },
-  "u23a14dc736": {
-   "future": 2.61,
-   "new": 1.73
-  },
-  "ufe514a428d": {
-   "future": 2.47,
-   "new": 1.57
-  },
-  "u3ad1226e0d": {
-   "future": 2.3,
-   "new": 1.65
-  },
-  "u0718061cfb": {
-   "future": 1.66,
-   "new": 1.22
-  },
-  "u5c463a5e01": {
-   "future": 1.91,
-   "new": 1.79
-  },
-  "ubd82646375": {
-   "future": 2.17,
-   "new": 1.47
-  },
-  "u8f97d7539b": {
-   "future": 1.2,
-   "new": 1.44
-  },
-  "u59b6459052": {
-   "future": 1.71,
-   "new": 1.71
-  },
-  "u5198450fe1": {
-   "future": 1.54,
-   "new": 1.73
-  },
-  "ub863a2cf30": {
-   "future": 2.96,
-   "new": 1.69
-  },
-  "u291acb02b5": {
-   "future": 2.81,
-   "new": 1.99
-  },
-  "u493533b1d0": {
-   "future": 2.86,
-   "new": 1.89
-  },
-  "uda1a62db66": {
-   "future": 2.09,
-   "new": 1.58
-  },
-  "ud414fd022c": {
-   "future": 1.7,
-   "new": 1.52
-  },
-  "u52107b29f1": {
-   "future": 2.96,
-   "new": 1.91
-  },
-  "u7979d5be9a": {
-   "future": 1.78,
-   "new": 2.18
-  },
-  "ub95167da93": {
-   "future": 1.67,
-   "new": 1.96
-  },
-  "u779fe231ab": {
-   "future": 1.06,
-   "new": 1.98
-  },
-  "u885d2a3e13": {
-   "future": 2.39,
-   "new": 1.7
-  },
-  "u8e65136a8d": {
-   "future": 2.45,
-   "new": 1.47
-  },
-  "ua8778ef40e": {
-   "future": 1.69,
-   "new": 1.66
-  },
-  "u53ac0294df": {
-   "future": 1.61,
+  "u4a8322bec5": {
+   "future": 2.62,
    "new": 1.94
   },
-  "ud02062b1d9": {
-   "future": 1.46,
-   "new": 1.64
-  },
-  "u02875f112c": {
-   "future": 1.84,
-   "new": 1.64
-  },
-  "ua4ba371ddf": {
-   "future": 1.68,
-   "new": 1.89
-  },
-  "ua4e2aa9fcd": {
-   "future": 1.16,
-   "new": 2.0
-  },
-  "ue9192ab9c7": {
-   "future": 0.73,
-   "new": 1.92
-  },
-  "u261d4c3b7d": {
-   "future": 2.65,
-   "new": 1.42
-  },
-  "uf0122a7106": {
-   "future": 2.7,
-   "new": 1.56
-  },
-  "uff86768719": {
-   "future": 3.1,
-   "new": 1.51
-  },
-  "uc837aaf756": {
-   "future": 1.51,
-   "new": 1.29
-  },
-  "ueec2bf57ac": {
-   "future": 3.1,
-   "new": 1.73
-  },
-  "ub5b85f5436": {
-   "future": 2.59,
-   "new": 1.91
-  },
-  "u4586a4d7b7": {
-   "future": 2.62,
-   "new": 1.11
-  },
-  "uf46a68f6c4": {
-   "future": 2.98,
-   "new": 1.73
-  },
-  "u662c3900ff": {
-   "future": 1.52,
-   "new": 0.3
-  },
-  "u2a6ea688d0": {
-   "future": 3.18,
-   "new": 1.99
-  },
-  "u34dd4ce27f": {
-   "future": 2.99,
-   "new": 2.02
-  },
-  "uc78bef05df": {
-   "future": 2.77,
-   "new": 1.53
-  },
-  "udd0267f3cb": {
-   "future": 2.98,
-   "new": 1.78
-  },
-  "ud76d8be693": {
-   "future": 2.14,
+  "u35a95153b5": {
+   "future": 0.02,
    "new": 1.81
   },
-  "u37c121b03a": {
-   "future": 3.28,
-   "new": 1.76
+  "u722d47ed8c": {
+   "future": 1.01,
+   "new": 2.21
   },
-  "uaf4407b072": {
-   "future": 2.98,
-   "new": 1.54
-  },
-  "u01567b2bcd": {
-   "future": 2.39,
-   "new": 1.78
-  },
-  "uf5d973d96d": {
-   "future": 2.44,
-   "new": 1.79
-  },
-  "u25eb0654f9": {
-   "future": 2.14,
-   "new": 1.55
-  },
-  "u2bf9eebe54": {
-   "future": 2.85,
-   "new": 1.9
-  },
-  "u8052469745": {
-   "future": 3.0,
-   "new": 1.64
-  },
-  "ue87fa3c2b6": {
-   "future": 1.9,
-   "new": 1.4
-  },
-  "u16b17ba34f": {
-   "future": 2.03,
-   "new": 1.65
-  },
-  "u53636354c6": {
-   "future": 2.4,
-   "new": 1.97
-  },
-  "u8d390f78fe": {
-   "future": 2.88,
-   "new": 1.55
-  },
-  "u738a04d5fe": {
-   "future": 2.78,
-   "new": 1.51
-  },
-  "ubc90fcbeb8": {
-   "future": 2.59,
-   "new": 1.65
-  },
-  "ue8c2e7ed46": {
-   "future": 2.27,
+  "u07c273c44c": {
+   "future": 0.86,
    "new": 1.59
   },
-  "u24120bbd8e": {
-   "future": 1.65,
-   "new": 2.11
+  "u7bc48c8623": {
+   "future": 2.26,
+   "new": 1.97
   },
-  "uec85cc86fb": {
-   "future": 1.41,
-   "new": 1.87
+  "ufb3a47c926": {
+   "future": 1.13,
+   "new": 2.32
   },
-  "u47d8417974": {
-   "future": 1.44,
-   "new": 1.95
+  "u5b1fdd3003": {
+   "future": 1.47,
+   "new": 2.27
   },
-  "u6adcbc8ce3": {
-   "future": 0.67,
-   "new": 2.52
+  "u1f7f9f4667": {
+   "future": 0.37,
+   "new": 2.23
   },
-  "u500e4d910c": {
-   "future": 1.32,
-   "new": 1.98
+  "u04406d4e1d": {
+   "future": 2.13,
+   "new": 2.25
   },
-  "u1c65e0121e": {
+  "u3649c1ba4e": {
+   "future": 0.61,
+   "new": 1.78
+  },
+  "u4bf691d0fb": {
+   "future": 1.39,
+   "new": 2.08
+  },
+  "u125616543d": {
+   "future": 1.78,
+   "new": 2.28
+  },
+  "u6ebd95063b": {
+   "future": 1.3,
+   "new": 1.73
+  },
+  "u5f6b663f02": {
    "future": 1.11,
    "new": 2.06
   },
-  "ufe1c0ba6c6": {
-   "future": 1.38,
+  "uf3a35e87b1": {
+   "future": 1.37,
+   "new": 1.45
+  },
+  "u22160b971a": {
+   "future": 1.58,
+   "new": 1.1
+  },
+  "u3499b5dc70": {
+   "future": 1.3,
+   "new": 1.86
+  },
+  "u3044656427": {
+   "future": 1.32,
+   "new": 2.2
+  },
+  "u6cccab7c93": {
+   "future": 0.84,
+   "new": 0.34
+  },
+  "u99eeb8b7dd": {
+   "future": 1.08,
+   "new": 1.92
+  },
+  "u8d5beeb074": {
+   "future": 0.47,
+   "new": 2.29
+  },
+  "u1d9e17b15c": {
+   "future": 0.33,
+   "new": 0.65
+  },
+  "u94033f322a": {
+   "future": 1.03,
+   "new": 2.39
+  },
+  "u7c60e2d402": {
+   "future": 0.86,
+   "new": 2.59
+  },
+  "u5419138a73": {
+   "future": 1.35,
+   "new": 1.76
+  },
+  "u7eac6e9984": {
+   "future": 1.2,
+   "new": 1.43
+  },
+  "ua995cc983b": {
+   "future": 0.35,
+   "new": 0.83
+  },
+  "u65ecb3945a": {
+   "future": 1.67,
+   "new": 1.59
+  },
+  "u1d659b1d99": {
+   "future": 0.08,
+   "new": 1.62
+  },
+  "u718c9c627d": {
+   "future": 1.27,
    "new": 1.81
   },
-  "ucbd26b6c0c": {
-   "future": 1.36,
-   "new": 2.3
+  "ud8da2629e7": {
+   "future": 0.63,
+   "new": 1.66
   },
-  "ua10ed18385": {
-   "future": 1.81,
-   "new": 1.87
+  "uaf1f4aefdd": {
+   "future": 1.03,
+   "new": 2.44
   },
-  "ucc038e3cca": {
-   "future": 1.04,
+  "u6d9c899168": {
+   "future": 0.75,
+   "new": 1.93
+  },
+  "ub9983cbb2d": {
+   "future": 0.27,
+   "new": 0.94
+  },
+  "u916e07f516": {
+   "future": 0.55,
    "new": 2.31
   },
-  "u00ae224922": {
-   "future": 1.84,
-   "new": 1.98
+  "u9bcb46d1f4": {
+   "future": 0.5,
+   "new": 1.93
   },
-  "u0a9ddb5912": {
-   "future": 1.68,
-   "new": 2.01
+  "u47b7d44226": {
+   "future": 1.41,
+   "new": 1.64
   },
-  "u1100238303": {
-   "future": 1.56,
-   "new": 1.98
+  "u75be30c6ca": {
+   "future": 2.07,
+   "new": 2.04
   },
-  "ub36cdcf3f0": {
-   "future": 2.36,
-   "new": 1.78
+  "ub3021d8bb3": {
+   "future": 0.4,
+   "new": 1.25
   },
-  "u1b4649d0c3": {
-   "future": 2.85,
-   "new": 1.51
+  "uc7e06739cf": {
+   "future": 0.8,
+   "new": 0.8
   },
-  "uda5b12a260": {
-   "future": 2.6,
-   "new": 1.61
+  "ua127ed0d45": {
+   "future": 0.08,
+   "new": 0.59
   },
-  "u817c64a342": {
-   "future": 2.04,
-   "new": 1.71
+  "ua73733f9b6": {
+   "future": 0.67,
+   "new": 1.82
   },
-  "u0ad0bcb3df": {
-   "future": 2.36,
-   "new": 1.6
+  "u80419f68a6": {
+   "future": 0.74,
+   "new": 0.78
   },
-  "u7bf41314e3": {
-   "future": 2.27,
-   "new": 1.74
+  "u950321804d": {
+   "future": 0.18,
+   "new": 2.24
   },
-  "u9dd30d3ffd": {
-   "future": 2.21,
-   "new": 1.99
-  },
-  "u9bbd866a9b": {
+  "u25d2797a53": {
    "future": 2.18,
-   "new": 2.0
+   "new": 2.15
   },
-  "u027a600807": {
-   "future": 1.92,
-   "new": 1.8
-  },
-  "u3f03f84a31": {
-   "future": 1.63,
-   "new": 2.14
-  },
-  "ue41209a327": {
-   "future": 2.02,
-   "new": 1.84
-  },
-  "u70354fdf43": {
-   "future": 1.5,
-   "new": 1.88
-  },
-  "ue9d04006de": {
-   "future": 1.22,
-   "new": 2.61
-  },
-  "u99c3a271b4": {
-   "future": 0.88,
-   "new": 2.5
-  },
-  "u30f4dcfabf": {
-   "future": 1.93,
-   "new": 2.21
-  },
-  "u48bdce119a": {
-   "future": 1.0,
+  "uc676808606": {
+   "future": 0.12,
    "new": 2.46
   },
-  "u06cc45d29a": {
-   "future": 1.15,
+  "ufa3d5ef9b4": {
+   "future": 0.54,
+   "new": 0.9
+  },
+  "ueaabfd3233": {
+   "future": 0.55,
+   "new": 1.07
+  },
+  "u7293eef440": {
+   "future": 0.38,
+   "new": 1.19
+  },
+  "ufd1a06bcc1": {
+   "future": 0.53,
+   "new": 1.07
+  },
+  "uf065cb94bc": {
+   "future": 0.07,
+   "new": 1.4
+  },
+  "u362c750b1a": {
+   "future": 0.07,
+   "new": 2.0
+  },
+  "uc9ef749caf": {
+   "future": 1.03,
+   "new": 0.73
+  },
+  "u5b7473801a": {
+   "future": 1.32,
+   "new": 2.35
+  },
+  "u4f32ae7ac8": {
+   "future": 1.16,
+   "new": 1.94
+  },
+  "u366ceeca92": {
+   "future": 1.04,
+   "new": 1.82
+  },
+  "u2f51b17101": {
+   "future": 0.19,
+   "new": 2.09
+  },
+  "u4bec733a68": {
+   "future": 1.66,
+   "new": 1.42
+  },
+  "uf5002677ff": {
+   "future": 1.16,
+   "new": 1.68
+  },
+  "u8f4c98f52a": {
+   "future": 0.83,
+   "new": 0.3
+  },
+  "ua8e918d824": {
+   "future": 0.99,
+   "new": 1.6
+  },
+  "u188a0eb125": {
+   "future": 1.43,
+   "new": 1.83
+  },
+  "u3fa11dfa47": {
+   "future": 2.67,
+   "new": 2.02
+  },
+  "ufa9ebb4a32": {
+   "future": 1.93,
+   "new": 1.59
+  },
+  "u7673ac2876": {
+   "future": 1.96,
+   "new": 1.88
+  },
+  "uaa37d49a8a": {
+   "future": 1.72,
+   "new": 2.34
+  },
+  "u2e22216e9c": {
+   "future": 1.51,
+   "new": 1.94
+  },
+  "ucd7f542f52": {
+   "future": 1.98,
+   "new": 1.96
+  },
+  "u409247045b": {
+   "future": 1.84,
+   "new": 2.0
+  },
+  "ub223ac7048": {
+   "future": 2.06,
+   "new": 2.08
+  },
+  "ud5a7b970a1": {
+   "future": 1.78,
+   "new": 2.16
+  },
+  "u3bb67d5e6e": {
+   "future": 1.93,
+   "new": 1.68
+  },
+  "u8179799408": {
+   "future": 2.87,
+   "new": 1.77
+  },
+  "u45d8fe7389": {
+   "future": 2.73,
+   "new": 1.94
+  },
+  "uc7f5b845a7": {
+   "future": 2.38,
+   "new": 2.1
+  },
+  "u6f44f5cd80": {
+   "future": 2.08,
+   "new": 1.64
+  },
+  "u74daeef721": {
+   "future": 2.36,
+   "new": 2.28
+  },
+  "u9f75be822c": {
+   "future": 2.3,
+   "new": 2.28
+  },
+  "uc6b33a92a9": {
+   "future": 2.22,
+   "new": 1.68
+  },
+  "uf1cc7e3c24": {
+   "future": 1.74,
+   "new": 1.52
+  },
+  "u98813a469b": {
+   "future": 2.27,
+   "new": 2.05
+  },
+  "u816e7b63cc": {
+   "future": 2.02,
+   "new": 1.53
+  },
+  "ub881d0059c": {
+   "future": 1.72,
+   "new": 1.55
+  },
+  "u9932a37cdb": {
+   "future": 1.6,
+   "new": 1.97
+  },
+  "ucffc09e4f4": {
+   "future": 1.13,
+   "new": 1.44
+  },
+  "ub17498864a": {
+   "future": 2.23,
+   "new": 1.97
+  },
+  "u97f8977a4c": {
+   "future": 1.94,
+   "new": 1.58
+  },
+  "u747b8c8b23": {
+   "future": 1.3,
+   "new": 1.84
+  },
+  "uaa7f34eea0": {
+   "future": 2.18,
+   "new": 0.67
+  },
+  "u7909fe4f51": {
+   "future": 0.78,
+   "new": 1.57
+  },
+  "u179a2b4984": {
+   "future": 2.75,
+   "new": 2.52
+  },
+  "ue187be70b1": {
+   "future": 2.33,
+   "new": 2.11
+  },
+  "ueb30466c8f": {
+   "future": 2.01,
+   "new": 2.23
+  },
+  "u71db9cf77e": {
+   "future": 1.67,
+   "new": 2.38
+  },
+  "ub4d572dae6": {
+   "future": 2.08,
+   "new": 2.13
+  },
+  "udc7c0f56bb": {
+   "future": 2.25,
+   "new": 2.16
+  },
+  "uae21e5ffa2": {
+   "future": 1.55,
+   "new": 2.23
+  },
+  "uf1acb86253": {
+   "future": 2.74,
+   "new": 2.17
+  },
+  "u969d5cb038": {
+   "future": 1.8,
+   "new": 1.67
+  },
+  "udf3c82aa26": {
+   "future": 2.38,
+   "new": 2.2
+  },
+  "ud9dd016a0f": {
+   "future": 2.34,
+   "new": 2.19
+  },
+  "uac0bfd4268": {
+   "future": 2.99,
+   "new": 2.55
+  },
+  "ud210a8b252": {
+   "future": 2.74,
+   "new": 2.14
+  },
+  "uef58a93188": {
+   "future": 2.0,
+   "new": 2.46
+  },
+  "u5e89d9c2aa": {
+   "future": 2.58,
+   "new": 1.78
+  },
+  "uaab9d09aff": {
+   "future": 1.05,
+   "new": 0.98
+  },
+  "u2771ea526f": {
+   "future": 1.72,
+   "new": 1.91
+  },
+  "u618a8554d3": {
+   "future": 2.72,
+   "new": 2.09
+  },
+  "u01fa1f00f1": {
+   "future": 2.99,
+   "new": 2.28
+  },
+  "u556e34b77e": {
+   "future": 2.66,
+   "new": 2.17
+  },
+  "u7aafd36298": {
+   "future": 3.0,
+   "new": 2.67
+  },
+  "ud372a55d78": {
+   "future": 2.74,
+   "new": 2.12
+  },
+  "u4e94f647ed": {
+   "future": 2.2,
+   "new": 2.13
+  },
+  "u5972da352b": {
+   "future": 2.55,
+   "new": 1.81
+  },
+  "uc006c26a16": {
+   "future": 2.76,
+   "new": 2.16
+  },
+  "ua5f3bfc81e": {
+   "future": 1.63,
+   "new": 1.79
+  },
+  "u3b74563cbd": {
+   "future": 1.54,
+   "new": 2.14
+  },
+  "ubcee6055b0": {
+   "future": 1.75,
+   "new": 1.59
+  },
+  "u3969255a3c": {
+   "future": 2.5,
+   "new": 2.01
+  },
+  "ud17f33ac88": {
+   "future": 1.87,
+   "new": 1.88
+  },
+  "u14a4852746": {
+   "future": 1.3,
+   "new": 1.83
+  },
+  "u6cf04ef317": {
+   "future": 2.89,
+   "new": 1.95
+  },
+  "u4ff88f62e7": {
+   "future": 2.72,
+   "new": 2.12
+  },
+  "u2eb6906679": {
+   "future": 1.61,
+   "new": 1.21
+  },
+  "ub403ef0e56": {
+   "future": 1.61,
+   "new": 1.5
+  },
+  "u9d441669bf": {
+   "future": 2.75,
+   "new": 1.74
+  },
+  "u5494b279c9": {
+   "future": 2.6,
+   "new": 1.64
+  },
+  "u1c300ca0e6": {
+   "future": 2.76,
+   "new": 1.79
+  },
+  "u852431f2ec": {
+   "future": 2.54,
+   "new": 2.02
+  },
+  "u97da5d0b69": {
+   "future": 2.72,
+   "new": 2.26
+  },
+  "u0410bd8656": {
+   "future": 2.55,
+   "new": 1.75
+  },
+  "u353d21772e": {
+   "future": 2.29,
+   "new": 1.95
+  },
+  "u2d81c01299": {
+   "future": 2.68,
+   "new": 1.98
+  },
+  "ud1497131ba": {
+   "future": 2.77,
+   "new": 1.93
+  },
+  "u1315d5ee77": {
+   "future": 2.19,
+   "new": 1.9
+  },
+  "u559e982548": {
+   "future": 1.85,
+   "new": 1.7
+  },
+  "u56fc73f99b": {
+   "future": 1.72,
+   "new": 1.72
+  },
+  "u6df0d1eaf1": {
+   "future": 1.26,
+   "new": 1.59
+  },
+  "u23118dee5e": {
+   "future": 1.19,
+   "new": 2.06
+  },
+  "ue79cdd524a": {
+   "future": 2.66,
+   "new": 2.04
+  },
+  "ub8767eb60e": {
+   "future": 1.71,
+   "new": 1.98
+  },
+  "uea84ee7fe9": {
+   "future": 1.95,
+   "new": 1.91
+  },
+  "u48a3a83118": {
+   "future": 1.86,
+   "new": 2.17
+  },
+  "u8361929ff0": {
+   "future": 1.75,
+   "new": 2.34
+  },
+  "u1e531d7b71": {
+   "future": 1.99,
+   "new": 2.25
+  },
+  "u560bda5611": {
+   "future": 1.08,
+   "new": 1.71
+  },
+  "u18cfe242c2": {
+   "future": 1.41,
+   "new": 2.06
+  },
+  "uca0ac6f0ca": {
+   "future": 1.76,
+   "new": 1.88
+  },
+  "u51360d90e5": {
+   "future": 1.64,
+   "new": 1.74
+  },
+  "uae8dcf79b6": {
+   "future": 1.92,
+   "new": 2.38
+  },
+  "u2ddfb87d32": {
+   "future": 1.69,
+   "new": 1.87
+  },
+  "u1ae128e80c": {
+   "future": 1.93,
+   "new": 2.0
+  },
+  "u1475e366f2": {
+   "future": 2.23,
+   "new": 2.5
+  },
+  "ua00620d218": {
+   "future": 2.47,
+   "new": 2.39
+  },
+  "uebcb74215b": {
+   "future": 2.76,
+   "new": 2.64
+  },
+  "uf25dc98423": {
+   "future": 2.15,
+   "new": 2.46
+  },
+  "u54f33232f2": {
+   "future": 2.77,
+   "new": 2.41
+  },
+  "uf85d407f07": {
+   "future": 1.05,
+   "new": 1.92
+  },
+  "u1357096253": {
+   "future": 2.82,
+   "new": 3.11
+  },
+  "u3031072d3d": {
+   "future": 2.67,
+   "new": 2.02
+  },
+  "u0395d29660": {
+   "future": 1.95,
+   "new": 1.25
+  },
+  "u406ba57b8f": {
+   "future": 2.46,
+   "new": 1.7
+  },
+  "u72691969d5": {
+   "future": 1.51,
+   "new": 0.83
+  },
+  "uf6d07c1038": {
+   "future": 1.27,
+   "new": 2.26
+  },
+  "ubc16a51877": {
+   "future": 2.02,
+   "new": 1.68
+  },
+  "ua9e00d6604": {
+   "future": 1.64,
+   "new": 1.47
+  },
+  "ub11d106028": {
+   "future": 1.02,
+   "new": 0.64
+  },
+  "u407b097548": {
+   "future": 2.34,
+   "new": 2.15
+  },
+  "u25329b5382": {
+   "future": 2.5,
+   "new": 2.35
+  },
+  "ufa1b244b51": {
+   "future": 2.03,
+   "new": 2.46
+  },
+  "ub765cf1627": {
+   "future": 2.53,
+   "new": 2.58
+  },
+  "ud1d4ac0db8": {
+   "future": 1.68,
+   "new": 2.47
+  },
+  "ub7d0c8384d": {
+   "future": 2.36,
+   "new": 2.31
+  },
+  "udc277c9fb3": {
+   "future": 1.64,
+   "new": 1.51
+  },
+  "ufe1c9e8f86": {
+   "future": 2.21,
+   "new": 2.08
+  },
+  "uab06f9f6e7": {
+   "future": 2.34,
+   "new": 1.96
+  },
+  "u1fa71b2aa4": {
+   "future": 1.9,
+   "new": 1.81
+  },
+  "u04e55e9fe4": {
+   "future": 1.95,
+   "new": 2.02
+  },
+  "u2fe048f3f0": {
+   "future": 3.11,
+   "new": 2.61
+  },
+  "u4a7500b506": {
+   "future": 3.04,
+   "new": 2.77
+  },
+  "u3e2b57db2f": {
+   "future": 2.86,
+   "new": 2.71
+  },
+  "u3ddafc6c34": {
+   "future": 2.78,
+   "new": 2.61
+  },
+  "u9b2e4b3b99": {
+   "future": 2.97,
+   "new": 2.38
+  },
+  "uc2d3e75f5a": {
+   "future": 2.95,
+   "new": 2.78
+  },
+  "u235fb715ca": {
+   "future": 2.97,
+   "new": 2.66
+  },
+  "uf56f77894e": {
+   "future": 2.94,
+   "new": 2.8
+  },
+  "u7d30cd3a99": {
+   "future": 2.04,
+   "new": 2.04
+  },
+  "u2f01246729": {
+   "future": 1.8,
+   "new": 1.27
+  },
+  "u1f3800915b": {
+   "future": 1.2,
+   "new": 0.85
+  },
+  "u32ee120d3c": {
+   "future": 2.86,
+   "new": 2.67
+  },
+  "ubed6b2b8a9": {
+   "future": 2.06,
+   "new": 2.1
+  },
+  "u851da3344e": {
+   "future": 1.73,
+   "new": 1.39
+  },
+  "ud998a93005": {
+   "future": 2.49,
+   "new": 2.33
+  },
+  "ucb93f9f22c": {
+   "future": 1.53,
+   "new": 1.7
+  },
+  "u5f774a4748": {
+   "future": 2.5,
+   "new": 2.2
+  },
+  "u8b84a9c9d6": {
+   "future": 3.28,
+   "new": 2.33
+  },
+  "u23a14dc736": {
+   "future": 3.02,
+   "new": 2.54
+  },
+  "ufe514a428d": {
+   "future": 2.75,
+   "new": 2.09
+  },
+  "u3ad1226e0d": {
+   "future": 3.04,
+   "new": 2.34
+  },
+  "u0718061cfb": {
+   "future": 1.53,
+   "new": 0.96
+  },
+  "u5c463a5e01": {
+   "future": 1.56,
+   "new": 1.65
+  },
+  "ubd82646375": {
+   "future": 2.39,
+   "new": 1.78
+  },
+  "u8f97d7539b": {
+   "future": 1.63,
+   "new": 1.94
+  },
+  "u59b6459052": {
+   "future": 1.98,
+   "new": 2.08
+  },
+  "u5198450fe1": {
+   "future": 2.3,
+   "new": 2.27
+  },
+  "ub863a2cf30": {
+   "future": 3.06,
+   "new": 2.4
+  },
+  "u291acb02b5": {
+   "future": 2.84,
+   "new": 2.66
+  },
+  "u493533b1d0": {
+   "future": 2.87,
+   "new": 2.45
+  },
+  "uda1a62db66": {
+   "future": 2.09,
+   "new": 1.85
+  },
+  "ud414fd022c": {
+   "future": 1.55,
+   "new": 1.62
+  },
+  "u52107b29f1": {
+   "future": 2.82,
+   "new": 2.38
+  },
+  "u7979d5be9a": {
+   "future": 1.64,
+   "new": 2.24
+  },
+  "ubb1fbcf6fb": {
+   "future": 2.67,
+   "new": 2.55
+  },
+  "ub95167da93": {
+   "future": 1.53,
+   "new": 2.01
+  },
+  "u779fe231ab": {
+   "future": 1.03,
+   "new": 2.04
+  },
+  "u885d2a3e13": {
+   "future": 2.18,
+   "new": 2.06
+  },
+  "u8e65136a8d": {
+   "future": 2.41,
+   "new": 1.99
+  },
+  "ua8778ef40e": {
+   "future": 1.26,
+   "new": 1.33
+  },
+  "u53ac0294df": {
+   "future": 1.37,
+   "new": 1.99
+  },
+  "ud02062b1d9": {
+   "future": 1.18,
+   "new": 1.78
+  },
+  "u02875f112c": {
+   "future": 1.42,
+   "new": 1.08
+  },
+  "ua4ba371ddf": {
+   "future": 1.23,
+   "new": 2.14
+  },
+  "ua4e2aa9fcd": {
+   "future": 0.95,
+   "new": 1.75
+  },
+  "ue9192ab9c7": {
+   "future": 0.73,
+   "new": 1.33
+  },
+  "uf8a5216e42": {
+   "future": 2.97,
+   "new": 2.66
+  },
+  "uab081d5780": {
+   "future": 3.36,
+   "new": 2.99
+  },
+  "u7f48b42f09": {
+   "future": 2.57,
+   "new": 2.36
+  },
+  "ue330b6432a": {
+   "future": 2.72,
+   "new": 2.89
+  },
+  "u3f273dd4db": {
+   "future": 2.57,
+   "new": 2.85
+  },
+  "u5b02081d28": {
+   "future": 2.32,
+   "new": 2.46
+  },
+  "uc13d502bb7": {
+   "future": 2.42,
+   "new": 2.41
+  },
+  "u261d4c3b7d": {
+   "future": 2.27,
+   "new": 1.58
+  },
+  "uf0122a7106": {
+   "future": 2.68,
+   "new": 1.83
+  },
+  "uff86768719": {
+   "future": 2.89,
+   "new": 1.95
+  },
+  "uc837aaf756": {
+   "future": 1.52,
+   "new": 1.6
+  },
+  "ueec2bf57ac": {
+   "future": 3.04,
+   "new": 2.3
+  },
+  "ub5b85f5436": {
+   "future": 2.59,
+   "new": 2.4
+  },
+  "u4586a4d7b7": {
+   "future": 2.88,
+   "new": 2.04
+  },
+  "uf46a68f6c4": {
+   "future": 2.59,
+   "new": 2.12
+  },
+  "u662c3900ff": {
+   "future": 1.6,
+   "new": 0.32
+  },
+  "u2a6ea688d0": {
+   "future": 3.09,
+   "new": 2.54
+  },
+  "u34dd4ce27f": {
+   "future": 3.04,
+   "new": 2.62
+  },
+  "uc78bef05df": {
+   "future": 2.76,
+   "new": 1.95
+  },
+  "udd0267f3cb": {
+   "future": 2.96,
+   "new": 2.52
+  },
+  "ud76d8be693": {
+   "future": 2.24,
+   "new": 2.17
+  },
+  "u37c121b03a": {
+   "future": 3.14,
+   "new": 2.45
+  },
+  "uaf4407b072": {
+   "future": 2.35,
+   "new": 1.82
+  },
+  "u01567b2bcd": {
+   "future": 2.12,
+   "new": 2.09
+  },
+  "uf5d973d96d": {
+   "future": 2.6,
+   "new": 2.21
+  },
+  "u2a2f652395": {
+   "future": 2.63,
+   "new": 2.21
+  },
+  "u25eb0654f9": {
+   "future": 2.27,
+   "new": 2.07
+  },
+  "u2bf9eebe54": {
+   "future": 2.84,
+   "new": 2.46
+  },
+  "u8052469745": {
+   "future": 2.97,
+   "new": 2.24
+  },
+  "ue87fa3c2b6": {
+   "future": 1.99,
+   "new": 1.57
+  },
+  "u16b17ba34f": {
+   "future": 1.7,
+   "new": 1.71
+  },
+  "u53636354c6": {
+   "future": 2.52,
+   "new": 2.11
+  },
+  "u8d390f78fe": {
+   "future": 2.76,
+   "new": 2.02
+  },
+  "u738a04d5fe": {
+   "future": 2.72,
    "new": 1.73
   },
-  "u346601f4fd": {
-   "future": 1.38,
+  "ubc90fcbeb8": {
+   "future": 2.14,
+   "new": 1.71
+  },
+  "ue8c2e7ed46": {
+   "future": 2.23,
    "new": 1.78
+  },
+  "u4dca357ba6": {
+   "future": 1.76,
+   "new": 2.09
+  },
+  "u24120bbd8e": {
+   "future": 1.58,
+   "new": 2.12
+  },
+  "uec85cc86fb": {
+   "future": 1.43,
+   "new": 1.94
+  },
+  "u47d8417974": {
+   "future": 1.43,
+   "new": 1.72
+  },
+  "u6adcbc8ce3": {
+   "future": 0.65,
+   "new": 1.94
+  },
+  "u500e4d910c": {
+   "future": 1.43,
+   "new": 1.93
+  },
+  "u1c65e0121e": {
+   "future": 1.37,
+   "new": 1.93
+  },
+  "ufe1c0ba6c6": {
+   "future": 1.26,
+   "new": 1.53
+  },
+  "ucbd26b6c0c": {
+   "future": 1.44,
+   "new": 2.35
+  },
+  "ua10ed18385": {
+   "future": 2.17,
+   "new": 2.05
+  },
+  "ucc038e3cca": {
+   "future": 1.16,
+   "new": 2.18
+  },
+  "u39b50809ba": {
+   "future": 2.63,
+   "new": 2.47
+  },
+  "u00ae224922": {
+   "future": 1.71,
+   "new": 1.91
+  },
+  "u0a9ddb5912": {
+   "future": 1.62,
+   "new": 2.07
+  },
+  "u1100238303": {
+   "future": 1.49,
+   "new": 1.92
+  },
+  "ub577b19098": {
+   "future": 2.63,
+   "new": 2.33
+  },
+  "ub36cdcf3f0": {
+   "future": 2.6,
+   "new": 2.15
+  },
+  "u1b4649d0c3": {
+   "future": 2.75,
+   "new": 2.19
+  },
+  "uda5b12a260": {
+   "future": 2.72,
+   "new": 2.11
+  },
+  "u817c64a342": {
+   "future": 2.41,
+   "new": 2.05
+  },
+  "u0ad0bcb3df": {
+   "future": 2.18,
+   "new": 1.92
+  },
+  "u7bf41314e3": {
+   "future": 2.32,
+   "new": 1.97
+  },
+  "u9dd30d3ffd": {
+   "future": 1.98,
+   "new": 1.97
+  },
+  "u9bbd866a9b": {
+   "future": 2.22,
+   "new": 2.11
+  },
+  "u027a600807": {
+   "future": 1.43,
+   "new": 1.27
+  },
+  "u3f03f84a31": {
+   "future": 1.56,
+   "new": 1.83
+  },
+  "ue41209a327": {
+   "future": 1.91,
+   "new": 2.09
+  },
+  "u70354fdf43": {
+   "future": 1.77,
+   "new": 1.72
+  },
+  "u62945ed11b": {
+   "future": 1.31,
+   "new": 3.01
+  },
+  "ue9d04006de": {
+   "future": 0.95,
+   "new": 2.72
+  },
+  "u99c3a271b4": {
+   "future": 0.7,
+   "new": 2.06
+  },
+  "u30f4dcfabf": {
+   "future": 2.02,
+   "new": 2.41
+  },
+  "u48bdce119a": {
+   "future": 0.86,
+   "new": 2.57
+  },
+  "u06cc45d29a": {
+   "future": 1.21,
+   "new": 1.75
+  },
+  "u346601f4fd": {
+   "future": 1.23,
+   "new": 1.81
+  },
+  "uf0eafb955b": {
+   "future": 1.95,
+   "new": 1.87
   },
   "u0211fdd310": {
    "future": 0.74,
-   "new": 1.93
+   "new": 1.72
   },
   "ucf6f6b46d7": {
-   "future": 2.11,
-   "new": 2.01
+   "future": 1.72,
+   "new": 2.06
   },
   "ud4fe68d94d": {
-   "future": 0.82,
-   "new": 1.59
+   "future": 0.69,
+   "new": 0.77
   },
   "u18ba392794": {
-   "future": 1.46,
-   "new": 2.2
+   "future": 1.26,
+   "new": 2.3
   },
   "uc266c73f3c": {
-   "future": 0.78,
-   "new": 1.67
+   "future": 0.56,
+   "new": 0.81
   },
   "ue4ed5b8974": {
-   "future": 1.93,
-   "new": 2.2
+   "future": 1.98,
+   "new": 2.06
   },
   "ua291832c93": {
-   "future": 1.29,
+   "future": 1.16,
    "new": 2.02
   },
   "ucc592a23cd": {
-   "future": 0.65,
-   "new": 2.34
+   "future": 0.61,
+   "new": 1.82
   },
   "u7147ba725f": {
-   "future": 0.88,
-   "new": 2.05
+   "future": 0.79,
+   "new": 1.62
   },
   "u3331acca67": {
-   "future": 0.96,
-   "new": 2.2
+   "future": 0.89,
+   "new": 1.66
   },
   "u577cba3cb9": {
-   "future": 0.62,
-   "new": 2.62
+   "future": 0.54,
+   "new": 1.88
   },
   "ude55a89fce": {
-   "future": 1.28,
-   "new": 2.17
+   "future": 1.0,
+   "new": 1.69
   },
   "ua4450b2563": {
-   "future": 1.22,
-   "new": 2.57
+   "future": 1.15,
+   "new": 2.47
   },
   "uc4ea7f4572": {
-   "future": 2.35,
-   "new": 2.1
+   "future": 1.54,
+   "new": 2.16
   },
   "u7f578c0147": {
-   "future": 3.05,
-   "new": 1.92
-  },
-  "u6a5151f79b": {
-   "future": 2.05,
-   "new": 1.92
-  },
-  "ud0b22d95e7": {
-   "future": 2.35,
-   "new": 1.6
-  },
-  "u55380b4d95": {
-   "future": 1.26,
-   "new": 1.48
-  },
-  "ue641111aa9": {
-   "future": 1.61,
-   "new": 1.89
-  },
-  "u23444faa58": {
-   "future": 1.59,
-   "new": 2.43
-  },
-  "u6a4a075f3b": {
-   "future": 1.69,
-   "new": 2.34
-  },
-  "u68916b74d5": {
-   "future": 1.2,
-   "new": 2.3
-  },
-  "u5241b4ecd8": {
-   "future": 1.46,
-   "new": 2.31
-  },
-  "ue2391a190c": {
-   "future": 1.12,
-   "new": 2.89
-  },
-  "uac463eb36d": {
-   "future": 0.94,
-   "new": 2.64
-  },
-  "uec86f96391": {
-   "future": 1.74,
-   "new": 2.03
-  },
-  "u5e97782640": {
-   "future": 0.87,
-   "new": 2.41
-  },
-  "u53d6aedfbc": {
-   "future": 1.26,
-   "new": 2.17
-  },
-  "ue023b38708": {
-   "future": 1.6,
-   "new": 2.22
-  },
-  "u1f595759ca": {
-   "future": 1.69,
-   "new": 1.77
-  },
-  "u5cc989f95b": {
-   "future": 1.86,
-   "new": 1.96
-  },
-  "u32e1fd4819": {
-   "future": 1.5,
-   "new": 2.14
-  },
-  "u9a8c7f69d9": {
-   "future": 1.98,
-   "new": 2.04
-  },
-  "u3e468076ce": {
-   "future": 2.18,
+   "future": 1.67,
    "new": 1.93
   },
-  "u4686120d2a": {
-   "future": 1.98,
-   "new": 2.23
+  "u6a5151f79b": {
+   "future": 1.24,
+   "new": 1.81
   },
-  "ud53bcf0869": {
-   "future": 2.29,
-   "new": 1.99
+  "ud0b22d95e7": {
+   "future": 1.86,
+   "new": 1.92
   },
-  "uc9d2a4188c": {
-   "future": 1.92,
+  "u55380b4d95": {
+   "future": 1.15,
+   "new": 1.33
+  },
+  "ue641111aa9": {
+   "future": 1.33,
+   "new": 1.73
+  },
+  "u23444faa58": {
+   "future": 1.43,
+   "new": 2.22
+  },
+  "u6a4a075f3b": {
+   "future": 1.55,
+   "new": 1.76
+  },
+  "u68916b74d5": {
+   "future": 1.06,
+   "new": 2.25
+  },
+  "u5241b4ecd8": {
+   "future": 1.28,
+   "new": 2.11
+  },
+  "ue2391a190c": {
+   "future": 0.89,
+   "new": 2.73
+  },
+  "uac463eb36d": {
+   "future": 0.87,
+   "new": 2.19
+  },
+  "uec86f96391": {
+   "future": 1.43,
+   "new": 2.5
+  },
+  "u5e97782640": {
+   "future": 0.98,
+   "new": 2.21
+  },
+  "u53d6aedfbc": {
+   "future": 1.33,
+   "new": 2.2
+  },
+  "ue023b38708": {
+   "future": 1.52,
+   "new": 2.32
+  },
+  "u1f595759ca": {
+   "future": 1.59,
+   "new": 1.73
+  },
+  "u5cc989f95b": {
+   "future": 1.5,
    "new": 1.86
   },
+  "u32e1fd4819": {
+   "future": 1.24,
+   "new": 2.26
+  },
+  "u9a8c7f69d9": {
+   "future": 1.61,
+   "new": 2.5
+  },
+  "ua641a34146": {
+   "future": 1.72,
+   "new": 2.15
+  },
+  "u3e468076ce": {
+   "future": 1.93,
+   "new": 1.76
+  },
+  "u4686120d2a": {
+   "future": 2.15,
+   "new": 2.08
+  },
+  "ud53bcf0869": {
+   "future": 2.11,
+   "new": 1.91
+  },
+  "uc9d2a4188c": {
+   "future": 1.33,
+   "new": 1.32
+  },
   "uac09dfb3c3": {
-   "future": 1.47,
-   "new": 2.1
+   "future": 1.1,
+   "new": 1.25
   },
   "u8d707a2688": {
-   "future": 1.95,
-   "new": 1.81
+   "future": 1.37,
+   "new": 1.64
   },
   "ua41bde68db": {
    "future": 1.77,
-   "new": 1.96
-  },
-  "u63f71045df": {
-   "future": 1.16,
-   "new": 2.12
-  },
-  "u422947fc41": {
-   "future": 1.38,
-   "new": 2.62
-  },
-  "u736273a198": {
-   "future": 0.88,
-   "new": 2.91
-  },
-  "ucb9b66b4fb": {
-   "future": 1.65,
-   "new": 2.71
-  },
-  "ue462c74859": {
-   "future": 1.29,
-   "new": 2.68
-  },
-  "u98697e3f71": {
-   "future": 0.99,
-   "new": 2.88
-  },
-  "u0c6f6638bb": {
-   "future": 1.19,
-   "new": 2.75
-  },
-  "u1ca5d2b820": {
-   "future": 1.43,
-   "new": 2.71
-  },
-  "u758b4547e3": {
-   "future": 0.86,
-   "new": 2.51
-  },
-  "ueed96e2890": {
-   "future": 0.94,
-   "new": 2.04
-  },
-  "uf7279156d1": {
-   "future": 0.75,
-   "new": 2.78
-  },
-  "uc9f8162868": {
-   "future": 1.19,
-   "new": 1.96
-  },
-  "u741fec40b5": {
-   "future": 1.22,
-   "new": 2.38
-  },
-  "ufce4abbe64": {
-   "future": 0.94,
-   "new": 2.04
-  },
-  "uedfc06c2e5": {
-   "future": 1.62,
-   "new": 2.16
-  },
-  "ua18c316ff0": {
-   "future": 1.21,
-   "new": 2.17
-  },
-  "u21e3e719f6": {
-   "future": 0.91,
-   "new": 1.02
-  },
-  "uee1e792171": {
-   "future": 1.13,
-   "new": 1.68
-  },
-  "u100400b0f5": {
-   "future": 1.37,
-   "new": 2.48
-  },
-  "u6bec80f273": {
-   "future": 1.65,
-   "new": 2.2
-  },
-  "ua6e102e610": {
-   "future": 1.76,
-   "new": 2.43
-  },
-  "ud196e3357d": {
-   "future": 1.35,
-   "new": 2.46
-  },
-  "u8bc5b0fd91": {
-   "future": 1.37,
-   "new": 2.41
-  },
-  "ud48225b100": {
-   "future": 1.53,
-   "new": 2.26
-  },
-  "ua5e80199e8": {
-   "future": 1.57,
-   "new": 2.24
-  },
-  "u9ead94df16": {
-   "future": 1.83,
-   "new": 2.0
-  },
-  "ueeb32b9fa1": {
-   "future": 1.38,
-   "new": 2.1
-  },
-  "ue36facd316": {
-   "future": 1.39,
-   "new": 2.34
-  },
-  "u9cadc62add": {
-   "future": 1.12,
-   "new": 1.65
-  },
-  "uc74eb86529": {
-   "future": 1.36,
-   "new": 1.83
-  },
-  "u6d611de242": {
-   "future": 2.43,
-   "new": 2.1
-  },
-  "ue1a0ddc295": {
-   "future": 0.47,
-   "new": 2.81
-  },
-  "ufb96e3c792": {
-   "future": 1.56,
-   "new": 2.2
-  },
-  "u156dd4d62b": {
-   "future": 1.35,
-   "new": 2.49
-  },
-  "u562b71afb4": {
-   "future": 1.39,
-   "new": 2.37
-  },
-  "u4ce31042cb": {
-   "future": 1.21,
    "new": 2.21
   },
-  "u9c4510bdbc": {
-   "future": 1.84,
-   "new": 2.12
+  "u63f71045df": {
+   "future": 1.27,
+   "new": 1.96
   },
-  "u6d9154c9ec": {
-   "future": 1.35,
-   "new": 2.51
+  "u422947fc41": {
+   "future": 1.42,
+   "new": 2.56
   },
-  "ud9c939de08": {
-   "future": 2.21,
-   "new": 2.07
+  "u736273a198": {
+   "future": 0.77,
+   "new": 2.75
   },
-  "u66ddd4dcf9": {
-   "future": 1.64,
+  "ucb9b66b4fb": {
+   "future": 1.48,
+   "new": 2.58
+  },
+  "ue462c74859": {
+   "future": 1.16,
+   "new": 2.57
+  },
+  "u98697e3f71": {
+   "future": 0.91,
+   "new": 2.38
+  },
+  "u0c6f6638bb": {
+   "future": 1.11,
+   "new": 2.5
+  },
+  "u1ca5d2b820": {
+   "future": 1.36,
+   "new": 2.91
+  },
+  "u758b4547e3": {
+   "future": 0.84,
+   "new": 2.05
+  },
+  "ueed96e2890": {
+   "future": 0.93,
+   "new": 1.67
+  },
+  "uf6205adcf9": {
+   "future": 1.39,
+   "new": 2.05
+  },
+  "uf7279156d1": {
+   "future": 0.69,
    "new": 2.42
   },
+  "uc9f8162868": {
+   "future": 1.51,
+   "new": 1.94
+  },
+  "u741fec40b5": {
+   "future": 1.16,
+   "new": 2.14
+  },
+  "ufce4abbe64": {
+   "future": 1.11,
+   "new": 1.42
+  },
+  "uedfc06c2e5": {
+   "future": 1.55,
+   "new": 2.26
+  },
+  "ua18c316ff0": {
+   "future": 1.05,
+   "new": 1.84
+  },
+  "u21e3e719f6": {
+   "future": 0.93,
+   "new": 0.48
+  },
+  "uee1e792171": {
+   "future": 1.24,
+   "new": 1.34
+  },
+  "u100400b0f5": {
+   "future": 1.29,
+   "new": 2.38
+  },
+  "u6bec80f273": {
+   "future": 1.31,
+   "new": 2.06
+  },
+  "ua6e102e610": {
+   "future": 1.52,
+   "new": 2.49
+  },
+  "ud196e3357d": {
+   "future": 1.36,
+   "new": 2.43
+  },
+  "u8bc5b0fd91": {
+   "future": 1.18,
+   "new": 2.28
+  },
+  "ud48225b100": {
+   "future": 1.47,
+   "new": 1.8
+  },
+  "ua5e80199e8": {
+   "future": 1.62,
+   "new": 2.48
+  },
+  "u9ead94df16": {
+   "future": 1.69,
+   "new": 2.22
+  },
+  "ueeb32b9fa1": {
+   "future": 1.46,
+   "new": 1.95
+  },
+  "ue36facd316": {
+   "future": 1.28,
+   "new": 2.51
+  },
+  "u9cadc62add": {
+   "future": 0.96,
+   "new": 1.11
+  },
+  "uc74eb86529": {
+   "future": 1.29,
+   "new": 2.08
+  },
+  "u6d611de242": {
+   "future": 2.24,
+   "new": 2.38
+  },
+  "ue1a0ddc295": {
+   "future": 0.31,
+   "new": 2.53
+  },
+  "ufb96e3c792": {
+   "future": 1.28,
+   "new": 2.41
+  },
+  "u156dd4d62b": {
+   "future": 1.54,
+   "new": 2.57
+  },
+  "u562b71afb4": {
+   "future": 1.28,
+   "new": 2.29
+  },
+  "u4bd060669e": {
+   "future": 1.48,
+   "new": 1.94
+  },
+  "u4ce31042cb": {
+   "future": 1.1,
+   "new": 2.11
+  },
+  "u023dee4bdc": {
+   "future": 2.65,
+   "new": 2.79
+  },
+  "u9c4510bdbc": {
+   "future": 1.54,
+   "new": 2.18
+  },
+  "u6d9154c9ec": {
+   "future": 1.06,
+   "new": 2.17
+  },
+  "ud9c939de08": {
+   "future": 1.9,
+   "new": 2.46
+  },
+  "u66ddd4dcf9": {
+   "future": 1.34,
+   "new": 2.32
+  },
   "u32da3a1495": {
-   "future": 0.52,
-   "new": 1.85
+   "future": 0.54,
+   "new": 1.57
   },
   "u01456e20e2": {
-   "future": 0.48,
-   "new": 1.98
+   "future": 0.58,
+   "new": 1.5
   },
   "u3dacdfa17b": {
    "future": 0.26,
-   "new": 1.61
+   "new": 1.25
   },
   "u5ea7423755": {
-   "future": 0.15,
-   "new": 1.59
+   "future": 0.08,
+   "new": 1.3
   },
   "u5569d89591": {
-   "future": 0.52,
-   "new": 0.99
+   "future": 0.43,
+   "new": 0.55
   },
   "udf14c751b0": {
-   "future": 0.32,
-   "new": 1.94
+   "future": 0.17,
+   "new": 1.55
   },
   "u8d2714e0b1": {
-   "future": 0.52,
-   "new": 1.83
+   "future": 0.47,
+   "new": 1.67
   },
   "ud9cbfb1894": {
-   "future": 0.53,
-   "new": 1.2
+   "future": 0.57,
+   "new": 0.99
   },
   "u9cede88568": {
-   "future": 0.58,
-   "new": 1.9
-  },
-  "ud5a129ba86": {
-   "future": 0.33,
-   "new": 1.81
-  },
-  "uf7fc00976f": {
-   "future": 0.45,
-   "new": 2.15
-  },
-  "u9cb534693e": {
-   "future": 0.17,
-   "new": 1.79
-  },
-  "ud74d3e6248": {
-   "future": 0.26,
+   "future": 0.57,
    "new": 1.44
   },
+  "ud5a129ba86": {
+   "future": 0.26,
+   "new": 1.37
+  },
+  "uf7fc00976f": {
+   "future": 0.51,
+   "new": 1.58
+  },
+  "u9cb534693e": {
+   "future": 0.12,
+   "new": 1.0
+  },
+  "ud74d3e6248": {
+   "future": 0.2,
+   "new": 0.76
+  },
   "ua7d2711ba3": {
-   "future": 0.6,
-   "new": 1.47
+   "future": 0.5,
+   "new": 0.95
   },
   "u37cff081ab": {
-   "future": 0.35,
-   "new": 2.13
-  },
-  "uaa79dc7c35": {
-   "future": 0.19,
-   "new": 2.31
-  },
-  "u74975a9261": {
-   "future": 0.46,
+   "future": 0.32,
    "new": 1.61
   },
+  "uaa79dc7c35": {
+   "future": 0.04,
+   "new": 2.45
+  },
+  "u74975a9261": {
+   "future": 0.4,
+   "new": 1.24
+  },
   "u0733259c90": {
-   "future": 0.19,
-   "new": 2.15
+   "future": 0.11,
+   "new": 1.61
   },
   "ua479b5a3d7": {
-   "future": 0.44,
-   "new": 2.84
-  },
-  "uf044a1ae92": {
-   "future": 0.48,
-   "new": 1.85
-  },
-  "u1468802643": {
-   "future": 0.7,
-   "new": 2.66
-  },
-  "u3d82c7c5bc": {
-   "future": 0.08,
+   "future": 0.25,
    "new": 2.21
   },
-  "ud1aa7f71e3": {
-   "future": 0.7,
-   "new": 2.98
+  "uf044a1ae92": {
+   "future": 0.28,
+   "new": 1.7
   },
-  "u3f0f63b873": {
-   "future": 0.16,
-   "new": 1.68
-  },
-  "u0cfda8bd5c": {
-   "future": 0.03,
-   "new": 2.06
-  },
-  "u98b60a9dac": {
-   "future": 0.02,
-   "new": 1.49
-  },
-  "u58d9ff98a9": {
-   "future": 1.24,
-   "new": 1.84
-  },
-  "uacecf19dfd": {
-   "future": 0.13,
-   "new": 1.51
-  },
-  "u4472f92677": {
-   "future": 1.04,
-   "new": 1.79
-  },
-  "ufc8432d87a": {
-   "future": 0.63,
-   "new": 1.75
-  },
-  "uf107185728": {
-   "future": 1.36,
-   "new": 1.5
-  },
-  "uf4eb3f226b": {
-   "future": 0.59,
-   "new": 2.11
-  },
-  "ufd4bec44c2": {
-   "future": 0.88,
-   "new": 2.02
-  },
-  "u5a45271951": {
-   "future": 0.21,
-   "new": 1.87
-  },
-  "u4a26ea6fac": {
-   "future": 0.15,
-   "new": 1.98
-  },
-  "ua1cc154aaf": {
-   "future": 0.76,
-   "new": 1.41
-  },
-  "udf9f838102": {
-   "future": 1.14,
-   "new": 2.07
-  },
-  "uab27786163": {
-   "future": 1.51,
-   "new": 1.69
-  },
-  "u55289dc06c": {
-   "future": 0.69,
-   "new": 1.85
-  },
-  "u81a39b67b4": {
-   "future": 0.9,
-   "new": 2.32
-  },
-  "ubc9bcd52ec": {
-   "future": 0.19,
-   "new": 1.9
-  },
-  "ud9d835689c": {
-   "future": 0.09,
-   "new": 1.48
-  },
-  "uf53c3e9446": {
-   "future": 0.09,
-   "new": 2.26
-  },
-  "u7844ade4aa": {
-   "future": 0.76,
-   "new": 0.48
-  },
-  "u0b738e7500": {
-   "future": 0.76,
-   "new": 1.85
-  },
-  "u36a8e59700": {
-   "future": 1.68,
-   "new": 1.9
-  },
-  "u57705a841c": {
-   "future": 2.1,
-   "new": 1.97
-  },
-  "ue601225590": {
-   "future": 1.32,
-   "new": 1.64
-  },
-  "uc20e95b175": {
-   "future": 0.75,
-   "new": 0.83
-  },
-  "ubf0d5c53a4": {
-   "future": 1.22,
-   "new": 2.08
-  },
-  "u851a09bdf8": {
-   "future": 1.59,
-   "new": 2.11
-  },
-  "u84917b21e3": {
-   "future": 0.64,
-   "new": 2.03
-  },
-  "u15bb9ecffe": {
-   "future": 0.53,
-   "new": 1.85
-  },
-  "u118dbdd4ee": {
-   "future": 1.35,
-   "new": 1.51
-  },
-  "u0de920610f": {
-   "future": 0.79,
-   "new": 1.95
-  },
-  "u75c66933b9": {
-   "future": 1.04,
+  "u1468802643": {
+   "future": 0.5,
    "new": 2.42
   },
-  "u9360c929e7": {
-   "future": 0.1,
-   "new": 1.8
+  "u3d82c7c5bc": {
+   "future": 0.09,
+   "new": 1.46
   },
-  "ub853acd4ed": {
-   "future": 1.13,
-   "new": 2.03
+  "ud1aa7f71e3": {
+   "future": 0.38,
+   "new": 2.68
   },
-  "ub5d0a6b212": {
-   "future": 1.12,
-   "new": 2.6
+  "u3f0f63b873": {
+   "future": 0.14,
+   "new": 1.65
   },
-  "uff923e08df": {
-   "future": 0.91,
-   "new": 2.17
+  "u0cfda8bd5c": {
+   "future": 0.02,
+   "new": 1.9
   },
-  "u5d62d03a0f": {
-   "future": 0.64,
-   "new": 1.78
+  "u98b60a9dac": {
+   "future": 0.01,
+   "new": 1.37
   },
-  "u12a6186ce3": {
-   "future": 1.04,
+  "u58d9ff98a9": {
+   "future": 1.14,
+   "new": 1.28
+  },
+  "uacecf19dfd": {
+   "future": 0.55,
+   "new": 1.1
+  },
+  "u4472f92677": {
+   "future": 0.78,
+   "new": 1.05
+  },
+  "ufc8432d87a": {
+   "future": 0.39,
+   "new": 1.66
+  },
+  "uf107185728": {
+   "future": 1.1,
+   "new": 1.28
+  },
+  "uf4eb3f226b": {
+   "future": 0.41,
+   "new": 1.62
+  },
+  "ufd4bec44c2": {
+   "future": 0.79,
+   "new": 2.0
+  },
+  "u5a45271951": {
+   "future": 0.18,
+   "new": 1.42
+  },
+  "u4a26ea6fac": {
+   "future": 0.11,
+   "new": 1.21
+  },
+  "ua1cc154aaf": {
+   "future": 0.63,
+   "new": 0.64
+  },
+  "udf9f838102": {
+   "future": 1.05,
+   "new": 1.84
+  },
+  "uab27786163": {
+   "future": 1.5,
+   "new": 1.53
+  },
+  "u55289dc06c": {
+   "future": 0.5,
+   "new": 1.7
+  },
+  "u81a39b67b4": {
+   "future": 0.69,
+   "new": 2.13
+  },
+  "ubc9bcd52ec": {
+   "future": 0.17,
+   "new": 1.63
+  },
+  "ud9d835689c": {
+   "future": 0.04,
+   "new": 0.71
+  },
+  "uf53c3e9446": {
+   "future": 0.06,
    "new": 1.88
   },
-  "u1db198b986": {
-   "future": 0.96,
-   "new": 1.79
+  "u7844ade4aa": {
+   "future": 0.68,
+   "new": 0.34
   },
-  "uc61f246259": {
-   "future": 0.33,
-   "new": 2.38
+  "u0b738e7500": {
+   "future": 0.59,
+   "new": 1.44
   },
-  "u52d153df13": {
+  "u36a8e59700": {
+   "future": 1.38,
+   "new": 1.94
+  },
+  "u57705a841c": {
+   "future": 1.82,
+   "new": 1.98
+  },
+  "ue601225590": {
+   "future": 1.13,
+   "new": 1.47
+  },
+  "uc20e95b175": {
+   "future": 0.59,
+   "new": 0.52
+  },
+  "ubf0d5c53a4": {
+   "future": 1.5,
+   "new": 2.14
+  },
+  "u851a09bdf8": {
+   "future": 1.23,
+   "new": 2.02
+  },
+  "u84917b21e3": {
+   "future": 0.59,
+   "new": 1.75
+  },
+  "u15bb9ecffe": {
+   "future": 0.51,
+   "new": 1.55
+  },
+  "u118dbdd4ee": {
+   "future": 1.3,
+   "new": 1.45
+  },
+  "u0de920610f": {
+   "future": 0.53,
+   "new": 1.59
+  },
+  "u75c66933b9": {
+   "future": 0.6,
+   "new": 2.63
+  },
+  "u9360c929e7": {
+   "future": 0.09,
+   "new": 1.17
+  },
+  "ub853acd4ed": {
+   "future": 0.93,
+   "new": 1.72
+  },
+  "ub5d0a6b212": {
+   "future": 0.97,
+   "new": 2.08
+  },
+  "uff923e08df": {
    "future": 0.78,
    "new": 2.01
   },
-  "u26b5cf8d7a": {
-   "future": 0.61,
-   "new": 1.47
+  "u5d62d03a0f": {
+   "future": 0.69,
+   "new": 1.7
   },
-  "u23388550ce": {
-   "future": 0.74,
-   "new": 1.94
+  "u12a6186ce3": {
+   "future": 0.89,
+   "new": 1.98
   },
-  "u216ec1cf88": {
-   "future": 0.32,
-   "new": 1.22
-  },
-  "u1a76c74436": {
-   "future": 0.66,
-   "new": 1.47
-  },
-  "udf78ce1777": {
-   "future": 0.74,
+  "u1db198b986": {
+   "future": 0.9,
    "new": 1.25
   },
-  "ufbbe9feef6": {
-   "future": 0.97,
-   "new": 1.82
+  "uc61f246259": {
+   "future": 0.37,
+   "new": 1.97
   },
-  "u9e23b9d7c4": {
-   "future": 0.69,
-   "new": 1.88
-  },
-  "uae817b86e1": {
-   "future": 1.3,
-   "new": 2.01
-  },
-  "u4f752b7e01": {
-   "future": 0.46,
-   "new": 1.63
-  },
-  "uf6cd1f97e1": {
-   "future": 0.28,
+  "u52d153df13": {
+   "future": 0.93,
    "new": 1.43
   },
-  "ucc39c34581": {
+  "u26b5cf8d7a": {
+   "future": 0.18,
+   "new": 0.68
+  },
+  "u23388550ce": {
+   "future": 0.61,
+   "new": 1.4
+  },
+  "u216ec1cf88": {
+   "future": 0.27,
+   "new": 0.43
+  },
+  "u1a76c74436": {
+   "future": 0.61,
+   "new": 1.28
+  },
+  "udf78ce1777": {
+   "future": 0.82,
+   "new": 1.18
+  },
+  "ufbbe9feef6": {
    "future": 0.64,
-   "new": 2.32
+   "new": 1.37
   },
-  "ub88287de56": {
-   "future": 0.65,
-   "new": 1.32
+  "u9e23b9d7c4": {
+   "future": 0.63,
+   "new": 1.66
   },
-  "u6dc7340414": {
-   "future": 1.82,
-   "new": 1.94
-  },
-  "udb67285c5b": {
-   "future": 2.66,
-   "new": 1.85
-  },
-  "u02c4a6a4f1": {
-   "future": 2.7,
-   "new": 1.67
-  },
-  "uea97878306": {
-   "future": 2.75,
-   "new": 1.5
-  },
-  "u64a86ca29b": {
-   "future": 1.56,
-   "new": 1.89
-  },
-  "u8e5e38b08a": {
-   "future": 2.81,
-   "new": 1.9
-  },
-  "ub0f7bcd23f": {
-   "future": 2.1,
-   "new": 1.81
-  },
-  "udd29a74692": {
-   "future": 3.14,
-   "new": 1.74
-  },
-  "u9de232f5c8": {
-   "future": 1.94,
-   "new": 1.81
-  },
-  "ua2fa1dc4a4": {
-   "future": 1.86,
-   "new": 2.18
-  },
-  "u23565bd101": {
-   "future": 1.8,
-   "new": 1.95
-  },
-  "u476ac29adc": {
-   "future": 2.85,
-   "new": 1.65
-  },
-  "ub4057a8318": {
-   "future": 2.7,
-   "new": 1.82
-  },
-  "u0563ed19ad": {
-   "future": 2.28,
-   "new": 1.86
-  },
-  "u25742e9e41": {
-   "future": 1.14,
-   "new": 2.16
-  },
-  "u64f6b72494": {
-   "future": 2.1,
-   "new": 1.94
-  },
-  "uaed94d0eaf": {
-   "future": 1.69,
-   "new": 1.87
-  },
-  "u50d758c796": {
-   "future": 0.38,
-   "new": 2.62
-  },
-  "u4c7ee7c0ba": {
-   "future": 1.69,
-   "new": 1.81
-  },
-  "uadf58c7ab9": {
+  "uae817b86e1": {
    "future": 0.88,
-   "new": 1.95
+   "new": 1.4
   },
-  "u60b87e9bcb": {
-   "future": 0.91,
+  "u4f752b7e01": {
+   "future": 0.34,
+   "new": 1.98
+  },
+  "uf6cd1f97e1": {
+   "future": 0.21,
+   "new": 1.59
+  },
+  "ucc39c34581": {
+   "future": 0.42,
    "new": 2.3
   },
+  "ub88287de56": {
+   "future": 0.69,
+   "new": 1.35
+  },
+  "u472d80e9a3": {
+   "future": 2.82,
+   "new": 2.62
+  },
+  "u6dc7340414": {
+   "future": 1.65,
+   "new": 2.06
+  },
+  "udb67285c5b": {
+   "future": 2.76,
+   "new": 2.22
+  },
+  "u02c4a6a4f1": {
+   "future": 2.55,
+   "new": 1.9
+  },
+  "uea97878306": {
+   "future": 2.78,
+   "new": 2.08
+  },
+  "u64a86ca29b": {
+   "future": 1.75,
+   "new": 2.03
+  },
+  "u8e5e38b08a": {
+   "future": 2.58,
+   "new": 2.26
+  },
+  "ub0f7bcd23f": {
+   "future": 2.36,
+   "new": 2.23
+  },
+  "udd29a74692": {
+   "future": 2.97,
+   "new": 2.41
+  },
+  "u9de232f5c8": {
+   "future": 1.66,
+   "new": 1.98
+  },
+  "ua2fa1dc4a4": {
+   "future": 1.87,
+   "new": 2.36
+  },
+  "u23565bd101": {
+   "future": 1.88,
+   "new": 2.24
+  },
+  "u476ac29adc": {
+   "future": 2.89,
+   "new": 2.1
+  },
+  "ub4057a8318": {
+   "future": 2.55,
+   "new": 2.08
+  },
+  "u0563ed19ad": {
+   "future": 2.21,
+   "new": 2.11
+  },
+  "u25742e9e41": {
+   "future": 1.04,
+   "new": 2.36
+  },
+  "u64f6b72494": {
+   "future": 2.27,
+   "new": 2.03
+  },
+  "uaed94d0eaf": {
+   "future": 1.6,
+   "new": 1.99
+  },
+  "u50d758c796": {
+   "future": 0.26,
+   "new": 2.25
+  },
+  "u4c7ee7c0ba": {
+   "future": 1.55,
+   "new": 1.63
+  },
+  "uadf58c7ab9": {
+   "future": 0.84,
+   "new": 1.32
+  },
+  "u60b87e9bcb": {
+   "future": 1.18,
+   "new": 2.08
+  },
   "ucd197d8a1a": {
-   "future": 1.26,
+   "future": 1.01,
    "new": 2.35
   },
   "u3cd1e1207e": {
-   "future": 1.21,
-   "new": 2.08
+   "future": 1.3,
+   "new": 2.22
   },
   "u4f191b3303": {
-   "future": 0.91,
-   "new": 1.31
-  },
-  "u9c907f54b4": {
-   "future": 1.8,
-   "new": 1.83
-  },
-  "u2cab1e22d7": {
-   "future": 1.73,
-   "new": 1.68
-  },
-  "u8805966bbd": {
-   "future": 0.92,
-   "new": 2.14
-  },
-  "ufbd7d14f03": {
-   "future": 2.16,
-   "new": 1.51
-  },
-  "uefae059983": {
-   "future": 2.03,
-   "new": 2.04
-  },
-  "u61b5ef388f": {
-   "future": 0.75,
-   "new": 1.46
-  },
-  "u800aa70695": {
-   "future": 2.04,
-   "new": 1.87
-  },
-  "u3dfd7ebcdb": {
-   "future": 1.55,
-   "new": 2.06
-  },
-  "u1233c6cefd": {
-   "future": 2.32,
-   "new": 1.71
-  },
-  "u2edd4078c5": {
-   "future": 1.91,
-   "new": 2.13
-  },
-  "u6552826203": {
-   "future": 1.7,
-   "new": 1.98
-  },
-  "u475b50b8a3": {
-   "future": 2.04,
-   "new": 1.9
-  },
-  "uebf656b211": {
-   "future": 1.62,
-   "new": 1.98
-  },
-  "ua1208a6eae": {
-   "future": 0.67,
+   "future": 0.78,
    "new": 1.07
   },
-  "u384aa2ca52": {
-   "future": 2.2,
-   "new": 1.48
+  "u9c907f54b4": {
+   "future": 1.48,
+   "new": 1.41
   },
-  "uad880c146e": {
-   "future": 0.75,
-   "new": 1.23
-  },
-  "u79c03e860f": {
-   "future": 1.41,
-   "new": 1.74
-  },
-  "u73debfa79b": {
-   "future": 0.64,
-   "new": 1.91
-  },
-  "uc82e00c438": {
-   "future": 2.73,
-   "new": 2.01
-  },
-  "uda58aa07d6": {
-   "future": 2.47,
-   "new": 1.75
-  },
-  "ue9c7d58bd4": {
-   "future": 1.66,
-   "new": 1.82
-  },
-  "u18a74ffaad": {
-   "future": 1.61,
-   "new": 1.84
-  },
-  "uc9357ed9ad": {
-   "future": 1.17,
-   "new": 0.79
-  },
-  "u6867fb2d3d": {
-   "future": 1.22,
-   "new": 1.57
-  },
-  "u690879f72c": {
-   "future": 0.82,
-   "new": 1.5
-  },
-  "uab235ab224": {
-   "future": 1.86,
-   "new": 1.79
-  },
-  "ud8a04d02e9": {
-   "future": 1.47,
-   "new": 1.63
-  },
-  "u307efd7073": {
-   "future": 1.31,
-   "new": 1.76
-  },
-  "u49194207df": {
-   "future": 1.22,
-   "new": 1.37
-  },
-  "u9b7b2714a5": {
-   "future": 0.63,
-   "new": 0.5
-  },
-  "u4b465a3d49": {
-   "future": 0.27,
-   "new": 0.8
-  },
-  "uea538f8d90": {
-   "future": 1.06,
-   "new": 0.49
-  },
-  "ub53e6a6cd6": {
-   "future": 1.03,
-   "new": 0.81
-  },
-  "u9dca777155": {
-   "future": 0.82,
-   "new": 1.64
-  },
-  "ub64e4008cf": {
-   "future": 1.19,
-   "new": 1.65
-  },
-  "u746bb85741": {
-   "future": 1.22,
-   "new": 1.58
-  },
-  "u5d21062852": {
-   "future": 0.71,
-   "new": 1.68
-  },
-  "u5cdbf429a9": {
-   "future": 0.22,
-   "new": 2.25
-  },
-  "u016d50df00": {
-   "future": 0.55,
-   "new": 1.44
-  },
-  "u0f1c2de025": {
-   "future": 0.85,
-   "new": 1.71
-  },
-  "u8b95287c44": {
-   "future": 1.43,
-   "new": 1.91
-  },
-  "u60113cba3f": {
-   "future": 0.88,
-   "new": 1.78
-  },
-  "u586a8cde22": {
+  "u2cab1e22d7": {
    "future": 1.77,
-   "new": 1.77
-  },
-  "u71a1253c01": {
-   "future": 0.98,
-   "new": 1.55
-  },
-  "u97c18fab67": {
-   "future": 0.67,
    "new": 1.71
   },
-  "ude5ea57aee": {
-   "future": 0.54,
-   "new": 2.49
-  },
-  "uebabdadf83": {
-   "future": 0.82,
-   "new": 2.14
-  },
-  "uadc2929720": {
-   "future": 1.44,
-   "new": 1.64
-  },
-  "u4062f74e3c": {
-   "future": 0.51,
-   "new": 2.03
-  },
-  "u51ab0fec65": {
-   "future": 0.3,
-   "new": 1.59
-  },
-  "u289742459a": {
-   "future": 1.08,
-   "new": 1.24
-  },
-  "u19ad3c83c6": {
-   "future": 2.2,
-   "new": 1.57
-  },
-  "u1148f6cc1a": {
-   "future": 2.51,
-   "new": 1.63
-  },
-  "u914d4a4f6f": {
-   "future": 2.58,
-   "new": 1.55
-  },
-  "ubbd3569405": {
-   "future": 1.29,
-   "new": 1.38
-  },
-  "u6aef2e68dd": {
-   "future": 1.34,
-   "new": 1.12
-  },
-  "ua139a56137": {
-   "future": 0.72,
-   "new": 1.72
-  },
-  "ue17651c734": {
-   "future": 1.76,
-   "new": 1.55
-  },
-  "u81010a0674": {
-   "future": 1.02,
-   "new": 1.7
-  },
-  "u26707dd2b3": {
-   "future": 1.64,
+  "u8805966bbd": {
+   "future": 0.89,
    "new": 1.97
   },
-  "u899aa96791": {
-   "future": 1.71,
-   "new": 1.84
+  "ufbd7d14f03": {
+   "future": 2.37,
+   "new": 1.89
   },
-  "u232beb6490": {
-   "future": 0.91,
-   "new": 1.38
+  "uefae059983": {
+   "future": 2.16,
+   "new": 2.45
   },
-  "u1a0d12c0f8": {
-   "future": 0.67,
-   "new": 1.59
+  "u61b5ef388f": {
+   "future": 0.73,
+   "new": 1.37
   },
-  "ud40ed1d6a7": {
-   "future": 0.94,
-   "new": 1.65
+  "u800aa70695": {
+   "future": 1.86,
+   "new": 2.17
   },
-  "u3f22f70ade": {
-   "future": 1.29,
-   "new": 1.47
+  "u3dfd7ebcdb": {
+   "future": 2.07,
+   "new": 2.25
   },
-  "ue36b4de7fd": {
-   "future": 0.84,
-   "new": 1.75
+  "u1233c6cefd": {
+   "future": 1.42,
+   "new": 1.86
   },
-  "u8bc99b03e5": {
-   "future": 0.55,
-   "new": 1.59
+  "u2edd4078c5": {
+   "future": 2.25,
+   "new": 2.56
   },
-  "ub5394d6506": {
-   "future": 1.24,
-   "new": 1.31
+  "u6552826203": {
+   "future": 1.96,
+   "new": 2.29
   },
-  "u87d8aee5c5": {
+  "u475b50b8a3": {
+   "future": 2.31,
+   "new": 2.4
+  },
+  "uebf656b211": {
    "future": 1.77,
-   "new": 1.64
+   "new": 2.46
   },
-  "u907c33341b": {
-   "future": 1.55,
+  "ua1208a6eae": {
+   "future": 0.89,
    "new": 0.99
   },
-  "ub018110d8a": {
+  "u384aa2ca52": {
+   "future": 2.37,
+   "new": 1.85
+  },
+  "uad880c146e": {
+   "future": 1.04,
+   "new": 1.34
+  },
+  "u79c03e860f": {
+   "future": 1.64,
+   "new": 1.8
+  },
+  "u73debfa79b": {
+   "future": 0.81,
+   "new": 1.87
+  },
+  "uc82e00c438": {
+   "future": 2.68,
+   "new": 2.44
+  },
+  "uda58aa07d6": {
+   "future": 2.36,
+   "new": 2.08
+  },
+  "ue9c7d58bd4": {
+   "future": 1.53,
+   "new": 1.92
+  },
+  "u18a74ffaad": {
+   "future": 1.4,
+   "new": 1.46
+  },
+  "uc9357ed9ad": {
+   "future": 1.14,
+   "new": 0.77
+  },
+  "u6867fb2d3d": {
+   "future": 1.27,
+   "new": 1.75
+  },
+  "u690879f72c": {
    "future": 1.06,
-   "new": 1.17
+   "new": 1.56
+  },
+  "uab235ab224": {
+   "future": 1.58,
+   "new": 1.76
+  },
+  "ud8a04d02e9": {
+   "future": 1.28,
+   "new": 1.6
+  },
+  "u307efd7073": {
+   "future": 1.18,
+   "new": 1.96
+  },
+  "u49194207df": {
+   "future": 1.13,
+   "new": 1.73
+  },
+  "u9b7b2714a5": {
+   "future": 0.66,
+   "new": 0.35
+  },
+  "u4b465a3d49": {
+   "future": 0.3,
+   "new": 0.42
+  },
+  "uea538f8d90": {
+   "future": 1.17,
+   "new": 0.68
+  },
+  "ub53e6a6cd6": {
+   "future": 0.82,
+   "new": 0.45
+  },
+  "u9dca777155": {
+   "future": 0.76,
+   "new": 0.8
+  },
+  "ub64e4008cf": {
+   "future": 1.37,
+   "new": 1.41
+  },
+  "u746bb85741": {
+   "future": 1.06,
+   "new": 0.95
+  },
+  "u5d21062852": {
+   "future": 0.7,
+   "new": 1.01
+  },
+  "u5cdbf429a9": {
+   "future": 0.2,
+   "new": 1.7
+  },
+  "u016d50df00": {
+   "future": 0.59,
+   "new": 1.1
+  },
+  "u0f1c2de025": {
+   "future": 0.71,
+   "new": 1.5
+  },
+  "u8b95287c44": {
+   "future": 1.11,
+   "new": 1.77
+  },
+  "u60113cba3f": {
+   "future": 1.18,
+   "new": 1.56
+  },
+  "u586a8cde22": {
+   "future": 1.23,
+   "new": 1.8
+  },
+  "u71a1253c01": {
+   "future": 1.15,
+   "new": 1.43
+  },
+  "u97c18fab67": {
+   "future": 0.8,
+   "new": 1.75
+  },
+  "ude5ea57aee": {
+   "future": 0.51,
+   "new": 2.12
+  },
+  "uebabdadf83": {
+   "future": 0.85,
+   "new": 1.83
+  },
+  "uadc2929720": {
+   "future": 1.29,
+   "new": 1.59
+  },
+  "u4062f74e3c": {
+   "future": 0.48,
+   "new": 1.9
+  },
+  "u51ab0fec65": {
+   "future": 0.26,
+   "new": 1.32
+  },
+  "u289742459a": {
+   "future": 0.89,
+   "new": 1.29
+  },
+  "u19ad3c83c6": {
+   "future": 1.83,
+   "new": 1.88
+  },
+  "u1148f6cc1a": {
+   "future": 2.44,
+   "new": 2.13
+  },
+  "u914d4a4f6f": {
+   "future": 2.47,
+   "new": 2.01
+  },
+  "ubbd3569405": {
+   "future": 0.94,
+   "new": 1.43
+  },
+  "u6aef2e68dd": {
+   "future": 1.1,
+   "new": 1.19
+  },
+  "ua139a56137": {
+   "future": 0.75,
+   "new": 1.37
+  },
+  "ue17651c734": {
+   "future": 1.69,
+   "new": 1.76
+  },
+  "u81010a0674": {
+   "future": 1.37,
+   "new": 1.93
+  },
+  "u26707dd2b3": {
+   "future": 1.36,
+   "new": 2.16
+  },
+  "u899aa96791": {
+   "future": 1.63,
+   "new": 2.02
+  },
+  "u232beb6490": {
+   "future": 0.83,
+   "new": 1.51
+  },
+  "u1a0d12c0f8": {
+   "future": 0.39,
+   "new": 1.77
+  },
+  "ud40ed1d6a7": {
+   "future": 0.78,
+   "new": 1.08
+  },
+  "u3f22f70ade": {
+   "future": 1.56,
+   "new": 1.03
+  },
+  "ue36b4de7fd": {
+   "future": 0.76,
+   "new": 1.27
+  },
+  "u8bc99b03e5": {
+   "future": 0.48,
+   "new": 1.02
+  },
+  "ub5394d6506": {
+   "future": 1.15,
+   "new": 1.24
+  },
+  "u87d8aee5c5": {
+   "future": 2.07,
+   "new": 1.91
+  },
+  "u907c33341b": {
+   "future": 1.39,
+   "new": 0.61
+  },
+  "ub018110d8a": {
+   "future": 1.07,
+   "new": 1.04
   },
   "u7ef10f28e2": {
    "future": 1.23,
-   "new": 1.51
+   "new": 1.44
   },
   "ud8667e9fd9": {
-   "future": 1.7,
-   "new": 1.63
+   "future": 1.71,
+   "new": 1.45
   },
   "u926308410e": {
-   "future": 2.04,
-   "new": 2.08
+   "future": 1.91,
+   "new": 2.04
   },
   "uc382f1375b": {
-   "future": 0.88,
-   "new": 1.31
+   "future": 0.96,
+   "new": 1.21
   },
   "u2e5241b5f0": {
-   "future": 1.29,
-   "new": 1.32
+   "future": 1.21,
+   "new": 1.23
   },
   "u55190a74f7": {
-   "future": 1.92,
-   "new": 2.08
+   "future": 1.78,
+   "new": 1.88
+  },
+  "ucb16553c41": {
+   "future": 2.16,
+   "new": 2.34
   }
  }
 }

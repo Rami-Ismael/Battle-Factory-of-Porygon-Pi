@@ -258,6 +258,8 @@ class EttinCheckpointCodecTest(unittest.TestCase):
                 best_val_loss=0.31,
                 best_metric='val_unweighted_ce',
                 best_metric_value=0.42,
+                guided_decoding_order='confidence',
+                unguided_decoding_order='random',
                 config={'shuffle_moves': True, 'val_shuffle_slots': True},
             )
             self.assertEqual(eckpt.peek_checkpoint_epoch(ckpt_path), 12)
@@ -268,6 +270,8 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             self.assertEqual(meta['layer_types'], ['full_attention'] * 7)
             self.assertEqual(meta['best_metric'], 'val_unweighted_ce')
             self.assertAlmostEqual(meta['best_metric_value'], 0.42)
+            self.assertEqual(meta['guided_decoding_order'], 'confidence')
+            self.assertEqual(meta['unguided_decoding_order'], 'random')
             self.assertIs(meta['shuffle_moves'], True)
             self.assertIs(meta['val_shuffle_slots'], True)
             self.assertFalse(loaded.training)
@@ -294,6 +298,8 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             self.assertEqual(legacy_meta['epoch'], 33)
             self.assertEqual(legacy_meta['best_metric'], 'val_loss')
             self.assertAlmostEqual(legacy_meta['best_metric_value'], 0.29)
+            self.assertEqual(legacy_meta['guided_decoding_order'], 'confidence')
+            self.assertEqual(legacy_meta['unguided_decoding_order'], 'confidence')
             self.assertIsNone(legacy_meta['shuffle_moves'])
             self.assertIsNone(legacy_meta['val_shuffle_slots'])
 
@@ -520,6 +526,24 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             self.assertEqual(ts_ok.summary()['best_epoch'], 4)
             self.assertAlmostEqual(ts_ok.summary()['best_metric_value'], 0.31)
 
+            # Legacy resume provenance omitting unguided_decoding_order defaults to 'confidence'
+            # (rejecting 'random' and allowing explicit 'confidence').
+            eckpt.save_resume_state(
+                res_path, m1, ema1, opt1, ts1,
+                epoch=4, step=400, curves=[], provenance=prov,
+            )
+            with self.assertRaisesRegex(ValueError, 'unguided_decoding_order'):
+                eckpt.load_resume_state(
+                    res_path, m2, ema2, opt2, ts2,
+                    device='cpu',
+                    expected_provenance={**prov, 'unguided_decoding_order': 'random'},
+                )
+            eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, ts2,
+                device='cpu',
+                expected_provenance={**prov, 'unguided_decoding_order': 'confidence'},
+            )
+
     def test_atomic_write_json_sanitizes_non_finite_floats_and_collect_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_path = Path(tmp) / 'sub/out.json'
@@ -538,6 +562,99 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             prov = eckpt.collect_provenance(manifest_path=manifest, repo_dir=Path(tmp))
             self.assertEqual(prov['git_commit'], 'abc123456789')
             self.assertEqual(prov['bundle_sha256'], 'deadbeef')
+
+    def test_load_resume_state_reconciles_fused_adamw_policy_and_tf32_config(self) -> None:
+        self.assertEqual(
+            eckpt.configure_cuda_accelerator(torch.device('cpu'), enable_tf32=True),
+            {'tf32_matmul': False, 'tf32_cudnn': False},
+        )
+        hub = FakeHubModelAdapter()
+        prov = {
+            'scale': '17m', 'init_mode': 'random', 'epochs': 10,
+            'lr_schedule': 'wsd_constant', 'adam_beta2': 0.98,
+            'best_metric': 'unguided_illegal_share', 'stop_metric': 'val_loss',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            m1 = eckpt.build_model('17m', init_mode='random', seed=1, hub=hub)
+            ema1 = eckpt.build_model('17m', init_mode='random', seed=1, hub=hub)
+            opt1 = torch.optim.AdamW(m1.parameters(), lr=1e-3, betas=(0.9, 0.98), eps=1e-6)
+            # Perform one step to populate optimizer momentum & step state.
+            loss = m1(torch.ones((1, 4), dtype=torch.long), torch.ones((1, 4), dtype=torch.long)).logits.sum()
+            loss.backward()
+            opt1.step()
+            opt1.zero_grad(set_to_none=True)
+
+            ts1 = TrainingSelection(best_metric='unguided_illegal_share', stop_metric='val_loss', patience=3)
+            res_path = Path(tmp) / 'resume_fused.pt'
+            eckpt.save_resume_state(
+                res_path, m1, ema1, opt1, ts1, epoch=1, step=1, curves=[], provenance=prov,
+            )
+            # Simulate a CUDA-saved checkpoint whose param_groups recorded fused=True being loaded on CPU.
+            raw = ckpt_io.load_checkpoint(res_path, trusted_objects=True, map_location='cpu')
+            for g in raw['optimizer_state_dict']['param_groups']:
+                g['fused'] = True
+            eckpt.atomic_save_torch(res_path, raw)
+
+            m2 = eckpt.build_model('17m', init_mode='random', seed=2, hub=hub)
+            ema2 = eckpt.build_model('17m', init_mode='random', seed=2, hub=hub)
+            opt2 = torch.optim.AdamW(m2.parameters(), lr=1e-3, betas=(0.9, 0.98), eps=1e-6)
+            ts2 = TrainingSelection(best_metric='unguided_illegal_share', stop_metric='val_loss', patience=3)
+            eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, ts2, device='cpu', expected_provenance=prov,
+            )
+            self.assertTrue(all(not g.get('fused', False) for g in opt2.param_groups))
+            for st in opt2.state.values():
+                if 'step' in st:
+                    self.assertEqual(st['step'].device.type, 'cpu')
+            # Next step on CPU must succeed cleanly without fused-device mismatch errors.
+            loss2 = m2(torch.ones((1, 4), dtype=torch.long), torch.ones((1, 4), dtype=torch.long)).logits.sum()
+            loss2.backward()
+            opt2.step()
+
+            # Reverse direction: plain (fused=False) saved state reconciled into a fused=True target policy.
+            opt_target_fused = torch.optim.AdamW(m2.parameters(), lr=1e-3, betas=(0.9, 0.98), eps=1e-6)
+            opt_target_fused.defaults['fused'] = True
+            opt_target_fused.load_state_dict(opt1.state_dict())
+            for g in opt_target_fused.param_groups:
+                g['fused'] = False
+            eckpt._reconcile_optimizer_state(opt_target_fused)
+            self.assertTrue(all(bool(g.get('fused', False)) for g in opt_target_fused.param_groups))
+            for p, st in opt_target_fused.state.items():
+                if 'step' in st:
+                    self.assertEqual(st['step'].device, p.device)
+                    self.assertEqual(st['step'].dtype, torch.float32)
+
+    @unittest.skipUnless(torch.cuda.is_available(), 'requires CUDA')
+    def test_load_resume_state_plain_to_fused_adamw_on_cuda(self) -> None:
+        hub = FakeHubModelAdapter()
+        prov = {
+            'scale': '17m', 'init_mode': 'random', 'epochs': 10,
+            'lr_schedule': 'wsd_constant', 'adam_beta2': 0.98,
+            'best_metric': 'unguided_illegal_share', 'stop_metric': 'val_loss',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            m1 = eckpt.build_model('17m', init_mode='random', seed=1, hub=hub)
+            ema1 = eckpt.build_model('17m', init_mode='random', seed=1, hub=hub)
+            opt1 = torch.optim.AdamW(m1.parameters(), lr=1e-3, betas=(0.9, 0.98), eps=1e-6, fused=False)
+            m1(torch.ones((1, 4), dtype=torch.long), torch.ones((1, 4), dtype=torch.long)).logits.sum().backward()
+            opt1.step()
+            res_path = Path(tmp) / 'plain_to_fused.pt'
+            ts1 = TrainingSelection(best_metric='unguided_illegal_share', stop_metric='val_loss', patience=3)
+            eckpt.save_resume_state(res_path, m1, ema1, opt1, ts1, epoch=1, step=1, curves=[], provenance=prov)
+
+            dev = torch.device('cuda')
+            m2 = eckpt.build_model('17m', init_mode='random', seed=2, hub=hub).to(dev)
+            ema2 = eckpt.build_model('17m', init_mode='random', seed=2, hub=hub).to(dev)
+            opt2 = torch.optim.AdamW(m2.parameters(), lr=1e-3, betas=(0.9, 0.98), eps=1e-6, fused=True)
+            ts2 = TrainingSelection(best_metric='unguided_illegal_share', stop_metric='val_loss', patience=3)
+            eckpt.load_resume_state(res_path, m2, ema2, opt2, ts2, device=dev, expected_provenance=prov)
+            self.assertTrue(all(bool(g.get('fused', False)) for g in opt2.param_groups))
+            for st in opt2.state.values():
+                if 'step' in st:
+                    self.assertEqual(st['step'].device.type, 'cuda')
+                    self.assertEqual(st['step'].dtype, torch.float32)
+            m2(torch.ones((1, 4), dtype=torch.long, device=dev), torch.ones((1, 4), dtype=torch.long, device=dev)).logits.sum().backward()
+            opt2.step()
 
 
 if __name__ == '__main__':

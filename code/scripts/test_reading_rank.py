@@ -1,10 +1,12 @@
 """Unit tests for reading_rank.py parser, rank-leakage guard, staging, brief checks, and export."""
+import datetime
 import gzip
 import json
 import sys
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -169,6 +171,92 @@ class ReadingRankTest(unittest.TestCase):
         self.assertEqual(rec['run_id'], 'rank-test')
         self.assertIn('project_sha1', rec)
         self.assertEqual(set(rec['questions']['p0']['criteria_sha1']), {'A', 'B'})
+
+    def test_classify_continuity_rules(self) -> None:
+        today = datetime.date(2026, 12, 7)
+        self.assertEqual(rr.classify_continuity('2024-06-30', False, 15, [], [], today=today), 'stalled')
+        self.assertEqual(rr.classify_continuity('2026-03-01', False, 0, [], [], today=today), 'recent')
+        self.assertEqual(rr.classify_continuity('2024-06-30', True, 5, [], [], today=today), 'no_author_followup')
+        self.assertEqual(rr.classify_continuity('2024-06-30', False, 25, [], [], today=today), 'no_author_followup')
+        fup = [dict(title='Follow-up', date='2025-07-01', signal='self_cite')]
+        self.assertEqual(rr.classify_continuity('2024-06-30', False, 5, fup, [], today=today), 'continued')
+
+    def test_analyze_s2_continuity_detects_followup_stalled_and_moved_on(self) -> None:
+        today = datetime.date(2026, 12, 7)
+        tweet = dict(id='t1', title='Saved tweet', url='https://x.com/user/status/123', section='To sort', details='')
+        self.assertFalse(rr.extract_paper_ref(tweet)[0])
+
+        paper_item = dict(id='p1', title='Diffusion-BBO: Diffusion-Based Inverse Modeling for Online Black-Box Optimization',
+                          url='https://arxiv.org/abs/2407.00610', section='Search', details='')
+        self.assertEqual(rr.extract_paper_ref(paper_item)[:2], (True, 'ARXIV:2407.00610'))
+
+        stalled_s2 = {
+            'title': paper_item['title'],
+            'publicationDate': '2024-06-30',
+            'venue': '',
+            'citationCount': 4,
+            'authors': [{'authorId': 'A1', 'name': 'Alice Author'}],
+            'citations': [],
+        }
+        moved_on_authors = {
+            'A1': {'name': 'Alice Author', 'papers': [
+                {'title': 'Virtual Cell Modeling via Reinforcement Learning', 'publicationDate': '2026-03-23', 'venue': 'arXiv.org'},
+            ]},
+        }
+        rec = rr.analyze_s2_continuity(paper_item, stalled_s2, moved_on_authors, today=today)
+        self.assertEqual(rec['status'], 'stalled')
+        self.assertTrue(rec['authors_published_other_work_later'])
+        self.assertIn('appears stalled', rr.card(paper_item, {'text': 'abs'}, rec))
+
+        continued_s2 = {
+            **stalled_s2,
+            'citations': [{
+                'title': 'Constrained Inverse Modeling for Online Black-Box Optimization',
+                'publicationDate': '2025-09-01',
+                'venue': 'NeurIPS',
+                'authors': [{'authorId': 'A1', 'name': 'Alice Author'}],
+            }],
+        }
+        rec2 = rr.analyze_s2_continuity(paper_item, continued_s2, {}, today=today)
+        self.assertEqual(rec2['status'], 'continued')
+        self.assertEqual(rec2['self_citing_followups'][0]['title'], 'Constrained Inverse Modeling for Online Black-Box Optimization')
+        self.assertIn('continued by authors', rr.card(paper_item, {'text': 'abs'}, rec2))
+
+    def test_cards_prefers_arxiv_abstract_over_personal_note_for_paper_wikilinks(self) -> None:
+        vault = self.root / 'vault'
+        vault.mkdir()
+        (vault / 'Gamma Note.md').write_text(
+            '---\nurl: https://arxiv.org/abs/2601.14446\n---\nPersonal note: What I am reading right now for counter-teams\n'
+        )
+        rr.items()
+        its = json.loads((self.out / 'items.json').read_text())
+        gamma = next(it for it in its if it['title'] == 'Gamma Title')
+        # Seed stale personal-note cache entry to verify cards() replaces it with arXiv abstract
+        (self.out / 'cards.json').write_text(json.dumps({
+            it['id']: {'text': 'Personal note: reading right now', 'source': 'page'} for it in its
+        }))
+        with mock.patch.object(rr, 'VAULT', vault), \
+             mock.patch.object(rr, '_VAULT_INDEX_CACHE', None), \
+             mock.patch.object(rr, 'arxiv_abstracts', return_value={'2601.14446': 'Official arXiv abstract text.'}), \
+             mock.patch.object(rr, 's2_abstracts', return_value={}):
+            rr.cards()
+        updated = json.loads((self.out / 'cards.json').read_text())
+        self.assertEqual(updated[gamma['id']]['source'], 'arxiv abstract')
+        self.assertEqual(updated[gamma['id']]['text'], 'Official arXiv abstract text.')
+
+    def test_page_text_enriches_short_meta_description_with_article_prose(self) -> None:
+        html_doc = (
+            '<html><head><meta name="description" content="Short two sentence summary about a modular codebase for DLM recipes.">'
+            '</head><body><article>'
+            '<p>TL;DR Many techniques in diffusion language models, like self conditioning and block diffusion, behave differently across recipes.</p>'
+            '<p>We evaluate modular ablations across masked, uniform, and hybrid diffusion language model recipes with remasking samplers.</p>'
+            '</article></body></html>'
+        ).encode()
+        with mock.patch.object(rr, 'get', return_value=html_doc):
+            txt = rr.page_text('https://example.com/blog/dlm')
+        self.assertIn('Short two sentence summary', txt)
+        self.assertIn('self conditioning and block diffusion', txt)
+        self.assertIn('remasking samplers', txt)
 
 
 if __name__ == '__main__':
