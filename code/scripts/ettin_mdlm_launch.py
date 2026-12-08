@@ -361,6 +361,21 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         help='Enable CUDA amp_bf16 (forbidden on MPS)',
     ),
     _KnobSpec(
+        field='tf32', flag='--tf32', scopes=frozenset({'train', 'supervisor'}),
+        kind='bool_optional', default=True, render_policy='if_non_default',
+        help='Enable CUDA TensorFloat-32 matmul/cuDNN precision for float32 ops (default: True; no-op on CPU/MPS)',
+    ),
+    _KnobSpec(
+        field='pin_memory', flag='--pin-memory', scopes=frozenset({'train', 'supervisor'}),
+        kind='bool_optional', default=True, render_policy='if_non_default',
+        help='Pin host batch memory for non-blocking CUDA transfers (default: True; no-op on CPU/MPS)',
+    ),
+    _KnobSpec(
+        field='prefetch_batches', flag='--prefetch-batches', scopes=frozenset({'train', 'supervisor'}),
+        arg_type=_nonneg_int, default=2, render_policy='if_non_default',
+        help='Background batch prefetch queue depth (0 disables background prefetching; default: 2)',
+    ),
+    _KnobSpec(
         field='grad_checkpointing', flag='--grad-checkpointing',
         scopes=frozenset({'train', 'supervisor', 'preflight'}),
         kind='store_true', default=False, render_policy='if_non_default',
@@ -472,6 +487,8 @@ def _validate_batch_and_horizon(cfg: TrainConfig) -> None:
         raise ValueError(f'worse_than_control_patience must be >= 1, got {cfg.worse_than_control_patience}')
     if int(cfg.worse_than_control_after_epoch) < 0:
         raise ValueError(f'worse_than_control_after_epoch must be >= 0, got {cfg.worse_than_control_after_epoch}')
+    if int(cfg.prefetch_batches) < 0:
+        raise ValueError(f'prefetch_batches must be >= 0, got {cfg.prefetch_batches}')
 
 
 def _validate_lr_schedule(cfg: TrainConfig) -> None:
@@ -668,6 +685,9 @@ class TrainConfig:
     seed: int = 0
     device: str = 'auto'
     amp_bf16: bool = False
+    tf32: bool = True
+    pin_memory: bool = True
+    prefetch_batches: int = 2
     grad_checkpointing: bool = False
     legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS
     legality_steps: int = esample.DEFAULT_STEPS

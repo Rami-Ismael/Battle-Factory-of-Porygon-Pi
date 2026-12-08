@@ -56,6 +56,7 @@ REPO_SCRIPT_FILES: tuple[str, ...] = (
     'ettin_mdlm_train.py',
     'ettin_mdlm_eval.py',
     'ettin_mdlm_preflight.py',
+    'ettin_mdlm_profile.py',
     'masked_diffusion_text.py',
     'masked_diffusion_sampler.py',
     'masked_diffusion_memory_bench.py',

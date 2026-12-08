@@ -32,6 +32,14 @@ PHASE_BUNDLE_MASK_MIX: tuple[float, float, float] = (0.5, 0.2, 0.3)
 HIGH_T_THRESHOLD = 0.8125
 
 
+_T_BAND_NAMES: tuple[str, ...] = ('low_t', 'mid_t', 'high_t')
+
+
+def _acc_float_dtype(device: torch.device) -> torch.dtype:
+    """Use exact float64 on CPU/CUDA (matches Python float across 214k-row epochs) and float32 on MPS."""
+    return torch.float32 if device.type == 'mps' else torch.float64
+
+
 @dataclass(frozen=True)
 class EttinLossOutput:
     """Scalar MDLM loss plus separated value-token, `[PAD]`-token, and `(t_band, field_type)` diagnostics."""
@@ -49,6 +57,20 @@ class EttinLossOutput:
     pad_weighted_nll_sum: float
     stratum_sums: dict[str, tuple[float, int, float, int]] | None = None
     t_band_field_sums: dict[str, tuple[float, int]] | None = None
+
+
+@dataclass(frozen=True)
+class _DeviceLossOutput:
+    """Device-resident MDLM loss and scalar/stratum/field totals accumulated with zero GPU-CPU syncs."""
+
+    loss: torch.Tensor
+    float_sums: torch.Tensor  # [6]: wnll, unw_ce, val_ce, val_wnll, pad_ce, pad_wnll
+    int_counts: torch.Tensor  # [4]: eligible, masked, val_masked, pad_masked
+    stratum_ce: torch.Tensor | None = None          # [S, 2] (col 0=val, col 1=pad)
+    stratum_counts: torch.Tensor | None = None      # [S, 2] int64
+    strata_t: tuple[float, ...] | None = None
+    t_band_field_ce: torch.Tensor | None = None     # [3, F]
+    t_band_field_counts: torch.Tensor | None = None  # [3, F] int64
 
 
 @dataclass(frozen=True)
@@ -112,6 +134,41 @@ def _amp_context(device: torch.device, use_amp_bf16: bool) -> contextlib.Abstrac
     return contextlib.nullcontext()
 
 
+def _bucket_stratum_tensors(
+    row_idx: torch.Tensor,
+    t: torch.Tensor,
+    ce_acc: torch.Tensor,
+    is_pad: torch.Tensor,
+    strata_t: Sequence[float] = edata.VAL_STRATA_T,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Vectorized device-resident `[S, 2]` value/`[PAD]` CE sums and counts (zero host-device syncs)."""
+    n_strata = len(strata_t)
+    row_bins = torch.clamp((t * float(n_strata)).long(), 0, n_strata - 1)
+    tok_bins = row_bins[row_idx]
+    buckets = tok_bins * 2 + is_pad.to(dtype=torch.int64)
+    ce_flat = torch.zeros(2 * n_strata, device=ce_acc.device, dtype=ce_acc.dtype)
+    ce_flat.scatter_add_(0, buckets, ce_acc)
+    cnt_flat = torch.zeros(2 * n_strata, device=ce_acc.device, dtype=torch.int64)
+    cnt_flat.scatter_add_(0, buckets, torch.ones_like(buckets))
+    return ce_flat.view(n_strata, 2), cnt_flat.view(n_strata, 2)
+
+
+def _stratum_tensors_to_dict(
+    stratum_ce: torch.Tensor,
+    stratum_counts: torch.Tensor,
+    strata_t: Sequence[float],
+) -> dict[str, tuple[float, int, float, int]]:
+    ce_cpu = stratum_ce.detach().cpu().tolist()
+    cnt_cpu = stratum_counts.detach().cpu().tolist()
+    out: dict[str, tuple[float, int, float, int]] = {}
+    for idx, t_mid in enumerate(strata_t):
+        v_n, p_n = int(cnt_cpu[idx][0]), int(cnt_cpu[idx][1])
+        if v_n + p_n == 0:
+            continue
+        out[f't_{t_mid:.4f}'] = (float(ce_cpu[idx][0]), v_n, float(ce_cpu[idx][1]), p_n)
+    return out
+
+
 def _bucket_stratum_sums(
     t: torch.Tensor,
     masked_mask: torch.Tensor,
@@ -120,22 +177,47 @@ def _bucket_stratum_sums(
     strata_t: Sequence[float] = edata.VAL_STRATA_T,
 ) -> dict[str, tuple[float, int, float, int]]:
     """Bucket per-token value and `[PAD]` CE into equal-width `t` strata matching `VAL_STRATA_T`."""
-    n_strata = len(strata_t)
-    row_bins = torch.clamp((t * float(n_strata)).long(), 0, n_strata - 1)
-    tok_bins = row_bins.unsqueeze(1).expand_as(masked_mask)[masked_mask]
-    out: dict[str, tuple[float, int, float, int]] = {}
-    for idx, t_mid in enumerate(strata_t):
-        in_bin = tok_bins == idx
-        if not bool(in_bin.any()):
-            continue
-        v_mask = in_bin & (~is_pad)
-        p_mask = in_bin & is_pad
-        out[f't_{t_mid:.4f}'] = (
-            float(token_ce[v_mask].sum().item()),
-            int(v_mask.sum().item()),
-            float(token_ce[p_mask].sum().item()),
-            int(p_mask.sum().item()),
-        )
+    row_idx, _ = torch.nonzero(masked_mask, as_tuple=True)
+    ce_acc = token_ce.detach().to(dtype=_acc_float_dtype(token_ce.device))
+    s_ce, s_cnt = _bucket_stratum_tensors(row_idx, t, ce_acc, is_pad, strata_t=strata_t)
+    return _stratum_tensors_to_dict(s_ce, s_cnt, strata_t)
+
+
+def _bucket_t_band_field_tensors(
+    row_idx: torch.Tensor,
+    col_idx: torch.Tensor,
+    t: torch.Tensor,
+    ce_acc: torch.Tensor,
+    is_pad: torch.Tensor,
+    field_type_ids: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Vectorized device-resident `(t_band, field_type)` value-token CE sums and counts (zero syncs)."""
+    n_ft = len(edata.FIELD_TYPES)
+    tok_t = t[row_idx]
+    ft_dev = field_type_ids if field_type_ids.device == col_idx.device else field_type_ids.to(device=col_idx.device)
+    tok_ft = ft_dev[col_idx]
+    band = (tok_t >= 0.5).to(dtype=torch.int64) + (tok_t >= HIGH_T_THRESHOLD).to(dtype=torch.int64)
+    valid = (~is_pad) & (tok_ft >= 0) & (tok_ft < n_ft)
+    buckets = band * n_ft + tok_ft.clamp(0, n_ft - 1)
+    ce_flat = torch.zeros(len(_T_BAND_NAMES) * n_ft, device=ce_acc.device, dtype=ce_acc.dtype)
+    ce_flat.scatter_add_(0, buckets, torch.where(valid, ce_acc, ce_acc.new_zeros(())))
+    cnt_flat = torch.zeros(len(_T_BAND_NAMES) * n_ft, device=ce_acc.device, dtype=torch.int64)
+    cnt_flat.scatter_add_(0, buckets, valid.to(dtype=torch.int64))
+    return ce_flat.view(len(_T_BAND_NAMES), n_ft), cnt_flat.view(len(_T_BAND_NAMES), n_ft)
+
+
+def _t_band_field_tensors_to_dict(
+    tbf_ce: torch.Tensor,
+    tbf_counts: torch.Tensor,
+) -> dict[str, tuple[float, int]]:
+    ce_cpu = tbf_ce.detach().cpu().tolist()
+    cnt_cpu = tbf_counts.detach().cpu().tolist()
+    out: dict[str, tuple[float, int]] = {}
+    for b_idx, band_name in enumerate(_T_BAND_NAMES):
+        for ft_id, ft_name in enumerate(edata.FIELD_TYPES):
+            count = int(cnt_cpu[b_idx][ft_id])
+            if count > 0:
+                out[f'{band_name}:{ft_name}'] = (float(ce_cpu[b_idx][ft_id]), count)
     return out
 
 
@@ -147,24 +229,10 @@ def _bucket_t_band_field_sums(
     field_type_ids: torch.Tensor,
 ) -> dict[str, tuple[float, int]]:
     """Zero-cost `(t_band, field_type)` value-token CE breakdown (`low_t < 0.5`, `mid_t`, `high_t >= 0.8125`)."""
-    tok_t = t.unsqueeze(1).expand_as(masked_mask)[masked_mask]
-    tok_ft = field_type_ids.to(device=masked_mask.device).unsqueeze(0).expand_as(masked_mask)[masked_mask]
-    is_val = ~is_pad
-    bands = (
-        ('low_t', tok_t < 0.5),
-        ('mid_t', (tok_t >= 0.5) & (tok_t < HIGH_T_THRESHOLD)),
-        ('high_t', tok_t >= HIGH_T_THRESHOLD),
-    )
-    out: dict[str, tuple[float, int]] = {}
-    for band_name, band_mask in bands:
-        base = band_mask & is_val
-        if not bool(base.any()):
-            continue
-        for ft_id, ft_name in enumerate(edata.FIELD_TYPES):
-            sel = base & (tok_ft == ft_id)
-            if bool(sel.any()):
-                out[f'{band_name}:{ft_name}'] = (float(token_ce[sel].sum().item()), int(sel.sum().item()))
-    return out
+    row_idx, col_idx = torch.nonzero(masked_mask, as_tuple=True)
+    ce_acc = token_ce.detach().to(dtype=_acc_float_dtype(token_ce.device))
+    tbf_ce, tbf_cnt = _bucket_t_band_field_tensors(row_idx, col_idx, t, ce_acc, is_pad, field_type_ids)
+    return _t_band_field_tensors_to_dict(tbf_ce, tbf_cnt)
 
 
 def _sample_mixed_u_mask(
@@ -176,6 +244,8 @@ def _sample_mixed_u_mask(
     mask_mix: tuple[float, float, float],
     semantic_group_ids: torch.Tensor,
     mon_group_ids: torch.Tensor,
+    n_sem_groups: int | None = None,
+    n_mon_groups: int | None = None,
 ) -> torch.Tensor:
     """Sample `[B, L]` masking uniforms for token-only or `(p_field, p_mon, p_token)` mixed masking (#559)."""
     if mask_mix == DEFAULT_MASK_MIX:
@@ -184,13 +254,13 @@ def _sample_mixed_u_mask(
     mode_u = torch.rand((batch_size,), device=device, generator=generator, dtype=torch.float32)
     u = torch.rand((batch_size, seq_len), device=device, generator=generator, dtype=torch.float32)
     if p_field > 0.0:
-        n_grp = int(semantic_group_ids.max().item()) + 1
+        n_grp = int(semantic_group_ids.max().item()) + 1 if n_sem_groups is None else int(n_sem_groups)
         u_f = torch.rand((batch_size, n_grp), device=device, generator=generator, dtype=torch.float32)[
             :, semantic_group_ids.clamp(min=0)
         ]
         u = torch.where((mode_u < p_field).unsqueeze(1), u_f, u)
     if p_mon > 0.0:
-        n_mon = int(mon_group_ids.max().item()) + 1
+        n_mon = int(mon_group_ids.max().item()) + 1 if n_mon_groups is None else int(n_mon_groups)
         u_m = torch.rand((batch_size, n_mon), device=device, generator=generator, dtype=torch.float32)[
             :, mon_group_ids.clamp(min=0)
         ]
@@ -199,17 +269,143 @@ def _sample_mixed_u_mask(
     return u
 
 
+def _row_loss_weights(t: torch.Tensor, loss_weighting: str) -> torch.Tensor:
+    if loss_weighting == 'inv_t':
+        return 1.0 / (t + edata.WEIGHT_EPS)
+    if loss_weighting == 'uniform':
+        return torch.full_like(t, 2.0, dtype=torch.float32)
+    raise ValueError(f'Unknown loss_weighting {loss_weighting!r}; choose from {LOSS_WEIGHTINGS}')
+
+
 def _loss_weights_grid(
     t: torch.Tensor,
     batch_size: int,
     seq_len: int,
     loss_weighting: str,
 ) -> torch.Tensor:
-    if loss_weighting == 'inv_t':
-        return (1.0 / (t + edata.WEIGHT_EPS)).unsqueeze(1).expand(batch_size, seq_len)
-    if loss_weighting == 'uniform':
-        return torch.full((batch_size, seq_len), 2.0, device=t.device, dtype=torch.float32)
-    raise ValueError(f'Unknown loss_weighting {loss_weighting!r}; choose from {LOSS_WEIGHTINGS}')
+    return _row_loss_weights(t, loss_weighting).unsqueeze(1).expand(batch_size, seq_len)
+
+
+def _compute_mdlm_loss_device(
+    model: torch.nn.Module,
+    batch: edata.EttinBatch,
+    *,
+    mask_id: int,
+    t_values: torch.Tensor | None = None,
+    u_mask: torch.Tensor | None = None,
+    generator: torch.Generator | None = None,
+    use_amp_bf16: bool = False,
+    track_strata: bool = False,
+    loss_weighting: str = 'inv_t',
+    field_type_ids: torch.Tensor | None = None,
+    strata_t: Sequence[float] = edata.VAL_STRATA_T,
+) -> _DeviceLossOutput:
+    """Single-forward absorbing MDLM loss with device-resident stat accumulation (zero `.item()`/stratum syncs).
+
+    Shares a single `torch.nonzero(masked_mask, as_tuple=True)` call across logits, labels, weights, padding,
+    and stratum bucketing (removing all redundant boolean-indexing syncs; static-shape replacement is tracked in `#628`).
+    """
+    device = batch.input_ids.device
+    batch_size, seq_len = batch.input_ids.shape
+    maskable = batch.labels != -100
+    t = (
+        antithetic_t(batch_size, device, generator)
+        if t_values is None
+        else t_values.to(device=device, dtype=torch.float32, non_blocking=(device.type == 'cuda' and t_values.is_pinned()))
+    )
+    u = (
+        torch.rand((batch_size, seq_len), device=device, generator=generator, dtype=torch.float32)
+        if u_mask is None
+        else u_mask.to(device=device, dtype=torch.float32, non_blocking=(device.type == 'cuda' and u_mask.is_pinned()))
+    )
+
+    masked_mask = (u < t.unsqueeze(1).expand(batch_size, seq_len)) & maskable
+    noised_ids = torch.where(masked_mask, torch.full_like(batch.input_ids, int(mask_id)), batch.input_ids)
+    eligible_count_t = maskable.sum(dtype=torch.int64)
+    masked_count_t = masked_mask.sum(dtype=torch.int64)
+    row_idx, col_idx = torch.nonzero(masked_mask, as_tuple=True)
+
+    with _amp_context(device, use_amp_bf16):
+        logits_masked = eckpt.sparse_slot_logits(model, noised_ids, batch.attention_mask, (row_idx, col_idx))
+
+    token_ce = F.cross_entropy(logits_masked.float(), batch.labels[row_idx, col_idx], reduction='none')
+    token_w = _row_loss_weights(t, loss_weighting)[row_idx]
+    weighted_nll = token_ce * token_w
+    loss = weighted_nll.sum() / eligible_count_t.to(dtype=torch.float32).clamp_min(1.0)
+
+    is_pad = batch.slot_pad_mask[row_idx, col_idx]
+    is_val = ~is_pad
+    acc_dtype = _acc_float_dtype(device)
+    ce_acc = token_ce.detach().to(dtype=acc_dtype)
+    wnll_acc = weighted_nll.detach().to(dtype=acc_dtype)
+    zero_acc = ce_acc.new_zeros(())
+    float_sums = torch.stack((
+        wnll_acc.sum(),
+        ce_acc.sum(),
+        torch.where(is_val, ce_acc, zero_acc).sum(),
+        torch.where(is_val, wnll_acc, zero_acc).sum(),
+        torch.where(is_pad, ce_acc, zero_acc).sum(),
+        torch.where(is_pad, wnll_acc, zero_acc).sum(),
+    ))
+    int_counts = torch.stack((
+        eligible_count_t,
+        masked_count_t,
+        is_val.sum(dtype=torch.int64),
+        is_pad.sum(dtype=torch.int64),
+    ))
+
+    stratum_ce: torch.Tensor | None = None
+    stratum_counts: torch.Tensor | None = None
+    eff_strata: tuple[float, ...] | None = None
+    if track_strata:
+        eff_strata = tuple(float(x) for x in strata_t)
+        stratum_ce, stratum_counts = _bucket_stratum_tensors(row_idx, t, ce_acc, is_pad, strata_t=eff_strata)
+
+    tbf_ce: torch.Tensor | None = None
+    tbf_counts: torch.Tensor | None = None
+    if field_type_ids is not None:
+        tbf_ce, tbf_counts = _bucket_t_band_field_tensors(row_idx, col_idx, t, ce_acc, is_pad, field_type_ids)
+
+    return _DeviceLossOutput(
+        loss=loss,
+        float_sums=float_sums,
+        int_counts=int_counts,
+        stratum_ce=stratum_ce,
+        stratum_counts=stratum_counts,
+        strata_t=eff_strata,
+        t_band_field_ce=tbf_ce,
+        t_band_field_counts=tbf_counts,
+    )
+
+
+def _materialize_loss_output(dev_out: _DeviceLossOutput) -> EttinLossOutput:
+    f_vals = dev_out.float_sums.detach().cpu().tolist()
+    i_vals = dev_out.int_counts.detach().cpu().tolist()
+    stratum_sums = (
+        _stratum_tensors_to_dict(dev_out.stratum_ce, dev_out.stratum_counts, dev_out.strata_t)
+        if (dev_out.stratum_ce is not None and dev_out.stratum_counts is not None and dev_out.strata_t is not None)
+        else None
+    )
+    tb_field_sums = (
+        _t_band_field_tensors_to_dict(dev_out.t_band_field_ce, dev_out.t_band_field_counts)
+        if (dev_out.t_band_field_ce is not None and dev_out.t_band_field_counts is not None)
+        else None
+    )
+    return EttinLossOutput(
+        loss=dev_out.loss,
+        weighted_nll_sum=float(f_vals[0]),
+        eligible_count=int(i_vals[0]),
+        masked_count=int(i_vals[1]),
+        unweighted_ce_sum=float(f_vals[1]),
+        value_ce_sum=float(f_vals[2]),
+        value_masked_count=int(i_vals[2]),
+        value_weighted_nll_sum=float(f_vals[3]),
+        pad_ce_sum=float(f_vals[4]),
+        pad_masked_count=int(i_vals[3]),
+        pad_weighted_nll_sum=float(f_vals[5]),
+        stratum_sums=stratum_sums,
+        t_band_field_sums=tb_field_sums,
+    )
 
 
 def compute_mdlm_loss(
@@ -230,66 +426,28 @@ def compute_mdlm_loss(
     Intentionally does not accept `mask_mix`: mixed-granularity masking lives exclusively inside
     `EttinMdlmObjective.accumulate_step` so external noise can never silently bypass `mask_mix`.
     """
-    device = batch.input_ids.device
-    batch_size, seq_len = batch.input_ids.shape
-    maskable = batch.labels != -100
-    t = antithetic_t(batch_size, device, generator) if t_values is None else t_values.to(device=device, dtype=torch.float32)
-    u = (
-        torch.rand((batch_size, seq_len), device=device, generator=generator, dtype=torch.float32)
-        if u_mask is None
-        else u_mask.to(device=device, dtype=torch.float32)
+    dev_out = _compute_mdlm_loss_device(
+        model,
+        batch,
+        mask_id=mask_id,
+        t_values=t_values,
+        u_mask=u_mask,
+        generator=generator,
+        use_amp_bf16=use_amp_bf16,
+        track_strata=track_strata,
+        loss_weighting=loss_weighting,
+        field_type_ids=field_type_ids,
     )
-
-    masked_mask = (u < t.unsqueeze(1).expand(batch_size, seq_len)) & maskable
-    noised_ids = torch.where(masked_mask, torch.full_like(batch.input_ids, int(mask_id)), batch.input_ids)
-
-    eligible_count = int(maskable.sum().item())
-    masked_count = int(masked_mask.sum().item())
-    if masked_count == 0:
-        zero = torch.zeros((), device=device, dtype=torch.float32, requires_grad=True)
-        return EttinLossOutput(zero, 0.0, eligible_count, 0, 0.0, 0.0, 0, 0.0, 0.0, 0, 0.0)
-
-    with _amp_context(device, use_amp_bf16):
-        logits_masked = eckpt.sparse_slot_logits(model, noised_ids, batch.attention_mask, masked_mask)
-
-    token_ce = F.cross_entropy(logits_masked.float(), batch.labels[masked_mask], reduction='none')
-    token_w = _loss_weights_grid(t, batch_size, seq_len, loss_weighting)[masked_mask]
-    weighted_nll = token_ce * token_w
-    loss = weighted_nll.sum() / float(max(eligible_count, 1))
-
-    is_pad = batch.slot_pad_mask[masked_mask]
-    is_val = ~is_pad
-    ce_det = token_ce.detach()
-    stratum_sums = _bucket_stratum_sums(t, masked_mask, ce_det, is_pad) if track_strata else None
-    tb_field_sums = (
-        _bucket_t_band_field_sums(t, masked_mask, ce_det, is_pad, field_type_ids)
-        if field_type_ids is not None
-        else None
-    )
-    return EttinLossOutput(
-        loss=loss,
-        weighted_nll_sum=float(weighted_nll.sum().item()),
-        eligible_count=eligible_count,
-        masked_count=masked_count,
-        unweighted_ce_sum=float(token_ce.sum().item()),
-        value_ce_sum=float(token_ce[is_val].sum().item()),
-        value_masked_count=int(is_val.sum().item()),
-        value_weighted_nll_sum=float(weighted_nll[is_val].sum().item()),
-        pad_ce_sum=float(token_ce[is_pad].sum().item()),
-        pad_masked_count=int(is_pad.sum().item()),
-        pad_weighted_nll_sum=float(weighted_nll[is_pad].sum().item()),
-        stratum_sums=stratum_sums,
-        t_band_field_sums=tb_field_sums,
-    )
+    return _materialize_loss_output(dev_out)
 
 
 class LossAccumulator:
-    """Typed running accumulator for total, value-token, `[PAD]`-token, per-`t`-stratum, and `(t_band, field)` losses."""
+    """Typed running accumulator supporting zero-sync on-device accumulation and single-boundary CPU finalization."""
 
     def __init__(self) -> None:
         self.weighted_nll_sum = 0.0
-        self.eligible_count = 0.0
-        self.masked_count = 0.0
+        self._eligible_count = 0.0
+        self._masked_count = 0.0
         self.unweighted_ce_sum = 0.0
         self.value_ce_sum = 0.0
         self.value_masked_count = 0.0
@@ -299,11 +457,36 @@ class LossAccumulator:
         self.pad_weighted_nll_sum = 0.0
         self._strata: dict[str, list[float]] = {}
         self._t_band_fields: dict[str, list[float]] = {}
+        self._dev_float_sums: torch.Tensor | None = None
+        self._dev_int_counts: torch.Tensor | None = None
+        self._dev_stratum_ce: torch.Tensor | None = None
+        self._dev_stratum_counts: torch.Tensor | None = None
+        self._dev_strata_t: tuple[float, ...] | None = None
+        self._dev_tbf_ce: torch.Tensor | None = None
+        self._dev_tbf_counts: torch.Tensor | None = None
+
+    @property
+    def eligible_count(self) -> float:
+        self._flush_device()
+        return self._eligible_count
+
+    @eligible_count.setter
+    def eligible_count(self, value: float) -> None:
+        self._eligible_count = float(value)
+
+    @property
+    def masked_count(self) -> float:
+        self._flush_device()
+        return self._masked_count
+
+    @masked_count.setter
+    def masked_count(self, value: float) -> None:
+        self._masked_count = float(value)
 
     def add(self, out: EttinLossOutput) -> None:
         self.weighted_nll_sum += out.weighted_nll_sum
-        self.eligible_count += float(out.eligible_count)
-        self.masked_count += float(out.masked_count)
+        self._eligible_count += float(out.eligible_count)
+        self._masked_count += float(out.masked_count)
         self.unweighted_ce_sum += out.unweighted_ce_sum
         self.value_ce_sum += out.value_ce_sum
         self.value_masked_count += float(out.value_masked_count)
@@ -324,6 +507,97 @@ class LossAccumulator:
                 slot[0] += ce_sum
                 slot[1] += float(count)
 
+    @staticmethod
+    def _accum_tensor(buf: torch.Tensor | None, val: torch.Tensor) -> torch.Tensor:
+        if buf is None:
+            return val.detach().clone()
+        buf.add_(val.detach())
+        return buf
+
+    def add_device(self, out: _DeviceLossOutput) -> None:
+        """Accumulate a `_DeviceLossOutput` purely on-device with zero GPU-to-CPU synchronization."""
+        self._dev_float_sums = self._accum_tensor(self._dev_float_sums, out.float_sums)
+        self._dev_int_counts = self._accum_tensor(self._dev_int_counts, out.int_counts)
+        if out.stratum_ce is not None and out.stratum_counts is not None:
+            self._dev_stratum_ce = self._accum_tensor(self._dev_stratum_ce, out.stratum_ce)
+            self._dev_stratum_counts = self._accum_tensor(self._dev_stratum_counts, out.stratum_counts)
+            self._dev_strata_t = out.strata_t
+        if out.t_band_field_ce is not None and out.t_band_field_counts is not None:
+            self._dev_tbf_ce = self._accum_tensor(self._dev_tbf_ce, out.t_band_field_ce)
+            self._dev_tbf_counts = self._accum_tensor(self._dev_tbf_counts, out.t_band_field_counts)
+
+    def add_accumulator(self, other: LossAccumulator) -> None:
+        """Merge `other` into `self` without triggering host-device syncs on device buffers."""
+        self.weighted_nll_sum += other.weighted_nll_sum
+        self._eligible_count += other._eligible_count
+        self._masked_count += other._masked_count
+        self.unweighted_ce_sum += other.unweighted_ce_sum
+        self.value_ce_sum += other.value_ce_sum
+        self.value_masked_count += other.value_masked_count
+        self.value_weighted_nll_sum += other.value_weighted_nll_sum
+        self.pad_ce_sum += other.pad_ce_sum
+        self.pad_masked_count += other.pad_masked_count
+        self.pad_weighted_nll_sum += other.pad_weighted_nll_sum
+        for key, vals in other._strata.items():
+            slot = self._strata.setdefault(key, [0.0, 0.0, 0.0, 0.0])
+            for i in range(4):
+                slot[i] += vals[i]
+        for key, vals in other._t_band_fields.items():
+            slot = self._t_band_fields.setdefault(key, [0.0, 0.0])
+            slot[0] += vals[0]
+            slot[1] += vals[1]
+        if other._dev_float_sums is not None:
+            self._dev_float_sums = self._accum_tensor(self._dev_float_sums, other._dev_float_sums)
+        if other._dev_int_counts is not None:
+            self._dev_int_counts = self._accum_tensor(self._dev_int_counts, other._dev_int_counts)
+        if other._dev_stratum_ce is not None and other._dev_stratum_counts is not None:
+            self._dev_stratum_ce = self._accum_tensor(self._dev_stratum_ce, other._dev_stratum_ce)
+            self._dev_stratum_counts = self._accum_tensor(self._dev_stratum_counts, other._dev_stratum_counts)
+            self._dev_strata_t = other._dev_strata_t
+        if other._dev_tbf_ce is not None and other._dev_tbf_counts is not None:
+            self._dev_tbf_ce = self._accum_tensor(self._dev_tbf_ce, other._dev_tbf_ce)
+            self._dev_tbf_counts = self._accum_tensor(self._dev_tbf_counts, other._dev_tbf_counts)
+
+    def _flush_device(self) -> None:
+        if self._dev_float_sums is None and self._dev_int_counts is None:
+            return
+        if self._dev_float_sums is not None:
+            f_vals = self._dev_float_sums.detach().cpu().tolist()
+            self.weighted_nll_sum += float(f_vals[0])
+            self.unweighted_ce_sum += float(f_vals[1])
+            self.value_ce_sum += float(f_vals[2])
+            self.value_weighted_nll_sum += float(f_vals[3])
+            self.pad_ce_sum += float(f_vals[4])
+            self.pad_weighted_nll_sum += float(f_vals[5])
+            self._dev_float_sums = None
+        if self._dev_int_counts is not None:
+            i_vals = self._dev_int_counts.detach().cpu().tolist()
+            self._eligible_count += float(i_vals[0])
+            self._masked_count += float(i_vals[1])
+            self.value_masked_count += float(i_vals[2])
+            self.pad_masked_count += float(i_vals[3])
+            self._dev_int_counts = None
+        if self._dev_stratum_ce is not None and self._dev_stratum_counts is not None and self._dev_strata_t is not None:
+            for key, (v_ce, v_n, p_ce, p_n) in _stratum_tensors_to_dict(
+                self._dev_stratum_ce, self._dev_stratum_counts, self._dev_strata_t
+            ).items():
+                slot = self._strata.setdefault(key, [0.0, 0.0, 0.0, 0.0])
+                slot[0] += v_ce
+                slot[1] += float(v_n)
+                slot[2] += p_ce
+                slot[3] += float(p_n)
+            self._dev_stratum_ce = None
+            self._dev_stratum_counts = None
+        if self._dev_tbf_ce is not None and self._dev_tbf_counts is not None:
+            for key, (ce_sum, count) in _t_band_field_tensors_to_dict(
+                self._dev_tbf_ce, self._dev_tbf_counts
+            ).items():
+                slot = self._t_band_fields.setdefault(key, [0.0, 0.0])
+                slot[0] += ce_sum
+                slot[1] += float(count)
+            self._dev_tbf_ce = None
+            self._dev_tbf_counts = None
+
     def _finalize_t_band_fields(self) -> dict[str, dict[str, float]]:
         nested: dict[str, dict[str, float]] = {}
         for key, (ce_sum, count) in sorted(self._t_band_fields.items()):
@@ -334,8 +608,9 @@ class LossAccumulator:
         return nested
 
     def finalize(self) -> dict[str, Any]:
-        elig = max(self.eligible_count, 1.0)
-        masked = max(self.masked_count, 1.0)
+        self._flush_device()
+        elig = max(self._eligible_count, 1.0)
+        masked = max(self._masked_count, 1.0)
         val_m = max(self.value_masked_count, 1.0)
         pad_m = max(self.pad_masked_count, 1.0)
         result: dict[str, Any] = {
@@ -345,7 +620,7 @@ class LossAccumulator:
             'pad_ce': self.pad_ce_sum / pad_m,
             'value_weighted_loss': self.value_weighted_nll_sum / elig,
             'pad_weighted_loss': self.pad_weighted_nll_sum / elig,
-            'masked_count': int(self.masked_count),
+            'masked_count': int(self._masked_count),
             'value_masked_count': int(self.value_masked_count),
             'pad_masked_count': int(self.pad_masked_count),
         }
@@ -368,6 +643,26 @@ class LossAccumulator:
         return result
 
 
+def _nan_step_result() -> StepResult:
+    nan_metrics = {
+        'loss': float('nan'),
+        'unweighted_ce': float('nan'),
+        'value_ce': float('nan'),
+        'pad_ce': float('nan'),
+        'non_finite': True,
+    }
+    return StepResult(
+        finite=False,
+        loss=float('nan'),
+        unweighted_ce=float('nan'),
+        value_ce=float('nan'),
+        pad_ce=float('nan'),
+        masked_count=0,
+        eligible_count=0,
+        metrics=nan_metrics,
+    )
+
+
 class EttinMdlmObjective:
     """Stateful MDLM training objective, deterministic validator, and `#559` constraint-mass prober."""
 
@@ -388,6 +683,8 @@ class EttinMdlmObjective:
         self.loss_weighting = str(loss_weighting)
         self.use_amp_bf16 = bool(use_amp_bf16)
         self._sem_ids, self._mon_ids, self._field_type_ids = batcher.slot_group_tensors(self.device)
+        self._n_sem_groups = int(batcher.semantic_group_ids.max()) + 1
+        self._n_mon_groups = int(batcher.mon_group_ids.max()) + 1
 
     def _draw_step_noise(
         self,
@@ -410,6 +707,8 @@ class EttinMdlmObjective:
             mask_mix=self.mask_mix,
             semantic_group_ids=self._sem_ids,
             mon_group_ids=self._mon_ids,
+            n_sem_groups=self._n_sem_groups,
+            n_mon_groups=self._n_mon_groups,
         )
         return _StepNoiseDraw(t=t, u=u)
 
@@ -424,22 +723,28 @@ class EttinMdlmObjective:
         backward: bool = True,
         track_strata: bool = True,
         fixed_t: float | None = None,
+        materialize_metrics: bool = True,
     ) -> StepResult:
-        """Draw global-step noise once, accumulate gradients across `micro_batch` chunks, and guard NaN/Inf."""
+        """Draw global-step noise once, accumulate gradients/metrics on-device, and check finiteness at step boundary.
+
+        When `materialize_metrics=False`, per-step CPU metric finalization is skipped (caller reads `acc.finalize()`
+        at epoch end) and unmaterialized float fields on the returned `StepResult` are `NaN`.
+        """
         mb = int(micro_batch)
         if mb < 1:
             raise ValueError(f'micro_batch must be >= 1, got {micro_batch}')
         step_n, seq_len = int(step_batch.input_ids.shape[0]), int(step_batch.input_ids.shape[1])
         draw = self._draw_step_noise(step_n, seq_len, generator=generator, fixed_t=fixed_t)
         step_acc = LossAccumulator()
-        step_outputs: list[EttinLossOutput] = []
         step_rows = float(max(step_n, 1))
+        non_blocking = self.device.type == 'cuda' and step_batch.is_pinned
+        step_finite_t: torch.Tensor | None = None
 
         for micro_start in range(0, step_n, mb):
             micro_end = min(micro_start + mb, step_n)
-            chunk = step_batch.slice(micro_start, micro_end, device=self.device)
+            chunk = step_batch.slice(micro_start, micro_end, device=self.device, non_blocking=non_blocking)
             chunk_draw = draw.slice(micro_start, micro_end)
-            out = compute_mdlm_loss(
+            dev_out = _compute_mdlm_loss_device(
                 model,
                 chunk,
                 mask_id=self.batcher.mask_id,
@@ -449,33 +754,30 @@ class EttinMdlmObjective:
                 track_strata=track_strata,
                 loss_weighting=self.loss_weighting,
             )
-            if not torch.isfinite(out.loss):
-                model.zero_grad(set_to_none=True)
-                nan_metrics = {
-                    'loss': float('nan'),
-                    'unweighted_ce': float('nan'),
-                    'value_ce': float('nan'),
-                    'pad_ce': float('nan'),
-                    'non_finite': True,
-                }
-                return StepResult(
-                    finite=False,
-                    loss=float('nan'),
-                    unweighted_ce=float('nan'),
-                    value_ce=float('nan'),
-                    pad_ce=float('nan'),
-                    masked_count=0,
-                    eligible_count=0,
-                    metrics=nan_metrics,
-                )
+            chunk_finite = torch.isfinite(dev_out.loss.detach())
+            step_finite_t = chunk_finite if step_finite_t is None else (step_finite_t & chunk_finite)
             if backward:
-                (out.loss * (float(micro_end - micro_start) / step_rows)).backward()
-            step_acc.add(out)
-            step_outputs.append(out)
+                (dev_out.loss * (float(micro_end - micro_start) / step_rows)).backward()
+            step_acc.add_device(dev_out)
+
+        if step_finite_t is not None and not bool(step_finite_t.item()):
+            model.zero_grad(set_to_none=True)
+            return _nan_step_result()
 
         if acc is not None:
-            for out in step_outputs:
-                acc.add(out)
+            acc.add_accumulator(step_acc)
+
+        if not materialize_metrics:
+            return StepResult(
+                finite=True,
+                loss=float('nan'),
+                unweighted_ce=float('nan'),
+                value_ce=float('nan'),
+                pad_ce=float('nan'),
+                masked_count=0,
+                eligible_count=0,
+                metrics={},
+            )
 
         metrics = step_acc.finalize()
         return StepResult(
@@ -509,6 +811,7 @@ class EttinMdlmObjective:
         per_stratum: dict[str, dict[str, Any]] = {}
         n_rows = len(val_x)
         eff_shuffle_moves = shuffle_slots if shuffle_moves is None else bool(shuffle_moves)
+        use_pin = self.device.type == 'cuda' and torch.cuda.is_available()
         eval_x = (
             edata.deterministic_shuffle_rows_84(
                 val_x,
@@ -526,21 +829,25 @@ class EttinMdlmObjective:
             for start in range(0, n_rows, int(batch_size)):
                 end = min(start + int(batch_size), n_rows)
                 row_ids = list(range(start, end))
-                batch, _, _ = self.batcher.assemble(eval_x[start:end], val_w[start:end])
+                batch, _, _ = self.batcher.assemble(eval_x[start:end], val_w[start:end], pin_memory=use_pin)
                 u_mask = edata.deterministic_stratum_u_mask(row_ids, s_idx, self.batcher.seq_len, base_seed=base_seed)
+                if use_pin:
+                    u_mask = u_mask.pin_memory()
                 t_vec = torch.full((end - start,), float(t_val), device=self.device, dtype=torch.float32)
-                out = compute_mdlm_loss(
+                dev_out = _compute_mdlm_loss_device(
                     model,
-                    batch.to(self.device),
+                    batch.to(self.device, non_blocking=use_pin),
                     mask_id=self.batcher.mask_id,
                     t_values=t_vec,
                     u_mask=u_mask,
                     use_amp_bf16=self.use_amp_bf16,
                     field_type_ids=self._field_type_ids,
                 )
-                s_acc.add(out)
-                total_acc.add(out)
+                s_acc.add_device(dev_out)
+            # Finalize each stratum into Python float64 first, then merge into total_acc (0 extra syncs,
+            # eliminates cross-stratum float32 drift on Apple MPS).
             per_stratum[f't_{t_val:.4f}'] = s_acc.finalize()
+            total_acc.add_accumulator(s_acc)
 
         if was_training:
             model.train()

@@ -75,6 +75,7 @@ test_ettin_mdlm_launch.py
 test_ettin_mdlm_objective.py
 test_ettin_mdlm.py
 test_ettin_mdlm_eval.py
+test_ettin_mdlm_profile.py
 test_ettin_lr_sweep_report.py
 test_slot_binding_circuit84.py
 test_udlm_unguided_compare84.py

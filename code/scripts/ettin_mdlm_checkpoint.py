@@ -122,6 +122,22 @@ def resolve_amp_bf16(requested: bool, device: torch.device) -> bool:
     return False
 
 
+def configure_cuda_accelerator(device: torch.device, *, enable_tf32: bool = True) -> dict[str, bool]:
+    """Configure CUDA TensorFloat-32 matmul/cuDNN precision and report active TF32 flags (`#621`)."""
+    if device.type != 'cuda':
+        return {'tf32_matmul': False, 'tf32_cudnn': False}
+    flag = bool(enable_tf32)
+    torch.backends.cuda.matmul.allow_tf32 = flag
+    if hasattr(torch.backends, 'cudnn'):
+        torch.backends.cudnn.allow_tf32 = flag
+    if hasattr(torch, 'set_float32_matmul_precision'):
+        torch.set_float32_matmul_precision('high' if flag else 'highest')
+    return {
+        'tf32_matmul': bool(torch.backends.cuda.matmul.allow_tf32),
+        'tf32_cudnn': bool(getattr(getattr(torch.backends, 'cudnn', None), 'allow_tf32', False)),
+    }
+
+
 def _tok_embeddings(model: torch.nn.Module) -> torch.nn.Module | None:
     backbone = getattr(model, 'model', None)
     embeddings = getattr(backbone, 'embeddings', None)
@@ -273,7 +289,15 @@ def build_model(
     return model
 
 
-def _select_positions(tensor: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+def _select_positions(
+    tensor: torch.Tensor,
+    positions: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
+) -> torch.Tensor:
+    if isinstance(positions, tuple):
+        if len(positions) != 2:
+            raise ValueError(f'Coordinate tuple positions must have length 2 (row_idx, col_idx), got {len(positions)}')
+        row_idx, col_idx = positions
+        return tensor[row_idx.to(device=tensor.device, dtype=torch.long), col_idx.to(device=tensor.device, dtype=torch.long)]
     if positions.dtype == torch.bool:
         if positions.ndim != 2 or tuple(positions.shape) != tuple(tensor.shape[:2]):
             raise ValueError(
@@ -297,9 +321,9 @@ def sparse_slot_logits(
     model: torch.nn.Module,
     input_ids: torch.Tensor,
     attention_mask: torch.Tensor,
-    positions: torch.Tensor,
+    positions: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
 ) -> torch.Tensor:
-    """Project logits strictly at `positions` (2D bool mask or 1D/2D integer indices) with full-head parity."""
+    """Project logits strictly at `positions` (2D bool mask, `(row_idx, col_idx)` tuple, or 1D/2D integer indices)."""
     if attention_mask.ndim != 2:
         raise ValueError(f'ModernBERT requires a 2D (B, L) attention_mask, got shape {tuple(attention_mask.shape)}')
     if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
@@ -697,6 +721,29 @@ def save_resume_state(
     )
 
 
+def _reconcile_optimizer_state(optimizer: torch.optim.Optimizer) -> None:
+    """Preserve target optimizer's `fused`/`foreach` policy and align `step` tensor device across resume (`#621`)."""
+    defaults = getattr(optimizer, 'defaults', None)
+    has_fused = isinstance(defaults, dict) and 'fused' in defaults
+    has_foreach = isinstance(defaults, dict) and 'foreach' in defaults
+    for group in optimizer.param_groups:
+        if has_fused:
+            group['fused'] = defaults['fused']
+        if has_foreach:
+            group['foreach'] = defaults['foreach']
+        want_device_step = bool(group.get('fused')) or bool(group.get('capturable'))
+        for param in group.get('params', ()):
+            st = optimizer.state.get(param)
+            if not isinstance(st, dict):
+                continue
+            step_t = st.get('step')
+            if isinstance(step_t, torch.Tensor):
+                if want_device_step:
+                    st['step'] = step_t.to(device=param.device, dtype=torch.float32)
+                elif step_t.device.type != 'cpu':
+                    st['step'] = step_t.to(device='cpu')
+
+
 def load_resume_state(
     resume_path: str | Path,
     model: torch.nn.Module,
@@ -720,6 +767,7 @@ def load_resume_state(
     model.to(dev)
     ema_model.to(dev)
     optimizer.load_state_dict(ck['optimizer_state_dict'])
+    _reconcile_optimizer_state(optimizer)
     if hasattr(stopper, 'load_legacy_stopper_state'):
         if isinstance(ck.get('selection_state'), dict):
             stopper.load_state_dict(ck['selection_state'])
