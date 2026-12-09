@@ -163,11 +163,8 @@ def _selection_meta_from_entry(
         meta['step'] = int(step)
     if entry.get('val_loss') is not None:
         meta['val_loss'] = float(entry['val_loss'])
-    src: Mapping[str, Any] = (
-        (_unguided_legality_block(entry) or {})
-        if best_metric == 'unguided_illegal_share'
-        else entry
-    )
+    ung = _unguided_legality_block(entry)
+    src: Mapping[str, Any] = entry if (best_metric == 'guided_illegal_share' or ung is None) else ung
     for field in ('illegal_share', 'unreadable_share', 'errors_per_team'):
         if src.get(field) is not None:
             meta[field] = float(src[field])

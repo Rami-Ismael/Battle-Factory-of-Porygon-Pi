@@ -208,6 +208,18 @@ class CheckpointSelectorTest(unittest.TestCase):
         restored.load_state_dict(json.loads(json.dumps(ts.state_dict())))
         self.assertEqual(restored.summary(), summary)
 
+        # Loss-based selection with unguided-only curves (guided_legality_mode='off') still records unguided legality metadata.
+        ts_val = TrainingSelection(best_metric='val_loss', stop_metric='val_loss', patience=2)
+        ts_val.observe_entry(1, {
+            'val_loss': 1.25,
+            'guided_legality_evaluated': False,
+            'unguided_legality': {'illegal_share': 0.375, 'unreadable_share': 0.0, 'errors_per_team': 0.75},
+        }, step=10, train_loss=1.5)
+        val_sum = ts_val.summary()
+        self.assertAlmostEqual(val_sum['best_illegal_share'], 0.375)
+        self.assertAlmostEqual(val_sum['best_unreadable_share'], 0.0)
+        self.assertAlmostEqual(val_sum['best_errors_per_team'], 0.75)
+
         # Legacy stopper-only hydration must reject illegal-share metrics.
         with self.assertRaisesRegex(ValueError, 'Cannot hydrate'):
             ts.load_legacy_stopper_state(ts.stopper.state_dict())

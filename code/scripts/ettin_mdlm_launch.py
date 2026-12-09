@@ -46,6 +46,25 @@ DEFAULT_LEGALITY_BATCH = 16
 DEFAULT_GLOBAL_ATTN_EVERY_N_LAYERS = 3
 DEFAULT_ALLOC_CONF = 'expandable_segments:True'
 ALL_AUTOBATCH_FIELDS: tuple[str, ...] = ('micro_batch', 'val_batch', 'legality_batch')
+GUIDED_LEGALITY_MODES: tuple[str, ...] = ('off', 'matched', 'stride', 'every')
+DEFAULT_GUIDED_LEGALITY_MODE = 'off'
+
+
+def resolve_legality_teams_cap(
+    *,
+    guided_legality_mode: str,
+    legality_teams: int,
+    unguided_legality_teams: int | None,
+) -> int:
+    """Return the maximum batch cap across active training legality streams."""
+    if guided_legality_mode not in GUIDED_LEGALITY_MODES:
+        raise ValueError(
+            f'guided_legality_mode must be one of {GUIDED_LEGALITY_MODES}, got {guided_legality_mode!r}'
+        )
+    unguided = int(legality_teams if unguided_legality_teams is None else unguided_legality_teams)
+    if guided_legality_mode == 'off':
+        return max(1, unguided)
+    return max(1, int(legality_teams), unguided)
 
 
 def _positive_int(value: str) -> int:
@@ -398,7 +417,7 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
     _KnobSpec(
         field='legality_teams', flag='--legality-teams', scopes=frozenset({'train', 'supervisor', 'preflight'}),
         arg_type=_positive_int, default=esample.DEFAULT_LEGALITY_TEAMS, render_policy='always',
-        help='Fixed-seed teams sampled per epoch for rule-breaking, diversity, and novel line-up log (must be >= 1)',
+        help='Fixed-seed team count for guided legality sampling and default for --unguided-legality-teams (must be >= 1)',
     ),
     _KnobSpec(
         field='legality_steps', flag='--legality-steps', scopes=frozenset({'train', 'supervisor'}),
@@ -418,9 +437,26 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         arg_type=_nonneg_float, default=esample.DEFAULT_GUIDANCE, render_policy='if_non_default',
     ),
     _KnobSpec(
-        field='unguided_legality_teams', flag='--unguided-legality-teams', scopes=frozenset({'train', 'supervisor'}),
-        arg_type=_nonneg_int, default=None, render_policy='always',
-        help='Unguided (ask=n/a, g=1.0) paired-seed teams sampled per epoch for checkpoint selection',
+        field='unguided_legality_teams', flag='--unguided-legality-teams',
+        scopes=frozenset({'train', 'supervisor', 'preflight'}),
+        arg_type=_positive_int, default=None, render_policy='always',
+        help='Unguided (ask=n/a, g=1.0) paired-seed teams sampled every epoch for rule logs and checkpoint selection',
+    ),
+    _KnobSpec(
+        field='guided_legality_mode', flag='--guided-legality-mode',
+        scopes=frozenset({'train', 'supervisor', 'preflight'}),
+        choices=GUIDED_LEGALITY_MODES, default=DEFAULT_GUIDED_LEGALITY_MODE, render_policy='if_non_default',
+        receipt_key='guided_legality_mode',
+        help='When to run Classifier-Free Guidance legality decoding during training: '
+             'off (default, rely on every-epoch unguided legality + Stage 2), '
+             'matched (--matched-epochs + final epoch of --epochs; not run on early stop or --stop-after-epoch), '
+             'stride (every --guided-legality-every epochs + final epoch of --epochs), or every (every epoch)',
+    ),
+    _KnobSpec(
+        field='guided_legality_every', flag='--guided-legality-every',
+        scopes=frozenset({'train', 'supervisor'}),
+        arg_type=_positive_int, default=None, render_policy='if_set',
+        help='Epoch stride for guided legality (requires --guided-legality-mode stride)',
     ),
     _KnobSpec(
         field='guided_decoding_order', flag='--guided-decoding-order', scopes=frozenset({'train', 'supervisor'}),
@@ -478,8 +514,11 @@ def _validate_core_bounds(cfg: TrainConfig) -> None:
             'legality_teams must be >= 1: every text diffusion training run must log '
             f'per-epoch rule-breaking shares (AGENTS.md), got {cfg.legality_teams}'
         )
-    if int(cfg.unguided_legality_teams or 0) < 0:
-        raise ValueError(f'unguided_legality_teams must be >= 0, got {cfg.unguided_legality_teams}')
+    if int(cfg.unguided_legality_teams or 0) < 1:
+        raise ValueError(
+            'Every text diffusion training run must evaluate unguided legality every epoch (AGENTS.md): '
+            f'unguided_legality_teams must be >= 1, got {cfg.unguided_legality_teams!r}'
+        )
     if int(cfg.patience) < 0:
         raise ValueError(f'patience must be >= 0 (0 disables early stopping), got {cfg.patience}')
 
@@ -535,16 +574,37 @@ def _validate_optimizer_params(cfg: TrainConfig) -> None:
         raise ValueError(f'ema_decay must be in [0, 1], got {cfg.ema_decay}')
 
 
+def _validate_guided_legality_cadence(cfg: TrainConfig) -> None:
+    if cfg.guided_legality_mode not in GUIDED_LEGALITY_MODES:
+        raise ValueError(
+            f'guided_legality_mode must be one of {GUIDED_LEGALITY_MODES}, got {cfg.guided_legality_mode!r}'
+        )
+    if cfg.guided_legality_mode == 'stride':
+        stride = _strict_int(cfg.guided_legality_every)
+        if stride is None or stride < 1:
+            raise ValueError(
+                'guided_legality_mode="stride" requires guided_legality_every >= 1 '
+                f'(got {cfg.guided_legality_every!r})'
+            )
+    elif cfg.guided_legality_every is not None:
+        raise ValueError(
+            'guided_legality_every is only valid with guided_legality_mode="stride" '
+            f'(got guided_legality_mode={cfg.guided_legality_mode!r}, '
+            f'guided_legality_every={cfg.guided_legality_every!r})'
+        )
+    if cfg.best_metric == 'guided_illegal_share' and cfg.guided_legality_mode != 'every':
+        raise ValueError(
+            'best_metric="guided_illegal_share" requires guided_legality_mode="every" '
+            f'(got {cfg.guided_legality_mode!r})'
+        )
+
+
 def _validate_recipe_and_selection(cfg: TrainConfig) -> None:
     if cfg.best_metric not in BEST_METRICS:
         raise ValueError(f'best_metric must be one of {BEST_METRICS}, got {cfg.best_metric!r}')
     if cfg.stop_metric not in STOP_METRICS:
         raise ValueError(f'stop_metric must be one of {STOP_METRICS}, got {cfg.stop_metric!r}')
-    if cfg.best_metric == 'unguided_illegal_share' and int(cfg.unguided_legality_teams or 0) < 1:
-        raise ValueError(
-            'best_metric="unguided_illegal_share" requires unguided_legality_teams >= 1 '
-            f'(got {cfg.unguided_legality_teams})'
-        )
+    _validate_guided_legality_cadence(cfg)
     esample.validate_decoding_order(cfg.guided_decoding_order)
     esample.validate_decoding_order(cfg.unguided_decoding_order)
     if cfg.global_attn_every_n_layers is not None and int(cfg.global_attn_every_n_layers) < 1:
@@ -714,6 +774,8 @@ class TrainConfig:
     legality_guidance: float = esample.DEFAULT_GUIDANCE
     legality_seed: int = esample.DEFAULT_LEGALITY_SEED
     unguided_legality_teams: int | None = None
+    guided_legality_mode: str = DEFAULT_GUIDED_LEGALITY_MODE
+    guided_legality_every: int | None = None
     guided_decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER
     unguided_decoding_order: str = esample.DEFAULT_UNGUIDED_DECODING_ORDER
     matched_epochs: tuple[int, ...] = edata.MATCHED_EPOCHS
@@ -730,6 +792,37 @@ class TrainConfig:
 
     def effective_end_epoch(self) -> int:
         return self.epochs if self.stop_after_epoch is None else min(self.epochs, int(self.stop_after_epoch))
+
+    @property
+    def guided_legality_enabled(self) -> bool:
+        return self.guided_legality_mode != 'off'
+
+    def effective_legality_teams_cap(self) -> int:
+        return resolve_legality_teams_cap(
+            guided_legality_mode=str(self.guided_legality_mode),
+            legality_teams=int(self.legality_teams),
+            unguided_legality_teams=self.unguided_legality_teams,
+        )
+
+    def is_matched_epoch(self, epoch: int) -> bool:
+        """Return True iff `epoch` is a scheduled matched-epoch checkpoint/evaluation milestone."""
+        ep = int(epoch)
+        return ep in self.matched_epochs or (self.lr_schedule == 'wsd_constant' and ep > 80 and ep % 10 == 0)
+
+    def should_evaluate_guided_legality(self, epoch: int) -> bool:
+        """Return True iff Classifier-Free Guidance legality decoding runs at `epoch`."""
+        ep = int(epoch)
+        mode = self.guided_legality_mode
+        if mode == 'off':
+            return False
+        if mode == 'every':
+            return True
+        if mode == 'matched':
+            return self.is_matched_epoch(ep) or (ep > 0 and ep == int(self.epochs))
+        if mode == 'stride':
+            stride = int(self.guided_legality_every or 0)
+            return ep > 0 and stride > 0 and (ep % stride == 0 or ep == int(self.epochs))
+        raise ValueError(f'Unknown guided_legality_mode: {mode!r}')
 
     def _coerce_tuple_fields(self) -> None:
         for attr, cast in (
@@ -872,6 +965,10 @@ def _check_single_receipt_knob(cfg: TrainConfig, receipt: Mapping[str, Any], kno
     if key == 'ce_chunk_tokens':
         actual_int = _strict_int(actual) if actual is not None else 0
         return None if actual_int == int(expected) else f'{key} mismatch ({actual!r} != {expected!r})'
+    if key == 'guided_legality_mode':
+        if actual not in GUIDED_LEGALITY_MODES:
+            return f'{key} missing or invalid ({actual!r})'
+        return None if (actual != 'off') == (expected != 'off') else f'{key} mismatch ({actual!r} != {expected!r})'
     if actual != expected:
         return f'{key} mismatch ({actual!r} != {expected!r})'
     return None
@@ -928,8 +1025,9 @@ def _extract_recommended_batch_tuple(
     reasons: list[str] = []
     if int(cfg.global_batch) % micro_b != 0:
         reasons.append(f'micro_batch {micro_b} does not divide global_batch {cfg.global_batch}')
-    if leg_b > int(cfg.legality_teams):
-        reasons.append(f'legality_batch {leg_b} > legality_teams {cfg.legality_teams}')
+    leg_cap = cfg.effective_legality_teams_cap()
+    if leg_b > leg_cap:
+        reasons.append(f'legality_batch {leg_b} > effective legality_teams cap {leg_cap}')
     return reasons, (None if reasons else (micro_b, val_b, leg_b))
 
 
@@ -947,7 +1045,7 @@ def _check_recommended_batches(
     rec_frac = _strict_float(rec.get('target_vram_frac'))
     if rec_frac is None or abs(rec_frac - float(cfg.target_vram_frac)) > 1e-6:
         reasons.append(f'target_vram_frac mismatch ({rec.get("target_vram_frac")!r} != {cfg.target_vram_frac})')
-    probe_err = _check_legality_probes(rec, int(cfg.legality_teams))
+    probe_err = _check_legality_probes(rec, cfg.effective_legality_teams_cap())
     if probe_err is not None:
         reasons.append(probe_err)
     tuple_reasons, batches = _extract_recommended_batch_tuple(cfg, rec)

@@ -276,19 +276,21 @@ def write_stage1_charts(
         return written
     epochs = list(range(1, max_ep + 1))
 
-    # Chart 1: Unconstrained illegal share & Ettin value-vs-[PAD] validation CE over 80 epochs
+    # Chart 1: Unconstrained unguided illegal share & Ettin value-vs-[PAD] validation CE over training
     series_1: list[dict[str, Any]] = []
     for arm_key, run in raw_runs.items():
         by_ep = {int(c['epoch']): c for c in (run.get('curves') or ())}
         color = arm_color(arm_key)
         label = arm_reader(arm_key)
         series_1.append({
-            'name': f'{label} — illegal share',
+            'name': f'{label} — unguided illegal share',
             'type': 'line',
             'xAxisIndex': 0,
             'yAxisIndex': 0,
             'data': [
-                round(float(by_ep[e]['illegal_share']), 4) if e in by_ep and by_ep[e].get('illegal_share') is not None else None
+                round(float(ung['illegal_share']), 4)
+                if e in by_ep and (ung := (by_ep[e].get('unguided_legality') or {})).get('illegal_share') is not None
+                else None
                 for e in epochs
             ],
             'color': color,
@@ -349,8 +351,8 @@ def write_stage1_charts(
             opt_1,
             fig_dir / 'stage1_training_and_rules.html',
             title='Stage 1: Unconstrained rule-breaking share and Ettin value-vs-[PAD] validation cross-entropy',
-            subtitle='Per-epoch fixed-seed 64-team draws (ask 0.53, guidance 2.0, sampling tables off) and 8-stratum fixed-t validation cross-entropy',
-            note='The 84-field curve uses species-first order with Stat Alignment repair, sampling tables off; Ettin curves use confidence order without repair. Compare when each curve shifts, not exact levels. Ettin cross-entropy is within-model over 50,368 padded BPE tokens (no cross-model nats comparison).',
+            subtitle='Per-epoch fixed-seed 64-team unguided draws (no target win rate, guidance 1.0, sampling tables off) and 8-stratum fixed-t validation cross-entropy',
+            note='Unguided curves use random-order unmasking without repair or sampling tables. Ettin cross-entropy is within-model over 50,368 padded Byte-Pair Encoding tokens (no cross-model nats comparison).',
             height=620,
         )
     )
@@ -366,14 +368,15 @@ def write_stage1_charts(
     for arm_key, run in raw_runs.items():
         by_ep = {int(c['epoch']): c for c in (run.get('curves') or ())}
         color = arm_color(arm_key)
-        label = arm_reader(arm_key)
+        label = f'{arm_reader(arm_key)} (unguided)'
         for rule_name, lstyle in focus_rules:
             series_2.append({
                 'name': f'{label} — {rule_name}',
                 'type': 'line',
                 'data': [
-                    round(float((by_ep[e].get('rule_shares') or {})[rule_name]), 4)
-                    if e in by_ep and (by_ep[e].get('rule_shares') or {}).get(rule_name) is not None
+                    round(float(rs[rule_name]), 4)
+                    if e in by_ep
+                    and (rs := ((by_ep[e].get('unguided_legality') or {}).get('rule_shares') or {})).get(rule_name) is not None
                     else None
                     for e in epochs
                 ],
@@ -396,7 +399,7 @@ def write_stage1_charts(
             opt_2,
             fig_dir / 'stage1_rule_breakdown.html',
             title='Stage 1: Gen 3-9 Pokémon knowledge rules vs. Champions Stat Point arithmetic over training',
-            subtitle='Solid: illegal move; dashed: illegal ability; dotted: Stat Points over 66 (unconstrained 64-team draws)',
+            subtitle='Solid: illegal move; dashed: illegal ability; dotted: Stat Points over 66 (unconstrained unguided 64-team draws)',
             note='Tests Prediction 1: pretrained Gen 3-9 knowledge should drop learnset/ability violations earlier than random-init.',
             height=440,
         )

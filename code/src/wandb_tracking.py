@@ -36,11 +36,20 @@ _SUMMARY_KEYS = (
     "n_train",
     "dropped_by_tables",
     "val_rows",
+    "guided_legality_every",
 )
-_SUMMARY_STR_KEYS = ("best_metric", "stop_metric", "guided_decoding_order", "unguided_decoding_order")
-_FINAL_CURVE_KEYS = (
+_SUMMARY_STR_KEYS = (
+    "best_metric",
+    "stop_metric",
+    "guided_legality_mode",
+    "guided_decoding_order",
+    "unguided_decoding_order",
+)
+_LOSS_CURVE_KEYS = (
     "train_loss",
     "val_loss",
+)
+_LEGALITY_CURVE_KEYS = (
     "illegal_share",
     "errors_per_team",
     "copied_share",
@@ -57,6 +66,16 @@ _FINAL_CURVE_KEYS = (
     "distinct_novel_lineups",
     "distinct_novel_lineups_legal",
 )
+_FINAL_CURVE_KEYS = _LOSS_CURVE_KEYS + _LEGALITY_CURVE_KEYS
+_GUIDED_EPOCH_SCALAR_KEYS = frozenset((
+    *_LEGALITY_CURVE_KEYS,
+    "unreadable_share",
+    "legal_count",
+    "legality_teams",
+    "mid_slot_pad_rate",
+    "leading_slot_pad_rate",
+    "pad_token_share",
+))
 
 
 def _is_finite_number(value):
@@ -164,19 +183,37 @@ def _add_unguided_metrics(metrics, unguided):
         metrics["unguided/legal_share"] = 1.0 - float(metrics["unguided/illegal_share"])
 
 
+def _add_unguided_top_level_mirrors(metrics, unguided):
+    """Mirror unguided legality scalars + rule_shares to top-level keys so all top-level metrics share one stream."""
+    for key in _GUIDED_EPOCH_SCALAR_KEYS:
+        val = unguided.get(key)
+        if _is_finite_number(val):
+            metrics[key] = _to_number(val)
+    if "illegal_share" in metrics:
+        metrics["legal_share"] = 1.0 - float(metrics["illegal_share"])
+    shares = unguided.get("rule_shares")
+    if isinstance(shares, dict):
+        _add_rule_shares(metrics, shares, prefix="rule_shares")
+
+
 def epoch_metrics(entry, *, lr=None, step=None, grad_norm=None, best_val_loss=None):
-    """Convert one learning-curve entry from Model84._fit into flat finite scalar metrics for wandb.log."""
+    """Convert one learning-curve entry into flat finite scalar metrics for wandb.log."""
+    ung_block = entry.get("unguided_legality") if isinstance(entry.get("unguided_legality"), dict) else None
     metrics = {}
     for key, value in entry.items():
         if key == "rule_shares" and isinstance(value, dict):
-            _add_rule_shares(metrics, value)
+            _add_rule_shares(metrics, value, prefix="guided/rule_shares" if ung_block is not None else "rule_shares")
         elif key == "diagnostics" and isinstance(value, dict):
             _add_diagnostics_metrics(metrics, value)
         elif key == "unguided_legality" and isinstance(value, dict):
             _add_unguided_metrics(metrics, value)
+            _add_unguided_top_level_mirrors(metrics, value)
         elif _is_finite_number(value):
-            metrics[key] = _to_number(value)
-    if "illegal_share" in metrics:
+            dest = f"guided/{key}" if (ung_block is not None and key in _GUIDED_EPOCH_SCALAR_KEYS) else key
+            metrics[dest] = _to_number(value)
+    if "guided/illegal_share" in metrics:
+        metrics["guided/legal_share"] = 1.0 - float(metrics["guided/illegal_share"])
+    if "illegal_share" in metrics and "legal_share" not in metrics:
         metrics["legal_share"] = 1.0 - float(metrics["illegal_share"])
     extras = dict(learning_rate=lr, optimizer_step=step, grad_norm=grad_norm, best_val_loss=best_val_loss)
     for key, value in extras.items():
@@ -185,14 +222,19 @@ def epoch_metrics(entry, *, lr=None, step=None, grad_norm=None, best_val_loss=No
     return metrics
 
 
-def _add_final_curve_scalars(out, row, *, prefix="final"):
-    for key in _FINAL_CURVE_KEYS:
+def _add_final_curve_scalars(out, row, *, prefix="final", keys=_FINAL_CURVE_KEYS):
+    for key in keys:
         if _is_finite_number(row.get(key)):
             out[f"{prefix}_{key}"] = float(row[key])
 
 
 def _add_curve_snapshot_scalars(out, row, *, prefix, unguided_prefix):
-    _add_final_curve_scalars(out, row, prefix=prefix)
+    if prefix == "best_guided":
+        _add_final_curve_scalars(out, row, prefix="best_epoch", keys=_LOSS_CURVE_KEYS)
+        if row.get("guided_legality_evaluated") is not False:
+            _add_final_curve_scalars(out, row, prefix=prefix, keys=_LEGALITY_CURVE_KEYS)
+    else:
+        _add_final_curve_scalars(out, row, prefix=prefix)
     ung = row.get("unguided_legality") if isinstance(row.get("unguided_legality"), dict) else row.get("unguided")
     if isinstance(ung, dict):
         _add_final_curve_scalars(out, ung, prefix=unguided_prefix)

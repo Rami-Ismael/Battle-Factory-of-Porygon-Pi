@@ -427,14 +427,14 @@ def _make_legality_vram_workload(
     *,
     device: torch.device,
     use_amp_bf16: bool,
-    legality_ask: float,
+    legality_ask: float | None,
     legality_guidance: float,
 ) -> Callable[[int], None]:
     fork_kw = _fork_rng_kwargs(device)
     cond_row = torch.from_numpy(batcher.blank_canvas_ids(legality_ask)).to(device)
     uncond_row = (
         torch.from_numpy(batcher.blank_canvas_ids(None)).to(device)
-        if float(legality_guidance) != 1.0
+        if (legality_ask is not None and float(legality_guidance) != 1.0)
         else None
     )
 
@@ -476,7 +476,7 @@ def make_cuda_vram_knobs(
     base_legality_batch: int = DEFAULT_LEGALITY_BATCH,
     legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS,
     val_strata_t: Sequence[float] = edata.VAL_STRATA_T,
-    legality_ask: float = esample.DEFAULT_LEGALITY_ASK,
+    legality_ask: float | None = esample.DEFAULT_LEGALITY_ASK,
     legality_guidance: float = esample.DEFAULT_GUIDANCE,
     tune_fields: Sequence[str] = ALL_AUTOBATCH_FIELDS,
     optimizer: torch.optim.Optimizer | None = None,
@@ -771,35 +771,51 @@ def _wandb_probe_scalars(entry: dict[str, Any]) -> dict[str, float]:
     return extra
 
 
-def _flatten_offset_ranks(pad_diag: dict[str, Any], map_key: str, prefix: str, out: dict[str, float]) -> None:
+def _flatten_offset_ranks(
+    pad_diag: dict[str, Any],
+    map_key: str,
+    prefix: str,
+    out: dict[str, float],
+    *,
+    namespace: str = 'pad_diag',
+) -> None:
     for field, offsets in (pad_diag.get(map_key) or {}).items():
         for idx, val in enumerate(offsets):
             if val is not None and math.isfinite(float(val)):
-                out[f'pad_diag/{prefix}_{field}_off{idx}'] = float(val)
+                out[f'{namespace}/{prefix}_{field}_off{idx}'] = float(val)
 
 
-def _wandb_pad_diag_scalars(entry: dict[str, Any]) -> dict[str, float]:
-    pad_diag = entry.get('pad_diagnostics')
-    if not isinstance(pad_diag, dict):
-        return {}
+def _flatten_pad_diag_dict(pad_diag: Mapping[str, Any], *, namespace: str = 'pad_diag') -> dict[str, float]:
     extra: dict[str, float] = {}
     for scalar_key in ('mid_slot_pad_rate_multitoken', 'leading_slot_pad_rate_multitoken'):
         val = pad_diag.get(scalar_key)
         if val is not None and math.isfinite(float(val)):
-            extra[f'pad_diag/{scalar_key}'] = float(val)
+            extra[f'{namespace}/{scalar_key}'] = float(val)
     for map_key, prefix in (
         ('mean_commit_rank_by_field_offset', 'commit_rank'),
         ('mean_pad_commit_rank_by_field_offset', 'pad_commit_rank'),
         ('mean_content_commit_rank_by_field_offset', 'content_commit_rank'),
     ):
-        _flatten_offset_ranks(pad_diag, map_key, prefix, extra)
+        _flatten_offset_ranks(dict(pad_diag), map_key, prefix, extra, namespace=namespace)
     for field, stats in (pad_diag.get('generated_name_lengths') or {}).items():
         if not isinstance(stats, dict):
             continue
         for stat_name in ('mean', 'p50', 'p90', 'train_mean', 'mean_delta_vs_train'):
             val = stats.get(stat_name)
             if val is not None and math.isfinite(float(val)):
-                extra[f'pad_diag/name_len_{field}_{stat_name}'] = float(val)
+                extra[f'{namespace}/name_len_{field}_{stat_name}'] = float(val)
+    return extra
+
+
+def _wandb_pad_diag_scalars(entry: dict[str, Any]) -> dict[str, float]:
+    guided_pd = entry.get('pad_diagnostics') if isinstance(entry.get('pad_diagnostics'), Mapping) else None
+    ung = entry.get('unguided_legality') if isinstance(entry.get('unguided_legality'), Mapping) else None
+    ung_pd = ung.get('pad_diagnostics') if (ung is not None and isinstance(ung.get('pad_diagnostics'), Mapping)) else None
+    extra: dict[str, float] = {}
+    if ung_pd is not None:
+        extra.update(_flatten_pad_diag_dict(ung_pd, namespace='pad_diag'))
+    if guided_pd is not None:
+        extra.update(_flatten_pad_diag_dict(guided_pd, namespace='guided/pad_diag'))
     return extra
 
 
@@ -881,12 +897,15 @@ def _log_entry(
 def _run_eval_and_legality(
     ctx: _RunContext,
     validate_fn: Callable[[str], str | None],
+    *,
+    epoch: int,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, float]]:
     cfg = ctx.cfg
-    if validate_fn is None or cfg.legality_teams < 1:
+    ung_n = int(cfg.unguided_legality_teams or 0)
+    if validate_fn is None or ung_n < 1:
         raise ValueError(
-            'validate_fn and legality_teams >= 1 are required: every text diffusion training run '
-            'must log per-epoch rule-breaking shares (AGENTS.md)'
+            'validate_fn and unguided_legality_teams >= 1 are required: '
+            'every text diffusion training run must log per-epoch unguided rule-breaking shares (AGENTS.md)'
         )
     val_slots, val_moves = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
     val_metrics, val_seconds = _timed_phase(
@@ -901,52 +920,54 @@ def _run_eval_and_legality(
             shuffle_moves=val_moves,
         ),
     )
-    legality, guided_legality_seconds = _timed_phase(
-        ctx.device,
-        lambda: esample.evaluate_epoch_legality(
-            ctx.ema_net,
-            ctx.batcher,
-            validate_fn,
-            device=ctx.device,
-            n_teams=cfg.legality_teams,
-            ask=cfg.legality_ask,
-            guidance=cfg.legality_guidance,
-            steps=cfg.legality_steps,
-            seed=cfg.legality_seed,
-            batch_size=cfg.legality_batch,
-            use_amp_bf16=ctx.use_amp,
-            known_train_keys=ctx.known_train_keys,
-            known_train_lineups=ctx.known_train_lineups,
-            train_name_lengths=ctx.train_name_lengths,
-            keep_samples=3 if cfg.smoke else 0,
-            decoding_order=cfg.guided_decoding_order,
-        ),
-    )
-    unguided_legality_seconds = 0.0
-    if (cfg.unguided_legality_teams or 0) > 0:
-        ung_n = int(cfg.unguided_legality_teams)
-        ung_leg, unguided_legality_seconds = _timed_phase(
+    run_guided = cfg.should_evaluate_guided_legality(epoch)
+    if run_guided:
+        legality, guided_legality_seconds = _timed_phase(
             ctx.device,
             lambda: esample.evaluate_epoch_legality(
                 ctx.ema_net,
                 ctx.batcher,
                 validate_fn,
                 device=ctx.device,
-                n_teams=ung_n,
-                ask=None,
-                guidance=1.0,
+                n_teams=cfg.legality_teams,
+                ask=cfg.legality_ask,
+                guidance=cfg.legality_guidance,
                 steps=cfg.legality_steps,
                 seed=cfg.legality_seed,
-                batch_size=min(cfg.legality_batch, ung_n),
+                batch_size=cfg.legality_batch,
                 use_amp_bf16=ctx.use_amp,
                 known_train_keys=ctx.known_train_keys,
                 known_train_lineups=ctx.known_train_lineups,
                 train_name_lengths=ctx.train_name_lengths,
                 keep_samples=3 if cfg.smoke else 0,
-                decoding_order=cfg.unguided_decoding_order,
+                decoding_order=cfg.guided_decoding_order,
             ),
         )
-        legality['unguided_legality'] = ung_leg
+    else:
+        legality, guided_legality_seconds = {}, 0.0
+    legality['guided_legality_evaluated'] = bool(run_guided)
+    ung_leg, unguided_legality_seconds = _timed_phase(
+        ctx.device,
+        lambda: esample.evaluate_epoch_legality(
+            ctx.ema_net,
+            ctx.batcher,
+            validate_fn,
+            device=ctx.device,
+            n_teams=ung_n,
+            ask=None,
+            guidance=1.0,
+            steps=cfg.legality_steps,
+            seed=cfg.legality_seed,
+            batch_size=min(cfg.legality_batch, ung_n),
+            use_amp_bf16=ctx.use_amp,
+            known_train_keys=ctx.known_train_keys,
+            known_train_lineups=ctx.known_train_lineups,
+            train_name_lengths=ctx.train_name_lengths,
+            keep_samples=3 if cfg.smoke else 0,
+            decoding_order=cfg.unguided_decoding_order,
+        ),
+    )
+    legality['unguided_legality'] = ung_leg
     if cfg.constraint_probe_teams > 0:
         probe, probe_seconds = _timed_phase(
             ctx.device,
@@ -994,6 +1015,8 @@ def _build_run_record(
         'device': ctx.device.type,
         'amp_dtype': 'bfloat16' if ctx.use_amp else 'float32',
         'accelerator': dict(ctx.accelerator),
+        'guided_legality_mode': cfg.guided_legality_mode,
+        'guided_legality_every': cfg.guided_legality_every,
         'guided_decoding_order': cfg.guided_decoding_order,
         'unguided_decoding_order': cfg.unguided_decoding_order,
         **ctx.selection.summary(),
@@ -1064,10 +1087,7 @@ def _save_epoch_checkpoints(
         _save_run_ema_checkpoint(
             ctx, ctx.out_dir / f'{ctx.run_name}.pt', epoch=epoch, step=step, best_val_loss=best_val_loss
         )
-    save_matched = epoch in cfg.matched_epochs or (
-        cfg.lr_schedule == 'wsd_constant' and epoch > 80 and epoch % 10 == 0
-    )
-    if save_matched:
+    if cfg.is_matched_epoch(epoch):
         ep_dir = ctx.out_dir / ctx.run_name
         _save_run_ema_checkpoint(
             ctx, ep_dir / f'{ctx.run_name}_ep{epoch:02d}.pt', epoch=epoch, step=step, best_val_loss=best_val_loss
@@ -1252,6 +1272,8 @@ def _format_epoch_log_line(display_name: str, epoch: int, end_epoch: int, step: 
         ctrl_note = f' (ctrl {entry["control_val_loss"]:.4f}, streak {entry["worse_than_control_streak"]})'
     div_bits = _format_div_novelty_bits(entry)
     div_str = f' ({div_bits})' if div_bits else ''
+    guided_ill = entry.get('illegal_share')
+    guided_str = f'illegal {float(guided_ill):.1%}{div_str}' if guided_ill is not None else 'guided skipped'
     unguided_str = ''
     ung = entry.get('unguided_legality')
     if isinstance(ung, dict) and ung.get('illegal_share') is not None:
@@ -1273,7 +1295,7 @@ def _format_epoch_log_line(display_name: str, epoch: int, end_epoch: int, step: 
         f'train {entry["train_loss"]:.4f} (value-token {entry["train_value_ce"]:.3f}, pad-token {entry["train_pad_ce"]:.3f}) | '
         f'validation {entry["val_loss"]:.4f}{ctrl_note} (unw {entry["val_unweighted_ce"]:.4f}, '
         f'value-token {entry["val_value_ce"]:.3f}, pad-token {entry["val_pad_ce"]:.3f}) | '
-        f'illegal {entry["illegal_share"]:.1%}{div_str}{unguided_str}{probe_str} | {entry["epoch_seconds"]:.1f}s{timing_bits}'
+        f'{guided_str}{unguided_str}{probe_str} | {entry["epoch_seconds"]:.1f}s{timing_bits}'
     )
 
 
@@ -1287,7 +1309,7 @@ def _run_epoch_zero(
     t0 = time.perf_counter()
     if ctx.device.type == 'cuda':
         torch.cuda.reset_peak_memory_stats(ctx.device)
-    val_m, leg_m, probe_m, eval_timings = _run_eval_and_legality(ctx, val_callable)
+    val_m, leg_m, probe_m, eval_timings = _run_eval_and_legality(ctx, val_callable, epoch=0)
     entry0 = _flatten_epoch_entry(
         0, val_m, legality=leg_m, probe=probe_m, epoch_seconds=time.perf_counter() - t0,
         phase_timings={'train_seconds': 0.0, **eval_timings, 'checkpoint_seconds': 0.0},
@@ -1388,7 +1410,7 @@ def _step_epoch(
             last_lr=last_lr, last_gn=None, curves=curves, log_to_wandb=False,
         )
 
-    val_m, leg_m, probe_m, eval_timings = _run_eval_and_legality(ctx, val_callable)
+    val_m, leg_m, probe_m, eval_timings = _run_eval_and_legality(ctx, val_callable, epoch=epoch)
     entry = _flatten_epoch_entry(
         epoch, val_m, train_metrics=train_m, legality=leg_m, probe=probe_m,
         epoch_seconds=time.perf_counter() - t_ep,
@@ -1624,10 +1646,10 @@ def _maybe_autotune_cuda_batches(ctx: _RunContext) -> tuple[TrainConfig, dict[st
         base_micro_batch=cfg.micro_batch,
         base_val_batch=cfg.val_batch,
         base_legality_batch=cfg.legality_batch,
-        legality_teams=cfg.legality_teams,
+        legality_teams=cfg.effective_legality_teams_cap(),
         val_strata_t=cfg.val_strata_t,
-        legality_ask=cfg.legality_ask,
-        legality_guidance=cfg.legality_guidance,
+        legality_ask=cfg.legality_ask if cfg.guided_legality_enabled else None,
+        legality_guidance=cfg.legality_guidance if cfg.guided_legality_enabled else 1.0,
         tune_fields=cfg.auto_batch_fields,
         optimizer=ctx.optimizer,
         include_ema_overhead=False,

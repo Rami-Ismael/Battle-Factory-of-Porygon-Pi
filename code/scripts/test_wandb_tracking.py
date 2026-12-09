@@ -156,16 +156,23 @@ class WandbHelpers(unittest.TestCase):
             },
         }
         got = WT.epoch_metrics(entry)
-        self.assertEqual(got["distinct_lineups"], 48)
-        self.assertAlmostEqual(got["effective_species"], 27.5)
-        self.assertAlmostEqual(got["novel_legal_team_share"], 0.68)
-        self.assertEqual(got["distinct_novel_lineups_legal"], 34)
+        self.assertEqual(got["guided/distinct_lineups"], 48)
+        self.assertAlmostEqual(got["guided/effective_species"], 27.5)
+        self.assertAlmostEqual(got["guided/novel_legal_team_share"], 0.68)
+        self.assertEqual(got["guided/distinct_novel_lineups_legal"], 34)
+        self.assertAlmostEqual(got["guided/illegal_share"], 0.2)
+        self.assertAlmostEqual(got["guided/legal_share"], 0.8)
+        self.assertAlmostEqual(got["illegal_share"], 0.4)
+        self.assertAlmostEqual(got["legal_share"], 0.6)
+        self.assertAlmostEqual(got["effective_species"], 32.0)
+        self.assertEqual(got["distinct_novel_lineups_legal"], 18)
         self.assertAlmostEqual(got["unguided/illegal_share"], 0.4)
         self.assertAlmostEqual(got["unguided/legal_share"], 0.6)
         self.assertAlmostEqual(got["unguided/effective_species"], 32.0)
         self.assertEqual(got["unguided/distinct_novel_lineups_legal"], 18)
         self.assertNotIn("unguided/novel_legal_lineup_share", got)
         self.assertAlmostEqual(got["unguided/rule_shares/item used more than once"], 0.125)
+        self.assertAlmostEqual(got["rule_shares/item used more than once"], 0.125)
 
         summary = WT.summary_metrics({"best_epoch": 5, "stopped_epoch": 5, "best_val_loss": 1.2, "curves": [entry]})
         self.assertAlmostEqual(summary["final_effective_species"], 27.5)
@@ -279,6 +286,87 @@ class WandbHelpers(unittest.TestCase):
         info_no_min = {k: v for k, v in info.items() if k != "best_val_loss"}
         sm_no_min = WT.summary_metrics(info_no_min)
         self.assertNotIn("best_val_loss", sm_no_min)
+
+    def test_skipped_and_strided_guided_legality_mirror_authoritative_unguided_rule_shares(self):
+        # Skipped-guided epoch: no top-level illegal_share or rule_shares; unguided_legality mirrors rule_shares/*.
+        skipped_entry = {
+            "epoch": 2,
+            "train_loss": 1.3,
+            "val_loss": 1.4,
+            "guided_legality_evaluated": False,
+            "guided_legality_seconds": 0.0,
+            "unguided_legality_seconds": 12.5,
+            "unguided_legality": {
+                "illegal_share": 0.625,
+                "unreadable_share": 0.0,
+                "errors_per_team": 1.25,
+                "distinct_lineups": 40,
+                "effective_species": 24.5,
+                "rule_shares": {"species used more than once": 0.5, "item used more than once": 0.125},
+            },
+        }
+        got_auto = WT.epoch_metrics(skipped_entry)
+        self.assertAlmostEqual(got_auto["illegal_share"], 0.625)
+        self.assertAlmostEqual(got_auto["legal_share"], 0.375)
+        self.assertNotIn("guided/illegal_share", got_auto)
+        self.assertAlmostEqual(got_auto["unguided/illegal_share"], 0.625)
+        self.assertAlmostEqual(got_auto["unguided/legal_share"], 0.375)
+        self.assertAlmostEqual(got_auto["rule_shares/species used more than once"], 0.5)
+        self.assertAlmostEqual(got_auto["rule_shares/item used more than once"], 0.125)
+        self.assertAlmostEqual(got_auto["unguided/rule_shares/species used more than once"], 0.5)
+
+        # Guided + unguided epoch: top-level illegal_share, legal_share, and rule_shares/* all stay strictly
+        # unguided (one consistent stream), while guided metrics log cleanly under guided/*.
+        strided_guided_entry = {
+            "epoch": 5,
+            "train_loss": 1.0,
+            "val_loss": 1.1,
+            "guided_legality_evaluated": True,
+            "illegal_share": 0.05,
+            "rule_shares": {"species used more than once": 0.0, "item used more than once": 0.05},
+            "unguided_legality": {
+                "illegal_share": 0.50,
+                "unreadable_share": 0.0,
+                "errors_per_team": 0.8,
+                "effective_species": 28.0,
+                "rule_shares": {"species used more than once": 0.4, "item used more than once": 0.10},
+            },
+        }
+        got_strided = WT.epoch_metrics(strided_guided_entry)
+        self.assertAlmostEqual(got_strided["illegal_share"], 0.50)
+        self.assertAlmostEqual(got_strided["legal_share"], 0.50)
+        self.assertAlmostEqual(got_strided["guided/illegal_share"], 0.05)
+        self.assertAlmostEqual(got_strided["guided/legal_share"], 0.95)
+        self.assertAlmostEqual(got_strided["rule_shares/species used more than once"], 0.4)
+        self.assertAlmostEqual(got_strided["rule_shares/item used more than once"], 0.10)
+        self.assertAlmostEqual(got_strided["guided/rule_shares/species used more than once"], 0.0)
+        self.assertAlmostEqual(got_strided["guided/rule_shares/item used more than once"], 0.05)
+        self.assertAlmostEqual(got_strided["unguided/rule_shares/species used more than once"], 0.4)
+
+        # Summary metrics for an unguided-only run must keep best_epoch losses without fabricating best_guided_* keys.
+        info = {
+            "best_epoch": 2,
+            "best_metric": "unguided_illegal_share",
+            "best_metric_value": 0.625,
+            "best_illegal_share": 0.625,
+            "guided_legality_mode": "off",
+            "guided_legality_every": None,
+            "best_val_loss": 1.4,
+            "stopped_epoch": 2,
+            "curves": [skipped_entry],
+        }
+        sm = WT.summary_metrics(info, stop_reason="epoch_cap", checkpoint_name="/tmp/run.pt")
+        self.assertEqual(sm["guided_legality_mode"], "off")
+        self.assertNotIn("guided_legality_every", sm)
+        self.assertAlmostEqual(sm["best_epoch_train_loss"], 1.3)
+        self.assertAlmostEqual(sm["best_epoch_val_loss"], 1.4)
+        self.assertNotIn("best_guided_illegal_share", sm)
+        self.assertNotIn("best_guided_train_loss", sm)
+        self.assertNotIn("best_guided_val_loss", sm)
+        self.assertNotIn("final_illegal_share", sm)
+        self.assertAlmostEqual(sm["best_unguided_illegal_share"], 0.625)
+        self.assertAlmostEqual(sm["final_unguided_illegal_share"], 0.625)
+        self.assertAlmostEqual(sm["final_val_loss"], 1.4)
 
     def test_cli_args_build_tracker_with_tags_and_group(self):
         p = WT.add_cli_args(argparse.ArgumentParser())
