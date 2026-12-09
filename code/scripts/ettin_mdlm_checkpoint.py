@@ -76,9 +76,12 @@ class HuggingFaceHubAdapter:
         return AutoConfig.from_pretrained(repo, revision=revision)
 
     def load_pretrained_model(self, repo: str, *, revision: str, config: Any, dtype: torch.dtype) -> torch.nn.Module:
-        from transformers import AutoModelForMaskedLM
+        from transformers import AutoModelForMaskedLM, PreTrainedModel
 
-        return AutoModelForMaskedLM.from_pretrained(repo, revision=revision, config=config, dtype=dtype)
+        kwargs: dict[str, Any] = {'revision': revision, 'config': config, 'dtype': dtype}
+        if hasattr(PreTrainedModel, 'set_use_kernels'):
+            kwargs['use_kernels'] = False
+        return AutoModelForMaskedLM.from_pretrained(repo, **kwargs)
 
     def build_random_model(self, config: Any, *, attn_implementation: str) -> torch.nn.Module:
         from transformers import AutoModelForMaskedLM
@@ -203,6 +206,8 @@ def _is_all_full_attention(model: torch.nn.Module) -> bool:
     backbone = unwrap_compiled_model(base.model)
     layers = getattr(backbone, 'layers', None)
     if layers:
+        if all(getattr(layer, 'attention_type', None) is not None for layer in layers):
+            return all(getattr(layer, 'attention_type', None) == 'full_attention' for layer in layers)
         return all(getattr(getattr(layer, 'attn', None), 'local_attention', None) == (-1, -1) for layer in layers)
     return getattr(getattr(base, 'config', None), 'global_attn_every_n_layers', None) == 1
 
@@ -381,9 +386,27 @@ def _cpu_state_dict(module: torch.nn.Module) -> dict[str, torch.Tensor]:
     return {k.replace('._orig_mod.', '.'): v.detach().cpu() for k, v in base.state_dict().items()}
 
 
-def _verify_rope_theta_parity(config: Any) -> None:
+def _extract_rope_thetas(config: Any) -> tuple[Any, Any]:
+    """Read `(local_rope_theta, global_rope_theta)` from either `transformers` 4.x or 5.x ModernBERT configs."""
     local_theta = getattr(config, 'local_rope_theta', None)
     global_theta = getattr(config, 'global_rope_theta', None)
+    rope_params = getattr(config, 'rope_parameters', None)
+    if isinstance(rope_params, dict):
+        sliding = rope_params.get('sliding_attention')
+        full = rope_params.get('full_attention')
+        if local_theta is None and isinstance(sliding, dict):
+            local_theta = sliding.get('rope_theta')
+        if global_theta is None and isinstance(full, dict):
+            global_theta = full.get('rope_theta')
+        if local_theta is None and 'rope_theta' in rope_params:
+            local_theta = rope_params.get('rope_theta')
+        if global_theta is None and 'rope_theta' in rope_params:
+            global_theta = rope_params.get('rope_theta')
+    return local_theta, global_theta
+
+
+def _verify_rope_theta_parity(config: Any) -> None:
+    local_theta, global_theta = _extract_rope_thetas(config)
     if (
         local_theta is None
         or global_theta is None
@@ -420,7 +443,11 @@ def _verify_model_config_invariants(cfg: Any, global_attn_every_n_layers: int | 
     if global_attn_every_n_layers is None:
         return
     n = int(global_attn_every_n_layers)
-    if hasattr(cfg, 'local_rope_theta') or hasattr(cfg, 'global_rope_theta'):
+    if (
+        hasattr(cfg, 'local_rope_theta')
+        or hasattr(cfg, 'global_rope_theta')
+        or isinstance(getattr(cfg, 'rope_parameters', None), dict)
+    ):
         _verify_rope_theta_parity(cfg)
     if hasattr(cfg, 'num_hidden_layers'):
         expected = _expected_layer_types(n, int(cfg.num_hidden_layers))
@@ -442,10 +469,16 @@ def _verify_attention_layers(model: torch.nn.Module, global_attn_every_n_layers:
     if layers is None:
         return
     for idx, layer in enumerate(layers):
+        is_global = (idx % n) == 0
+        layer_attn_type = getattr(layer, 'attention_type', None)
+        if layer_attn_type is not None:
+            expected_type = 'full_attention' if is_global else 'sliding_attention'
+            if layer_attn_type != expected_type:
+                raise RuntimeError(f'Layer {idx} expected attention_type={expected_type!r}, got {layer_attn_type!r}')
+            continue
         attn = getattr(layer, 'attn', None)
         if attn is None or not hasattr(attn, 'local_attention'):
             continue
-        is_global = (idx % n) == 0
         if is_global and attn.local_attention != (-1, -1):
             raise RuntimeError(f'Layer {idx} expected global local_attention=(-1, -1), got {attn.local_attention}')
         if not is_global and attn.local_attention == (-1, -1):
@@ -457,8 +490,10 @@ def enforce_model_invariants(
     *,
     global_attn_every_n_layers: int | None = None,
 ) -> None:
-    """Enforce ModernBERT attention, `padding_idx=None`, and tied-weight invariants on a model."""
+    """Enforce ModernBERT attention, `padding_idx=None`, Hub-kernel opt-out, and tied-weight invariants on a model."""
     base = unwrap_compiled_model(model)
+    if getattr(base, 'use_kernels', False):
+        base.use_kernels = False
     _verify_attention_layers(base, global_attn_every_n_layers)
     _clear_embedding_padding_idx(base)
     if not _embeddings_tied(base):

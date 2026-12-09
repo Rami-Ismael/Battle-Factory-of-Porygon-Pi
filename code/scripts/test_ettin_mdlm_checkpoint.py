@@ -775,6 +775,49 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             if every_n == 1:
                 self.assertTrue(all(n.kwargs.get('attn_mask') is None for n in sdpa_nodes))
 
+    def test_transformers_v5_rope_parameters_and_attention_type_invariants(self) -> None:
+        v5_cfg = types.SimpleNamespace(
+            _attn_implementation='sdpa',
+            num_hidden_layers=3,
+            global_attn_every_n_layers=1,
+            layer_types=['full_attention', 'full_attention', 'full_attention'],
+            rope_parameters={
+                'sliding_attention': {'rope_type': 'default', 'rope_theta': 160000.0},
+                'full_attention': {'rope_type': 'default', 'rope_theta': 160000.0},
+            },
+        )
+        layers = [types.SimpleNamespace(attention_type='full_attention') for _ in range(3)]
+        v5_model = types.SimpleNamespace(config=v5_cfg, model=types.SimpleNamespace(layers=layers), use_kernels=True)
+        eckpt.enforce_model_invariants(v5_model, global_attn_every_n_layers=1)
+        self.assertFalse(v5_model.use_kernels)
+
+        bad_layer = types.SimpleNamespace(
+            config=v5_cfg,
+            model=types.SimpleNamespace(
+                layers=[
+                    types.SimpleNamespace(attention_type='full_attention'),
+                    types.SimpleNamespace(attention_type='sliding_attention'),
+                    types.SimpleNamespace(attention_type='full_attention'),
+                ]
+            ),
+        )
+        with self.assertRaisesRegex(RuntimeError, 'attention_type'):
+            eckpt.enforce_model_invariants(bad_layer, global_attn_every_n_layers=1)
+
+        bad_rope_cfg = types.SimpleNamespace(
+            _attn_implementation='sdpa',
+            num_hidden_layers=3,
+            global_attn_every_n_layers=1,
+            layer_types=['full_attention', 'full_attention', 'full_attention'],
+            rope_parameters={
+                'sliding_attention': {'rope_type': 'default', 'rope_theta': 10000.0},
+                'full_attention': {'rope_type': 'default', 'rope_theta': 160000.0},
+            },
+        )
+        bad_rope_model = types.SimpleNamespace(config=bad_rope_cfg, model=types.SimpleNamespace(layers=layers))
+        with self.assertRaisesRegex(ValueError, 'local_rope_theta'):
+            eckpt.enforce_model_invariants(bad_rope_model, global_attn_every_n_layers=1)
+
 
 if __name__ == '__main__':
     unittest.main()
