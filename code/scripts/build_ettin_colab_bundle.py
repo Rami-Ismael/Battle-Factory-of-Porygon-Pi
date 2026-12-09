@@ -401,20 +401,6 @@ def _fmt_pct(value):
     return 'n/a' if value is None else f'{{value:.1%}}'
 
 
-def _primary_stream(curves):
-    rows = [r for r in curves if isinstance(r, dict) and not r.get('non_finite')]
-    has_unguided = any(isinstance(r.get('unguided_legality'), dict) for r in rows)
-    all_guided = bool(rows) and all(r.get('illegal_share') is not None for r in rows)
-    return 'guided' if (all_guided or not has_unguided) else 'unguided'
-
-
-def _legality_block(row, stream):
-    if stream == 'unguided':
-        ung = row.get('unguided_legality')
-        return ung if isinstance(ung, dict) else {{}}
-    return row
-
-
 for label, arm in ARMS:
     jpath = OUT_DRIVE / arm / f'{{arm}}.json'
     if not jpath.exists():
@@ -422,8 +408,6 @@ for label, arm in ARMS:
         continue
     res = json.loads(jpath.read_text())
     curves = res.get('curves') or []
-    stream = _primary_stream(curves)
-    stream_tag = ' (unguided)' if stream == 'unguided' else ''
     last = curves[-1] if curves else {{}}
     best_ep = res.get('best_epoch')
     best = next((c for c in curves if c.get('epoch') == best_ep), last)
@@ -438,22 +422,22 @@ for label, arm in ARMS:
         f'Stopped epoch: {{res.get("stopped_epoch")}}'
     )
     if last:
-        last_leg = _legality_block(last, stream)
+        last_ung = last.get('unguided_legality') or {{}}
         print(
             f"  Last epoch {{last.get('epoch')}}: validation loss={{last['val_loss']:.4f}} "
             f"(value-token CE={{last['val_value_ce']:.3f}}, [PAD]-token CE={{last['val_pad_ce']:.3f}})"
         )
         print(
-            f"  Illegal share{{stream_tag}}: {{_fmt_pct(last_leg.get('illegal_share'))}} | "
-            f"Copied share: {{_fmt_pct(last_leg.get('copied_share'))}} | "
-            f"Mid-slot [PAD] rate: {{_fmt_pct(last_leg.get('mid_slot_pad_rate'))}}"
+            f"  Unguided illegal share: {{_fmt_pct(last_ung.get('illegal_share'))}} | "
+            f"Copied share: {{_fmt_pct(last_ung.get('copied_share'))}} | "
+            f"Mid-slot [PAD] rate: {{_fmt_pct(last_ung.get('mid_slot_pad_rate'))}}"
         )
-    print(f'  Rule-breaking curve over training{{stream_tag}} (all active rules each epoch):')
+    print('  Unguided rule-breaking curve over training (all active rules each epoch):')
     for row in curves:
         tr = f"{{row['train_loss']:.4f}}" if 'train_loss' in row else '  n/a '
-        leg = _legality_block(row, stream)
-        rshares = leg.get('rule_shares') or {{}}
-        rcounts = leg.get('rule_counts') or {{}}
+        ung = row.get('unguided_legality') or {{}}
+        rshares = ung.get('rule_shares') or {{}}
+        rcounts = ung.get('rule_counts') or {{}}
         active = sorted(
             ((r, v) for r, v in rshares.items() if v is not None and v > 0),
             key=lambda kv: (-kv[1], kv[0]),
@@ -463,12 +447,12 @@ for label, arm in ARMS:
         ) or 'none'
         print(
             f"    ep {{row.get('epoch', 0):02d}} | train {{tr}} | val {{row['val_loss']:.4f}} | "
-            f"illegal {{_fmt_pct(leg.get('illegal_share'))}} | rules: {{all_active}}"
+            f"unguided illegal {{_fmt_pct(ung.get('illegal_share'))}} | rules: {{all_active}}"
         )
     first = curves[0] if curves else {{}}
-    first_rs = _legality_block(first, stream).get('rule_shares') or {{}}
-    best_rs = _legality_block(best, stream).get('rule_shares') or {{}}
-    last_rs = _legality_block(last, stream).get('rule_shares') or {{}}
+    first_rs = (first.get('unguided_legality') or {{}}).get('rule_shares') or {{}}
+    best_rs = (best.get('unguided_legality') or {{}}).get('rule_shares') or {{}}
+    last_rs = (last.get('unguided_legality') or {{}}).get('rule_shares') or {{}}
     rule_names = list((last_rs or first_rs).keys())
     if rule_names:
         print(

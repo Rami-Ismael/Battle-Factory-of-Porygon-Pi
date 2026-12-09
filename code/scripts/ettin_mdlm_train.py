@@ -807,22 +807,16 @@ def _flatten_pad_diag_dict(pad_diag: Mapping[str, Any], *, namespace: str = 'pad
     return extra
 
 
-def _wandb_pad_diag_scalars(entry: dict[str, Any], *, primary_stream: str = 'auto') -> dict[str, float]:
+def _wandb_pad_diag_scalars(entry: dict[str, Any]) -> dict[str, float]:
     guided_pd = entry.get('pad_diagnostics') if isinstance(entry.get('pad_diagnostics'), Mapping) else None
     ung = entry.get('unguided_legality') if isinstance(entry.get('unguided_legality'), Mapping) else None
     ung_pd = ung.get('pad_diagnostics') if (ung is not None and isinstance(ung.get('pad_diagnostics'), Mapping)) else None
     extra: dict[str, float] = {}
     if ung_pd is not None:
-        extra.update(_flatten_pad_diag_dict(ung_pd, namespace='unguided/pad_diag'))
-    if primary_stream == 'unguided':
-        if ung_pd is not None:
-            extra.update(_flatten_pad_diag_dict(ung_pd, namespace='pad_diag'))
-        if guided_pd is not None:
-            extra.update(_flatten_pad_diag_dict(guided_pd, namespace='guided/pad_diag'))
-    elif guided_pd is not None:
-        extra.update(_flatten_pad_diag_dict(guided_pd, namespace='pad_diag'))
-    elif ung_pd is not None:
         extra.update(_flatten_pad_diag_dict(ung_pd, namespace='pad_diag'))
+        extra.update(_flatten_pad_diag_dict(ung_pd, namespace='unguided/pad_diag'))
+    if guided_pd is not None:
+        extra.update(_flatten_pad_diag_dict(guided_pd, namespace='guided/pad_diag'))
     return extra
 
 
@@ -879,10 +873,6 @@ def _open_validator(cfg: TrainConfig, custom_validate: Callable[[str], str | Non
     return val, val
 
 
-def _rule_shares_stream_for_cfg(cfg: TrainConfig) -> str:
-    return 'guided' if cfg.guided_legality_mode == 'every' else 'unguided'
-
-
 def _log_entry(
     tracker: wandb_track.WandbTracker | None,
     entry: dict[str, Any],
@@ -892,26 +882,18 @@ def _log_entry(
     grad_norm: float | None,
     best_val_loss: float | None,
     best_illegal_share: float | None = None,
-    rule_shares_stream: str = 'auto',
 ) -> None:
     if tracker is None:
         return
     merged = {
         **entry,
         **_wandb_stratum_scalars(entry),
-        **_wandb_pad_diag_scalars(entry, primary_stream=rule_shares_stream),
+        **_wandb_pad_diag_scalars(entry),
         **_wandb_probe_scalars(entry),
-        '_wandb_rule_shares_stream': rule_shares_stream,
     }
     if best_illegal_share is not None:
         merged['best_illegal_share'] = float(best_illegal_share)
-    tracker.log_epoch(
-        merged,
-        lr=lr,
-        step=step,
-        grad_norm=grad_norm,
-        best_val_loss=best_val_loss,
-    )
+    tracker.log_epoch(merged, lr=lr, step=step, grad_norm=grad_norm, best_val_loss=best_val_loss)
 
 
 def _run_eval_and_legality(
@@ -921,11 +903,11 @@ def _run_eval_and_legality(
     epoch: int = 0,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, float]]:
     cfg = ctx.cfg
-    has_every_epoch_legality = int(cfg.unguided_legality_teams or 0) >= 1 or cfg.guided_legality_mode == 'every'
-    if validate_fn is None or cfg.legality_teams < 1 or not has_every_epoch_legality:
+    ung_n = int(cfg.unguided_legality_teams or 0)
+    if validate_fn is None or ung_n < 1:
         raise ValueError(
-            'validate_fn and every-epoch legality (unguided_legality_teams >= 1 or guided_legality_mode="every") '
-            'are required: every text diffusion training run must log per-epoch rule-breaking shares (AGENTS.md)'
+            'validate_fn and unguided_legality_teams >= 1 are required: '
+            'every text diffusion training run must log per-epoch unguided rule-breaking shares (AGENTS.md)'
         )
     val_slots, val_moves = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
     val_metrics, val_seconds = _timed_phase(
@@ -966,31 +948,28 @@ def _run_eval_and_legality(
     else:
         legality, guided_legality_seconds = {}, 0.0
     legality['guided_legality_evaluated'] = bool(run_guided)
-    unguided_legality_seconds = 0.0
-    if (cfg.unguided_legality_teams or 0) > 0:
-        ung_n = int(cfg.unguided_legality_teams)
-        ung_leg, unguided_legality_seconds = _timed_phase(
-            ctx.device,
-            lambda: esample.evaluate_epoch_legality(
-                ctx.ema_net,
-                ctx.batcher,
-                validate_fn,
-                device=ctx.device,
-                n_teams=ung_n,
-                ask=None,
-                guidance=1.0,
-                steps=cfg.legality_steps,
-                seed=cfg.legality_seed,
-                batch_size=min(cfg.legality_batch, ung_n),
-                use_amp_bf16=ctx.use_amp,
-                known_train_keys=ctx.known_train_keys,
-                known_train_lineups=ctx.known_train_lineups,
-                train_name_lengths=ctx.train_name_lengths,
-                keep_samples=3 if cfg.smoke else 0,
-                decoding_order=cfg.unguided_decoding_order,
-            ),
-        )
-        legality['unguided_legality'] = ung_leg
+    ung_leg, unguided_legality_seconds = _timed_phase(
+        ctx.device,
+        lambda: esample.evaluate_epoch_legality(
+            ctx.ema_net,
+            ctx.batcher,
+            validate_fn,
+            device=ctx.device,
+            n_teams=ung_n,
+            ask=None,
+            guidance=1.0,
+            steps=cfg.legality_steps,
+            seed=cfg.legality_seed,
+            batch_size=min(cfg.legality_batch, ung_n),
+            use_amp_bf16=ctx.use_amp,
+            known_train_keys=ctx.known_train_keys,
+            known_train_lineups=ctx.known_train_lineups,
+            train_name_lengths=ctx.train_name_lengths,
+            keep_samples=3 if cfg.smoke else 0,
+            decoding_order=cfg.unguided_decoding_order,
+        ),
+    )
+    legality['unguided_legality'] = ung_leg
     if cfg.constraint_probe_teams > 0:
         probe, probe_seconds = _timed_phase(
             ctx.device,
@@ -1368,10 +1347,7 @@ def _run_epoch_zero(
             curves=curves,
         ),
     )
-    _log_entry(
-        ctx.tracker, entry0, lr=0.0, step=0, grad_norm=None, best_val_loss=best_vl0_num,
-        best_illegal_share=best_ill0, rule_shares_stream=_rule_shares_stream_for_cfg(ctx.cfg),
-    )
+    _log_entry(ctx.tracker, entry0, lr=0.0, step=0, grad_norm=None, best_val_loss=best_vl0_num, best_illegal_share=best_ill0)
     return None
 
 
@@ -1398,7 +1374,6 @@ def _abort_non_finite_epoch(
             grad_norm=last_gn,
             best_val_loss=ctx.selection.best_val_loss,
             best_illegal_share=ctx.selection.summary()['best_illegal_share'],
-            rule_shares_stream=_rule_shares_stream_for_cfg(ctx.cfg),
         )
     # Note: resume.pt records checkpoint_seconds prior to its own write; normal resumes reconcile from {run_name}.json.
     eckpt.save_resume_state(
@@ -1484,10 +1459,7 @@ def _step_epoch(
         curves=curves,
     )
     eckpt.atomic_write_json(ctx.results_path, record)
-    _log_entry(
-        ctx.tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=best_vl_num,
-        best_illegal_share=best_ill, rule_shares_stream=_rule_shares_stream_for_cfg(ctx.cfg),
-    )
+    _log_entry(ctx.tracker, entry, lr=last_lr, step=step, grad_norm=last_gn, best_val_loss=best_vl_num, best_illegal_share=best_ill)
     print(_format_epoch_log_line(ctx.display_name, epoch, end_epoch, step, entry), flush=True)
     return step, early_reason
 

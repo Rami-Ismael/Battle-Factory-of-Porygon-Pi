@@ -65,12 +65,15 @@ class EttinEvalHarnessTests(unittest.TestCase):
                     'val_value_ce': 4.0 - 0.1 * ep,
                     'val_pad_ce': 0.5,
                     'train_loss': 5.2 - 0.1 * ep,
-                    'illegal_share': 0.8 - 0.02 * ep,
-                    'rule_shares': {
-                        "move the species can't learn": move_err,
-                        "ability the species can't have": move_err * 0.5,
-                        'wrong Mega Stone': 0.05,
-                        'Stat Points over 66': sp_err,
+                    'guided_legality_evaluated': False,
+                    'unguided_legality': {
+                        'illegal_share': 0.8 - 0.02 * ep,
+                        'rule_shares': {
+                            "move the species can't learn": move_err,
+                            "ability the species can't have": move_err * 0.5,
+                            'wrong Mega Stone': 0.05,
+                            'Stat Points over 66': sp_err,
+                        },
                     },
                 })
             return {

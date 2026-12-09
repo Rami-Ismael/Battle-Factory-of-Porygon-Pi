@@ -1350,13 +1350,16 @@ class ColabBundleBuilderTest(unittest.TestCase):
                         'val_loss': 4.5,
                         'val_value_ce': 4.1,
                         'val_pad_ce': 5.2,
-                        'illegal_share': 1.0,
-                        'copied_share': 0.0,
-                        'mid_slot_pad_rate': 0.25,
-                        'rule_shares': {
-                            'does not parse as a team': 1.0,
-                            'item used more than once': None,
-                            'species used more than once': None,
+                        'guided_legality_evaluated': False,
+                        'unguided_legality': {
+                            'illegal_share': 1.0,
+                            'copied_share': 0.0,
+                            'mid_slot_pad_rate': 0.25,
+                            'rule_shares': {
+                                'does not parse as a team': 1.0,
+                                'item used more than once': None,
+                                'species used more than once': None,
+                            },
                         },
                     },
                     {
@@ -1365,13 +1368,16 @@ class ColabBundleBuilderTest(unittest.TestCase):
                         'val_loss': 2.0,
                         'val_value_ce': 1.9,
                         'val_pad_ce': 0.5,
-                        'illegal_share': 0.5,
-                        'copied_share': 0.0,
-                        'mid_slot_pad_rate': 0.05,
-                        'rule_shares': {
-                            'does not parse as a team': 0.25,
-                            'item used more than once': 0.5,
-                            'species used more than once': 0.0,
+                        'guided_legality_evaluated': False,
+                        'unguided_legality': {
+                            'illegal_share': 0.5,
+                            'copied_share': 0.0,
+                            'mid_slot_pad_rate': 0.05,
+                            'rule_shares': {
+                                'does not parse as a team': 0.25,
+                                'item used more than once': 0.5,
+                                'species used more than once': 0.0,
+                            },
                         },
                     },
                     {
@@ -1380,13 +1386,16 @@ class ColabBundleBuilderTest(unittest.TestCase):
                         'val_loss': 1.2345,
                         'val_value_ce': 1.2,
                         'val_pad_ce': 0.1,
-                        'illegal_share': 0.25,
-                        'copied_share': 0.0,
-                        'mid_slot_pad_rate': 0.0,
-                        'rule_shares': {
-                            'does not parse as a team': 0.0,
-                            'item used more than once': 0.25,
-                            'species used more than once': 0.0,
+                        'guided_legality_evaluated': False,
+                        'unguided_legality': {
+                            'illegal_share': 0.25,
+                            'copied_share': 0.0,
+                            'mid_slot_pad_rate': 0.0,
+                            'rule_shares': {
+                                'does not parse as a team': 0.0,
+                                'item used more than once': 0.25,
+                                'species used more than once': 0.0,
+                            },
                         },
                     },
                 ],
@@ -1401,10 +1410,10 @@ class ColabBundleBuilderTest(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 exec(compile(patched_src, '<cell6>', 'exec'), {})
             out = buf.getvalue()
-            self.assertIn('Rule-breaking curve over training (all active rules each epoch):', out)
-            self.assertIn('ep 00 | train   n/a  | val 4.5000 | illegal 100.0%', out)
-            self.assertIn('ep 01 | train 2.5000 | val 2.0000 | illegal 50.0%', out)
-            self.assertIn('ep 02 | train 1.4000 | val 1.2345 | illegal 25.0%', out)
+            self.assertIn('Unguided rule-breaking curve over training (all active rules each epoch):', out)
+            self.assertIn('ep 00 | train   n/a  | val 4.5000 | unguided illegal 100.0%', out)
+            self.assertIn('ep 01 | train 2.5000 | val 2.0000 | unguided illegal 50.0%', out)
+            self.assertIn('ep 02 | train 1.4000 | val 1.2345 | unguided illegal 25.0%', out)
             self.assertIn('Rule-by-rule violation shares across all 3 rules (ep 00 -> best ep 02 -> last ep 02):', out)
             self.assertIn('does not parse as a team', out)
             self.assertIn('item used more than once', out)
@@ -1912,7 +1921,7 @@ class LrSweepControlsTest(unittest.TestCase):
             # Epoch 0 AND non-finite Epoch 1 (with unguided rule_shares mirrored to W&B) must both be logged
             self.assertEqual([e['epoch'] for e in logged_entries], [0, 1])
             self.assertIn('rule_shares', logged_entries[1]['unguided_legality'])
-            wb_ep1 = wandb_track.epoch_metrics(logged_entries[1], rule_shares_stream='unguided')
+            wb_ep1 = wandb_track.epoch_metrics(logged_entries[1])
             self.assertTrue(any(k.startswith('rule_shares/') for k in wb_ep1))
 
 
@@ -2269,9 +2278,12 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
                 run_name='iso_off', epochs=2, stop_after_epoch=1, global_batch=4, micro_batch=4,
                 val_batch=2, peak_lr=3e-4, min_lr=3e-5, warmup_steps=1, patience=5, seed=0, device='cpu',
                 best_metric='val_loss', legality_teams=2, legality_steps=4, legality_batch=2,
-                unguided_legality_teams=0, guided_legality_mode='every', val_strata_t=(0.5,), matched_epochs=(1,),
+                unguided_legality_teams=2, guided_legality_mode='off', val_strata_t=(0.5,), matched_epochs=(1,),
             )
-            cfg_on = replace(cfg_off, out_dir=tmp2, run_name='iso_on', unguided_legality_teams=2)
+            cfg_on = replace(
+                cfg_off, out_dir=tmp2, run_name='iso_on',
+                unguided_legality_teams=4, guided_legality_mode='every',
+            )
             rec_off = etrain.train_ettin_mdlm(cfg_off, model=m_off, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             rec_on = etrain.train_ettin_mdlm(cfg_on, model=m_on, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             for a, b in zip(rec_off['curves'], rec_on['curves'], strict=True):
@@ -2281,12 +2293,13 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
             for k, v in m_off.state_dict().items():
                 self.assertTrue(torch.allclose(v, m_on.state_dict()[k], atol=1e-6), k)
 
-            # Resume tmp1 (originally unguided_legality_teams=0) with unguided_legality_teams=2 for epoch 2
-            cfg_res = replace(cfg_off, stop_after_epoch=2, resume=True, unguided_legality_teams=2)
+            # Resume tmp1 (originally guided_legality_mode='off', unguided_legality_teams=2) with different legality cadence for epoch 2
+            cfg_res = replace(cfg_off, stop_after_epoch=2, resume=True, unguided_legality_teams=4, guided_legality_mode='every')
             m_res = copy.deepcopy(base_model)
             rec_res = etrain.train_ettin_mdlm(cfg_res, model=m_res, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             self.assertEqual([c['epoch'] for c in rec_res['curves']], [0, 1, 2])
-            self.assertNotIn('unguided_legality', rec_res['curves'][1])
+            self.assertFalse(rec_res['curves'][1]['guided_legality_evaluated'])
+            self.assertTrue(rec_res['curves'][2]['guided_legality_evaluated'])
             self.assertIn('unguided_legality', rec_res['curves'][2])
 
 
@@ -3572,7 +3585,6 @@ class GuidedLegalityCadence623Test(unittest.TestCase):
             }
             s1 = eeval.summarize_stage1({'enc_mdlm_full_17m': run_doc}, matched_epochs=(1, 2))
             arm_s1 = s1['arms']['enc_mdlm_full_17m']
-            self.assertEqual(arm_s1['primary_legality_stream'], 'unguided', label)
             self.assertAlmostEqual(arm_s1['early_ep1_10_gen3_9_rules']["move the species can't learn"], 0.25)
 
             cmap = {r['epoch']: r for r in run_doc['curves']}
@@ -3605,9 +3617,9 @@ class GuidedLegalityCadence623Test(unittest.TestCase):
                     exec(compile(patched, f'<cell6_{label}>', 'exec'), {})
                 out = buf.getvalue()
                 # Both unguided-only and strided runs render the continuous unguided curve (37.5% -> 25.0%, never mixing 0.0%).
-                self.assertIn('Rule-breaking curve over training (unguided)', out)
-                self.assertIn('ep 01 | train 1.7000 | val 1.4000 | illegal 37.5%', out)
-                self.assertIn('ep 02 | train 1.4000 | val 1.1000 | illegal 25.0%', out)
+                self.assertIn('Unguided rule-breaking curve over training (all active rules each epoch):', out)
+                self.assertIn('ep 01 | train 1.7000 | val 1.4000 | unguided illegal 37.5%', out)
+                self.assertIn('ep 02 | train 1.4000 | val 1.1000 | unguided illegal 25.0%', out)
 
 
 if __name__ == '__main__':

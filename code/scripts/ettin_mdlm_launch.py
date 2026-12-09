@@ -18,7 +18,7 @@ import hashlib
 import json
 import math
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -65,29 +65,6 @@ def resolve_legality_teams_cap(
     if guided_legality_mode == 'off':
         return max(1, unguided)
     return max(1, int(legality_teams), unguided)
-
-
-def primary_legality_stream(curves: Sequence[Mapping[str, Any]]) -> Literal['guided', 'unguided']:
-    """Choose one unmixed every-epoch legality stream across a run's `curves` list.
-
-    Returns `'guided'` only when every curve row with legality data includes guided `illegal_share`
-    (preserving legacy every-epoch runs verbatim); returns `'unguided'` for unguided-only, strided,
-    or matched-epoch runs so downstream reports never mix streams or drop skipped epochs.
-    """
-    rows = [row for row in curves if isinstance(row, Mapping) and not row.get('non_finite')]
-    has_unguided = any(isinstance(row.get('unguided_legality'), Mapping) for row in rows)
-    all_guided = bool(rows) and all(row.get('illegal_share') is not None for row in rows)
-    if all_guided or not has_unguided:
-        return 'guided'
-    return 'unguided'
-
-
-def curve_legality_block(row: Mapping[str, Any], stream: Literal['guided', 'unguided']) -> Mapping[str, Any]:
-    """Return the legality metrics mapping for `stream` (`'guided'` top-level or `'unguided'` sub-block)."""
-    if stream == 'unguided':
-        ung = row.get('unguided_legality')
-        return ung if isinstance(ung, Mapping) else {}
-    return row
 
 
 def _positive_int(value: str) -> int:
@@ -462,13 +439,13 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
     _KnobSpec(
         field='unguided_legality_teams', flag='--unguided-legality-teams',
         scopes=frozenset({'train', 'supervisor', 'preflight'}),
-        arg_type=_nonneg_int, default=None, render_policy='always',
+        arg_type=_positive_int, default=None, render_policy='always',
         help='Unguided (ask=n/a, g=1.0) paired-seed teams sampled every epoch for rule logs and checkpoint selection',
     ),
     _KnobSpec(
         field='guided_legality_mode', flag='--guided-legality-mode',
         scopes=frozenset({'train', 'supervisor', 'preflight'}),
-        choices=GUIDED_LEGALITY_MODES, default=None, render_policy='if_non_default',
+        choices=GUIDED_LEGALITY_MODES, default=DEFAULT_GUIDED_LEGALITY_MODE, render_policy='if_non_default',
         receipt_key='guided_legality_mode',
         help='When to run Classifier-Free Guidance legality decoding during training: '
              'off (default, rely on every-epoch unguided legality + Stage 2), matched (--matched-epochs + final), '
@@ -478,7 +455,7 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         field='guided_legality_every', flag='--guided-legality-every',
         scopes=frozenset({'train', 'supervisor'}),
         arg_type=_positive_int, default=None, render_policy='if_set',
-        help='Epoch stride for guided legality when using strided cadence (implies --guided-legality-mode stride)',
+        help='Epoch stride for guided legality (requires --guided-legality-mode stride)',
     ),
     _KnobSpec(
         field='guided_decoding_order', flag='--guided-decoding-order', scopes=frozenset({'train', 'supervisor'}),
@@ -616,12 +593,10 @@ def _validate_guided_legality_cadence(cfg: TrainConfig) -> None:
             'best_metric="guided_illegal_share" requires guided_legality_mode="every" '
             f'(got {cfg.guided_legality_mode!r})'
         )
-    if int(cfg.unguided_legality_teams or 0) < 1 and cfg.guided_legality_mode != 'every':
+    if int(cfg.unguided_legality_teams or 0) < 1:
         raise ValueError(
-            'Every text diffusion training run must evaluate legality every epoch (AGENTS.md): '
-            'set unguided_legality_teams >= 1 or guided_legality_mode="every" '
-            f'(got unguided_legality_teams={cfg.unguided_legality_teams!r}, '
-            f'guided_legality_mode={cfg.guided_legality_mode!r})'
+            'Every text diffusion training run must evaluate unguided legality every epoch (AGENTS.md): '
+            f'unguided_legality_teams must be >= 1, got {cfg.unguided_legality_teams!r}'
         )
 
 
@@ -805,7 +780,7 @@ class TrainConfig:
     legality_guidance: float = esample.DEFAULT_GUIDANCE
     legality_seed: int = esample.DEFAULT_LEGALITY_SEED
     unguided_legality_teams: int | None = None
-    guided_legality_mode: str | None = None
+    guided_legality_mode: str = DEFAULT_GUIDED_LEGALITY_MODE
     guided_legality_every: int | None = None
     guided_decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER
     unguided_decoding_order: str = esample.DEFAULT_UNGUIDED_DECODING_ORDER
@@ -882,14 +857,6 @@ class TrainConfig:
             object.__setattr__(self, 'stop_metric', resolved_stop)
         if self.unguided_legality_teams is None:
             object.__setattr__(self, 'unguided_legality_teams', int(self.legality_teams))
-        if self.guided_legality_mode is None:
-            if self.guided_legality_every is not None:
-                resolved_guided = 'stride'
-            elif self.best_metric == 'guided_illegal_share':
-                resolved_guided = 'every'
-            else:
-                resolved_guided = DEFAULT_GUIDED_LEGALITY_MODE
-            object.__setattr__(self, 'guided_legality_mode', resolved_guided)
         _validate_core_bounds(self)
         _validate_batch_and_horizon(self)
         _validate_lr_schedule(self)
@@ -1004,11 +971,9 @@ def _check_single_receipt_knob(cfg: TrainConfig, receipt: Mapping[str, Any], kno
         actual_int = _strict_int(actual) if actual is not None else 0
         return None if actual_int == int(expected) else f'{key} mismatch ({actual!r} != {expected!r})'
     if key == 'guided_legality_mode':
-        # Legacy pre-#623 receipts omitted guided_legality_mode and probed guided (g=2.0) decoding.
-        actual_mode = str(actual) if isinstance(actual, str) and actual else 'every'
-        actual_guided = actual_mode != 'off'
-        expected_guided = str(expected) != 'off'
-        return None if actual_guided == expected_guided else f'{key} mismatch ({actual!r} != {expected!r})'
+        if actual not in GUIDED_LEGALITY_MODES:
+            return f'{key} missing or invalid ({actual!r})'
+        return None if (actual != 'off') == (expected != 'off') else f'{key} mismatch ({actual!r} != {expected!r})'
     if actual != expected:
         return f'{key} mismatch ({actual!r} != {expected!r})'
     return None

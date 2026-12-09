@@ -30,7 +30,6 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 import echarts_chart as ec
 import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_eval as eeval
-import ettin_mdlm_launch as elaunch
 
 BOOTSTRAP_N = 10_000
 BOOTSTRAP_SEED = 20261202
@@ -277,29 +276,20 @@ def write_stage1_charts(
         return written
     epochs = list(range(1, max_ep + 1))
 
-    arm_streams = {
-        arm_key: elaunch.primary_legality_stream(run.get('curves') or ())
-        for arm_key, run in raw_runs.items()
-    }
-    any_unguided = any(stream == 'unguided' for stream in arm_streams.values())
-    all_unguided = all(stream == 'unguided' for stream in arm_streams.values())
-
-    # Chart 1: Unconstrained illegal share & Ettin value-vs-[PAD] validation CE over 80 epochs
+    # Chart 1: Unconstrained unguided illegal share & Ettin value-vs-[PAD] validation CE over training
     series_1: list[dict[str, Any]] = []
     for arm_key, run in raw_runs.items():
         by_ep = {int(c['epoch']): c for c in (run.get('curves') or ())}
-        stream = arm_streams[arm_key]
         color = arm_color(arm_key)
         label = arm_reader(arm_key)
-        series_name = f'{label} — unguided illegal share' if stream == 'unguided' else f'{label} — illegal share'
         series_1.append({
-            'name': series_name,
+            'name': f'{label} — unguided illegal share',
             'type': 'line',
             'xAxisIndex': 0,
             'yAxisIndex': 0,
             'data': [
-                round(float(src['illegal_share']), 4)
-                if e in by_ep and (src := elaunch.curve_legality_block(by_ep[e], stream)).get('illegal_share') is not None
+                round(float(ung['illegal_share']), 4)
+                if e in by_ep and (ung := (by_ep[e].get('unguided_legality') or {})).get('illegal_share') is not None
                 else None
                 for e in epochs
             ],
@@ -356,31 +346,13 @@ def write_stage1_charts(
         ],
         'series': series_1,
     }
-    chart1_subtitle = (
-        'Per-epoch fixed-seed 64-team unguided draws (no target win rate, guidance 1.0, sampling tables off) and 8-stratum fixed-t validation cross-entropy'
-        if all_unguided
-        else (
-            'Per-epoch fixed-seed 64-team draws (guided ask 0.53 / guidance 2.0 where logged every epoch, else unguided guidance 1.0; sampling tables off) and 8-stratum fixed-t validation cross-entropy'
-            if any_unguided
-            else 'Per-epoch fixed-seed 64-team draws (ask 0.53, guidance 2.0, sampling tables off) and 8-stratum fixed-t validation cross-entropy'
-        )
-    )
-    chart1_note = (
-        'Unguided curves use random-order unmasking without repair or sampling tables. Ettin cross-entropy is within-model over 50,368 padded Byte-Pair Encoding tokens (no cross-model nats comparison).'
-        if all_unguided
-        else (
-            'Arms whose per-epoch curve omits guided decoding plot the continuous unguided random-order stream (labeled explicitly). Ettin cross-entropy is within-model over 50,368 padded Byte-Pair Encoding tokens (no cross-model nats comparison).'
-            if any_unguided
-            else 'The 84-field curve uses species-first order with Stat Alignment repair, sampling tables off; Ettin curves use confidence order without repair. Compare when each curve shifts, not exact levels. Ettin cross-entropy is within-model over 50,368 padded BPE tokens (no cross-model nats comparison).'
-        )
-    )
     written.append(
         ec.write_chart(
             opt_1,
             fig_dir / 'stage1_training_and_rules.html',
             title='Stage 1: Unconstrained rule-breaking share and Ettin value-vs-[PAD] validation cross-entropy',
-            subtitle=chart1_subtitle,
-            note=chart1_note,
+            subtitle='Per-epoch fixed-seed 64-team unguided draws (no target win rate, guidance 1.0, sampling tables off) and 8-stratum fixed-t validation cross-entropy',
+            note='Unguided curves use random-order unmasking without repair or sampling tables. Ettin cross-entropy is within-model over 50,368 padded Byte-Pair Encoding tokens (no cross-model nats comparison).',
             height=620,
         )
     )
@@ -395,16 +367,16 @@ def write_stage1_charts(
     series_2: list[dict[str, Any]] = []
     for arm_key, run in raw_runs.items():
         by_ep = {int(c['epoch']): c for c in (run.get('curves') or ())}
-        stream = arm_streams[arm_key]
         color = arm_color(arm_key)
-        label = f'{arm_reader(arm_key)} (unguided)' if stream == 'unguided' else arm_reader(arm_key)
+        label = f'{arm_reader(arm_key)} (unguided)'
         for rule_name, lstyle in focus_rules:
             series_2.append({
                 'name': f'{label} — {rule_name}',
                 'type': 'line',
                 'data': [
-                    round(float((elaunch.curve_legality_block(by_ep[e], stream).get('rule_shares') or {})[rule_name]), 4)
-                    if e in by_ep and (elaunch.curve_legality_block(by_ep[e], stream).get('rule_shares') or {}).get(rule_name) is not None
+                    round(float(rs[rule_name]), 4)
+                    if e in by_ep
+                    and (rs := ((by_ep[e].get('unguided_legality') or {}).get('rule_shares') or {})).get(rule_name) is not None
                     else None
                     for e in epochs
                 ],

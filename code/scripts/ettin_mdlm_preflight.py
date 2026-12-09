@@ -506,25 +506,21 @@ def check_16_team_blank_memorization(
 
 
 def _extract_legality_curve(curves: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    stream = elaunch.primary_legality_stream(curves)
     rows: list[dict[str, Any]] = []
     for c in curves:
-        ung = c.get('unguided_legality') if isinstance(c.get('unguided_legality'), dict) else {}
-        primary = elaunch.curve_legality_block(c, stream)
+        ung = c.get('unguided_legality') or {}
         rows.append({
             'epoch': int(c['epoch']),
             'train_loss': c.get('train_loss'),
             'val_loss': c.get('val_loss'),
             'val_value_ce': c.get('val_value_ce'),
             'val_pad_ce': c.get('val_pad_ce'),
-            'legality_stream': stream,
-            'guided_legality_evaluated': c.get('guided_legality_evaluated'),
-            'illegal_share': primary.get('illegal_share'),
-            'unguided_illegal_share': ung.get('illegal_share'),
-            'copied_share': primary.get('copied_share'),
-            'mid_slot_pad_rate': primary.get('mid_slot_pad_rate'),
-            'leading_slot_pad_rate': primary.get('leading_slot_pad_rate'),
-            'rule_shares': primary.get('rule_shares', {}),
+            'guided_legality_evaluated': bool(c.get('guided_legality_evaluated', False)),
+            'illegal_share': ung.get('illegal_share'),
+            'copied_share': ung.get('copied_share'),
+            'mid_slot_pad_rate': ung.get('mid_slot_pad_rate'),
+            'leading_slot_pad_rate': ung.get('leading_slot_pad_rate'),
+            'rule_shares': ung.get('rule_shares', {}),
         })
     return rows
 
@@ -798,8 +794,7 @@ def run_mps_smoke_arms(
             del preview_model
 
             last = rec['curves'][-1]
-            last_ung = last.get('unguided_legality') if isinstance(last.get('unguided_legality'), dict) else {}
-            last_primary = last if last.get('illegal_share') is not None else last_ung
+            last_ung = last.get('unguided_legality') or {}
             results[arm] = {
                 'passed': bool(len(rec['curves']) == epochs + 1 and np.isfinite(last['val_loss']) and len(previews) == 3),
                 'reader_name': etrain.reader_run_name(scale, init_mode, arm),
@@ -812,11 +807,10 @@ def run_mps_smoke_arms(
                 'final_train_loss': last.get('train_loss'),
                 'final_val_value_ce': last['val_value_ce'],
                 'final_val_pad_ce': last['val_pad_ce'],
-                'final_illegal_share': last_primary.get('illegal_share'),
-                'final_unguided_illegal_share': last_ung.get('illegal_share'),
-                'final_pad_token_share': last_primary.get('pad_token_share'),
-                'final_mid_slot_pad_rate': last_primary.get('mid_slot_pad_rate'),
-                'final_leading_slot_pad_rate': last_primary.get('leading_slot_pad_rate'),
+                'final_illegal_share': last_ung.get('illegal_share'),
+                'final_pad_token_share': last_ung.get('pad_token_share'),
+                'final_mid_slot_pad_rate': last_ung.get('mid_slot_pad_rate'),
+                'final_leading_slot_pad_rate': last_ung.get('leading_slot_pad_rate'),
                 'legality_curve': _extract_legality_curve(rec['curves']),
                 'sample_previews': previews,
             }
@@ -953,8 +947,6 @@ def run_phase_bundle_smoke(
         val.close()
 
     last = trunk_rec['curves'][-1]
-    last_stream = elaunch.primary_legality_stream(trunk_rec['curves'])
-    last_primary = elaunch.curve_legality_block(last, last_stream)
     cd_last = cd_rec['curves'][-1]
     no_mask_in_slots = all(
         (p.get('emitted_special_tokens', {}).get('slot_special_counts') or {}).get('mask', 1) == 0
@@ -999,8 +991,7 @@ def run_phase_bundle_smoke(
             'final_high_t_item_value_ce': last.get('high_t_item_value_ce'),
             'final_high_t_statPoints_value_ce': last.get('high_t_statPoints_value_ce'),
             'final_constraint_probe': last.get('constraint_probe'),
-            'final_illegal_share': last_primary.get('illegal_share'),
-            'final_unguided_illegal_share': (last.get('unguided_legality') or {}).get('illegal_share'),
+            'final_illegal_share': (last.get('unguided_legality') or {}).get('illegal_share'),
         },
         'cooldown_summary': {
             'guided_decoding_order': cd_rec.get('guided_decoding_order'),

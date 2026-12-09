@@ -307,7 +307,7 @@ class WandbHelpers(unittest.TestCase):
         self.assertAlmostEqual(got_auto["rule_shares/item used more than once"], 0.125)
         self.assertAlmostEqual(got_auto["unguided/rule_shares/species used more than once"], 0.5)
 
-        # Strided guided epoch with rule_shares_stream="unguided": rule_shares/* stays strictly unguided,
+        # Guided + unguided epoch: rule_shares/* stays strictly unguided,
         # while guided rule shares log cleanly under guided/rule_shares/*.
         strided_guided_entry = {
             "epoch": 5,
@@ -324,7 +324,7 @@ class WandbHelpers(unittest.TestCase):
                 "rule_shares": {"species used more than once": 0.4, "item used more than once": 0.10},
             },
         }
-        got_strided = WT.epoch_metrics(strided_guided_entry, rule_shares_stream="unguided")
+        got_strided = WT.epoch_metrics(strided_guided_entry)
         self.assertAlmostEqual(got_strided["illegal_share"], 0.05)
         self.assertAlmostEqual(got_strided["legal_share"], 0.95)
         self.assertAlmostEqual(got_strided["rule_shares/species used more than once"], 0.4)
@@ -332,9 +332,6 @@ class WandbHelpers(unittest.TestCase):
         self.assertAlmostEqual(got_strided["guided/rule_shares/species used more than once"], 0.0)
         self.assertAlmostEqual(got_strided["guided/rule_shares/item used more than once"], 0.05)
         self.assertAlmostEqual(got_strided["unguided/rule_shares/species used more than once"], 0.4)
-
-        with self.assertRaises(ValueError):
-            WT.epoch_metrics(skipped_entry, rule_shares_stream="invalid")
 
         # Summary metrics for an unguided-only run must not fabricate best_guided_* keys.
         info = {

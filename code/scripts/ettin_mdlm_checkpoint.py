@@ -47,7 +47,6 @@ _LEGACY_PROVENANCE_DEFAULTS: dict[str, Any] = {
     'mask_mix': [0.0, 0.0, 1.0],
     'loss_weighting': 'inv_t',
     'init_from_checkpoint': None,
-    'guided_legality_mode': 'every',
     'guided_decoding_order': 'confidence',
     'unguided_decoding_order': 'confidence',
 }

@@ -134,7 +134,7 @@ class PerPhaseEpochTimingTest(unittest.TestCase):
         )
         self.assertLessEqual(phase_sum, ep1['epoch_seconds'] + 0.05)
 
-    def test_disabled_unguided_and_probe_record_zero_seconds(self) -> None:
+    def test_disabled_guided_and_probe_record_zero_seconds(self) -> None:
         tok = FakeEttinTokenizer()
         ds = _make_dataset(n_train=4, n_val=2)
         model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
@@ -146,15 +146,15 @@ class PerPhaseEpochTimingTest(unittest.TestCase):
                 init_mode='random',
                 table_path='synthetic',
                 out_dir=tmp,
-                run_name='no_unguided_probe',
+                run_name='no_guided_probe',
                 epochs=1,
                 global_batch=4,
                 micro_batch=2,
                 val_batch=2,
                 best_metric='val_loss',
                 legality_teams=2,
-                unguided_legality_teams=0,
-                guided_legality_mode='every',
+                unguided_legality_teams=2,
+                guided_legality_mode='off',
                 legality_steps=2,
                 legality_batch=2,
                 constraint_probe_teams=0,
@@ -178,9 +178,9 @@ class PerPhaseEpochTimingTest(unittest.TestCase):
             )
 
         for curve, wb in zip(rec['curves'], tracker.logged_wandb, strict=True):
-            self.assertEqual(curve['unguided_legality_seconds'], 0.0)
+            self.assertEqual(curve['guided_legality_seconds'], 0.0)
             self.assertEqual(curve['probe_seconds'], 0.0)
-            self.assertEqual(wb['unguided_legality_seconds'], 0.0)
+            self.assertEqual(wb['guided_legality_seconds'], 0.0)
             self.assertEqual(wb['probe_seconds'], 0.0)
 
 

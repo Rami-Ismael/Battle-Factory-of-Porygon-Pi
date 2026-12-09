@@ -523,9 +523,10 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
         self.assertNotIn('--guided-legality-every', default_launch.train_cmd())
         self.assertNotIn('--guided-legality-mode', default_launch.preflight_cmd())
 
-        # --guided-legality-every implies stride mode via CLI and direct construction.
+        # Explicit stride mode via CLI and direct construction.
         stride_args = etrain.build_arg_parser().parse_args([
-            '--table', 't.npz', '--out-dir', 'o', '--guided-legality-every', '5',
+            '--table', 't.npz', '--out-dir', 'o',
+            '--guided-legality-mode', 'stride', '--guided-legality-every', '5',
         ])
         stride_cfg = TrainConfig.from_args(stride_args)
         self.assertEqual(stride_cfg.guided_legality_mode, 'stride')
@@ -536,7 +537,7 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
         sup_args = colab_sup.build_arg_parser().parse_args([
             '--session', 's', '--bundle', 'b.tgz', '--runs-root', '/tmp/r',
             '--lr-schedule', 'wsd_constant', '--cooldown-epochs', '10',
-            '--guided-legality-every', '5',
+            '--guided-legality-mode', 'stride', '--guided-legality-every', '5',
         ])
         sup_launch = EttinLaunch.for_colab_vm(TrainConfig.from_args(sup_args))
         pf_parsed = epreflight.build_arg_parser().parse_args(sup_launch.preflight_cmd()[3:])
@@ -560,20 +561,25 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
         )
         self.assertEqual([e for e in range(13) if cfg_matched.should_evaluate_guided_legality(e)], [1, 5, 10, 12])
 
-        cfg_stride = TrainConfig(epochs=12, stop_after_epoch=3, guided_legality_every=5)
+        cfg_stride = TrainConfig(epochs=12, stop_after_epoch=3, guided_legality_mode='stride', guided_legality_every=5)
         self.assertEqual([e for e in range(13) if cfg_stride.should_evaluate_guided_legality(e)], [5, 10, 12])
 
-        # Invariant guards.
-        self.assertEqual(TrainConfig(best_metric='guided_illegal_share').guided_legality_mode, 'every')
+        # Invariant guards (no implicit promotion, no unguided_legality_teams=0 escape hatch).
+        self.assertEqual(
+            TrainConfig(best_metric='guided_illegal_share', guided_legality_mode='every').guided_legality_mode,
+            'every',
+        )
         for bad_kw in (
             {'guided_legality_mode': 'stride'},
+            {'guided_legality_every': 5},
             {'guided_legality_mode': 'off', 'guided_legality_every': 5},
             {'guided_legality_mode': 'matched', 'guided_legality_every': 5},
             {'guided_legality_mode': 'every', 'guided_legality_every': 5},
+            {'best_metric': 'guided_illegal_share'},
             {'best_metric': 'guided_illegal_share', 'guided_legality_mode': 'off'},
             {'best_metric': 'guided_illegal_share', 'guided_legality_mode': 'matched'},
             {'best_metric': 'val_loss', 'unguided_legality_teams': 0, 'guided_legality_mode': 'off'},
-            {'best_metric': 'val_loss', 'unguided_legality_teams': 0, 'guided_legality_mode': 'matched'},
+            {'best_metric': 'val_loss', 'unguided_legality_teams': 0, 'guided_legality_mode': 'every'},
         ):
             with self.assertRaises(ValueError, msg=str(bad_kw)):
                 TrainConfig(**bad_kw)
@@ -599,19 +605,15 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
             self.assertTrue(st_guided.valid)
             self.assertFalse(st_guided.batches_reusable)
 
-        # Legacy pre-#623 receipt omitting guided_legality_mode is reusable for guided runs, not for mode='off'.
-        legacy_g_receipt = _valid_receipt()
-        legacy_g_receipt.pop('guided_legality_mode')
-        self.assertFalse(
-            EttinLaunch.for_colab_vm(TrainConfig(scale='17m', global_attn_every_n_layers=1)).check_receipt(
-                legacy_g_receipt, gpu_name='NVIDIA L4', bundle_sha256='sha_bundle_ok',
-            ).batches_reusable
-        )
-        self.assertTrue(
-            EttinLaunch.for_colab_vm(
-                TrainConfig(scale='17m', global_attn_every_n_layers=1, guided_legality_mode='matched')
-            ).check_receipt(legacy_g_receipt, gpu_name='NVIDIA L4', bundle_sha256='sha_bundle_ok').batches_reusable
-        )
+        # Receipts missing guided_legality_mode are rejected for all modes (no legacy fallback).
+        missing_mode_receipt = _valid_receipt()
+        missing_mode_receipt.pop('guided_legality_mode')
+        for mode in ('off', 'matched', 'every'):
+            self.assertFalse(
+                EttinLaunch.for_colab_vm(
+                    TrainConfig(scale='17m', global_attn_every_n_layers=1, guided_legality_mode=mode)
+                ).check_receipt(missing_mode_receipt, gpu_name='NVIDIA L4', bundle_sha256='sha_bundle_ok').batches_reusable
+            )
 
 
 if __name__ == '__main__':

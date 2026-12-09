@@ -171,9 +171,6 @@ def _add_unguided_metrics(metrics, unguided):
         metrics["unguided/legal_share"] = 1.0 - float(metrics["unguided/illegal_share"])
 
 
-VALID_RULE_SHARES_STREAMS = ("auto", "guided", "unguided")
-
-
 def _extract_unguided_rule_shares(entry):
     ung_block = entry.get("unguided_legality")
     if not isinstance(ung_block, dict):
@@ -184,33 +181,19 @@ def _extract_unguided_rule_shares(entry):
     return shares if isinstance(shares, dict) else None
 
 
-def _add_stream_rule_shares(metrics, entry, *, rule_shares_stream):
+def _add_canonical_rule_shares(metrics, entry):
     guided_shares = entry.get("rule_shares") if isinstance(entry.get("rule_shares"), dict) else None
     ung_shares = _extract_unguided_rule_shares(entry)
-    if rule_shares_stream == "unguided":
-        if ung_shares is not None:
-            _add_rule_shares(metrics, ung_shares, prefix="rule_shares")
+    if ung_shares is not None:
+        _add_rule_shares(metrics, ung_shares, prefix="rule_shares")
         if guided_shares is not None:
             _add_rule_shares(metrics, guided_shares, prefix="guided/rule_shares")
-        return
-    if rule_shares_stream == "guided":
-        if guided_shares is not None:
-            _add_rule_shares(metrics, guided_shares, prefix="rule_shares")
-        return
-    primary = guided_shares if guided_shares is not None else ung_shares
-    if primary is not None:
-        _add_rule_shares(metrics, primary, prefix="rule_shares")
+    elif guided_shares is not None:
+        _add_rule_shares(metrics, guided_shares, prefix="rule_shares")
 
 
-def epoch_metrics(entry, *, lr=None, step=None, grad_norm=None, best_val_loss=None, rule_shares_stream="auto"):
+def epoch_metrics(entry, *, lr=None, step=None, grad_norm=None, best_val_loss=None):
     """Convert one learning-curve entry into flat finite scalar metrics for wandb.log."""
-    eff_stream = (
-        entry.get("_wandb_rule_shares_stream")
-        if rule_shares_stream == "auto" and isinstance(entry.get("_wandb_rule_shares_stream"), str)
-        else rule_shares_stream
-    )
-    if eff_stream not in VALID_RULE_SHARES_STREAMS:
-        raise ValueError(f"rule_shares_stream must be one of {VALID_RULE_SHARES_STREAMS}, got {eff_stream!r}")
     metrics = {}
     for key, value in entry.items():
         if key == "rule_shares" and isinstance(value, dict):
@@ -221,7 +204,7 @@ def epoch_metrics(entry, *, lr=None, step=None, grad_norm=None, best_val_loss=No
             _add_unguided_metrics(metrics, value)
         elif _is_finite_number(value):
             metrics[key] = _to_number(value)
-    _add_stream_rule_shares(metrics, entry, rule_shares_stream=eff_stream)
+    _add_canonical_rule_shares(metrics, entry)
     if "illegal_share" in metrics:
         metrics["legal_share"] = 1.0 - float(metrics["illegal_share"])
     extras = dict(learning_rate=lr, optimizer_step=step, grad_norm=grad_norm, best_val_loss=best_val_loss)
@@ -443,14 +426,11 @@ class WandbTracker:
                 print(f"[wandb] {label} failed ({exc}); local results JSON stays the record", file=sys.stderr, flush=True)
                 self._warned_log = True
 
-    def log_epoch(self, entry, *, lr=None, step=None, grad_norm=None, best_val_loss=None, rule_shares_stream="auto"):
+    def log_epoch(self, entry, *, lr=None, step=None, grad_norm=None, best_val_loss=None):
         """Log one epoch's learning-curve metrics to Weights & Biases."""
         if not self.active or self.run is None:
             return
-        metrics = epoch_metrics(
-            entry, lr=lr, step=step, grad_norm=grad_norm, best_val_loss=best_val_loss,
-            rule_shares_stream=rule_shares_stream,
-        )
+        metrics = epoch_metrics(entry, lr=lr, step=step, grad_norm=grad_norm, best_val_loss=best_val_loss)
         if metrics:
             self._safe(lambda: self.run.log(metrics), "log")
 
