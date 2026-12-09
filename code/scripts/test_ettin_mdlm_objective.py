@@ -833,6 +833,98 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
             max_gdiff = float((p1.grad - p2.grad).abs().max().item())
             self.assertLess(max_gdiff, 5e-2, f'CUDA amp_bf16 param={n1} diff={max_gdiff}')
 
+    def test_cached_evaluate_val_matches_uncached_bit_for_bit_and_is_batch_invariant(self) -> None:
+        val_x = np.stack([_synthetic_row(self.vocab, offset=i * 5) for i in range(7)], axis=0)
+        val_w = np.linspace(0.15, 0.85, 7, dtype=np.float32)
+        strata = (0.0625, 0.3125, 0.5625, 0.8125, 0.9375)
+
+        torch.manual_seed(91)
+        model = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id).eval()
+        eckpt.enforce_model_invariants(model)
+
+        for chunk_tokens in (0, 64):
+            for weighting in ('inv_t', 'uniform'):
+                obj = eobj.EttinMdlmObjective(
+                    self.batcher, device='cpu', loss_weighting=weighting, use_amp_bf16=False, ce_chunk_tokens=chunk_tokens,
+                )
+                ref = obj.evaluate_val(model, val_x, val_w, batch_size=3, strata_t=strata, use_cache=False)
+                cached_b1 = obj.evaluate_val(model, val_x, val_w, batch_size=1, strata_t=strata, use_cache=True)
+                cached_b3 = obj.evaluate_val(model, val_x, val_w, batch_size=3, strata_t=strata, use_cache=True)
+                cached_b7 = obj.evaluate_val(model, val_x, val_w, batch_size=7, strata_t=strata, use_cache=True)
+
+                for cand in (cached_b1, cached_b3, cached_b7):
+                    for key in (
+                        'loss', 'unweighted_ce', 'value_ce', 'pad_ce',
+                        'value_weighted_loss', 'pad_weighted_loss',
+                        'high_t_item_value_ce', 'high_t_statPoints_value_ce',
+                    ):
+                        self.assertAlmostEqual(
+                            float(cand[key]), float(ref[key]), delta=1e-6,
+                            msg=f'chunk={chunk_tokens} weighting={weighting} key={key}',
+                        )
+                    for key in ('masked_count', 'value_masked_count', 'pad_masked_count'):
+                        self.assertEqual(cand[key], ref[key])
+                    self.assertEqual(set(cand['by_stratum'].keys()), set(ref['by_stratum'].keys()))
+                    for sk, sref in ref['by_stratum'].items():
+                        for field in ('loss', 'unweighted_ce', 'value_ce', 'pad_ce'):
+                            self.assertAlmostEqual(float(cand['by_stratum'][sk][field]), float(sref[field]), delta=1e-6)
+                    self.assertEqual(
+                        set(cand['by_t_band_field_value_ce'].keys()),
+                        set(ref['by_t_band_field_value_ce'].keys()),
+                    )
+                    for band, fields in ref['by_t_band_field_value_ce'].items():
+                        for fname, fval in fields.items():
+                            self.assertAlmostEqual(
+                                float(cand['by_t_band_field_value_ce'][band][fname]), float(fval), delta=1e-6,
+                            )
+
+    def test_cached_evaluate_val_reuses_static_tensors_avoids_nonzero_and_detects_mutations(self) -> None:
+        from unittest import mock
+
+        val_x = np.stack([_synthetic_row(self.vocab, offset=i * 2) for i in range(6)], axis=0)
+        val_w = np.linspace(0.2, 0.8, 6, dtype=np.float32)
+        strata = (0.25, 0.75)
+
+        torch.manual_seed(11)
+        model = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id).eval()
+        eckpt.enforce_model_invariants(model)
+        obj = eobj.EttinMdlmObjective(self.batcher, device='cpu', ce_chunk_tokens=64)
+
+        # Warm the validation cache explicitly once.
+        obj.prepare_val_cache(val_x, val_w, strata_t=strata, shuffle_slots=True, shuffle_moves=True)
+
+        # Second call must not re-hash, re-shuffle, re-assemble, or call torch.nonzero.
+        with (
+            mock.patch.object(edata, 'deterministic_shuffle_rows_84', side_effect=AssertionError('re-shuffled')),
+            mock.patch.object(edata, 'deterministic_stratum_u_mask', side_effect=AssertionError('re-hashed')),
+            mock.patch.object(self.batcher, 'assemble', side_effect=AssertionError('re-assembled')),
+            mock.patch.object(torch, 'nonzero', side_effect=AssertionError('called torch.nonzero on cached val')),
+        ):
+            r_cached = obj.evaluate_val(model, val_x, val_w, batch_size=2, strata_t=strata, use_cache=True)
+
+        r_uncached = obj.evaluate_val(model, val_x, val_w, batch_size=2, strata_t=strata, use_cache=False)
+        self.assertAlmostEqual(float(r_cached['loss']), float(r_uncached['loss']), delta=1e-6)
+
+        # Mutating val_x in place must invalidate the cache automatically (never return stale loss).
+        val_x[0, 0] = (int(val_x[0, 0]) % 5) + 1
+        r_mut_cached = obj.evaluate_val(model, val_x, val_w, batch_size=2, strata_t=strata, use_cache=True)
+        r_mut_uncached = obj.evaluate_val(model, val_x, val_w, batch_size=2, strata_t=strata, use_cache=False)
+        self.assertAlmostEqual(float(r_mut_cached['loss']), float(r_mut_uncached['loss']), delta=1e-6)
+
+    def test_cached_evaluate_val_handles_empty_mask_batch_parity(self) -> None:
+        val_x = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(4)], axis=0)
+        val_w = np.linspace(0.2, 0.8, 4, dtype=np.float32)
+        torch.manual_seed(19)
+        model = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id).eval()
+        eckpt.enforce_model_invariants(model)
+        obj = eobj.EttinMdlmObjective(self.batcher, device='cpu', ce_chunk_tokens=32)
+
+        # Extremely small t guarantees some single-row batches have zero masked tokens.
+        ref = obj.evaluate_val(model, val_x, val_w, batch_size=1, strata_t=(0.0005, 0.5), use_cache=False)
+        cand = obj.evaluate_val(model, val_x, val_w, batch_size=1, strata_t=(0.0005, 0.5), use_cache=True)
+        self.assertAlmostEqual(float(cand['loss']), float(ref['loss']), delta=1e-6)
+        self.assertEqual(cand['masked_count'], ref['masked_count'])
+
 
 if __name__ == '__main__':
     unittest.main()

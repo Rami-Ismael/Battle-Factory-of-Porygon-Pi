@@ -818,6 +818,55 @@ class EttinEvalHarnessTests(unittest.TestCase):
             self.assertEqual(res_ov['unconstrained_256']['decoding_order'], 'random')
             self.assertEqual(res_ov['unguided_256']['decoding_order'], 'confidence')
 
+    def test_run_stage2_ettin_compiles_eval_model_and_cleans_up_on_exit(self) -> None:
+        from unittest import mock
+
+        import numpy as np
+        import torch
+
+        fake_rows = np.zeros((4, 84), dtype=np.int16)
+        fake_data = {'sha256': eeval.edata.EXPECTED_TABLE_SHA256, 'train_x': fake_rows, 'val_x': fake_rows}
+        fake_meta = {'scale': '17m', 'init_mode': 'pretrained', 'config': {'val_shuffle_slots': True, 'shuffle_moves': True}}
+        fake_model = mock.MagicMock()
+
+        def _fake_legality(*_a, **kw):
+            return {
+                'legality_teams': int(kw['n_teams']), 'legal_count': 4, 'illegal_share': 0.0,
+                'unreadable_share': 0.0, 'errors_per_team': 0.0, 'copied_share': 0.0,
+                'readable_teams': 4, 'distinct_lineups': 4, 'distinct_species': 12,
+                'effective_species': 10.0, 'effective_lineups': 4.0, 'top_species_share': 0.25,
+                'top_lineup_share': 0.25, 'distinct_lineups_legal': 4, 'distinct_species_legal': 12,
+                'effective_species_legal': 10.0, 'effective_lineups_legal': 4.0,
+                'rule_shares': {}, 'rule_counts': {}, 'rejection_reasons': [],
+                'pad_diagnostics': {}, 'pad_token_share': 0.0, 'mid_slot_pad_rate': 0.0,
+                'leading_slot_pad_rate': 0.0, 'mean_pad_commit_rank_norm': None,
+                'mean_content_commit_rank_norm': None, 'legality_seconds': 0.01,
+                'decoding_order': str(kw.get('decoding_order', 'confidence')),
+            }
+
+        with (
+            mock.patch.object(eeval.edata, 'EttinFastBatcher', return_value=mock.MagicMock(vocab={})),
+            mock.patch.object(eeval.edata, 'load_nats_check_1024', return_value=(fake_rows, eeval.edata.NATS_CHECK_1024_SHA256)),
+            mock.patch.object(eeval.edata, 'load_214k_npz', return_value=fake_data),
+            mock.patch.object(eeval.edata, 'canonical_team_keys_from_npz', side_effect=[{('t',)}, {('v',)}, {('n',)}]),
+            mock.patch.object(eeval.edata, 'canonical_lineups_from_npz', return_value=set()),
+            mock.patch.object(eeval.edata, 'training_name_length_reference', return_value={}),
+            mock.patch.object(eeval.eobj, 'EttinMdlmObjective', return_value=mock.MagicMock(evaluate_val=mock.MagicMock(return_value={'loss': 0.5, 'value_ce': 0.4, 'pad_ce': 0.1}))),
+            mock.patch.object(eeval.esample, 'evaluate_epoch_legality', side_effect=_fake_legality),
+            mock.patch.object(eeval.eckpt, 'compile_model', return_value={'compiled': False, 'reason': 'eager_fallback_cpu', 'mode': 'default', 'compile_lm_head_chunk': False}) as spy_comp,
+            mock.patch.object(eeval.eckpt, 'uncompile_model') as spy_uncomp,
+        ):
+            res = eeval.run_stage2_ettin(
+                Path('ck.pt'), table_path=Path('t.npz'), device=torch.device('cpu'),
+                use_amp_bf16=False, n_teams=4, shuffle_heldout_order=False, compile_model=True,
+                validate_fn=lambda _p: None,
+                model_and_meta=(fake_model, fake_meta), tokenizer=mock.MagicMock(),
+            )
+        spy_comp.assert_called_once()
+        spy_uncomp.assert_called_once_with(fake_model)
+        self.assertIn('torch_compile', res)
+        self.assertEqual(res['torch_compile_reason'], 'eager_fallback_cpu')
+
 
 if __name__ == '__main__':
     unittest.main()

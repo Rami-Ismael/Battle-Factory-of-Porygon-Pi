@@ -529,6 +529,7 @@ def run_stage2_ettin(
     target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
     tune_fields: Sequence[str] = ('val_batch', 'legality_batch'),
     shuffle_heldout_order: bool | None = None,
+    compile_model: bool = True,
     min_effective_species: float = GATE_A_MIN_EFFECTIVE_SPECIES,
     min_distinct_lineups: int = GATE_A_MIN_DISTINCT_LINEUPS,
     showdown_dir: str | None = None,
@@ -577,20 +578,27 @@ def run_stage2_ettin(
     )
 
     eff_shuffle_slots, eff_shuffle_moves = _resolve_stage2_shuffle_flags(ckpt_meta, shuffle_heldout_order)
-    t0 = time.perf_counter()
-    diffusion_bound = objective.evaluate_val(
-        model, nats_rows, uncond_w, batch_size=val_batch, strata_t=edata.VAL_STRATA_T,
-        base_seed=20261114, shuffle_slots=eff_shuffle_slots, shuffle_moves=eff_shuffle_moves,
+    chunk_toks = getattr(objective, 'ce_chunk_tokens', 0)
+    compile_info = eckpt.compile_model(
+        model,
+        device=device,
+        enabled=bool(compile_model),
+        compile_lm_head_chunk=(isinstance(chunk_toks, int) and chunk_toks > 0),
     )
-    bound_seconds = round(time.perf_counter() - t0, 3)
-
     owned_val = None
-    if validate_fn is None:
-        from showdown_validator import Validator
-
-        owned_val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
-        validate_fn = owned_val
     try:
+        t0 = time.perf_counter()
+        diffusion_bound = objective.evaluate_val(
+            model, nats_rows, uncond_w, batch_size=val_batch, strata_t=edata.VAL_STRATA_T,
+            base_seed=20261114, shuffle_slots=eff_shuffle_slots, shuffle_moves=eff_shuffle_moves,
+        )
+        bound_seconds = round(time.perf_counter() - t0, 3)
+
+        if validate_fn is None:
+            from showdown_validator import Validator
+
+            owned_val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
+            validate_fn = owned_val
         legality, unguided_legality = _sample_stage2_streams(
             model, batcher, validate_fn,
             device=device, use_amp=use_amp, n_teams=n_teams, unguided_n_teams=eff_unguided,
@@ -601,6 +609,9 @@ def run_stage2_ettin(
             unguided_decoding_order=unguided_decoding_order,
         )
     finally:
+        eckpt.uncompile_model(model)
+        if compile_info['compiled'] and hasattr(torch, '_dynamo'):
+            torch._dynamo.reset()
         if owned_val is not None:
             owned_val.close()
 
@@ -636,6 +647,8 @@ def run_stage2_ettin(
         'checkpoint': ckpt_meta,
         'device': device.type,
         'amp_dtype': 'bfloat16' if use_amp else 'float32',
+        'torch_compile': bool(compile_info['compiled']),
+        'torch_compile_reason': str(compile_info['reason']),
         'val_batch': int(val_batch),
         'sample_batch': int(sample_batch),
         'vram_autotune': vram_autotune,
@@ -1690,6 +1703,7 @@ def _cmd_stage2(args: argparse.Namespace) -> None:
         target_vram_frac=float(args.target_vram_frac),
         tune_fields=tune_fields,
         shuffle_heldout_order=args.shuffle_heldout_order,
+        compile_model=bool(args.compile_model),
         showdown_dir=args.showdown_dir,
     )
     eckpt.atomic_write_json(Path(args.out), res)
@@ -1850,6 +1864,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help='Deterministically permute held-out Pokémon slots and non-empty moves before scoring '
              '(defaults to matching the checkpoint training config).',
+    )
+    s2.add_argument(
+        '--compile',
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        dest='compile_model',
+        help='Compile static-shape eval forward pass on CUDA (automatic eager fallback on MPS/CPU).',
     )
     s2.add_argument('--showdown-dir', default=None)
     s2.set_defaults(func=_cmd_stage2)

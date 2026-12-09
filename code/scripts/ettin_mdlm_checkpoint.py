@@ -148,14 +148,17 @@ COMPILE_MODES: tuple[str, ...] = ('default', 'max-autotune-no-cudagraphs')
 
 @dataclass(frozen=True)
 class _CompiledModelHandles:
-    """Non-mutating sidecar holding compiled callables so `model.state_dict()` stays 100% unwrapped (`#622`).
+    """Non-mutating sidecar holding compiled callables so `model.state_dict()` stays 100% unwrapped (`#622`, `#624`).
 
     Callables accept `base` as an explicit first argument so registry values hold zero strong references
-    back to the `WeakKeyDictionary` key.
+    back to the `WeakKeyDictionary` key. Separate eval (`no_grad`) static-shape handles avoid mixing
+    autograd and inference guards in TorchDynamo's cache across 324-pass decoding and validation.
     """
 
     backbone_unpadded: Callable[[torch.nn.Module, torch.Tensor], torch.Tensor]
     backbone_masked: Callable[[torch.nn.Module, torch.Tensor, torch.Tensor | None], torch.Tensor]
+    eval_backbone_unpadded: Callable[[torch.nn.Module, torch.Tensor], torch.Tensor]
+    eval_backbone_masked: Callable[[torch.nn.Module, torch.Tensor, torch.Tensor | None], torch.Tensor]
     chunk_head_ce: (
         Callable[[torch.nn.Module, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
         | None
@@ -356,12 +359,15 @@ def compile_model(
         return {'compiled': False, 'reason': skip_reason, 'mode': mode, 'compile_lm_head_chunk': False}
 
     compile_kw: dict[str, Any] = {'backend': backend} if backend is not None else {'mode': mode}
+    eval_compile_kw: dict[str, Any] = {**compile_kw, 'dynamic': False}
     compiled_chunk_fn = (
         torch.compile(_compiled_chunk_head_ce_impl, **compile_kw) if compile_lm_head_chunk else None
     )
     _COMPILED_MODEL_HANDLES[base] = _CompiledModelHandles(
         backbone_unpadded=torch.compile(_compiled_backbone_unpadded_impl, **compile_kw),
         backbone_masked=torch.compile(_compiled_backbone_masked_impl, **compile_kw),
+        eval_backbone_unpadded=torch.compile(_compiled_backbone_unpadded_impl, **eval_compile_kw),
+        eval_backbone_masked=torch.compile(_compiled_backbone_masked_impl, **eval_compile_kw),
         chunk_head_ce=compiled_chunk_fn,
         mode=mode,
         compile_lm_head_chunk=bool(compile_lm_head_chunk),
@@ -617,9 +623,12 @@ def backbone_hidden(
         raise ValueError(f'ModernBERT requires a 2D (B, L) attention_mask, got shape {tuple(attention_mask.shape)}')
     handle = _COMPILED_MODEL_HANDLES.get(base)
     if handle is not None:
+        is_eval_path = not torch.is_grad_enabled()
         if unpadded and supports_unpadded_sdpa_fast_path(base):
-            return handle.backbone_unpadded(base, input_ids)
-        return handle.backbone_masked(base, input_ids, attention_mask)
+            fn = handle.eval_backbone_unpadded if is_eval_path else handle.backbone_unpadded
+            return fn(base, input_ids)
+        fn_m = handle.eval_backbone_masked if is_eval_path else handle.backbone_masked
+        return fn_m(base, input_ids, attention_mask)
     return _backbone_hidden_eager(base, input_ids, attention_mask, unpadded=unpadded)
 
 
