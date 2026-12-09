@@ -275,7 +275,7 @@ if shutil.which('node') is None:
     subprocess.check_call(['apt-get', '-qq', 'install', '-y', 'nodejs'])
 print('Node:', subprocess.check_output(['node', '-v']).decode().strip())
 """),
-        _code_cell(f"""# Cell 2: Unpack bundle, install pinned transformers==4.57.3 + wandb, configure Drive outputs
+        _code_cell(f"""# Cell 2: Unpack bundle, install pinned transformers==5.27.0 + wandb, configure Drive outputs
 import os, shutil, subprocess, sys, tarfile
 from pathlib import Path
 
@@ -307,8 +307,8 @@ OUT_DRIVE.mkdir(parents=True, exist_ok=True)
 os.environ['WANDB_DIR'] = str(OUT_DRIVE / 'wandb')
 os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')
 
-# Keep Colab's preinstalled CUDA PyTorch; pin transformers==4.57.3 to match audited ModernBERT version
-subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'transformers==4.57.3', 'wandb'])
+# Keep Colab's preinstalled CUDA PyTorch; pin transformers==5.27.0 to match audited ModernBERT version
+subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'transformers==5.27.0', 'wandb'])
 
 # Weights & Biases key from Colab Secrets (falls back to persistent offline dir on Drive)
 try:

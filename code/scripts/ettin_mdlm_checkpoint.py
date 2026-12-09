@@ -18,12 +18,14 @@ import math
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+import weakref
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 import torch
+import torch.nn.functional as F
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 _SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
@@ -74,9 +76,12 @@ class HuggingFaceHubAdapter:
         return AutoConfig.from_pretrained(repo, revision=revision)
 
     def load_pretrained_model(self, repo: str, *, revision: str, config: Any, dtype: torch.dtype) -> torch.nn.Module:
-        from transformers import AutoModelForMaskedLM
+        from transformers import AutoModelForMaskedLM, PreTrainedModel
 
-        return AutoModelForMaskedLM.from_pretrained(repo, revision=revision, config=config, dtype=dtype)
+        kwargs: dict[str, Any] = {'revision': revision, 'config': config, 'dtype': dtype}
+        if hasattr(PreTrainedModel, 'set_use_kernels'):
+            kwargs['use_kernels'] = False
+        return AutoModelForMaskedLM.from_pretrained(repo, **kwargs)
 
     def build_random_model(self, config: Any, *, attn_implementation: str) -> torch.nn.Module:
         from transformers import AutoModelForMaskedLM
@@ -138,8 +143,240 @@ def configure_cuda_accelerator(device: torch.device, *, enable_tf32: bool = True
     }
 
 
+COMPILE_MODES: tuple[str, ...] = ('default', 'max-autotune-no-cudagraphs')
+
+
+@dataclass(frozen=True)
+class _CompiledModelHandles:
+    """Non-mutating sidecar holding compiled callables so `model.state_dict()` stays 100% unwrapped (`#622`).
+
+    Callables accept `base` as an explicit first argument so registry values hold zero strong references
+    back to the `WeakKeyDictionary` key.
+    """
+
+    backbone_unpadded: Callable[[torch.nn.Module, torch.Tensor], torch.Tensor]
+    backbone_masked: Callable[[torch.nn.Module, torch.Tensor, torch.Tensor | None], torch.Tensor]
+    chunk_head_ce: (
+        Callable[[torch.nn.Module, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
+        | None
+    )
+    mode: str
+    compile_lm_head_chunk: bool
+
+
+_COMPILED_MODEL_HANDLES: weakref.WeakKeyDictionary[torch.nn.Module, _CompiledModelHandles] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def unwrap_compiled_model(module: torch.nn.Module) -> torch.nn.Module:
+    """Return the underlying unwrapped `nn.Module` beneath any `torch.compile` `_orig_mod` chain."""
+    cur = module
+    seen: set[int] = set()
+    while hasattr(cur, '_orig_mod') and isinstance(getattr(cur, '_orig_mod'), torch.nn.Module):
+        if id(cur) in seen:
+            break
+        seen.add(id(cur))
+        cur = getattr(cur, '_orig_mod')
+    return cur
+
+
+def resolve_torch_compile(requested: bool | None, device: torch.device) -> tuple[bool, str]:
+    """Resolve CUDA `torch.compile` policy with automatic safe fallback to eager on MPS/CPU (`#622`)."""
+    if requested is False:
+        return False, 'disabled'
+    if device.type != 'cuda':
+        return False, f'eager_fallback_{device.type}'
+    if not hasattr(torch, 'compile'):
+        return False, 'torch_compile_unavailable'
+    return True, 'cuda_inductor'
+
+
+def _is_modernbert_backbone(model: torch.nn.Module) -> bool:
+    base = unwrap_compiled_model(model)
+    if not (hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder')):
+        return False
+    cfg = getattr(base, 'config', None)
+    if getattr(cfg, 'model_type', None) == 'modernbert':
+        return True
+    backbone = unwrap_compiled_model(base.model)
+    return type(backbone).__name__ == 'ModernBertModel'
+
+
+def _is_all_full_attention(model: torch.nn.Module) -> bool:
+    if not _is_modernbert_backbone(model):
+        return False
+    base = unwrap_compiled_model(model)
+    layer_types = getattr(getattr(base, 'config', None), 'layer_types', None)
+    if layer_types:
+        return all(lt == 'full_attention' for lt in layer_types)
+    backbone = unwrap_compiled_model(base.model)
+    layers = getattr(backbone, 'layers', None)
+    if layers:
+        if all(getattr(layer, 'attention_type', None) is not None for layer in layers):
+            return all(getattr(layer, 'attention_type', None) == 'full_attention' for layer in layers)
+        return all(getattr(getattr(layer, 'attn', None), 'local_attention', None) == (-1, -1) for layer in layers)
+    return getattr(getattr(base, 'config', None), 'global_attn_every_n_layers', None) == 1
+
+
+def supports_unpadded_sdpa_fast_path(model: torch.nn.Module) -> bool:
+    """Return True when `model` is a ModernBERT SDPA backbone that supports zero-mask unpadded dispatch."""
+    if not _is_modernbert_backbone(model):
+        return False
+    base = unwrap_compiled_model(model)
+    attn_impl = getattr(getattr(base, 'config', None), '_attn_implementation', None)
+    return attn_impl in (None, 'sdpa')
+
+
+def _unpadded_attention_mask_arg(model: torch.nn.Module) -> dict[str, None] | None:
+    """Skip ModernBERT v5 4D mask creation when all tokens are unpadded (`{'full_attention': None}` or `None`)."""
+    return {'full_attention': None} if _is_all_full_attention(model) else None
+
+
+def _modernbert_unpadded_hidden(base: torch.nn.Module, input_ids: torch.Tensor) -> torch.Tensor:
+    """Run ModernBERT backbone for unpadded inputs with zero 4D full-attention mask materialization (`#622`).
+
+    Supports both `transformers 4.x` (bypasses `_update_attention_mask`'s `[B, 1, L, L]` float32 mask allocations so
+    SDPA receives `attn_mask=None` and dispatches FlashAttention-2) and `transformers 5.x` (`{'full_attention': None}`).
+    """
+    backbone = unwrap_compiled_model(base.model)
+    all_full = _is_all_full_attention(base)
+    if hasattr(backbone, '_update_attention_mask'):
+        seq_len = int(input_ids.shape[1])
+        device = input_ids.device
+        position_ids = torch.arange(seq_len, device=device).unsqueeze(0)
+        hidden_states = backbone.embeddings(input_ids=input_ids)
+        sliding_window_mask: torch.Tensor | None = None
+        if not all_full:
+            rows = torch.arange(seq_len, device=device).unsqueeze(0)
+            window = torch.abs(rows - rows.T) <= (int(backbone.config.local_attention) // 2)
+            sliding_window_mask = window.unsqueeze(0).unsqueeze(0)
+        for encoder_layer in backbone.layers:
+            hidden_states = encoder_layer(
+                hidden_states,
+                attention_mask=None,
+                sliding_window_mask=sliding_window_mask,
+                position_ids=position_ids,
+            )[0]
+        return backbone.final_norm(hidden_states)
+    mask_arg = {'full_attention': None} if all_full else None
+    return backbone(input_ids=input_ids, attention_mask=mask_arg).last_hidden_state
+
+
+def is_model_compiled(model: torch.nn.Module) -> bool:
+    """Return True when `model` has active compiled backbone handles registered."""
+    return unwrap_compiled_model(model) in _COMPILED_MODEL_HANDLES
+
+
+def uncompile_model(model: torch.nn.Module) -> None:
+    """Remove any registered compiled handles for `model` without touching its weights or state dict."""
+    _COMPILED_MODEL_HANDLES.pop(unwrap_compiled_model(model), None)
+
+
+def get_compiled_chunk_head_ce(
+    model: torch.nn.Module,
+) -> (
+    Callable[[torch.nn.Module, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
+    | None
+):
+    """Return the compiled fixed-size chunk LM-head + float32 CE callable for `model`, or `None`."""
+    handle = _COMPILED_MODEL_HANDLES.get(unwrap_compiled_model(model))
+    return None if handle is None else handle.chunk_head_ce
+
+
+def _compiled_backbone_unpadded_impl(base: torch.nn.Module, input_ids: torch.Tensor) -> torch.Tensor:
+    return _modernbert_unpadded_hidden(base, input_ids)
+
+
+def _compiled_backbone_masked_impl(
+    base: torch.nn.Module,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+) -> torch.Tensor:
+    return base.model(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
+
+
+def _compiled_chunk_head_ce_impl(
+    base: torch.nn.Module,
+    h_c: torch.Tensor,
+    labels_c: torch.Tensor,
+    weights_c: torch.Tensor,
+    denom: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    logits_c = base.decoder(base.head(h_c))
+    ce_c = F.cross_entropy(logits_c.float(), labels_c, reduction='none')
+    loss_c = (ce_c * weights_c).sum() / denom
+    return ce_c, loss_c
+
+
+def _compile_ineligibility_reason(
+    base: torch.nn.Module,
+    *,
+    device: torch.device,
+    enabled: bool,
+    allow_non_cuda: bool,
+) -> str | None:
+    if not enabled:
+        return 'disabled'
+    if not allow_non_cuda:
+        can_compile, reason = resolve_torch_compile(True, device)
+        if not can_compile:
+            return reason
+    elif not hasattr(torch, 'compile'):
+        return 'torch_compile_unavailable'
+    if not (hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder')):
+        return 'unsupported_model_structure'
+    return None
+
+
+def compile_model(
+    model: torch.nn.Module,
+    *,
+    device: torch.device,
+    enabled: bool = True,
+    mode: str = 'default',
+    compile_lm_head_chunk: bool = True,
+    backend: str | None = None,
+    _allow_non_cuda: bool = False,
+) -> dict[str, Any]:
+    """Register non-mutating `torch.compile` handles for `model.model` (and optional fixed-size LM-head CE chunks).
+
+    Leaves `model` completely unwrapped so `state_dict()`, `load_state_dict()`, `copy.deepcopy()`,
+    `build_optimizer()`, EMA checkpoints, and resume checkpoints never see `_orig_mod.` keys.
+    Automatically falls back to eager on Apple MPS or CPU.
+    """
+    base = unwrap_compiled_model(model)
+    if mode not in COMPILE_MODES:
+        raise ValueError(f'compile mode must be one of {COMPILE_MODES}, got {mode!r}')
+    skip_reason = _compile_ineligibility_reason(
+        base, device=device, enabled=enabled, allow_non_cuda=_allow_non_cuda,
+    )
+    if skip_reason is not None:
+        uncompile_model(base)
+        return {'compiled': False, 'reason': skip_reason, 'mode': mode, 'compile_lm_head_chunk': False}
+
+    compile_kw: dict[str, Any] = {'backend': backend} if backend is not None else {'mode': mode}
+    compiled_chunk_fn = (
+        torch.compile(_compiled_chunk_head_ce_impl, **compile_kw) if compile_lm_head_chunk else None
+    )
+    _COMPILED_MODEL_HANDLES[base] = _CompiledModelHandles(
+        backbone_unpadded=torch.compile(_compiled_backbone_unpadded_impl, **compile_kw),
+        backbone_masked=torch.compile(_compiled_backbone_masked_impl, **compile_kw),
+        chunk_head_ce=compiled_chunk_fn,
+        mode=mode,
+        compile_lm_head_chunk=bool(compile_lm_head_chunk),
+    )
+    return {
+        'compiled': True,
+        'reason': 'cuda_inductor' if backend is None else f'backend_{backend}',
+        'mode': mode,
+        'compile_lm_head_chunk': bool(compile_lm_head_chunk),
+    }
+
+
 def _tok_embeddings(model: torch.nn.Module) -> torch.nn.Module | None:
-    backbone = getattr(model, 'model', None)
+    base = unwrap_compiled_model(model)
+    backbone = unwrap_compiled_model(base.model) if hasattr(base, 'model') else None
     embeddings = getattr(backbone, 'embeddings', None)
     return getattr(embeddings, 'tok_embeddings', None)
 
@@ -151,8 +388,9 @@ def _clear_embedding_padding_idx(model: torch.nn.Module) -> None:
 
 
 def _embeddings_tied(model: torch.nn.Module) -> bool:
-    emb = _tok_embeddings(model)
-    dec = getattr(model, 'decoder', None)
+    base = unwrap_compiled_model(model)
+    emb = _tok_embeddings(base)
+    dec = getattr(base, 'decoder', None)
     if emb is None or dec is None:
         return True
     return emb.weight.data_ptr() == dec.weight.data_ptr()
@@ -164,12 +402,31 @@ def _expected_layer_types(global_attn_every_n_layers: int, num_layers: int) -> l
 
 
 def _cpu_state_dict(module: torch.nn.Module) -> dict[str, torch.Tensor]:
-    return {k: v.detach().cpu() for k, v in module.state_dict().items()}
+    base = unwrap_compiled_model(module)
+    return {k.replace('._orig_mod.', '.'): v.detach().cpu() for k, v in base.state_dict().items()}
+
+
+def _extract_rope_thetas(config: Any) -> tuple[Any, Any]:
+    """Read `(local_rope_theta, global_rope_theta)` from either `transformers` 4.x or 5.x ModernBERT configs."""
+    local_theta = getattr(config, 'local_rope_theta', None)
+    global_theta = getattr(config, 'global_rope_theta', None)
+    rope_params = getattr(config, 'rope_parameters', None)
+    if isinstance(rope_params, dict):
+        sliding = rope_params.get('sliding_attention')
+        full = rope_params.get('full_attention')
+        if local_theta is None and isinstance(sliding, dict):
+            local_theta = sliding.get('rope_theta')
+        if global_theta is None and isinstance(full, dict):
+            global_theta = full.get('rope_theta')
+        if local_theta is None and 'rope_theta' in rope_params:
+            local_theta = rope_params.get('rope_theta')
+        if global_theta is None and 'rope_theta' in rope_params:
+            global_theta = rope_params.get('rope_theta')
+    return local_theta, global_theta
 
 
 def _verify_rope_theta_parity(config: Any) -> None:
-    local_theta = getattr(config, 'local_rope_theta', None)
-    global_theta = getattr(config, 'global_rope_theta', None)
+    local_theta, global_theta = _extract_rope_thetas(config)
     if (
         local_theta is None
         or global_theta is None
@@ -206,7 +463,11 @@ def _verify_model_config_invariants(cfg: Any, global_attn_every_n_layers: int | 
     if global_attn_every_n_layers is None:
         return
     n = int(global_attn_every_n_layers)
-    if hasattr(cfg, 'local_rope_theta') or hasattr(cfg, 'global_rope_theta'):
+    if (
+        hasattr(cfg, 'local_rope_theta')
+        or hasattr(cfg, 'global_rope_theta')
+        or isinstance(getattr(cfg, 'rope_parameters', None), dict)
+    ):
         _verify_rope_theta_parity(cfg)
     if hasattr(cfg, 'num_hidden_layers'):
         expected = _expected_layer_types(n, int(cfg.num_hidden_layers))
@@ -218,18 +479,26 @@ def _verify_model_config_invariants(cfg: Any, global_attn_every_n_layers: int | 
 
 
 def _verify_attention_layers(model: torch.nn.Module, global_attn_every_n_layers: int | None) -> None:
-    _verify_model_config_invariants(getattr(model, 'config', None), global_attn_every_n_layers)
+    base = unwrap_compiled_model(model)
+    _verify_model_config_invariants(getattr(base, 'config', None), global_attn_every_n_layers)
     if global_attn_every_n_layers is None:
         return
     n = int(global_attn_every_n_layers)
-    layers = getattr(getattr(model, 'model', None), 'layers', None)
+    backbone = unwrap_compiled_model(base.model) if hasattr(base, 'model') else None
+    layers = getattr(backbone, 'layers', None)
     if layers is None:
         return
     for idx, layer in enumerate(layers):
+        is_global = (idx % n) == 0
+        layer_attn_type = getattr(layer, 'attention_type', None)
+        if layer_attn_type is not None:
+            expected_type = 'full_attention' if is_global else 'sliding_attention'
+            if layer_attn_type != expected_type:
+                raise RuntimeError(f'Layer {idx} expected attention_type={expected_type!r}, got {layer_attn_type!r}')
+            continue
         attn = getattr(layer, 'attn', None)
         if attn is None or not hasattr(attn, 'local_attention'):
             continue
-        is_global = (idx % n) == 0
         if is_global and attn.local_attention != (-1, -1):
             raise RuntimeError(f'Layer {idx} expected global local_attention=(-1, -1), got {attn.local_attention}')
         if not is_global and attn.local_attention == (-1, -1):
@@ -241,13 +510,16 @@ def enforce_model_invariants(
     *,
     global_attn_every_n_layers: int | None = None,
 ) -> None:
-    """Enforce ModernBERT attention, `padding_idx=None`, and tied-weight invariants on a model."""
-    _verify_attention_layers(model, global_attn_every_n_layers)
-    _clear_embedding_padding_idx(model)
-    if not _embeddings_tied(model):
-        if hasattr(model, 'tie_weights'):
-            model.tie_weights()
-        if not _embeddings_tied(model):
+    """Enforce ModernBERT attention, `padding_idx=None`, Hub-kernel opt-out, and tied-weight invariants on a model."""
+    base = unwrap_compiled_model(model)
+    if getattr(base, 'use_kernels', False):
+        base.use_kernels = False
+    _verify_attention_layers(base, global_attn_every_n_layers)
+    _clear_embedding_padding_idx(base)
+    if not _embeddings_tied(base):
+        if hasattr(base, 'tie_weights'):
+            base.tie_weights()
+        if not _embeddings_tied(base):
             raise RuntimeError('ModernBERT input token embeddings and LM decoder weights are not tied')
 
 
@@ -317,19 +589,56 @@ def _select_positions(
     raise ValueError(f'Integer positions must be 1D (S,) or 2D (B, S), got shape {tuple(idx.shape)}')
 
 
+def _backbone_hidden_eager(
+    model: torch.nn.Module,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    *,
+    unpadded: bool = False,
+) -> torch.Tensor:
+    base = unwrap_compiled_model(model)
+    if attention_mask is not None and attention_mask.ndim != 2:
+        raise ValueError(f'ModernBERT requires a 2D (B, L) attention_mask, got shape {tuple(attention_mask.shape)}')
+    if unpadded and supports_unpadded_sdpa_fast_path(base):
+        return _modernbert_unpadded_hidden(base, input_ids)
+    return base.model(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
+
+
+def backbone_hidden(
+    model: torch.nn.Module,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+    *,
+    unpadded: bool = False,
+) -> torch.Tensor:
+    """Run the ModernBERT backbone with unpadded SDPA fast path and optional CUDA `torch.compile` (`#622`)."""
+    base = unwrap_compiled_model(model)
+    if attention_mask is not None and attention_mask.ndim != 2:
+        raise ValueError(f'ModernBERT requires a 2D (B, L) attention_mask, got shape {tuple(attention_mask.shape)}')
+    handle = _COMPILED_MODEL_HANDLES.get(base)
+    if handle is not None:
+        if unpadded and supports_unpadded_sdpa_fast_path(base):
+            return handle.backbone_unpadded(base, input_ids)
+        return handle.backbone_masked(base, input_ids, attention_mask)
+    return _backbone_hidden_eager(base, input_ids, attention_mask, unpadded=unpadded)
+
+
 def sparse_slot_logits(
     model: torch.nn.Module,
     input_ids: torch.Tensor,
     attention_mask: torch.Tensor,
     positions: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
+    *,
+    unpadded: bool = False,
 ) -> torch.Tensor:
     """Project logits strictly at `positions` (2D bool mask, `(row_idx, col_idx)` tuple, or 1D/2D integer indices)."""
     if attention_mask.ndim != 2:
         raise ValueError(f'ModernBERT requires a 2D (B, L) attention_mask, got shape {tuple(attention_mask.shape)}')
-    if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
-        hidden = model.model(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
-        return model.decoder(model.head(_select_positions(hidden, positions)))
-    logits = model(input_ids=input_ids, attention_mask=attention_mask).logits
+    base = unwrap_compiled_model(model)
+    if hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder'):
+        hidden = backbone_hidden(base, input_ids, attention_mask, unpadded=unpadded)
+        return base.decoder(base.head(_select_positions(hidden, positions)))
+    logits = base(input_ids=input_ids, attention_mask=attention_mask).logits
     return _select_positions(logits, positions)
 
 
@@ -341,26 +650,43 @@ def verify_cuda_bf16_parity(
     mask_id: int,
     max_diff_limit: float = 0.5,
 ) -> dict[str, Any]:
-    """Assert CUDA `amp_bf16` logits match pure `float32` within `max_diff_limit` (`#502`, `#503`)."""
+    """Assert CUDA `amp_bf16` (compiled when active) logits match eager `float32` within `max_diff_limit` (`#502`, `#622`)."""
     device = batch.input_ids.device
     if device.type != 'cuda':
         return {'skipped': True, 'reason': f'device is {device.type}, not cuda'}
-    was_training = model.training
-    model.eval()
+    base = unwrap_compiled_model(model)
+    compiled = is_model_compiled(base)
+    was_training = base.training
+    base.eval()
     maskable = batch.labels != -100
     noised = torch.where(maskable, torch.full_like(batch.input_ids, int(mask_id)), batch.input_ids)
-    logits_fp32 = sparse_slot_logits(model, noised, batch.attention_mask, maskable).float()
+    # Reference is always eager pure float32 with the explicit 2D attention mask.
+    if hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder'):
+        hidden_fp32 = _backbone_hidden_eager(base, noised, batch.attention_mask, unpadded=False)
+        logits_fp32 = base.decoder(base.head(_select_positions(hidden_fp32, maskable))).float()
+    else:
+        logits_fp32 = sparse_slot_logits(base, noised, batch.attention_mask, maskable, unpadded=False).float()
     with torch.amp.autocast('cuda', dtype=torch.bfloat16):
-        logits_bf16 = sparse_slot_logits(model, noised, batch.attention_mask, maskable).float()
+        logits_bf16 = sparse_slot_logits(
+            base, noised, batch.attention_mask, maskable, unpadded=batch.all_unpadded,
+        ).float()
     if was_training:
-        model.train()
+        base.train()
     diff = (logits_fp32 - logits_bf16).abs()
     max_diff = float(diff.max().item())
     mean_diff = float(diff.mean().item())
     passed = max_diff < float(max_diff_limit)
     if not passed:
-        raise RuntimeError(f'CUDA amp_bf16 parity failed: max_logit_diff={max_diff:.4f} >= {max_diff_limit}')
-    return {'skipped': False, 'passed': passed, 'max_logit_diff': max_diff, 'mean_logit_diff': mean_diff}
+        raise RuntimeError(
+            f'CUDA amp_bf16 parity failed (compiled={compiled}): max_logit_diff={max_diff:.4f} >= {max_diff_limit}'
+        )
+    return {
+        'skipped': False,
+        'passed': passed,
+        'compiled': compiled,
+        'max_logit_diff': max_diff,
+        'mean_logit_diff': mean_diff,
+    }
 
 
 def _sanitize_json(obj: Any) -> Any:
@@ -762,10 +1088,12 @@ def load_resume_state(
     ck = ckpt_io.load_checkpoint(path, trusted_objects=True, map_location='cpu')
     _verify_resume_provenance(ck.get('provenance'), expected_provenance, path)
     dev = torch.device(device)
-    model.load_state_dict(ck['model_state_dict'])
-    ema_model.load_state_dict(ck['ema_state_dict'])
-    model.to(dev)
-    ema_model.to(dev)
+    base_model = unwrap_compiled_model(model)
+    base_ema = unwrap_compiled_model(ema_model)
+    base_model.load_state_dict(ck['model_state_dict'])
+    base_ema.load_state_dict(ck['ema_state_dict'])
+    base_model.to(dev)
+    base_ema.to(dev)
     optimizer.load_state_dict(ck['optimizer_state_dict'])
     _reconcile_optimizer_state(optimizer)
     if hasattr(stopper, 'load_legacy_stopper_state'):

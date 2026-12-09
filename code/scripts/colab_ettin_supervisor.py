@@ -318,7 +318,7 @@ def _ensure_remote_setup(
             "sha_ok = (exp_sha is None) or (rem_sha == exp_sha)\n"
             "ok = Path('/content/ettin_work/repo/code/scripts/ettin_mdlm_train.py').exists() "
             "and Path('/content/ettin_work/repo/code/scripts/ettin_mdlm_eval.py').exists() "
-            "and importlib.metadata.version('transformers') == '4.57.3' and sha_ok\n"
+            "and importlib.metadata.version('transformers') == '5.27.0' and sha_ok\n"
             "print(('READY' if ok else 'NOT_READY') + '|' + torch.cuda.get_device_name(0), flush=True)"
         ),
         remote_timeout=30,
@@ -338,8 +338,8 @@ assert torch.cuda.is_available() and torch.cuda.is_bf16_supported()
 if shutil.which('node') is None:
     subprocess.check_call(['apt-get', '-qq', 'update'])
     subprocess.check_call(['apt-get', '-qq', 'install', '-y', 'nodejs'])
-if importlib.metadata.version('transformers') != '4.57.3':
-    subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'transformers==4.57.3', 'wandb'])
+if importlib.metadata.version('transformers') != '5.27.0':
+    subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'transformers==5.27.0', 'wandb'])
 WORK = Path('/content/ettin_work')
 if WORK.exists():
     shutil.rmtree(WORK)

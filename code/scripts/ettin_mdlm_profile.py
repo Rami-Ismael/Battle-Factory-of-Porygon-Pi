@@ -86,6 +86,8 @@ class ProfileConfig:
     device: str = 'auto'
     amp_bf16: bool = False
     tf32: bool = True
+    compile_model: bool = True
+    compile_lm_head_chunk: bool = True
     global_attn_every_n_layers: int | None = 1
     grad_checkpointing: bool = False
     global_batch: int = 128
@@ -472,6 +474,67 @@ def _component_shares(totals_ms: dict[str, float]) -> dict[str, dict[str, float]
     }
 
 
+def _snapshot_dynamo_counters() -> dict[str, int]:
+    """Capture PyTorch Dynamo frame, unique-graph, graph-break, and recompile counts."""
+    try:
+        counters = torch._dynamo.utils.counters
+        frames = dict(counters.get('frames', {}))
+        stats = dict(counters.get('stats', {}))
+        graph_break = dict(counters.get('graph_break', {}))
+        return {
+            'frames_total': int(frames.get('total', 0)),
+            'frames_ok': int(frames.get('ok', 0)),
+            'unique_graphs': int(stats.get('unique_graphs', 0)),
+            'graph_breaks': int(sum(graph_break.values())),
+        }
+    except Exception:
+        return {'frames_total': 0, 'frames_ok': 0, 'unique_graphs': 0, 'graph_breaks': 0}
+
+
+def _dissect_chunked_head_ce(
+    base: torch.nn.Module,
+    h_masked: torch.Tensor,
+    labels_m: torch.Tensor,
+    token_w: torch.Tensor,
+    denom: torch.Tensor,
+    *,
+    device: torch.device,
+    use_amp_bf16: bool,
+    chunk_tokens: int,
+    scale_w: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    n_m = int(h_masked.shape[0])
+    if n_m == 0:
+        return h_masked.sum().float() * 0.0, torch.empty((0,), device=device, dtype=torch.float32), None
+    step = max(1, int(chunk_tokens))
+    compiled_fn = eckpt.get_compiled_chunk_head_ce(base)
+    loss_sum = torch.zeros((), device=device, dtype=torch.float32)
+    ce_chunks: list[torch.Tensor] = []
+    grad_chunks: list[torch.Tensor] = []
+    for start in range(0, n_m, step):
+        end = min(start + step, n_m)
+        h_c = h_masked[start:end].detach().requires_grad_(True)
+        use_comp = compiled_fn is not None and (end - start) == step
+        ce_c, loss_c = eobj._chunk_lm_head_ce_step(
+            base, compiled_fn, h_c, labels_m[start:end], token_w[start:end], denom,
+            device=device, use_amp_bf16=use_amp_bf16, use_compiled=use_comp,
+        )
+        loss_sum = loss_sum + loss_c.detach()
+        (loss_c * scale_w).backward()
+        assert h_c.grad is not None
+        grad_chunks.append(h_c.grad)
+        ce_chunks.append(ce_c.detach())
+    return loss_sum, torch.cat(ce_chunks, dim=0), torch.cat(grad_chunks, dim=0)
+
+
+def _dissect_backbone_backward(h_masked: torch.Tensor | None, grad_h: torch.Tensor | None) -> None:
+    assert h_masked is not None
+    if grad_h is not None and h_masked.requires_grad:
+        h_masked.backward(grad_h)
+    elif h_masked.requires_grad:
+        (h_masked.sum().float() * 0.0).backward()
+
+
 def _dissect_train_microbatch(
     model: torch.nn.Module,
     objective: eobj.EttinMdlmObjective,
@@ -493,35 +556,60 @@ def _dissect_train_microbatch(
         noised = torch.where(masked, torch.full_like(chunk_dev.input_ids, objective.batcher.mask_id), chunk_dev.input_ids)
         eligible_t = maskable.sum(dtype=torch.int64)
         masked_t = masked.sum(dtype=torch.int64)
-        return masked, noised, eligible_t, masked_t
+        row_idx, col_idx = torch.nonzero(masked, as_tuple=True)
+        return noised, eligible_t, masked_t, row_idx, col_idx
 
-    (masked_mask, noised_ids, eligible_t, masked_t), dt_mask, _ = _timed_block(device, _prep_mask)
+    (noised_ids, eligible_t, masked_t, row_idx, col_idx), dt_mask, _ = _timed_block(device, _prep_mask)
     totals['noise_and_mask_prep'] += dt_mask
+
+    base = eckpt.unwrap_compiled_model(model)
+    has_split_head = hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder')
 
     def _backbone_fwd():
         with eobj._amp_context(device, objective.use_amp_bf16):
-            if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
-                return model.model(input_ids=noised_ids, attention_mask=chunk_dev.attention_mask).last_hidden_state
+            if has_split_head:
+                return eckpt.backbone_hidden(
+                    model, noised_ids, chunk_dev.attention_mask, unpadded=chunk_dev.all_unpadded,
+                )
             return model(input_ids=noised_ids, attention_mask=chunk_dev.attention_mask).logits
 
     hidden_or_logits, dt_bb, _ = _timed_block(device, _backbone_fwd)
     totals['modernbert_backbone_fwd'] += dt_bb
 
-    def _head_and_ce():
-        with eobj._amp_context(device, objective.use_amp_bf16):
-            if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
-                logits_m = model.decoder(model.head(hidden_or_logits[masked_mask]))
-            else:
-                logits_m = hidden_or_logits[masked_mask]
-        row_idx, col_idx = torch.nonzero(masked_mask, as_tuple=True)
-        token_ce = F.cross_entropy(logits_m.float(), chunk_dev.labels[row_idx, col_idx], reduction='none')
-        token_w = eobj._row_loss_weights(chunk_draw.t, objective.loss_weighting)[row_idx]
-        weighted_nll = token_ce * token_w
-        loss = weighted_nll.sum() / eligible_t.to(dtype=torch.float32).clamp_min(1.0)
-        return row_idx, col_idx, token_ce, weighted_nll, loss
+    labels_m = chunk_dev.labels[row_idx, col_idx]
+    token_w = eobj._row_loss_weights(chunk_draw.t, objective.loss_weighting)[row_idx]
+    denom = eligible_t.to(dtype=torch.float32).clamp_min(1.0)
+    scale_w = float(chunk_dev.input_ids.shape[0]) / step_rows
+    use_chunked = eobj._can_chunk_lm_head(model, objective.ce_chunk_tokens)
+    h_masked: torch.Tensor | None = None
+    grad_h: torch.Tensor | None = None
 
-    (row_idx, col_idx, token_ce, weighted_nll, loss), dt_head, _ = _timed_block(device, _head_and_ce)
-    totals['lm_head_and_ce_fwd'] += dt_head
+    if use_chunked:
+        h_masked = hidden_or_logits[row_idx, col_idx]
+        (loss, token_ce, grad_h), dt_head, _ = _timed_block(
+            device,
+            lambda: _dissect_chunked_head_ce(
+                base, h_masked, labels_m, token_w, denom,
+                device=device, use_amp_bf16=objective.use_amp_bf16,
+                chunk_tokens=objective.ce_chunk_tokens, scale_w=scale_w,
+            ),
+        )
+        totals['lm_head_and_ce_fwd'] += dt_head
+        weighted_nll = token_ce * token_w
+    else:
+        def _head_and_ce():
+            with eobj._amp_context(device, objective.use_amp_bf16):
+                logits_m = (
+                    base.decoder(base.head(hidden_or_logits[row_idx, col_idx]))
+                    if has_split_head
+                    else hidden_or_logits[row_idx, col_idx]
+                )
+            ce_m = F.cross_entropy(logits_m.float(), labels_m, reduction='none')
+            wnll_m = ce_m * token_w
+            return ce_m, wnll_m, wnll_m.sum() / denom
+
+        (token_ce, weighted_nll, loss), dt_head, _ = _timed_block(device, _head_and_ce)
+        totals['lm_head_and_ce_fwd'] += dt_head
 
     def _device_stats_and_strata():
         is_pad = chunk_dev.slot_pad_mask[row_idx, col_idx]
@@ -551,8 +639,12 @@ def _dissect_train_microbatch(
     chunk_finite, dt_sync, _ = _timed_block(device, _device_stats_and_strata)
     totals['loss_sync_and_stratum_bucketing'] += dt_sync
 
-    scale_w = float(chunk_dev.input_ids.shape[0]) / step_rows
-    _, dt_bwd, _ = _timed_block(device, lambda: (loss * scale_w).backward())
+    bwd_fn = (
+        (lambda: _dissect_backbone_backward(h_masked, grad_h))
+        if use_chunked
+        else (lambda: (loss * scale_w).backward())
+    )
+    _, dt_bwd, _ = _timed_block(device, bwd_fn)
     totals['backward'] += dt_bwd
     return chunk_finite
 
@@ -718,13 +810,23 @@ def _profile_train_phase(
             _ = float(last_gn_t.item())
         _ = acc.finalize()
 
-    if int(cfg.train_warmup_steps) > 0:
-        _run_steps(int(cfg.train_warmup_steps))
+    eff_warmup = max(3 if eckpt.is_model_compiled(model) else 0, int(cfg.train_warmup_steps))
+    if eff_warmup > 0:
+        _run_steps(eff_warmup)
 
+    dynamo_before = _snapshot_dynamo_counters()
     mem_base = _reset_memory_stats(device)
     n_timing = max(1, int(cfg.train_timing_steps))
     _, wall_ms, cuda_ms = _timed_block(device, lambda: _run_steps(n_timing))
     mem_stats = _capture_memory_stats(device, out_dir / 'memory/train_memory_summary.txt', baseline_counts=mem_base)
+    dynamo_after = _snapshot_dynamo_counters()
+    dynamo_steady = {
+        'warmup_steps': int(eff_warmup),
+        'total_unique_graphs': int(dynamo_after['unique_graphs']),
+        'steady_state_unique_graphs_added': max(0, int(dynamo_after['unique_graphs'] - dynamo_before['unique_graphs'])),
+        'steady_state_graph_breaks_added': max(0, int(dynamo_after['graph_breaks'] - dynamo_before['graph_breaks'])),
+        'total_graph_breaks': int(dynamo_after['graph_breaks']),
+    }
 
     with _maybe_cuda_memory_snapshot(device, out_dir / 'memory/train_cuda_memory_snapshot.pickle'):
         _run_steps(1)
@@ -764,6 +866,7 @@ def _profile_train_phase(
         'teams_per_sec': round(float(cfg.global_batch) * 1000.0 / max(ms_per_step, 1e-6), 2),
         'full_epoch_steps': int(full_steps),
         'projected_full_epoch_seconds': round(projected_epoch_sec, 2),
+        'dynamo_stats': dynamo_steady,
         'memory': mem_stats,
         'component_breakdown': comp,
         'torch_profiler': torch_prof,
@@ -821,6 +924,7 @@ def _dissect_val_phase(
                 lambda: eobj.compute_mdlm_loss(
                     model, batch_dev, mask_id=batcher.mask_id, t_values=t_vec, u_mask=u_mask_dev,
                     use_amp_bf16=objective.use_amp_bf16, field_type_ids=objective._field_type_ids,
+                    ce_chunk_tokens=objective.ce_chunk_tokens,
                 ),
             )
             totals['val_model_fwd_and_ce'] += dt_fwd
@@ -852,6 +956,13 @@ def _profile_val_phase(
     val_slots, val_moves = edata.resolve_val_shuffle_flags(cfg.val_shuffle_slots, cfg.shuffle_moves)
     n_timing = len(val_x) if cfg.val_rows <= 0 else min(int(cfg.val_rows), len(val_x))
     tx, tw = val_x[:n_timing], val_w[:n_timing]
+
+    if eckpt.is_model_compiled(ema_model) and n_timing > 0:
+        w_n = min(int(cfg.val_batch), n_timing)
+        objective.evaluate_val(
+            ema_model, tx[:w_n], tw[:w_n], batch_size=cfg.val_batch, strata_t=cfg.val_strata_t[:1],
+            shuffle_slots=val_slots, shuffle_moves=val_moves,
+        )
 
     mem_base = _reset_memory_stats(device)
     val_res, wall_ms, cuda_ms = _timed_block(
@@ -1046,9 +1157,10 @@ def _run_decode_dissection_step(
 
     def _bb_fwd():
         inp = torch.cat([x_cond, x_uncond], dim=0) if x_uncond is not None else x_cond
+        base = eckpt.unwrap_compiled_model(model)
         with esample._autocast_ctx(device, use_amp_bf16):
-            if hasattr(model, 'model') and hasattr(model, 'head') and hasattr(model, 'decoder'):
-                return model.model(input_ids=inp, attention_mask=attn).last_hidden_state
+            if hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder'):
+                return eckpt.backbone_hidden(model, inp, attn, unpadded=True)
             return model(input_ids=inp, attention_mask=attn).logits
 
     hidden_or_logits, dt_bb, _ = _timed_block(device, _bb_fwd)
@@ -1184,6 +1296,12 @@ def _profile_legality_phase(
     decoding_order = (
         esample.DEFAULT_UNGUIDED_DECODING_ORDER if ask is None else esample.DEFAULT_GUIDED_DECODING_ORDER
     )
+    if eckpt.is_model_compiled(ema_model):
+        esample.evaluate_epoch_legality(
+            ema_model, batcher, validate_fn, device=device, n_teams=bsz, ask=ask, guidance=guidance,
+            steps=2, seed=esample.DEFAULT_LEGALITY_SEED, batch_size=bsz, use_amp_bf16=use_amp,
+            decoding_order=decoding_order,
+        )
     mem_base = _reset_memory_stats(device)
     leg_res, wall_ms, cuda_ms = _timed_block(
         device,
@@ -1463,7 +1581,12 @@ def _benchmark_one_opt_variant(
         spec = edata.ETTIN_SCALES[cfg.scale]
         optimizer = etrain.build_optimizer(model, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
         objective = eobj.EttinMdlmObjective(
-            batcher, device=device, mask_mix=cfg.mask_mix, loss_weighting=cfg.loss_weighting, use_amp_bf16=use_amp_bf16,
+            batcher,
+            device=device,
+            mask_mix=cfg.mask_mix,
+            loss_weighting=cfg.loss_weighting,
+            use_amp_bf16=use_amp_bf16,
+            ce_chunk_tokens=0,
         )
         if use_compile and not use_chunked_ce:
             raise ValueError('use_compile=True requires use_chunked_ce=True in _benchmark_one_opt_variant')
@@ -1609,7 +1732,7 @@ def _benchmark_one_train_variant(
     """Time one `(global_batch, micro_batch, precision)` training configuration cleanly with OOM/error guard."""
     prev_mm = torch.backends.cuda.matmul.allow_tf32 if device.type == 'cuda' else False
     prev_cn = torch.backends.cudnn.allow_tf32 if device.type == 'cuda' else False
-    meta = {
+    meta: dict[str, Any] = {
         'label': label,
         'global_batch': int(global_batch),
         'micro_batch': int(micro_batch),
@@ -1617,21 +1740,40 @@ def _benchmark_one_train_variant(
         'weights_dtype': weights_dtype,
         'amp_bf16': bool(use_amp_bf16),
         'tf32': bool(allow_tf32) if device.type == 'cuda' else None,
+        'compiled': False,
+        'ce_chunk_tokens': int(cfg.ce_chunk_tokens),
     }
     model: torch.nn.Module | None = None
     ema_model: torch.nn.Module | None = None
     optimizer: torch.optim.Optimizer | None = None
+    did_compile = False
     try:
         if device.type == 'cuda':
             torch.backends.cuda.matmul.allow_tf32 = bool(allow_tf32)
             torch.backends.cudnn.allow_tf32 = bool(allow_tf32)
         model = copy.deepcopy(base_model).to(device=device, dtype=getattr(torch, weights_dtype)).train()
         ema_model = copy.deepcopy(model).eval()
+        net_params = tuple(model.parameters())
+        ema_params = tuple(ema_model.parameters())
         spec = edata.ETTIN_SCALES[cfg.scale]
         optimizer = etrain.build_optimizer(model, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
         objective = eobj.EttinMdlmObjective(
-            batcher, device=device, mask_mix=cfg.mask_mix, loss_weighting=cfg.loss_weighting, use_amp_bf16=use_amp_bf16,
+            batcher,
+            device=device,
+            mask_mix=cfg.mask_mix,
+            loss_weighting=cfg.loss_weighting,
+            use_amp_bf16=use_amp_bf16,
+            ce_chunk_tokens=cfg.ce_chunk_tokens,
         )
+        use_pin = device.type == 'cuda' and torch.cuda.is_available()
+        compile_info = eckpt.compile_model(
+            model,
+            device=device,
+            enabled=cfg.compile_model,
+            compile_lm_head_chunk=(cfg.compile_lm_head_chunk and cfg.ce_chunk_tokens > 0),
+        )
+        did_compile = bool(compile_info['compiled'])
+        meta['compiled'] = did_compile
         rng = np.random.default_rng(cfg.seed + 50_001)
         mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 50_002)
         step_num = [0]
@@ -1640,21 +1782,24 @@ def _benchmark_one_train_variant(
             sx, sw = etrain._tile_rows(train_x, train_w, global_batch)
             step_batch, _, _ = batcher.assemble(
                 sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
-                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT, rng=rng,
+                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT,
+                rng=rng, pin_memory=use_pin,
             )
             optimizer.zero_grad(set_to_none=True)
             res = objective.accumulate_step(
-                model, step_batch, micro_batch=micro_batch, generator=mask_gen, backward=True, track_strata=True,
+                model, step_batch, micro_batch=micro_batch, generator=mask_gen,
+                backward=True, track_strata=True, materialize_metrics=False,
             )
             if not res.finite:
                 raise RuntimeError(f'Non-finite loss in variant {label}')
-            _ = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item())
+            _ = torch.nn.utils.clip_grad_norm_(net_params, 1.0)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
             step_num[0] += 1
-            etrain.update_ema(ema_model, model, step=step_num[0], decay=0.999)
+            etrain.update_ema(ema_model, model, step=step_num[0], decay=0.999, ema_params=ema_params, model_params=net_params)
 
-        for _ in range(max(1, int(cfg.train_warmup_steps))):
+        warmup = max(3 if did_compile else 1, int(cfg.train_warmup_steps))
+        for _ in range(warmup):
             _one_step()
         mem_base = _reset_memory_stats(device)
         n_steps = max(1, int(cfg.train_timing_steps))
@@ -1677,11 +1822,13 @@ def _benchmark_one_train_variant(
     except Exception as exc:
         return _sweep_failure_row(meta, exc)
     finally:
+        if model is not None:
+            eckpt.uncompile_model(model)
         model = ema_model = optimizer = None
         if device.type == 'cuda':
             torch.backends.cuda.matmul.allow_tf32 = prev_mm
             torch.backends.cudnn.allow_tf32 = prev_cn
-        _cleanup_sweep_state(device)
+        _cleanup_sweep_state(device, reset_dynamo=did_compile)
 
 
 def _run_train_sweeps(
@@ -1702,9 +1849,9 @@ def _run_train_sweeps(
         accum_tag = (
             'no gradient accumulation'
             if gb == mb
-            else f'{math.ceil(gb / mb)}x gradient accumulation (per-pass batch {mb})'
+            else f'{math.ceil(gb / mb)}x gradient accumulation (step batch {mb})'
         )
-        specs.append((f'Batch size {gb} ({accum_tag}), {amp_tag}', gb, mb, 'float32', use_amp, False))
+        specs.append((f'Batch size {gb} ({accum_tag}), {amp_tag}', gb, mb, 'float32', use_amp, cfg.tf32))
     if cfg.precision_sweep and device.type == 'cuda':
         specs.extend((
             ('Batch size 64 (no gradient accumulation), FP32 weights + BF16 mixed precision + TF32', 64, 64, 'float32', True, True),
@@ -1788,7 +1935,7 @@ def _format_train_sweep_markdown(sweep_rows: Sequence[dict[str, Any]]) -> list[s
         '',
         '## Training optimization, batch-size, and precision sweep',
         '',
-        '| Variant | Batch size (global / per-pass) | Steps per epoch | ms per step | Teams per second | Estimated train epoch (s) | Peak GPU memory |',
+        '| Variant | Batch size (global / step) | Steps per epoch | ms per step | Teams per second | Estimated train epoch (s) | Peak GPU memory |',
         '|---|---|---:|---:|---:|---:|---:|',
     ]
     for r in sweep_rows:
@@ -1814,16 +1961,18 @@ def _format_train_sweep_markdown(sweep_rows: Sequence[dict[str, Any]]) -> list[s
 def format_profile_markdown(receipt: dict[str, Any]) -> str:
     """Render a skim-ready Markdown bottleneck report from a `profile_receipt.json` dict."""
     summary = receipt['summary']
+    acc = receipt.get('accelerator') or {}
     init_label = 'Pretrained' if receipt.get('init_mode', 'pretrained') == 'pretrained' else 'Random-init'
     val_strata_n = len(edata.VAL_STRATA_T)
     lines = [
-        f"# {init_label} Ettin {receipt['scale'].upper()} Diagnostic Profile Baseline (`#620`)",
+        f"# {init_label} Ettin {receipt['scale'].upper()} Diagnostic Profile (`#620`)",
         '',
         f"- **Device:** `{receipt['device_name']}` (`{receipt['device']}`, `amp_bf16={receipt['amp_bf16']}`, "
         f"`torch={receipt['torch_version']}`)",
         f"- **Recipe:** `global_attn_every_n_layers={receipt['global_attn_every_n_layers']}`, "
-        f"batch size `{receipt['batches']['global_batch']}` (per-pass `{receipt['batches']['micro_batch']}`), "
-        f"validation batch `{receipt['batches']['val_batch']}`, legality batch `{receipt['batches']['legality_batch']}`",
+        f"batch size `{receipt['batches']['global_batch']}` (step batch `{receipt['batches']['micro_batch']}`), "
+        f"validation batch `{receipt['batches']['val_batch']}`, legality batch `{receipt['batches']['legality_batch']}`, "
+        f"`ce_chunk_tokens={acc.get('ce_chunk_tokens', 0)}`, `torch_compile={acc.get('torch_compile', False)}`",
     ]
     if summary['phases_ranked']:
         lines += [
@@ -1934,6 +2083,118 @@ def _device_display_name(device: torch.device) -> str:
     return 'CPU'
 
 
+def _verify_cuda_chunked_ce_parity(
+    model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    batch: edata.EttinBatch,
+    *,
+    device: torch.device,
+    use_amp_bf16: bool,
+    loss_weighting: str,
+    ce_chunk_tokens: int,
+) -> dict[str, Any]:
+    """Verify chunked LM-head CE matches full materialization on CUDA (`amp_bf16`) for loss, strata, & tied grads."""
+    base = eckpt.unwrap_compiled_model(model)
+    compile_chunk = eckpt.is_model_compiled(base)
+    m_full = copy.deepcopy(base).to(device).train()
+    m_chunk = copy.deepcopy(base).to(device).train()
+    eckpt.enforce_model_invariants(m_full)
+    eckpt.enforce_model_invariants(m_chunk)
+    probe_chunk = max(1, min(int(ce_chunk_tokens), 512))
+    if compile_chunk:
+        eckpt.compile_model(
+            m_chunk,
+            device=device,
+            enabled=True,
+            compile_lm_head_chunk=(eckpt.get_compiled_chunk_head_ce(base) is not None),
+        )
+
+    obj_full = eobj.EttinMdlmObjective(
+        batcher, device=device, loss_weighting=loss_weighting, use_amp_bf16=use_amp_bf16, ce_chunk_tokens=0,
+    )
+    obj_chunk = eobj.EttinMdlmObjective(
+        batcher, device=device, loss_weighting=loss_weighting, use_amp_bf16=use_amp_bf16, ce_chunk_tokens=probe_chunk,
+    )
+    n_rows = int(batch.input_ids.shape[0])
+    try:
+        res_full = obj_full.accumulate_step(
+            m_full, batch, micro_batch=n_rows, generator=torch.Generator(device=device).manual_seed(2026),
+            backward=True, track_strata=True,
+        )
+        res_chunk = obj_chunk.accumulate_step(
+            m_chunk, batch, micro_batch=n_rows, generator=torch.Generator(device=device).manual_seed(2026),
+            backward=True, track_strata=True,
+        )
+    finally:
+        eckpt.uncompile_model(m_chunk)
+    scalar_diffs = {
+        k: abs(float(res_full.metrics[k]) - float(res_chunk.metrics[k]))
+        for k in ('loss', 'unweighted_ce', 'value_ce', 'pad_ce', 'value_weighted_loss', 'pad_weighted_loss')
+    }
+    max_stratum_diff = 0.0
+    for sk, sv in res_full.metrics.get('by_stratum', {}).items():
+        cv = res_chunk.metrics.get('by_stratum', {}).get(sk, {})
+        max_stratum_diff = max(
+            max_stratum_diff,
+            abs(float(sv['value_ce']) - float(cv.get('value_ce', float('nan')))),
+            abs(float(sv['pad_ce']) - float(cv.get('pad_ce', float('nan')))),
+        )
+    max_grad_diff = 0.0
+    tied_grad_diff = 0.0
+    sq_err_total = 0.0
+    sq_ref_total = 0.0
+    tied_sq_err = 0.0
+    tied_sq_ref = 0.0
+    for (name, p1), (_, p2) in zip(m_full.named_parameters(), m_chunk.named_parameters(), strict=True):
+        if p1.grad is None and p2.grad is None:
+            continue
+        assert p1.grad is not None and p2.grad is not None
+        diff_f = (p1.grad.float() - p2.grad.float())
+        gdiff = float(diff_f.abs().max().item())
+        err2 = float(diff_f.pow(2).sum().item())
+        ref2 = float(p1.grad.float().pow(2).sum().item())
+        max_grad_diff = max(max_grad_diff, gdiff)
+        sq_err_total += err2
+        sq_ref_total += ref2
+        if 'tok_embeddings' in name or 'decoder.weight' in name:
+            tied_grad_diff = max(tied_grad_diff, gdiff)
+            tied_sq_err += err2
+            tied_sq_ref += ref2
+    grad_l2_rel_diff = math.sqrt(sq_err_total) / max(math.sqrt(sq_ref_total), 1e-12)
+    tied_grad_l2_rel_diff = math.sqrt(tied_sq_err) / max(math.sqrt(tied_sq_ref), 1e-12)
+    del m_full, m_chunk
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
+    abs_limit = 1e-1 if use_amp_bf16 else 1e-4
+    rel_limit = 5e-3 if use_amp_bf16 else 1e-4
+    passed = bool(
+        res_full.finite and res_chunk.finite
+        and max(scalar_diffs.values()) < 1e-3
+        and max_stratum_diff < 1e-3
+        and max_grad_diff < abs_limit
+        and grad_l2_rel_diff < rel_limit
+        and tied_grad_l2_rel_diff < rel_limit
+    )
+    if not passed:
+        raise RuntimeError(
+            f'CUDA chunked CE parity failed: scalar_diffs={scalar_diffs}, '
+            f'max_stratum_diff={max_stratum_diff:.3e}, max_grad_diff={max_grad_diff:.3e}, '
+            f'grad_l2_rel_diff={grad_l2_rel_diff:.3e}, tied_grad_l2_rel_diff={tied_grad_l2_rel_diff:.3e}'
+        )
+    return {
+        'passed': passed,
+        'compiled': bool(compile_chunk),
+        'amp_bf16': bool(use_amp_bf16),
+        'probe_chunk_tokens': int(probe_chunk),
+        'max_scalar_diff': float(max(scalar_diffs.values())),
+        'max_stratum_diff': float(max_stratum_diff),
+        'max_grad_diff': float(max_grad_diff),
+        'grad_l2_rel_diff': float(grad_l2_rel_diff),
+        'tied_weight_grad_diff': float(tied_grad_diff),
+        'tied_weight_grad_l2_rel_diff': float(tied_grad_l2_rel_diff),
+    }
+
+
 def _log_phase_done(name: str, rec: dict[str, Any]) -> None:
     print(
         f"[ettin_mdlm_profile] phase {name} done: measured={rec.get('measured_wall_seconds')}s "
@@ -2013,6 +2274,8 @@ def _write_profile_receipt(
     t_start: float,
     phases_out: dict[str, dict[str, Any]],
     train_sweep: list[dict[str, Any]],
+    bf16_parity: dict[str, Any] | None = None,
+    chunked_ce_parity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     receipt: dict[str, Any] = {
         'passed': True,
@@ -2024,6 +2287,8 @@ def _write_profile_receipt(
         'torch_version': str(torch.__version__),
         'cuda_tf32_matmul': bool(tf32_flags['tf32_matmul']) if device.type == 'cuda' else None,
         'accelerator': accelerator_meta,
+        'bf16_parity': bf16_parity,
+        'chunked_ce_parity': chunked_ce_parity,
         'global_attn_every_n_layers': cfg.global_attn_every_n_layers,
         'git_commit': prov['git_commit'],
         'table_sha256': data.get('sha256'),
@@ -2045,6 +2310,34 @@ def _write_profile_receipt(
     eckpt.atomic_write_json(out_dir / 'profile_receipt.json', receipt)
     (out_dir / 'profile_summary.md').write_text(format_profile_markdown(receipt))
     return receipt
+
+
+def _run_cuda_parity_checks(
+    net: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    cfg: ProfileConfig,
+    *,
+    device: torch.device,
+    use_amp: bool,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if not (device.type == 'cuda' and use_amp):
+        return None, None
+    parity_x, parity_w = etrain._tile_rows(train_x, train_w, 8)
+    parity_batch, _, _ = batcher.assemble(parity_x, parity_w)
+    bf16_parity = eckpt.verify_cuda_bf16_parity(
+        net, parity_batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5,
+    )
+    chunked_ce_parity = (
+        _verify_cuda_chunked_ce_parity(
+            net, batcher, parity_batch, device=device, use_amp_bf16=use_amp,
+            loss_weighting=cfg.loss_weighting, ce_chunk_tokens=cfg.ce_chunk_tokens,
+        )
+        if cfg.ce_chunk_tokens > 0
+        else None
+    )
+    return bf16_parity, chunked_ce_parity
 
 
 def run_profile(
@@ -2081,7 +2374,12 @@ def run_profile(
     net = net.to(device)
     ema_net = copy.deepcopy(net).eval()
     objective = eobj.EttinMdlmObjective(
-        batcher, device=device, mask_mix=cfg.mask_mix, loss_weighting=cfg.loss_weighting, use_amp_bf16=use_amp,
+        batcher,
+        device=device,
+        mask_mix=cfg.mask_mix,
+        loss_weighting=cfg.loss_weighting,
+        use_amp_bf16=use_amp,
+        ce_chunk_tokens=cfg.ce_chunk_tokens,
     )
     spec = edata.ETTIN_SCALES[cfg.scale]
     optimizer = etrain.build_optimizer(net, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
@@ -2090,15 +2388,38 @@ def run_profile(
         cfg, model=net, batcher=batcher, train_x=train_x, train_w=train_w, val_x=val_x, val_w=val_w,
         objective=objective, optimizer=optimizer, device=device,
     )
-    need_val_proc = any(p in cfg.phases for p in ('guided_legality', 'unguided_legality'))
-    val_callable, owned_val = _open_validator(cfg, validate_fn) if need_val_proc else ((lambda _p: None), None)
+    compile_info = eckpt.compile_model(
+        net,
+        device=device,
+        enabled=cfg.compile_model,
+        compile_lm_head_chunk=(cfg.compile_lm_head_chunk and cfg.ce_chunk_tokens > 0),
+    )
+    bf16_parity: dict[str, Any] | None = None
+    chunked_ce_parity: dict[str, Any] | None = None
+    owned_val = None
     try:
+        if compile_info['compiled']:
+            eckpt.compile_model(
+                ema_net,
+                device=device,
+                enabled=True,
+                compile_lm_head_chunk=(cfg.compile_lm_head_chunk and cfg.ce_chunk_tokens > 0),
+            )
+        bf16_parity, chunked_ce_parity = _run_cuda_parity_checks(
+            net, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp,
+        )
+        need_val_proc = any(p in cfg.phases for p in ('guided_legality', 'unguided_legality'))
+        val_callable, owned_val = _open_validator(cfg, validate_fn) if need_val_proc else ((lambda _p: None), None)
         phases_out = _run_selected_phases(
             cfg, model=net, ema_model=ema_net, optimizer=optimizer, init_state=init_state, batcher=batcher,
             objective=objective, train_x=train_x, train_w=train_w, val_x=val_x, val_w=val_w,
             val_callable=val_callable, out_dir=out_dir, device=device, use_amp=use_amp,
         )
     finally:
+        eckpt.uncompile_model(net)
+        eckpt.uncompile_model(ema_net)
+        if compile_info['compiled'] and hasattr(torch, '_dynamo'):
+            torch._dynamo.reset()
         if owned_val is not None:
             owned_val.close()
 
@@ -2117,6 +2438,11 @@ def run_profile(
         'batch_prefetch_scope': 'train_timing_and_profiler_only',
         'prefetch_batches': 2,
         'device_loss_accum': True,
+        'ce_chunk_tokens': int(cfg.ce_chunk_tokens),
+        'sdpa_unpadded_fast_path': eckpt.supports_unpadded_sdpa_fast_path(net),
+        'torch_compile': bool(compile_info['compiled']),
+        'torch_compile_reason': str(compile_info['reason']),
+        'compile_lm_head_chunk': bool(compile_info['compile_lm_head_chunk']),
     }
     train_sweep: list[dict[str, Any]] = []
 
@@ -2126,6 +2452,7 @@ def run_profile(
             accelerator_meta=accelerator_meta, prov=prov, data=data, n_train=len(train_x),
             n_val=len(val_x), vram_autotune=vram_autotune, t_start=t_start,
             phases_out=phases_out, train_sweep=train_sweep,
+            bf16_parity=bf16_parity, chunked_ce_parity=chunked_ce_parity,
         )
 
     if phases_out:
@@ -2197,6 +2524,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--device', default='auto')
     p.add_argument('--amp-bf16', action='store_true')
     p.add_argument('--tf32', action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument('--compile', action=argparse.BooleanOptionalAction, default=True, dest='compile_model')
+    p.add_argument('--compile-lm-head-chunk', action=argparse.BooleanOptionalAction, default=True)
     p.add_argument('--global-attn-every-n-layers', type=int, default=1)
     p.add_argument('--grad-checkpointing', action='store_true')
     p.add_argument('--global-batch', type=int, default=128)
@@ -2262,6 +2591,8 @@ def config_from_args(args: argparse.Namespace) -> ProfileConfig:
         device=str(args.device),
         amp_bf16=bool(args.amp_bf16),
         tf32=bool(args.tf32),
+        compile_model=bool(args.compile_model),
+        compile_lm_head_chunk=bool(args.compile_lm_head_chunk),
         global_attn_every_n_layers=args.global_attn_every_n_layers,
         grad_checkpointing=bool(args.grad_checkpointing),
         global_batch=int(args.global_batch),

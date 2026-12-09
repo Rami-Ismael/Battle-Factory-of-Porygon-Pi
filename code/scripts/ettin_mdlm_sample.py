@@ -161,11 +161,11 @@ def _step_branch_log_probs(
             both = torch.cat([x_cond, x_uncond], dim=0)
             attn = torch.ones((2 * batch_size, seq_len), dtype=torch.long, device=device)
             pos_both = positions if positions.ndim == 1 else torch.cat([positions, positions], dim=0)
-            both_logits = eckpt.sparse_slot_logits(model, both, attn, pos_both)
+            both_logits = eckpt.sparse_slot_logits(model, both, attn, pos_both, unpadded=True)
             logits_cond, logits_uncond = both_logits[:batch_size], both_logits[batch_size:]
         else:
             attn = torch.ones((batch_size, seq_len), dtype=torch.long, device=device)
-            logits_cond = eckpt.sparse_slot_logits(model, x_cond, attn, positions)
+            logits_cond = eckpt.sparse_slot_logits(model, x_cond, attn, positions, unpadded=True)
             logits_uncond = None
 
     if not need_branches:
