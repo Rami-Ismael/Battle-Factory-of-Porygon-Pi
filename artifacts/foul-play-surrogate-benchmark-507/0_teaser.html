@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Species-bound ridge wins #507 (0.0840 RMSE, -1.37 pp on dead-item swaps)</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:340px}
+</style>
+</head>
+<body>
+<main>
+<h1>Species-bound ridge wins #507 (0.0840 RMSE, -1.37 pp on dead-item swaps)</h1>
+<p class="sub">5-fold CV on 500 Foul Play pilot teams (49,000 policy-10 battles). Selected surrogate for #497 → Linear-Surrogate MAP-Elites.</p>
+<div id="chart"></div>
+<p class="note">Left: 5-fold out-of-fold RMSE on weighted 49-opponent win rate. Right: mean predicted win-rate change across 50 out-of-fold clean → dead held-item swaps; green band marks #489&#x27;s real Foul Play penalty (−2.2 to −3.4 pp/dead item).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"title": [{"text": "49-opponent win-rate RMSE (lower is better)", "left": "3%", "top": 4, "textStyle": {"fontSize": 13}}, {"text": "Mean win-rate delta on 50 clean → dead item swaps (pp)", "left": "54%", "top": 4, "textStyle": {"fontSize": 13}}], "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "grid": [{"left": 168, "width": "28%", "top": 48, "bottom": 38}, {"left": "62%", "right": 32, "top": 48, "bottom": 38}], "xAxis": [{"gridIndex": 0, "type": "value", "min": 0.0, "max": 0.13}, {"gridIndex": 1, "type": "value", "min": -4.0, "max": 1.0}], "yAxis": [{"gridIndex": 0, "type": "category", "data": ["Deep Sets 3-MLP", "Species-bound XGBoost", "Species-bound ridge", "Bag-of-fields ridge"], "axisTick": {"show": false}}, {"gridIndex": 1, "type": "category", "data": ["Deep Sets 3-MLP", "Species-bound XGBoost", "Species-bound ridge", "Bag-of-fields ridge"], "axisTick": {"show": false}, "axisLabel": {"show": false}}], "series": [{"name": "5-fold win-rate RMSE", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "barWidth": 24, "emphasis": {"focus": "series"}, "data": [{"value": 0.0855, "itemStyle": {"color": "#c2410c"}}, {"value": 0.0852, "itemStyle": {"color": "#0f766e"}}, {"value": 0.084, "itemStyle": {"color": "#2a6fdb"}}, {"value": 0.0894, "itemStyle": {"color": "#8a8984"}}], "label": {"show": true, "position": "right", "formatter": "js:p => p.value.toFixed(4)", "fontSize": 11.5}, "markLine": {"silent": true, "symbol": "none", "lineStyle": {"color": "#15803d", "type": "dashed", "width": 1.8}, "label": {"formatter": "2-battle floor 0.039", "color": "#15803d", "position": "end", "fontSize": 11}, "data": [{"xAxis": 0.0386}]}}, {"name": "Clean->dead item swap delta (pp)", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "barWidth": 24, "emphasis": {"focus": "series"}, "data": [{"value": -1.16, "itemStyle": {"color": "#c2410c"}}, {"value": -0.54, "itemStyle": {"color": "#0f766e"}}, {"value": -1.37, "itemStyle": {"color": "#2a6fdb"}}, {"value": 0.0, "itemStyle": {"color": "#8a8984"}}], "label": {"show": true, "position": "left", "formatter": "js:p => (p.value >= 0 ? '+' : '') + p.value.toFixed(2) + ' pp'", "fontSize": 11.5}, "markArea": {"silent": true, "itemStyle": {"color": "rgba(21,128,61,0.12)"}, "label": {"formatter": "Real #489 penalty (-3.4 to -2.2 pp)", "color": "#15803d", "position": "insideTop", "fontSize": 10.5}, "data": [[{"xAxis": -3.4}, {"xAxis": -2.2}]]}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
