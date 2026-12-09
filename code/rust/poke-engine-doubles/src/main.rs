@@ -803,7 +803,7 @@ mod tests {
         assert_eq!(st.sides[0].mons[0].volatiles & V_PROTO_MASK, 0, "sun-driven Protosynthesis must clear when Sun ends");
         assert_ne!(st.sides[0].mons[1].volatiles & V_PROTO_MASK, 0, "Booster Energy should activate once Sun ends");
         assert_ne!(st.sides[0].mons[1].volatiles & V_PROTO_BOOSTER, 0);
-        assert_eq!(st.sides[0].mons[1].item, Item::None);
+        assert_eq!(st.sides[0].mons[1].item, Item::Consumed);
     }
 
     #[test]
@@ -883,5 +883,300 @@ mod tests {
         assert_eq!(Item::from_id_for_format("powerherb", false, rf.format.is_champions), Item::PowerHerb);
         assert_eq!(Item::from_id_for_format("throatspray", false, mb.format.is_champions), Item::Other);
         assert_eq!(Item::from_id_for_format("throatspray", false, rf.format.is_champions), Item::ThroatSpray);
+    }
+
+    #[test]
+    fn resist_berries_halve_supereffective_damage_and_consume_only_when_weak() {
+        let mb = load_regmb_dex();
+        let atk = make_mon(&mb, "sneasler", &["closecombat"], "Fighting", "other", "");
+        let dummy = make_mon(&mb, "whimsicott", &["protect"], "Fairy", "other", "");
+        let incin_berry = make_mon(&mb, "incineroar", &["protect"], "Fire", "other", "chopleberry");
+        let incin_none = make_mon(&mb, "incineroar", &["protect"], "Fire", "other", "");
+        let garchomp_berry = make_mon(&mb, "garchomp", &["protect"], "Dragon", "other", "chopleberry");
+        let garchomp_none = make_mon(&mb, "garchomp", &["protect"], "Dragon", "other", "");
+
+        let mv_cc = &mb.moves[mb.move_id("closecombat") as usize];
+        let mut st_weak = two_mon_state(atk, dummy, incin_berry, dummy);
+        let st_weak_none = two_mon_state(atk, dummy, incin_none, dummy);
+        let (d_berry, eff_w, _, _) = compute_damage(&st_weak, &mb, 0, 0, 1, 0, mv_cc, false, &mut Rng::new(7));
+        let (d_plain, _, _, _) = compute_damage(&st_weak_none, &mb, 0, 0, 1, 0, mv_cc, false, &mut Rng::new(7));
+        assert_eq!(eff_w, 2.0);
+        assert!(d_berry <= (d_plain / 2) + 1 && d_berry >= (d_plain / 2).saturating_sub(1));
+
+        // Executing the hit consumes Chople Berry into Item::Consumed (neutral in leaf eval)
+        let mut rng = Rng::new(7);
+        step(
+            &mut st_weak,
+            &mb,
+            [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut rng,
+        );
+        assert_eq!(st_weak.sides[1].mons[0].item, Item::Consumed);
+        assert!(
+            item_is_functional(&st_weak.sides[1].mons[0], &mb, false),
+            "consuming a resist berry by its own effect must not incur a static item-loss penalty"
+        );
+        // Item::Consumed acts like Item::None for Knock Off (no 1.5x boost) and Acrobatics (2x power)
+        let mv_ko = &mb.moves[mb.move_id("knockoff") as usize];
+        let mut st_ko_consumed = two_mon_state(atk, dummy, incin_none, dummy);
+        st_ko_consumed.sides[1].mons[0].item = Item::Consumed;
+        let st_ko_none = two_mon_state(atk, dummy, incin_none, dummy);
+        let (d_ko_consumed, _, _, _) = compute_damage(&st_ko_consumed, &mb, 0, 0, 1, 0, mv_ko, false, &mut Rng::new(7));
+        let (d_ko_none, _, _, _) = compute_damage(&st_ko_none, &mb, 0, 0, 1, 0, mv_ko, false, &mut Rng::new(7));
+        assert_eq!(d_ko_consumed, d_ko_none);
+
+        let mv_acro = &mb.moves[mb.move_id("acrobatics") as usize];
+        let mut st_acro_consumed = two_mon_state(atk, dummy, incin_none, dummy);
+        st_acro_consumed.sides[0].mons[0].item = Item::Consumed;
+        let st_acro_none = two_mon_state(atk, dummy, incin_none, dummy);
+        let (d_acro_consumed, _, _, _) = compute_damage(&st_acro_consumed, &mb, 0, 0, 1, 0, mv_acro, false, &mut Rng::new(7));
+        let (d_acro_none, _, _, _) = compute_damage(&st_acro_none, &mb, 0, 0, 1, 0, mv_acro, false, &mut Rng::new(7));
+        assert_eq!(d_acro_consumed, d_acro_none);
+
+        // Non-weak Garchomp gets zero damage reduction and does NOT consume Chople Berry
+        let mut st_neutral = two_mon_state(atk, dummy, garchomp_berry, dummy);
+        let st_neutral_none = two_mon_state(atk, dummy, garchomp_none, dummy);
+        let (dn_berry, eff_n, _, _) = compute_damage(&st_neutral, &mb, 0, 0, 1, 0, mv_cc, false, &mut Rng::new(7));
+        let (dn_plain, _, _, _) = compute_damage(&st_neutral_none, &mb, 0, 0, 1, 0, mv_cc, false, &mut Rng::new(7));
+        assert_eq!(eff_n, 1.0);
+        assert_eq!(dn_berry, dn_plain);
+        step(
+            &mut st_neutral,
+            &mb,
+            [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut Rng::new(7),
+        );
+        assert_eq!(st_neutral.sides[1].mons[0].item, Item::ResistBerry(TYPE_FIGHTING));
+    }
+
+    #[test]
+    fn leaf_eval_does_not_reward_dead_type_boost_or_resist_berry() {
+        let mb = load_regmb_dex();
+        let kingambit_ok = make_mon(&mb, "kingambit", &["kowtowcleave", "protect"], "Dark", "other", "blackglasses");
+        let whimsicott_dead_mw = make_mon(&mb, "whimsicott", &["moonblast", "tailwind", "protect"], "Fairy", "other", "mysticwater");
+        let garchomp_dead_ch = make_mon(&mb, "garchomp", &["earthquake", "dragonclaw"], "Dragon", "other", "chopleberry");
+        let incin_ok_ch = make_mon(&mb, "incineroar", &["flareblitz", "protect"], "Fire", "other", "chopleberry");
+        let basc_dead_ch = make_mon(&mb, "basculegion", &["wavecrash", "protect"], "Water", "other", "chopleberry");
+        let garchomp_none = make_mon(&mb, "garchomp", &["earthquake", "dragonclaw"], "Dragon", "other", "");
+
+        assert!(item_is_functional(&kingambit_ok, &mb, false));
+        assert!(item_is_functional(&incin_ok_ch, &mb, false));
+        assert!(!item_is_functional(&whimsicott_dead_mw, &mb, false));
+        assert!(!item_is_functional(&garchomp_dead_ch, &mb, false));
+        assert!(!item_is_functional(&basc_dead_ch, &mb, false));
+
+        // Dead Chople Berry on Garchomp scores identically to holding no item in both static evaluators
+        let st = two_mon_state(garchomp_dead_ch, garchomp_none, garchomp_none, garchomp_none);
+        assert_eq!(evaluate_singles(&st, &mb), 0.0);
+        assert_eq!(evaluate_doubles(&st, &mb), 0.0);
+
+        // Team-preview evaluators omit the additive item bonus so preview picks by simulated combat,
+        // not by benching dead-item holders via a static constant.
+        let st_prev = two_mon_state(incin_ok_ch, garchomp_none, garchomp_dead_ch, garchomp_none);
+        assert!(evaluate_singles(&st_prev, &mb) > 0.0);
+        assert!(evaluate_doubles(&st_prev, &mb) > 0.0);
+        assert_eq!(evaluate_singles_preview(&st_prev, &mb), 0.0);
+        assert_eq!(evaluate_doubles_preview(&st_prev, &mb), 0.0);
+    }
+
+    #[test]
+    fn resist_berry_chilan_substitute_and_multihit_rules() {
+        let mb = load_regmb_dex();
+        // 1. All 17 SE resist berries + Chilan Berry must parse out of Item::Other
+        let se_berries = [
+            "occaberry", "passhoberry", "wacanberry", "rindoberry", "yacheberry", "chopleberry",
+            "kebiaberry", "shucaberry", "cobaberry", "payapaberry", "tangaberry", "chartiberry",
+            "kasibberry", "habanberry", "colburberry", "babiriberry", "roseliberry",
+        ];
+        for id in se_berries {
+            assert!(
+                matches!(Item::from_id_for_format(id, false, mb.format.is_champions), Item::ResistBerry(_)),
+                "expected ResistBerry for {id}"
+            );
+        }
+        assert_eq!(Item::from_id_for_format("chilanberry", false, mb.format.is_champions), Item::ChilanBerry);
+
+        // 2. Chilan Berry halves neutral Normal damage on non-Ghost and consumes into Item::Consumed
+        let dummy = make_mon(&mb, "whimsicott", &["protect"], "Fairy", "other", "");
+        let atk_norm = make_mon(&mb, "kangaskhan", &["doubleedge"], "Normal", "other", "");
+        let def_chilan = make_mon(&mb, "snorlax", &["protect"], "Normal", "other", "chilanberry");
+        let def_plain = make_mon(&mb, "snorlax", &["protect"], "Normal", "other", "");
+        let mv_de = &mb.moves[mb.move_id("doubleedge") as usize];
+        let mut st_ch = two_mon_state(atk_norm, dummy, def_chilan, dummy);
+        let st_pl = two_mon_state(atk_norm, dummy, def_plain, dummy);
+        let (d_ch, eff_ch, _, _) = compute_damage(&st_ch, &mb, 0, 0, 1, 0, mv_de, false, &mut Rng::new(11));
+        let (d_pl, _, _, _) = compute_damage(&st_pl, &mb, 0, 0, 1, 0, mv_de, false, &mut Rng::new(11));
+        assert_eq!(eff_ch, 1.0);
+        assert!(d_ch <= (d_pl / 2) + 1 && d_ch >= (d_pl / 2).saturating_sub(1));
+        step(
+            &mut st_ch,
+            &mb,
+            [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut Rng::new(11),
+        );
+        assert_eq!(st_ch.sides[1].mons[0].item, Item::Consumed);
+
+        // 3. Hitting behind a Substitute must NOT halve damage and must NOT consume the berry
+        let atk_cc = make_mon(&mb, "sneasler", &["closecombat"], "Fighting", "other", "");
+        let incin_chople = make_mon(&mb, "incineroar", &["protect"], "Fire", "other", "chopleberry");
+        let incin_none = make_mon(&mb, "incineroar", &["protect"], "Fire", "other", "");
+        let mv_cc = &mb.moves[mb.move_id("closecombat") as usize];
+        let mut st_sub = two_mon_state(atk_cc, dummy, incin_chople, dummy);
+        st_sub.sides[1].mons[0].volatiles |= V_SUBSTITUTE;
+        st_sub.sides[1].mons[0].sub_hp = 200;
+        let mut st_sub_none = two_mon_state(atk_cc, dummy, incin_none, dummy);
+        st_sub_none.sides[1].mons[0].volatiles |= V_SUBSTITUTE;
+        st_sub_none.sides[1].mons[0].sub_hp = 200;
+        let (d_sub_b, _, _, _) = compute_damage(&st_sub, &mb, 0, 0, 1, 0, mv_cc, false, &mut Rng::new(7));
+        let (d_sub_n, _, _, _) = compute_damage(&st_sub_none, &mb, 0, 0, 1, 0, mv_cc, false, &mut Rng::new(7));
+        assert_eq!(d_sub_b, d_sub_n, "Substitute must prevent resist berry damage halving");
+        step(
+            &mut st_sub,
+            &mb,
+            [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut Rng::new(7),
+        );
+        assert_eq!(
+            st_sub.sides[1].mons[0].item,
+            Item::ResistBerry(TYPE_FIGHTING),
+            "hitting Substitute must not consume the resist berry"
+        );
+
+        // 4. Multi-hit supereffective move (Dual Wingbeat, 2 hits): only hit 1 is halved, hit 2 is full
+        let atk_dw = make_mon(&mb, "salamence", &["dualwingbeat"], "Flying", "other", "");
+        let mut def_coba = make_mon(&mb, "snorlax", &["protect"], "Fighting", "other", "cobaberry");
+        def_coba.types = [TYPE_FIGHTING, TYPE_NONE];
+        def_coba.max_hp = 500;
+        def_coba.hp = 500;
+        let mut def_no_coba = def_coba;
+        def_no_coba.item = Item::None;
+        let mut st_mh_berry = two_mon_state(atk_dw, dummy, def_coba, dummy);
+        let mut st_mh_plain = two_mon_state(atk_dw, dummy, def_no_coba, dummy);
+        step(
+            &mut st_mh_berry,
+            &mb,
+            [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut Rng::new(21),
+        );
+        step(
+            &mut st_mh_plain,
+            &mb,
+            [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut Rng::new(21),
+        );
+        let lost_berry = 500 - st_mh_berry.sides[1].mons[0].hp;
+        let lost_plain = 500 - st_mh_plain.sides[1].mons[0].hp;
+        assert!(lost_plain > 40, "expected Dual Wingbeat to hit Snorlax (Fighting)");
+        assert_eq!(st_mh_berry.sides[1].mons[0].item, Item::Consumed);
+        // With 1 halved hit + 1 full hit, total damage is ~0.75x of two full hits (strictly > 0.6x and < 0.9x)
+        assert!(
+            lost_berry * 10 > lost_plain * 6 && lost_berry * 10 < lost_plain * 9,
+            "expected ~75% damage on 2-hit move (got {lost_berry} vs {lost_plain})"
+        );
+    }
+
+    #[test]
+    fn all_self_consumed_items_stay_neutral_in_leaf_eval() {
+        let mb = load_regmb_dex();
+        let dummy = make_mon(&mb, "whimsicott", &["protect"], "Fairy", "other", "");
+
+        // Focus Sash
+        let atk_big = make_mon(&mb, "garchomp", &["earthquake"], "Ground", "other", "");
+        let mut def_sash = make_mon(&mb, "raichu", &["protect"], "Electric", "other", "focussash");
+        def_sash.max_hp = 100;
+        def_sash.hp = 100;
+        let mut st_sash = two_mon_state(atk_big, dummy, def_sash, dummy);
+        step(
+            &mut st_sash,
+            &mb,
+            [[parse_slot_action("move 1 0"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut Rng::new(3),
+        );
+        assert_eq!(st_sash.sides[1].mons[0].hp, 1);
+        assert_eq!(st_sash.sides[1].mons[0].item, Item::Consumed);
+        assert!(item_is_functional(&st_sash.sides[1].mons[0], &mb, false));
+
+        // Sitrus Berry
+        let mut def_sitrus = make_mon(&mb, "snorlax", &["protect"], "Normal", "other", "sitrusberry");
+        def_sitrus.max_hp = 200;
+        def_sitrus.hp = 110;
+        let mut st_sit = two_mon_state(make_mon(&mb, "snorlax", &["tackle"], "Normal", "other", ""), dummy, def_sitrus, dummy);
+        step(
+            &mut st_sit,
+            &mb,
+            [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut Rng::new(4),
+        );
+        assert_eq!(st_sit.sides[1].mons[0].item, Item::Consumed);
+        assert!(item_is_functional(&st_sit.sides[1].mons[0], &mb, false));
+
+        // Lum Berry (cures burn)
+        let mut def_lum = make_mon(&mb, "snorlax", &["protect"], "Normal", "other", "lumberry");
+        def_lum.status = STATUS_BRN;
+        let mut st_lum = two_mon_state(make_mon(&mb, "snorlax", &["tackle"], "Normal", "other", ""), dummy, def_lum, dummy);
+        step(
+            &mut st_lum,
+            &mb,
+            [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut Rng::new(5),
+        );
+        assert_eq!(st_lum.sides[1].mons[0].status, STATUS_NONE);
+        assert_eq!(st_lum.sides[1].mons[0].item, Item::Consumed);
+        assert!(item_is_functional(&st_lum.sides[1].mons[0], &mb, false));
+
+        // Weakness Policy
+        let mut def_wp = make_mon(&mb, "incineroar", &["protect"], "Fire", "other", "weaknesspolicy");
+        def_wp.max_hp = 400;
+        def_wp.hp = 400;
+        let mut st_wp = two_mon_state(make_mon(&mb, "sneasler", &["closecombat"], "Fighting", "other", ""), dummy, def_wp, dummy);
+        step(
+            &mut st_wp,
+            &mb,
+            [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut Rng::new(6),
+        );
+        assert_eq!(st_wp.sides[1].mons[0].item, Item::Consumed);
+        assert_eq!(st_wp.sides[1].mons[0].boosts[0], 2);
+        assert!(item_is_functional(&st_wp.sides[1].mons[0], &mb, false));
+
+        // White Herb (clears Intimidate drop on switch-in)
+        let atk_intim = make_mon(&mb, "incineroar", &["protect"], "Fire", "intimidate", "");
+        let def_wh = make_mon(&mb, "garchomp", &["protect"], "Dragon", "other", "whiteherb");
+        let mut st_wh = two_mon_state(atk_intim, dummy, def_wh, dummy);
+        run_switch_in(&mut st_wh, &mb, 0, 0);
+        assert_eq!(st_wh.sides[1].mons[0].boosts[0], 0);
+        assert_eq!(st_wh.sides[1].mons[0].item, Item::Consumed);
+        assert!(item_is_functional(&st_wh.sides[1].mons[0], &mb, false));
+    }
+
+    #[test]
+    fn item_is_functional_handles_ate_abilities_immunities_and_categories() {
+        let mb = load_regmb_dex();
+        // -ate abilities turn Normal damaging moves into matching type
+        let sylv = make_mon(&mb, "sylveon", &["hypervoice", "protect"], "Fairy", "pixilate", "fairyfeather");
+        assert!(item_is_functional(&sylv, &mb, false));
+        let galv = make_mon(&mb, "snorlax", &["doubleedge", "protect"], "Normal", "galvanize", "magnet");
+        assert!(item_is_functional(&galv, &mb, false));
+        let no_ate = make_mon(&mb, "snorlax", &["doubleedge", "protect"], "Normal", "other", "magnet");
+        assert!(!item_is_functional(&no_ate, &mb, false));
+
+        // Ability immunities invalidate matching resist berries (and Gravity restores Ground weakness)
+        let rotom_shuca = make_mon(&mb, "rotomheat", &["overheat", "protect"], "Fire", "levitate", "shucaberry");
+        assert!(!item_is_functional(&rotom_shuca, &mb, false));
+        assert!(item_is_functional(&rotom_shuca, &mb, true));
+        let ff_occa = make_mon(&mb, "chandelure", &["heatwave", "protect"], "Fire", "flashfire", "occaberry");
+        assert!(!item_is_functional(&ff_occa, &mb, false));
+
+        // Chilan Berry: dead on Ghost, live on non-Ghost
+        let gengar_chilan = make_mon(&mb, "gengar", &["shadowball", "protect"], "Ghost", "other", "chilanberry");
+        let snorlax_chilan = make_mon(&mb, "snorlax", &["tackle", "protect"], "Normal", "other", "chilanberry");
+        assert!(!item_is_functional(&gengar_chilan, &mb, false));
+        assert!(item_is_functional(&snorlax_chilan, &mb, false));
+
+        // Category-gated items
+        let spec_band = make_mon(&mb, "gengar", &["shadowball", "sludgebomb"], "Ghost", "other", "choiceband");
+        let phys_specs = make_mon(&mb, "garchomp", &["earthquake", "dragonclaw"], "Dragon", "other", "choicespecs");
+        assert!(!item_is_functional(&spec_band, &mb, false));
+        assert!(!item_is_functional(&phys_specs, &mb, false));
     }
 }
