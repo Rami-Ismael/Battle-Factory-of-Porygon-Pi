@@ -95,9 +95,14 @@ class TestSpeciesBoundFeatures(unittest.TestCase):
             ({"species": "Kingambit", "ability": "Defiant", "item": "Eviolite", "moves": ["Kowtow Cleave"]}, "dead_stat_boost"),
             ({"species": "Incineroar", "ability": "Intimidate", "item": "Booster Energy", "moves": ["Fake Out"]}, "dead_stat_boost"),
             ({"species": "Amoonguss", "ability": "Regenerator", "item": "Assault Vest", "moves": ["Spore", "Rage Powder", "Protect", "Pollen Puff"]}, "dead_stat_boost"),
+            ({"species": "Whimsicott", "ability": "Prankster", "item": "Life Orb", "moves": ["Tailwind", "Encore", "Helping Hand", "Protect"]}, "dead_stat_boost"),
+            ({"species": "Whimsicott", "ability": "Prankster", "item": "Expert Belt", "moves": ["Tailwind", "Encore", "Helping Hand", "Protect"]}, "dead_stat_boost"),
+            ({"species": "Whimsicott", "ability": "Prankster", "item": "Life Orb", "moves": ["Moonblast", "Tailwind", "Encore", "Protect"]}, "active_other"),
             ({"species": "Incineroar", "ability": "Intimidate", "item": "Light Clay", "moves": ["Fake Out", "Flare Blitz"]}, "dead_utility"),
             ({"species": "Incineroar", "ability": "Intimidate", "item": "Throat Spray", "moves": ["Fake Out", "Flare Blitz"]}, "dead_utility"),
             ({"species": "Incineroar", "ability": "Intimidate", "item": "Loaded Dice", "moves": ["Fake Out", "Flare Blitz"]}, "dead_utility"),
+            ({"species": "Whimsicott", "ability": "Prankster", "item": "Wide Lens", "moves": ["Moonblast", "Tailwind", "Encore", "Protect"]}, "dead_utility"),
+            ({"species": "Charizard", "ability": "Blaze", "item": "Wide Lens", "moves": ["Heat Wave", "Protect", "Air Slash", "Solar Beam"]}, "active_other"),
             ({"species": "Incineroar", "ability": "Intimidate", "item": "", "moves": ["Fake Out", "Flare Blitz"]}, "empty_item"),
         ]
         for slot, expected in cases:

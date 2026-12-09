@@ -83,9 +83,15 @@ def _load_mega_stone_users() -> dict[str, frozenset[str]]:
     return users
 
 
+ATTACK_ONLY_BOOST_ITEMS = frozenset({"lifeorb", "expertbelt", "shellbell", "scopelens", "metronome", "kingsrock"})
 MEGA_STONE_USERS = _load_mega_stone_users()
 SOUND_MOVES = frozenset(IMA.norm(k) for k, v in IMA._MOVES.items() if (v.get("flags") or {}).get("sound"))
 MULTIHIT_MOVES = frozenset(IMA.norm(k) for k, v in IMA._MOVES.items() if v.get("multihit"))
+IMPERFECT_ACCURACY_MOVES = frozenset(
+    IMA.norm(k)
+    for k, v in IMA._MOVES.items()
+    if isinstance(v.get("accuracy"), (int, float)) and not isinstance(v.get("accuracy"), bool) and v["accuracy"] < 100
+)
 
 NATURE_MODS = {
     "adamant": ("Atk", "SpA"), "bold": ("Def", "Atk"), "brave": ("Atk", "Spe"),
@@ -162,6 +168,7 @@ def _is_dead_stat_boost(item_id: str, species_id: str, ability_id: str, has_phys
     checks = (
         item_id in ("muscleband", "choiceband") and not has_phys,
         item_id in ("wiseglasses", "choicespecs") and not has_spec,
+        item_id in ATTACK_ONLY_BOOST_ITEMS and not (has_phys or has_spec),
         item_id == "lightball" and not species_id.startswith("pikachu"),
         item_id == "eviolite" and not dex_entry.get("evos"),
         item_id == "boosterenergy" and ability_id not in ("protosynthesis", "quarkdrive"),
@@ -179,6 +186,7 @@ def _is_dead_utility(item_id: str, ability_id: str, move_ids: set[str]) -> bool:
         item_id == "throatspray" and not (move_ids & SOUND_MOVES),
         item_id == "roomservice" and "trickroom" not in move_ids,
         item_id == "loadeddice" and not (move_ids & MULTIHIT_MOVES),
+        item_id in ("widelens", "zoomlens") and not (move_ids & IMPERFECT_ACCURACY_MOVES),
     )
     return any(checks)
 
