@@ -182,8 +182,10 @@ class TestSurrogateModelsAndBenchmark(unittest.TestCase):
         swaps = SB.run_swap_probes(team_ids, teams, folds, fold_models, full_models, n=10, seed=419)
         self.assertEqual(swaps["general_item_swap"]["surr_ridge_bag49"]["wr_nonzero_share"], 0.0)
         self.assertEqual(swaps["spread_swap"]["surr_ridge_bag49"]["wr_nonzero_share"], 0.0)
+        self.assertGreater(swaps["single_sp_edit"]["surr_ridge_species_bound"]["wr_nonzero_share"], 0.0)
         self.assertGreater(swaps["clean_to_dead_item_swap"]["surr_ridge_species_bound"]["wr_nonzero_share"], 0.0)
         self.assertLess(swaps["clean_to_dead_item_swap"]["surr_ridge_species_bound"]["wr_mean_delta"], 0.0)
+        self.assertIn("z_std", cv["wr49"]["arms"]["surr_ridge_species_bound"]["uncertainty"])
 
         # Build a complete synthetic payload for all 8 arms by duplicating metrics so figure/report builders run end-to-end
         full_arms = list(SB.ALL_RUN_ARMS)
@@ -191,14 +193,14 @@ class TestSurrogateModelsAndBenchmark(unittest.TestCase):
             for a in full_arms:
                 if a not in cv[target_key]["arms"]:
                     cv[target_key]["arms"][a] = copy.deepcopy(cv[target_key]["arms"]["surr_ridge_species_bound"])
-                    cv[target_key]["arms"][a]["reader_name"] = SR.ARM_SPECS[a][0]
+                    cv[target_key]["arms"][a]["reader_name"] = SR.ARM_SPECS[a].reader_name
                     cv[target_key]["comparisons"][f"{a}_minus_surr_ridge_bag49"] = copy.deepcopy(
                         cv[target_key]["comparisons"]["surr_ridge_species_bound_minus_surr_ridge_bag49"]
                     )
         for a in full_arms:
             if a not in speed:
                 speed[a] = copy.deepcopy(speed["surr_ridge_species_bound"])
-            for sk in ("general_item_swap", "clean_to_dead_item_swap", "spread_swap", "canonical_kingambit_whimsicott"):
+            for sk in ("general_item_swap", "clean_to_dead_item_swap", "spread_swap", "single_sp_edit", "canonical_kingambit_whimsicott"):
                 if a not in swaps[sk]:
                     swaps[sk][a] = copy.deepcopy(swaps[sk]["surr_ridge_species_bound"])
 
@@ -212,7 +214,7 @@ class TestSurrogateModelsAndBenchmark(unittest.TestCase):
             "speed": speed,
         }
         payload["decision"] = SB.decide_winner(payload)
-        self.assertIn(payload["decision"]["winner_arm"], SR.PRIMARY_ARMS)
+        self.assertIn(payload["decision"]["status"], ("winner_selected", "refuted"))
         md = SB.format_markdown_report(payload)
         self.assertIn("Decision:", md)
         with tempfile.TemporaryDirectory() as td:

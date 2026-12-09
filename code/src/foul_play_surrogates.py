@@ -183,7 +183,7 @@ class SpeciesBoundFeatureMap:
 
     base_map: MP.FeatureMap
     bound_idx: dict[tuple[str, str, str], int]
-    sp_sp_idx: dict[str, int]
+    species_stat_idx: dict[str, int]
     sp_mean: np.ndarray
     sp_sd: np.ndarray
     func_mean: np.ndarray
@@ -200,7 +200,7 @@ class SpeciesBoundFeatureMap:
 
     @property
     def n_sp_block(self) -> int:
-        return len(self.sp_sp_idx) * 8
+        return len(self.species_stat_idx) * 8
 
     @property
     def n_func(self) -> int:
@@ -218,7 +218,7 @@ class SpeciesBoundFeatureMap:
             bound_names[i] = f"bound_{kind}:{sp}@{val}"
         names.extend(bound_names)
         sp_suffix = (*STATS, "total", "off_bulk")
-        for sp in sorted(self.sp_sp_idx, key=lambda s: self.sp_sp_idx[s]):
+        for sp in sorted(self.species_stat_idx, key=lambda s: self.species_stat_idx[s]):
             names.extend(f"sp_{sp}:{suf}" for suf in sp_suffix)
         if self.use_functional_indicators:
             names.extend(
@@ -250,7 +250,7 @@ class SpeciesBoundFeatureMap:
                 bound_idx[(kind, sp, val)] = off
                 off += 1
         kept_sp = sorted(sp for sp, c in sp_count.items() if c >= min_sp_species)
-        sp_sp_idx = {sp: i for i, sp in enumerate(kept_sp)}
+        species_stat_idx = {sp: i for i, sp in enumerate(kept_sp)}
         all_slot_sp = np.stack([_slot_sp_vector(s) for t in teams for s in t])
         sp_mean = all_slot_sp.mean(axis=0)
         sp_sd = np.where(all_slot_sp.std(axis=0) > 1e-8, all_slot_sp.std(axis=0), 1.0)
@@ -260,7 +260,7 @@ class SpeciesBoundFeatureMap:
         return cls(
             base_map=base_map,
             bound_idx=bound_idx,
-            sp_sp_idx=sp_sp_idx,
+            species_stat_idx=species_stat_idx,
             sp_mean=sp_mean,
             sp_sd=sp_sd,
             func_mean=func_mean,
@@ -280,7 +280,7 @@ class SpeciesBoundFeatureMap:
                 idx = self.bound_idx.get((kind, sp, _norm(slot.get(kind))))
                 if idx is not None:
                     x[b_off + idx] += 1.0
-            sp_i = self.sp_sp_idx.get(sp)
+            sp_i = self.species_stat_idx.get(sp)
             if sp_i is not None:
                 z = (_slot_sp_vector(slot) - self.sp_mean) / self.sp_sd
                 x[s_off + sp_i * 8 : s_off + (sp_i + 1) * 8] += z
@@ -383,8 +383,24 @@ class TrainMeanSurrogate:
         return p_w, np.full(len(teams), self.sd_wr, dtype=np.float64), p_t, np.full(len(teams), self.sd_turns, dtype=np.float64)
 
 
+class _RidgeSurrogateMixin:
+    fmap: Any
+    wr_head: _DualTargetRidgeHead
+    turns_head: _DualTargetRidgeHead
+
+    def predict(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray]:
+        X = self.fmap.transform(teams)
+        return np.clip(self.wr_head.predict(X), 0.0, 1.0), np.maximum(self.turns_head.predict(X), 1.0)
+
+    def predict_with_std(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        X = self.fmap.transform(teams)
+        p_wr, s_wr = self.wr_head.predict_with_std(X)
+        p_tu, s_tu = self.turns_head.predict_with_std(X)
+        return np.clip(p_wr, 0.0, 1.0), s_wr, np.maximum(p_tu, 1.0), s_tu
+
+
 @dataclass
-class BagOfFieldsRidgeSurrogate:
+class BagOfFieldsRidgeSurrogate(_RidgeSurrogateMixin):
     """Baseline #419 bag-of-fields ridge refit on 49-opponent win rate and mean battle turns."""
 
     fmap: MP.FeatureMap
@@ -423,21 +439,9 @@ class BagOfFieldsRidgeSurrogate:
         }
         return cls(fmap, wr_head, turns_head, dt, meta)
 
-    def predict(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray]:
-        X = self.fmap.transform(teams)
-        p_wr = np.clip(self.wr_head.predict(X), 0.0, 1.0)
-        p_tu = np.maximum(self.turns_head.predict(X), 1.0)
-        return p_wr, p_tu
-
-    def predict_with_std(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        X = self.fmap.transform(teams)
-        p_wr, s_wr = self.wr_head.predict_with_std(X)
-        p_tu, s_tu = self.turns_head.predict_with_std(X)
-        return np.clip(p_wr, 0.0, 1.0), s_wr, np.maximum(p_tu, 1.0), s_tu
-
 
 @dataclass
-class SpeciesBoundRidgeSurrogate:
+class SpeciesBoundRidgeSurrogate(_RidgeSurrogateMixin):
     """Slot-order-invariant species-bound ridge surrogate (exact LOOCV tuned)."""
 
     fmap: SpeciesBoundFeatureMap
@@ -490,18 +494,6 @@ class SpeciesBoundRidgeSurrogate:
             "turns_loocv_rmse": float(np.sqrt(turns_head.loocv_mse)),
         }
         return cls(fmap, wr_head, turns_head, dt, meta)
-
-    def predict(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray]:
-        X = self.fmap.transform(teams)
-        p_wr = np.clip(self.wr_head.predict(X), 0.0, 1.0)
-        p_tu = np.maximum(self.turns_head.predict(X), 1.0)
-        return p_wr, p_tu
-
-    def predict_with_std(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        X = self.fmap.transform(teams)
-        p_wr, s_wr = self.wr_head.predict_with_std(X)
-        p_tu, s_tu = self.turns_head.predict_with_std(X)
-        return np.clip(p_wr, 0.0, 1.0), s_wr, np.maximum(p_tu, 1.0), s_tu
 
 
 # ---------------------------------------------------------------- species-bound XGBoost
@@ -1022,26 +1014,48 @@ class DeepSetsSurrogate:
 
 
 # ---------------------------------------------------------------- registry
-ARM_SPECS: dict[str, tuple[str, Any, dict[str, Any]]] = {
-    "surr_ridge_bag49": ("Bag-of-fields ridge (49-opponent baseline)", BagOfFieldsRidgeSurrogate, {}),
-    "surr_ridge_species_bound": ("Species-bound ridge", SpeciesBoundRidgeSurrogate, {"use_functional_indicators": True}),
-    "surr_xgb_species_bound": ("Species-bound XGBoost", SpeciesBoundXGBSurrogate, {"use_functional_indicators": True}),
-    "surr_deepsets_mlp": ("Deep Sets 3-MLP ensemble", DeepSetsSurrogate, {"use_functional_indicators": True}),
-    "surr_train_mean": ("No features, training-fold mean", TrainMeanSurrogate, {}),
-    "surr_ridge_species_bound_raw": (
-        "Species-bound ridge, no dead-item indicators",
-        SpeciesBoundRidgeSurrogate,
-        {"use_functional_indicators": False},
+@dataclass(frozen=True)
+class ArmSpec:
+    reader_name: str
+    short_label: str
+    color: str
+    model_cls: Any
+    kwargs: dict[str, Any]
+    map_elites_name: str = ""
+
+
+ARM_SPECS: dict[str, ArmSpec] = {
+    "surr_ridge_bag49": ArmSpec(
+        "Bag-of-fields ridge (49-opponent baseline)", "Bag-of-fields ridge", "#8a8984",
+        BagOfFieldsRidgeSurrogate, {}, "Bag-of-Fields Linear-Surrogate MAP-Elites",
     ),
-    "surr_xgb_species_bound_raw": (
-        "Species-bound XGBoost, no dead-item indicators",
-        SpeciesBoundXGBSurrogate,
-        {"use_functional_indicators": False},
+    "surr_ridge_species_bound": ArmSpec(
+        "Species-bound ridge", "Species-bound ridge", "#2a6fdb",
+        SpeciesBoundRidgeSurrogate, {"use_functional_indicators": True}, "Linear-Surrogate MAP-Elites",
     ),
-    "surr_deepsets_mlp_raw": (
-        "Deep Sets 3-MLP ensemble, no dead-item indicators",
-        DeepSetsSurrogate,
-        {"use_functional_indicators": False},
+    "surr_xgb_species_bound": ArmSpec(
+        "Species-bound XGBoost", "Species-bound XGBoost", "#0f766e",
+        SpeciesBoundXGBSurrogate, {"use_functional_indicators": True}, "Tree-Surrogate MAP-Elites",
+    ),
+    "surr_deepsets_mlp": ArmSpec(
+        "Deep Sets 3-MLP ensemble", "Deep Sets 3-MLP", "#c2410c",
+        DeepSetsSurrogate, {"use_functional_indicators": True}, "Deep Surrogate-Assisted MAP-Elites",
+    ),
+    "surr_train_mean": ArmSpec(
+        "No features, training-fold mean", "Training-fold mean", "#a8a29e",
+        TrainMeanSurrogate, {},
+    ),
+    "surr_ridge_species_bound_raw": ArmSpec(
+        "No functional indicators, species-bound ridge", "No indicators, species-bound ridge", "#60a5fa",
+        SpeciesBoundRidgeSurrogate, {"use_functional_indicators": False},
+    ),
+    "surr_xgb_species_bound_raw": ArmSpec(
+        "No functional indicators, species-bound XGBoost", "No indicators, species-bound XGBoost", "#14b8a6",
+        SpeciesBoundXGBSurrogate, {"use_functional_indicators": False},
+    ),
+    "surr_deepsets_mlp_raw": ArmSpec(
+        "No functional indicators, Deep Sets 3-MLP ensemble", "No indicators, Deep Sets 3-MLP", "#fb923c",
+        DeepSetsSurrogate, {"use_functional_indicators": False},
     ),
 }
 PRIMARY_ARMS = ("surr_ridge_bag49", "surr_ridge_species_bound", "surr_xgb_species_bound", "surr_deepsets_mlp")
@@ -1050,5 +1064,5 @@ ABLATION_ARMS = ("surr_ridge_species_bound_raw", "surr_xgb_species_bound_raw", "
 
 def fit_surrogate(arm_id: str, teams: list[list[dict[str, Any]]], wr: np.ndarray, turns: np.ndarray, *, seed: int = 419):
     """Fit a registered surrogate arm by code ID."""
-    _, cls, kwargs = ARM_SPECS[arm_id]
-    return cls.fit(teams, wr, turns, seed=seed, **kwargs)
+    spec = ARM_SPECS[arm_id]
+    return spec.model_cls.fit(teams, wr, turns, seed=seed, **spec.kwargs)

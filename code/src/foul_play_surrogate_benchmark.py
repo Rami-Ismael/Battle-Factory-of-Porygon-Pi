@@ -51,33 +51,19 @@ SWAP_N = 50
 INFER_BATCH_N = 8000
 
 ALL_RUN_ARMS = (*SR.PRIMARY_ARMS, "surr_train_mean", *SR.ABLATION_ARMS)
-SHORT_LABELS = {
-    "surr_ridge_bag49": "Bag-of-fields ridge",
-    "surr_ridge_species_bound": "Species-bound ridge",
-    "surr_xgb_species_bound": "Species-bound XGBoost",
-    "surr_deepsets_mlp": "Deep Sets 3-MLP",
-    "surr_train_mean": "Training-fold mean",
-    "surr_ridge_species_bound_raw": "Species-bound ridge (raw)",
-    "surr_xgb_species_bound_raw": "Species-bound XGBoost (raw)",
-    "surr_deepsets_mlp_raw": "Deep Sets 3-MLP (raw)",
-}
-COLORS = {
-    "surr_ridge_bag49": "#8a8984",
-    "surr_ridge_species_bound": "#2a6fdb",
-    "surr_xgb_species_bound": "#0f766e",
-    "surr_deepsets_mlp": "#c2410c",
-    "surr_train_mean": "#a8a29e",
-    "surr_ridge_species_bound_raw": "#60a5fa",
-    "surr_xgb_species_bound_raw": "#14b8a6",
-    "surr_deepsets_mlp_raw": "#fb923c",
-    "floor": "#15803d",
-}
-MAP_ELITES_NAMES = {
-    "surr_deepsets_mlp": "Deep Surrogate-Assisted MAP-Elites",
-    "surr_xgb_species_bound": "Tree-Surrogate MAP-Elites",
-    "surr_ridge_species_bound": "Linear-Surrogate MAP-Elites",
-    "surr_ridge_bag49": "Bag-of-Fields Linear-Surrogate MAP-Elites",
-}
+FLOOR_COLOR = "#15803d"
+
+
+def _arm_label(arm_id: str) -> str:
+    return SR.ARM_SPECS[arm_id].reader_name
+
+
+def _arm_short(arm_id: str) -> str:
+    return SR.ARM_SPECS[arm_id].short_label
+
+
+def _arm_color(arm_id: str) -> str:
+    return SR.ARM_SPECS[arm_id].color
 
 
 # ---------------------------------------------------------------- evidence & SQLite loading
@@ -206,16 +192,22 @@ def load_benchmark_dataset(con, pilot_dir: Path = PILOT_DIR) -> dict[str, Any]:
     games, used_dirs = _read_policy10_evidence(pilot_dir, policy_id, set(team_ids), set(top50))
     reconcile = _reconcile_with_sqlite(con, policy_id, games, set(team_ids), set(top50))
     targets = _weighted_targets(team_ids, top50, games)
+    train_opps_39 = [int(t) for t in saved["training_opponents"]]
+    wr39 = {
+        t: float(np.mean([0.5 * (games[(t, o)][0][0] + games[(t, o)][1][0]) for o in train_opps_39]))
+        for t in team_ids
+    }
     return {
         "policy_id": policy_id,
         "team_ids": team_ids,
         "top50_weights": top50,
-        "train_opps_39": [int(t) for t in saved["training_opponents"]],
+        "train_opps_39": train_opps_39,
         "pastes": pastes,
         "species_keys": species_keys,
         "grid_hashes": grid_hashes,
         "teams": teams,
         "wr49": targets["wr49"],
+        "wr39": wr39,
         "turns49": targets["turns49"],
         "battle_noise_floor": targets["noise_floor"],
         "evidence_dirs": used_dirs,
@@ -314,7 +306,20 @@ def run_preflight(data: dict[str, Any]) -> dict[str, Any]:
     group_overlap = len([t for f in grouped for t in f]) - len({t for f in grouped for t in f})
 
     wr_arr = np.array([data["wr49"][t] for t in data["team_ids"]])
+    wr39_arr = np.array([data["wr39"][t] for t in data["team_ids"]])
     tu_arr = np.array([data["turns49"][t] for t in data["team_ids"]])
+    r_39_49 = MP._corr(wr_arr, wr39_arr)
+    idx_of = {tid: i for i, tid in enumerate(data["team_ids"])}
+    mean_oof_wr = np.zeros(len(data["team_ids"]), dtype=np.float64)
+    mean_oof_tu = np.zeros(len(data["team_ids"]), dtype=np.float64)
+    for f in folds:
+        te_set = set(f)
+        tr_idx = [idx_of[t] for t in data["team_ids"] if t not in te_set]
+        te_idx = [idx_of[t] for t in f]
+        mean_oof_wr[te_idx] = float(wr_arr[tr_idx].mean())
+        mean_oof_tu[te_idx] = float(tu_arr[tr_idx].mean())
+    mean_r2_wr = MP.metrics_of(mean_oof_wr, wr_arr)["r2"]
+    mean_r2_tu = MP.metrics_of(mean_oof_tu, tu_arr)["r2"]
     nf = data["battle_noise_floor"]
     rec = data["reconcile"]
 
@@ -344,7 +349,16 @@ def run_preflight(data: dict[str, Any]) -> dict[str, Any]:
             "wr49_mean": round(float(wr_arr.mean()), 4),
             "turns49_mean": round(float(tu_arr.mean()), 4),
             "wr_turns_corr": round(MP._corr(wr_arr, tu_arr), 4),
-            "passed": bool(0.20 < float(wr_arr.mean()) < 0.35 and 6.0 < float(tu_arr.mean()) < 12.0),
+            "wr49_vs_wr39_r": round(r_39_49, 4),
+            "train_mean_oof_wr_r2": round(mean_r2_wr, 4),
+            "train_mean_oof_turns_r2": round(mean_r2_tu, 4),
+            "passed": bool(
+                0.20 < float(wr_arr.mean()) < 0.35
+                and 6.0 < float(tu_arr.mean()) < 12.0
+                and r_39_49 > 0.97
+                and abs(mean_r2_wr) < 0.02
+                and abs(mean_r2_tu) < 0.02
+            ),
         },
         "separation": {
             "held_out_teams_51_100": held_overlap,
@@ -364,16 +378,39 @@ def run_preflight(data: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------- 5-fold CV evaluation
-def _evaluate_target(oof_by_arm: dict[str, np.ndarray], y_all: np.ndarray, folds: list[list[int]], idx_of: dict[int, int], boot_idx: np.ndarray, *, margin: float) -> dict[str, Any]:
+def _uncertainty_calibration(oof: np.ndarray, sd: np.ndarray, y_all: np.ndarray) -> dict[str, float]:
+    valid = np.asarray(sd, dtype=np.float64) > 1e-12
+    if not np.any(valid):
+        return {"mean_sd": 0.0, "z_std": float("nan"), "within_1sd": float("nan"), "within_2sd": float("nan")}
+    z = (np.asarray(y_all, dtype=np.float64)[valid] - np.asarray(oof, dtype=np.float64)[valid]) / np.asarray(sd, dtype=np.float64)[valid]
+    return {
+        "mean_sd": float(np.mean(sd[valid])),
+        "z_std": float(np.std(z)),
+        "within_1sd": float(np.mean(np.abs(z) <= 1.0)),
+        "within_2sd": float(np.mean(np.abs(z) <= 2.0)),
+    }
+
+
+def _evaluate_target(
+    oof_by_arm: dict[str, np.ndarray],
+    sd_by_arm: dict[str, np.ndarray],
+    y_all: np.ndarray,
+    folds: list[list[int]],
+    idx_of: dict[int, int],
+    boot_idx: np.ndarray,
+    *,
+    margin: float,
+) -> dict[str, Any]:
     arms_out = {}
     for arm_id, oof in oof_by_arm.items():
         per_fold = [
             MP.metrics_of(oof[[idx_of[t] for t in f]], y_all[[idx_of[t] for t in f]])["rmse"] for f in folds
         ]
         arms_out[arm_id] = {
-            "reader_name": SR.ARM_SPECS[arm_id][0],
+            "reader_name": _arm_label(arm_id),
             **MP.metrics_of(oof, y_all),
             "ci95": MP._bootstrap_metric_ci(oof, y_all, boot_idx),
+            "uncertainty": _uncertainty_calibration(oof, sd_by_arm[arm_id], y_all),
             "per_fold_rmse": [float(v) for v in per_fold],
             "oof_pred": [float(v) for v in oof],
         }
@@ -419,6 +456,8 @@ def evaluate_cv(
     y_tu = np.array([turns49[t] for t in team_ids], dtype=np.float64)
     oof_wr = {a: np.zeros(n, dtype=np.float64) for a in arm_ids}
     oof_tu = {a: np.zeros(n, dtype=np.float64) for a in arm_ids}
+    sd_wr = {a: np.zeros(n, dtype=np.float64) for a in arm_ids}
+    sd_tu = {a: np.zeros(n, dtype=np.float64) for a in arm_ids}
     fit_times: dict[str, list[float]] = {a: [] for a in arm_ids}
     fold_meta: dict[str, list[dict[str, Any]]] = {a: [] for a in arm_ids}
     fold_models: dict[str, list[Any]] = {a: [] for a in arm_ids}
@@ -433,9 +472,11 @@ def evaluate_cv(
         te_idx = np.array([idx_of[t] for t in test_ids], dtype=np.int64)
         for arm_id in arm_ids:
             model = SR.fit_surrogate(arm_id, tr_teams, tr_wr, tr_tu, seed=seed + fi * 17)
-            pw, pt = model.predict(te_teams)
+            pw, sw, pt, st = model.predict_with_std(te_teams)
             oof_wr[arm_id][te_idx] = pw
+            sd_wr[arm_id][te_idx] = sw
             oof_tu[arm_id][te_idx] = pt
+            sd_tu[arm_id][te_idx] = st
             fit_times[arm_id].append(float(model.fit_seconds))
             fold_meta[arm_id].append({"fold": fi, "fit_seconds": round(float(model.fit_seconds), 4), **model.meta})
             if keep_models:
@@ -446,8 +487,8 @@ def evaluate_cv(
     result = {
         "n_teams": n,
         "folds": folds,
-        "wr49": _evaluate_target(oof_wr, y_wr, folds, idx_of, boot_idx, margin=WR_MARGIN),
-        "turns49": _evaluate_target(oof_tu, y_tu, folds, idx_of, boot_idx, margin=TURNS_MARGIN),
+        "wr49": _evaluate_target(oof_wr, sd_wr, y_wr, folds, idx_of, boot_idx, margin=WR_MARGIN),
+        "turns49": _evaluate_target(oof_tu, sd_tu, y_tu, folds, idx_of, boot_idx, margin=TURNS_MARGIN),
         "fit_seconds_per_fold": {
             a: {"mean": round(float(np.mean(v)), 4), "total": round(float(np.sum(v)), 4), "per_fold": [round(x, 4) for x in v]}
             for a, v in fit_times.items()
@@ -497,16 +538,35 @@ def _find_spread_swap(slots: list[dict[str, Any]], rng: random.Random) -> tuple[
     return rng.choice(pairs) if pairs else None
 
 
-def _swap_items(slots: list[dict[str, Any]], i: int, j: int) -> list[dict[str, Any]]:
+def _swap_slot_field(slots: list[dict[str, Any]], i: int, j: int, field: str) -> list[dict[str, Any]]:
     out = [copy.deepcopy(s) for s in slots]
-    out[i]["item"], out[j]["item"] = out[j]["item"], out[i]["item"]
+    out[i][field], out[j][field] = out[j][field], out[i][field]
     return out
+
+
+def _swap_items(slots: list[dict[str, Any]], i: int, j: int) -> list[dict[str, Any]]:
+    return _swap_slot_field(slots, i, j, "item")
 
 
 def _swap_spreads(slots: list[dict[str, Any]], i: int, j: int) -> list[dict[str, Any]]:
-    out = [copy.deepcopy(s) for s in slots]
-    out[i]["evs"], out[j]["evs"] = out[j]["evs"], out[i]["evs"]
-    return out
+    return _swap_slot_field(slots, i, j, "evs")
+
+
+def _single_pokemon_sp_edit(slots: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Move 16 Stat Points from one Pokemon's highest invested stat into an under-invested stat (same total SP)."""
+    for idx, slot in enumerate(slots):
+        evs = dict(slot.get("evs") or {})
+        hi_stat = max(STATS, key=lambda st: int(evs.get(st, 0)))
+        lo_stat = min(STATS, key=lambda st: int(evs.get(st, 0)))
+        hi_val, lo_val = int(evs.get(hi_stat, 0)), int(evs.get(lo_stat, 0))
+        shift = min(16, hi_val, 32 - lo_val)
+        if hi_stat != lo_stat and shift >= 8:
+            out = [copy.deepcopy(s) for s in slots]
+            out[idx]["evs"] = dict(evs)
+            out[idx]["evs"][hi_stat] = hi_val - shift
+            out[idx]["evs"][lo_stat] = lo_val + shift
+            return out
+    return None
 
 
 def _build_swap_pairs(team_ids: list[int], teams: dict[int, list[dict[str, Any]]], *, n: int = SWAP_N, seed: int = SEED):
@@ -514,7 +574,7 @@ def _build_swap_pairs(team_ids: list[int], teams: dict[int, list[dict[str, Any]]
     order = list(team_ids)
     rng.shuffle(order)
 
-    general_items, clean_dead, spreads = [], [], []
+    general_items, clean_dead, spreads, single_sp = [], [], [], []
     for tid in order:
         slots = teams[tid]
         if len(general_items) < n:
@@ -529,7 +589,11 @@ def _build_swap_pairs(team_ids: list[int], teams: dict[int, list[dict[str, Any]]
             sp = _find_spread_swap(slots, rng)
             if sp is not None:
                 spreads.append((tid, slots, _swap_spreads(slots, *sp), 0))
-    return general_items, clean_dead, spreads
+        if len(single_sp) < n:
+            edited = _single_pokemon_sp_edit(slots)
+            if edited is not None:
+                single_sp.append((tid, slots, edited, 0))
+    return general_items, clean_dead, spreads, single_sp
 
 
 def _canonical_kingambit_whimsicott_pair() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -597,20 +661,28 @@ def run_swap_probes(
     n: int = SWAP_N,
     seed: int = SEED,
 ) -> dict[str, Any]:
-    """Run out-of-fold general item-swap, clean->dead item-swap, spread-swap, and canonical Kingambit/Whimsicott probes."""
+    """Run out-of-fold item-swap, spread-swap, single-Pokemon SP edit, and canonical Kingambit/Whimsicott probes."""
     fold_of = {tid: fi for fi, f in enumerate(folds) for tid in f}
-    general_items, clean_dead, spreads = _build_swap_pairs(team_ids, teams, n=n, seed=seed)
+    general_items, clean_dead, spreads, single_sp = _build_swap_pairs(team_ids, teams, n=n, seed=seed)
     added_dead = np.array([row[3] for row in clean_dead], dtype=np.float64)
     canon_clean, canon_swap = _canonical_kingambit_whimsicott_pair()
 
-    out = {"general_item_swap": {}, "clean_to_dead_item_swap": {}, "spread_swap": {}, "canonical_kingambit_whimsicott": {}}
+    out = {
+        "general_item_swap": {},
+        "clean_to_dead_item_swap": {},
+        "spread_swap": {},
+        "single_sp_edit": {},
+        "canonical_kingambit_whimsicott": {},
+    }
     for arm_id, models in fold_models.items():
         gw, gt = _score_swap_pairs_oof(general_items, fold_of, models)
         cw, ct = _score_swap_pairs_oof(clean_dead, fold_of, models)
         sw, st = _score_swap_pairs_oof(spreads, fold_of, models)
+        ew, et = _score_swap_pairs_oof(single_sp, fold_of, models)
         out["general_item_swap"][arm_id] = _summarize_deltas(gw, gt, None, seed)
         out["clean_to_dead_item_swap"][arm_id] = _summarize_deltas(cw, ct, added_dead, seed)
         out["spread_swap"][arm_id] = _summarize_deltas(sw, st, None, seed)
+        out["single_sp_edit"][arm_id] = _summarize_deltas(ew, et, None, seed)
 
         pw, pt = full_models[arm_id].predict([canon_clean, canon_swap])
         out["canonical_kingambit_whimsicott"][arm_id] = {
@@ -657,33 +729,52 @@ def benchmark_full_refit_and_inference(
     return models, speed
 
 
+def _arm_eligibility(arm_id: str, payload: dict[str, Any]) -> dict[str, bool]:
+    std_w = payload["standard_cv"]["wr49"]
+    std_t = payload["standard_cv"]["turns49"]
+    cd = payload["swap_probes"]["clean_to_dead_item_swap"][arm_id]
+    sp = payload["swap_probes"]["spread_swap"][arm_id]
+    se = payload["swap_probes"]["single_sp_edit"][arm_id]
+    inv = payload["preflight"]["invariance_slot_order"]["per_arm"][arm_id]
+    spd = payload["speed"][arm_id]
+    if arm_id == "surr_ridge_bag49":
+        wr_ok, tu_ok = True, True
+    else:
+        ck = f"{arm_id}_minus_surr_ridge_bag49"
+        wr_ok = std_w["comparisons"][ck]["rmse"]["ci95"][1] <= WR_MARGIN
+        tu_ok = std_t["comparisons"][ck]["rmse"]["ci95"][1] <= TURNS_MARGIN
+    return {
+        "slot_invariance": bool(inv["passed"]),
+        "win_rate_non_inferior": bool(wr_ok),
+        "turns_non_inferior": bool(tu_ok),
+        "dead_item_sign_aligned": bool(cd["wr_nonzero_share"] > 0.0 and cd["wr_mean_delta"] < 0.0 and cd["wr_mean_delta_ci95"][1] < 0.0),
+        "spread_and_sp_sensitive": bool(sp["wr_nonzero_share"] > 0.0 and se["wr_nonzero_share"] > 0.0),
+        "refit_under_60s": bool(spd["fit_500_seconds"] < 60.0),
+    }
+
+
 def decide_winner(payload: dict[str, Any]) -> dict[str, Any]:
-    """Apply #507 decision rule over the 4 confirmatory arms."""
+    """Apply pre-registered decision rule over the 4 confirmatory arms (including explicit refutation)."""
     std_wr = payload["standard_cv"]["wr49"]["arms"]
     std_tu = payload["standard_cv"]["turns49"]["arms"]
     grp_wr = payload["grouped_cv"]["wr49"]["arms"]
     grp_tu = payload["grouped_cv"]["turns49"]["arms"]
     cd = payload["swap_probes"]["clean_to_dead_item_swap"]
-    sp = payload["swap_probes"]["spread_swap"]
-    inv = payload["preflight"]["invariance_slot_order"]["per_arm"]
     spd = payload["speed"]
 
-    eligible = []
-    for arm_id in SR.PRIMARY_ARMS:
-        passes_inv = bool(inv[arm_id]["passed"])
-        passes_item = cd[arm_id]["wr_nonzero_share"] > 0.0 and cd[arm_id]["wr_mean_delta"] < 0.0 and cd[arm_id]["wr_mean_delta_ci95"][1] < 0.0
-        passes_spread = sp[arm_id]["wr_nonzero_share"] > 0.0
-        passes_speed = spd[arm_id]["fit_500_seconds"] < 60.0
-        if passes_inv and passes_item and passes_spread and passes_speed:
-            eligible.append(arm_id)
+    checks = {arm_id: _arm_eligibility(arm_id, payload) for arm_id in SR.PRIMARY_ARMS}
+    eligible = [arm_id for arm_id in SR.PRIMARY_ARMS if arm_id != "surr_ridge_bag49" and all(checks[arm_id].values())]
+    if not eligible:
+        return {"status": "refuted", "eligible_arms": [], "eligibility": checks, "winner_arm": None}
 
-    pool = eligible if eligible else list(SR.PRIMARY_ARMS)
-    winner = min(pool, key=lambda a: (std_wr[a]["rmse"], grp_wr[a]["rmse"], std_tu[a]["rmse"]))
+    winner = min(eligible, key=lambda a: (std_wr[a]["rmse"], grp_wr[a]["rmse"], std_tu[a]["rmse"]))
     return {
+        "status": "winner_selected",
         "eligible_arms": eligible,
+        "eligibility": checks,
         "winner_arm": winner,
-        "winner_reader_name": SR.ARM_SPECS[winner][0],
-        "map_elites_name": MAP_ELITES_NAMES[winner],
+        "winner_reader_name": _arm_label(winner),
+        "map_elites_name": SR.ARM_SPECS[winner].map_elites_name,
         "winner_wr49_rmse": round(std_wr[winner]["rmse"], 4),
         "winner_grouped_wr49_rmse": round(grp_wr[winner]["rmse"], 4),
         "winner_turns49_rmse": round(std_tu[winner]["rmse"], 4),
@@ -749,6 +840,8 @@ def run_benchmark(con, *, pilot_dir: Path = PILOT_DIR, out_dir: Path = OUT) -> d
     preflight["invariance_slot_order"] = probe_slot_order_invariance(full_models, inv_teams, seed=SEED)
     preflight["repeat"] = _probe_repeat_determinism(data, folds, standard_cv)
     preflight["all_passed"] = all(v["passed"] for k, v in preflight.items() if k != "all_passed")
+    if not preflight["all_passed"]:
+        raise RuntimeError(f"Post-fit preflight probe failed: {json.dumps(preflight, indent=1)}")
 
     swap_probes = run_swap_probes(data["team_ids"], data["teams"], folds, fold_models, full_models, n=SWAP_N, seed=SEED)
     payload: dict[str, Any] = {
@@ -790,7 +883,7 @@ def _chart_teaser(payload: dict[str, Any], path: Path) -> Path:
     cd = payload["swap_probes"]["clean_to_dead_item_swap"]
     floor = payload["battle_noise_floor"]["wr49_rmse_floor"]
     order = list(SR.PRIMARY_ARMS)
-    names = [SHORT_LABELS[k] for k in order]
+    names = [_arm_short(k) for k in order]
     series = [
         {
             "name": "5-fold win-rate RMSE",
@@ -799,29 +892,29 @@ def _chart_teaser(payload: dict[str, Any], path: Path) -> Path:
             "yAxisIndex": 0,
             "barWidth": 24,
             "emphasis": {"focus": "series"},
-            "data": [{"value": round(wr_arms[k]["rmse"], 4), "itemStyle": {"color": COLORS[k]}} for k in order[::-1]],
+            "data": [{"value": round(wr_arms[k]["rmse"], 4), "itemStyle": {"color": _arm_color(k)}} for k in order[::-1]],
             "label": {"show": True, "position": "right", "formatter": "js:p => p.value.toFixed(4)", "fontSize": 11.5},
             "markLine": {
                 "silent": True,
                 "symbol": "none",
-                "lineStyle": {"color": COLORS["floor"], "type": "dashed", "width": 1.8},
-                "label": {"formatter": f"2-battle floor {floor:.3f}", "color": COLORS["floor"], "position": "end", "fontSize": 11},
+                "lineStyle": {"color": FLOOR_COLOR, "type": "dashed", "width": 1.8},
+                "label": {"formatter": f"2-battle floor {floor:.3f}", "color": FLOOR_COLOR, "position": "end", "fontSize": 11},
                 "data": [{"xAxis": round(floor, 4)}],
             },
         },
         {
-            "name": "Clean->dead item swap delta (pp)",
+            "name": "Clean → dead item swap delta (pp)",
             "type": "bar",
             "xAxisIndex": 1,
             "yAxisIndex": 1,
             "barWidth": 24,
             "emphasis": {"focus": "series"},
-            "data": [{"value": round(100.0 * cd[k]["wr_mean_delta"], 2), "itemStyle": {"color": COLORS[k]}} for k in order[::-1]],
+            "data": [{"value": round(100.0 * cd[k]["wr_mean_delta"], 2), "itemStyle": {"color": _arm_color(k)}} for k in order[::-1]],
             "label": {"show": True, "position": "left", "formatter": "js:p => (p.value >= 0 ? '+' : '') + p.value.toFixed(2) + ' pp'", "fontSize": 11.5},
             "markArea": {
                 "silent": True,
                 "itemStyle": {"color": "rgba(21,128,61,0.12)"},
-                "label": {"formatter": "Real #489 penalty (-3.4 to -2.2 pp)", "color": COLORS["floor"], "position": "insideTop", "fontSize": 10.5},
+                "label": {"formatter": "Real dead-item penalty (−3.4 to −2.2 pp)", "color": FLOOR_COLOR, "position": "insideTop", "fontSize": 10.5},
                 "data": [[{"xAxis": -3.4}, {"xAxis": -2.2}]],
             },
         },
@@ -847,11 +940,13 @@ def _chart_teaser(payload: dict[str, Any], path: Path) -> Path:
         "series": series,
     }
     dec = payload["decision"]
-    title = f"{dec['winner_reader_name']} wins #507 ({dec['winner_wr49_rmse']:.4f} RMSE, {dec['winner_clean_to_dead_delta_pp']:+.2f} pp on dead-item swaps)"
-    subtitle = (
-        f"5-fold CV on 500 Foul Play pilot teams (49,000 policy-10 battles). Selected surrogate for #497 → {dec['map_elites_name']}."
-    )
-    note = "Left: 5-fold out-of-fold RMSE on weighted 49-opponent win rate. Right: mean predicted win-rate change across 50 out-of-fold clean → dead held-item swaps; green band marks #489's real Foul Play penalty (−2.2 to −3.4 pp/dead item)."
+    if dec.get("winner_arm"):
+        title = f"{dec['winner_reader_name']} wins ({dec['winner_wr49_rmse']:.4f} RMSE, {dec['winner_clean_to_dead_delta_pp']:+.2f} pp on dead-item swaps)"
+        subtitle = f"5-fold cross-validation on 500 Foul Play pilot teams (49,000 battles). Selected surrogate → {dec['map_elites_name']}."
+    else:
+        title = "No non-baseline surrogate cleared every pre-registered criterion"
+        subtitle = "5-fold cross-validation on 500 Foul Play pilot teams (49,000 battles)."
+    note = "Left: 5-fold out-of-fold RMSE on weighted 49-opponent win rate. Right: mean predicted win-rate change across 50 out-of-fold clean → dead held-item swaps; green band marks the measured within-lineup Foul Play dead-item penalty (−2.2 to −3.4 percentage points per dead item)."
     return write_chart(option, path, title=title, subtitle=subtitle, note=note, height=340)
 
 
@@ -859,7 +954,7 @@ def _chart_oof_rmse(payload: dict[str, Any], path: Path) -> Path:
     from echarts_chart import write_chart
 
     order = [*SR.PRIMARY_ARMS, "surr_train_mean"]
-    cats = [SHORT_LABELS[k] for k in order]
+    cats = [_arm_short(k) for k in order]
     std_w = payload["standard_cv"]["wr49"]["arms"]
     grp_w = payload["grouped_cv"]["wr49"]["arms"]
     std_t = payload["standard_cv"]["turns49"]["arms"]
@@ -877,8 +972,8 @@ def _chart_oof_rmse(payload: dict[str, Any], path: Path) -> Path:
             "label": {"show": True, "position": "top", "formatter": "js:p => p.value.toFixed(3)", "fontSize": 10},
             "markLine": {
                 "silent": True, "symbol": "none",
-                "lineStyle": {"color": COLORS["floor"], "type": "dashed", "width": 1.6},
-                "label": {"formatter": f"noise floor {nf['wr49_rmse_floor']:.3f}", "color": COLORS["floor"], "position": "insideEndTop", "fontSize": 10.5},
+                "lineStyle": {"color": FLOOR_COLOR, "type": "dashed", "width": 1.6},
+                "label": {"formatter": f"noise floor {nf['wr49_rmse_floor']:.3f}", "color": FLOOR_COLOR, "position": "insideEndTop", "fontSize": 10.5},
                 "data": [{"yAxis": round(nf["wr49_rmse_floor"], 4)}],
             },
         },
@@ -903,8 +998,8 @@ def _chart_oof_rmse(payload: dict[str, Any], path: Path) -> Path:
             "label": {"show": True, "position": "top", "formatter": "js:p => p.value.toFixed(2)", "fontSize": 10},
             "markLine": {
                 "silent": True, "symbol": "none",
-                "lineStyle": {"color": COLORS["floor"], "type": "dashed", "width": 1.6},
-                "label": {"formatter": f"noise floor {nf['turns49_rmse_floor']:.2f}", "color": COLORS["floor"], "position": "insideEndTop", "fontSize": 10.5},
+                "lineStyle": {"color": FLOOR_COLOR, "type": "dashed", "width": 1.6},
+                "label": {"formatter": f"noise floor {nf['turns49_rmse_floor']:.2f}", "color": FLOOR_COLOR, "position": "insideEndTop", "fontSize": 10.5},
                 "data": [{"yAxis": round(nf["turns49_rmse_floor"], 3)}],
             },
         },
@@ -944,7 +1039,7 @@ def _chart_oof_rmse(payload: dict[str, Any], path: Path) -> Path:
         option,
         path,
         title="Out-of-fold RMSE on 49-opponent win rate and mean battle turns (standard vs lineup-grouped folds)",
-        subtitle="Lower bars are better. Comparing standard 5-fold CV against lineup-grouped 5-fold CV (436 unseen 6-species lineups) confirms gains are not driven by repeated lineups.",
+        subtitle="Lower bars are better. Comparing standard 5-fold cross-validation against lineup-grouped 5-fold cross-validation (436 unseen 6-species lineups) confirms gains are not driven by repeated lineups.",
         note="Dashed green lines show the irreducible two-battle noise floors from game-0 vs game-1 split halves (0.0386 win rate; 0.2717 turns).",
         height=440,
     )
@@ -962,29 +1057,29 @@ def _chart_swap_sensitivity(payload: dict[str, Any], path: Path) -> Path:
         "surr_deepsets_mlp_raw",
         "surr_deepsets_mlp",
     ]
-    cats = [SHORT_LABELS[k] for k in order]
+    cats = [_arm_short(k) for k in order]
     cd = payload["swap_probes"]["clean_to_dead_item_swap"]
     sp = payload["swap_probes"]["spread_swap"]
     series = [
         {
-            "name": "Clean->dead swap mean delta (pp)",
+            "name": "Clean → dead swap mean delta (pp)",
             "type": "bar",
             "xAxisIndex": 0,
             "yAxisIndex": 0,
             "barWidth": 20,
             "emphasis": {"focus": "series"},
-            "data": [{"value": round(100.0 * cd[k]["wr_mean_delta"], 2), "itemStyle": {"color": COLORS[k]}} for k in order[::-1]],
+            "data": [{"value": round(100.0 * cd[k]["wr_mean_delta"], 2), "itemStyle": {"color": _arm_color(k)}} for k in order[::-1]],
             "label": {"show": True, "position": "left", "formatter": "js:p => (p.value >= 0 ? '+' : '') + p.value.toFixed(2) + ' pp'", "fontSize": 10.5},
         },
         {
-            "name": "Sign-aligned clean->dead share (%)",
+            "name": "Sign-aligned clean → dead share (%)",
             "type": "bar",
             "xAxisIndex": 1,
             "yAxisIndex": 1,
             "barWidth": 12,
             "emphasis": {"focus": "series"},
             "data": [round(100.0 * cd[k]["wr_negative_share"], 1) for k in order[::-1]],
-            "itemStyle": {"color": "#15803d"},
+            "itemStyle": {"color": FLOOR_COLOR},
             "label": {"show": True, "position": "right", "formatter": "js:p => p.value.toFixed(0) + '%'", "fontSize": 10},
         },
         {
@@ -1002,12 +1097,12 @@ def _chart_swap_sensitivity(payload: dict[str, Any], path: Path) -> Path:
     option = {
         "legend": {"top": 0},
         "title": [
-            {"text": "Mean win-rate shift on 50 clean->dead swaps (pp)", "left": "4%", "top": 28, "textStyle": {"fontSize": 12.5}},
+            {"text": "Mean win-rate shift on 50 clean → dead swaps (pp)", "left": "4%", "top": 28, "textStyle": {"fontSize": 12.5}},
             {"text": "Sign-aligned dead-item & nonzero spread-swap rates (%)", "left": "55%", "top": 28, "textStyle": {"fontSize": 12.5}},
         ],
         "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
         "grid": [
-            {"left": 188, "width": "28%", "top": 62, "bottom": 36},
+            {"left": 218, "width": "24%", "top": 62, "bottom": 36},
             {"left": "61%", "right": 34, "top": 62, "bottom": 36},
         ],
         "xAxis": [
@@ -1023,9 +1118,9 @@ def _chart_swap_sensitivity(payload: dict[str, Any], path: Path) -> Path:
     return write_chart(
         option,
         path,
-        title="Item-swap and Stat-Point spread-swap sensitivity: raw binding vs deterministic functional indicators",
-        subtitle="Bag-of-fields ridge is blind (0.00 pp, 0%). Comparing raw vs functional-indicator arms tests #489's question on learning dead-item penalties.",
-        note="All 50 clean->dead item swaps and 50 spread swaps are scored out-of-fold (each team evaluated by the fold model that never trained on it).",
+        title="Item-swap and Stat-Point spread-swap sensitivity: without vs with functional indicators",
+        subtitle="Bag-of-fields ridge is blind (0.00 pp, 0%). Adding deterministic functional indicators shifts every model from noisy sign alignment to a consistent negative dead-item penalty.",
+        note="All 50 clean → dead item swaps and 50 spread swaps are scored out-of-fold (each team evaluated by the fold model that never trained on it).",
         height=440,
     )
 
@@ -1042,19 +1137,19 @@ def _chart_speed_vs_accuracy(payload: dict[str, Any], path: Path) -> Path:
         rmse = wr_arms[arm_id]["rmse"]
         series.append(
             {
-                "name": SHORT_LABELS[arm_id],
+                "name": _arm_short(arm_id),
                 "type": "scatter",
                 "symbolSize": 18,
-                "itemStyle": {"color": COLORS[arm_id]},
+                "itemStyle": {"color": _arm_color(arm_id)},
                 "emphasis": {"focus": "series"},
                 "data": [[round(fit_s, 3), round(rmse, 4), round(pred_s, 3)]],
                 "label": {
                     "show": True,
                     "position": "top",
                     "distance": 8,
-                    "formatter": f"{SHORT_LABELS[arm_id]}\nfit {fit_s:.2f}s · 8k score {pred_s:.2f}s",
+                    "formatter": f"{_arm_short(arm_id)}\nfit {fit_s:.2f}s · 8k score {pred_s:.2f}s",
                     "fontSize": 11,
-                    "color": COLORS[arm_id],
+                    "color": _arm_color(arm_id),
                     "fontWeight": "bold",
                 },
             }
@@ -1062,18 +1157,18 @@ def _chart_speed_vs_accuracy(payload: dict[str, Any], path: Path) -> Path:
     option = {
         "tooltip": {
             "trigger": "item",
-            "formatter": "js:p => p.seriesName + '<br>500-team refit: ' + p.value[0].toFixed(2) + 's<br>wr49 RMSE: ' + p.value[1].toFixed(4) + '<br>8,000-team predict: ' + p.value[2].toFixed(2) + 's'",
+            "formatter": "js:p => p.seriesName + '<br>500-team refit: ' + p.value[0].toFixed(2) + 's<br>49-opponent win-rate RMSE: ' + p.value[1].toFixed(4) + '<br>8,000-team predict: ' + p.value[2].toFixed(2) + 's'",
         },
         "grid": {"left": 74, "right": 48, "top": 46, "bottom": 56},
         "xAxis": {"type": "log", "name": "500-team refit wall-clock time (seconds, log scale)", "nameLocation": "middle", "nameGap": 34, "min": 0.05, "max": 100},
-        "yAxis": {"type": "value", "name": "5-fold wr49 RMSE (lower is better)", "min": 0.083, "max": 0.0915},
+        "yAxis": {"type": "value", "name": "5-fold 49-opponent win-rate RMSE (lower is better)", "min": 0.083, "max": 0.0915},
         "series": series,
     }
     return write_chart(
         option,
         path,
         title="Online MAP-Elites speed vs accuracy: 500-team refit time and 8,000-child batch scoring",
-        subtitle="Lower-left is faster and more accurate. Every arm stays well below the 60-second online refit budget (8-9 refits per MAP-Elites run).",
+        subtitle="Lower-left is faster and more accurate. Every arm stays well below the 60-second online refit budget (8–9 refits per MAP-Elites run).",
         note="Measured on local laptop CPU (single-threaded XGBoost / CPU PyTorch Deep Sets 3-MLP / closed-form LOOCV ridge).",
         height=390,
     )
@@ -1092,70 +1187,103 @@ def write_storyboard_figures(payload: dict[str, Any], out_dir: Path) -> list[Pat
 
 
 # ---------------------------------------------------------------- Markdown report
+def _fmt_gap(comparisons: dict[str, Any], arm_id: str, digits: int = 4) -> str:
+    if arm_id == "surr_ridge_bag49":
+        return "baseline"
+    ck = f"{arm_id}_minus_surr_ridge_bag49"
+    c = comparisons[ck]["rmse"]
+    return f"{c['diff']:+.{digits}f} [{c['ci95'][0]:+.{digits}f}, {c['ci95'][1]:+.{digits}f}] ({comparisons[ck]['folds_better']}/5)"
+
+
+def _format_cv_tables(payload: dict[str, Any]) -> list[str]:
+    std_w, std_t = payload["standard_cv"]["wr49"], payload["standard_cv"]["turns49"]
+    grp_w, grp_t = payload["grouped_cv"]["wr49"], payload["grouped_cv"]["turns49"]
+    spd = payload["speed"]
+    rows = [
+        "### 1. 49-opponent win-rate cross-validation (standard & lineup-grouped 5-fold)",
+        "",
+        "| Reader name | Code ID | RMSE [95% CI] | Paired gap vs baseline [95% CI] | MAE | Pearson *r* / Spearman ρ | Grouped RMSE (gap) | Uncertainty *z*-SD (within 2 SD) | Refit 500 (s) | Score 8k (s) |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for arm_id in ALL_RUN_ARMS:
+        aw, gw = std_w["arms"][arm_id], grp_w["arms"][arm_id]
+        u = aw["uncertainty"]
+        u_txt = "—" if np.isnan(u["z_std"]) else f"{u['z_std']:.2f} ({100.0 * u['within_2sd']:.0f}%)"
+        g_gap = "baseline" if arm_id == "surr_ridge_bag49" else f"{grp_w['comparisons'][f'{arm_id}_minus_surr_ridge_bag49']['rmse']['diff']:+.4f}"
+        rows.append(
+            f"| {aw['reader_name']} | `{arm_id}` | **{aw['rmse']:.4f}** [{aw['ci95']['rmse'][0]:.4f}, {aw['ci95']['rmse'][1]:.4f}] | "
+            f"{_fmt_gap(std_w['comparisons'], arm_id, 4)} | {aw['mae']:.4f} | {aw['pearson_r']:.3f} / {aw['spearman_rho']:.3f} | "
+            f"{gw['rmse']:.4f} ({g_gap}) | {u_txt} | {spd[arm_id]['fit_500_seconds']:.2f} | {spd[arm_id]['predict_8000_seconds']:.2f} |"
+        )
+    rows.extend(
+        [
+            "",
+            "### 2. Mean battle length in turns cross-validation (standard & lineup-grouped 5-fold)",
+            "",
+            "| Reader name | Code ID | Turns RMSE [95% CI] | Paired gap vs baseline [95% CI] | Turns MAE | Turns Pearson *r* / Spearman ρ | Grouped turns RMSE (gap) |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for arm_id in ALL_RUN_ARMS:
+        at, gt = std_t["arms"][arm_id], grp_t["arms"][arm_id]
+        g_gap = "baseline" if arm_id == "surr_ridge_bag49" else f"{grp_t['comparisons'][f'{arm_id}_minus_surr_ridge_bag49']['rmse']['diff']:+.3f}"
+        rows.append(
+            f"| {at['reader_name']} | `{arm_id}` | **{at['rmse']:.3f}** [{at['ci95']['rmse'][0]:.3f}, {at['ci95']['rmse'][1]:.3f}] | "
+            f"{_fmt_gap(std_t['comparisons'], arm_id, 3)} | {at['mae']:.3f} | {at['pearson_r']:.3f} / {at['spearman_rho']:.3f} | "
+            f"{gt['rmse']:.3f} ({g_gap}) |"
+        )
+    return rows
+
+
 def format_markdown_report(payload: dict[str, Any]) -> str:
     """Format a result-first Markdown summary for issue #507."""
     dec = payload["decision"]
-    std_w = payload["standard_cv"]["wr49"]
-    std_t = payload["standard_cv"]["turns49"]
-    grp_w = payload["grouped_cv"]["wr49"]
-    grp_t = payload["grouped_cv"]["turns49"]
     cd = payload["swap_probes"]["clean_to_dead_item_swap"]
     gen = payload["swap_probes"]["general_item_swap"]
     sp = payload["swap_probes"]["spread_swap"]
+    se = payload["swap_probes"]["single_sp_edit"]
     canon = payload["swap_probes"]["canonical_kingambit_whimsicott"]
-    spd = payload["speed"]
     nf = payload["battle_noise_floor"]
+    inv = payload["preflight"]["invariance_slot_order"]["per_arm"]
 
-    lines = [
-        f"**Decision:** **{dec['winner_reader_name']}** (`{dec['winner_arm']}`) wins the #507 Foul Play surrogate benchmark -> name the surrogate-assisted MAP-Elites arms **{dec['map_elites_name']}**.",
-        "",
-        f"On 5-fold cross-validation over the 500 Foul Play pilot teams (`49,000` stored `policy_id = 10` battles, `0` new battles; two-battle noise floors `{nf['wr49_rmse_floor']:.4f}` win rate and `{nf['turns49_rmse_floor']:.4f}` turns), **{dec['winner_reader_name']}** achieves **49-opponent win-rate RMSE `{dec['winner_wr49_rmse']:.4f}`** (lineup-grouped `{dec['winner_grouped_wr49_rmse']:.4f}`), **battle-turns RMSE `{dec['winner_turns49_rmse']:.4f}`** (lineup-grouped `{dec['winner_grouped_turns49_rmse']:.4f}`), exact `0.0` slot-order invariance, **`{dec['winner_clean_to_dead_delta_pp']:+.2f} pp`** mean win-rate shift on 50 out-of-fold clean->dead held-item swaps, and **`{dec['winner_fit_500_seconds']:.2f} s`** full 500-team refit time.",
-        "",
-        "### 1. 5-fold cross-validation on 49-opponent win rate & mean battle turns",
-        "",
-        "| Reader name | Code ID | Win-rate RMSE [95% CI] | Gap vs bag-of-fields [95% CI] | Grouped WR RMSE | Turns RMSE [95% CI] | Grouped Turns RMSE | WR *r* / ρ | Refit 500 (s) | Score 8k (s) |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    for arm_id in (*SR.PRIMARY_ARMS, "surr_train_mean", *SR.ABLATION_ARMS):
-        aw = std_w["arms"][arm_id]
-        at = std_t["arms"][arm_id]
-        gw = grp_w["arms"][arm_id]
-        gt = grp_t["arms"][arm_id]
-        ck = f"{arm_id}_minus_surr_ridge_bag49"
-        if arm_id == "surr_ridge_bag49":
-            gap = "baseline"
-        else:
-            c = std_w["comparisons"][ck]["rmse"]
-            gap = f"{c['diff']:+.4f} [{c['ci95'][0]:+.4f}, {c['ci95'][1]:+.4f}] ({std_w['comparisons'][ck]['folds_better']}/5)"
-        lines.append(
-            f"| {aw['reader_name']} | `{arm_id}` | **{aw['rmse']:.4f}** [{aw['ci95']['rmse'][0]:.4f}, {aw['ci95']['rmse'][1]:.4f}] | "
-            f"{gap} | {gw['rmse']:.4f} | **{at['rmse']:.3f}** [{at['ci95']['rmse'][0]:.3f}, {at['ci95']['rmse'][1]:.3f}] | "
-            f"{gt['rmse']:.3f} | {aw['pearson_r']:.3f} / {aw['spearman_rho']:.3f} | "
-            f"{spd[arm_id]['fit_500_seconds']:.2f} | {spd[arm_id]['predict_8000_seconds']:.2f} |"
+    if dec.get("winner_arm"):
+        lead = (
+            f"**Decision:** **{dec['winner_reader_name']}** (`{dec['winner_arm']}`) wins the Foul Play surrogate benchmark → "
+            f"name the surrogate-assisted MAP-Elites arms **{dec['map_elites_name']}**."
         )
+        summary = (
+            f"On 5-fold cross-validation over the 500 Foul Play pilot teams (`49,000` stored battles, `0` new battles; "
+            f"two-battle noise floors `{nf['wr49_rmse_floor']:.4f}` win rate and `{nf['turns49_rmse_floor']:.4f}` turns), "
+            f"**{dec['winner_reader_name']}** achieves **49-opponent win-rate RMSE `{dec['winner_wr49_rmse']:.4f}`** "
+            f"(lineup-grouped `{dec['winner_grouped_wr49_rmse']:.4f}`), **battle-turns RMSE `{dec['winner_turns49_rmse']:.4f}`** "
+            f"(lineup-grouped `{dec['winner_grouped_turns49_rmse']:.4f}`), exact `0.0` slot-order invariance, "
+            f"**`{dec['winner_clean_to_dead_delta_pp']:+.2f} pp`** mean win-rate shift on 50 out-of-fold clean → dead held-item swaps, "
+            f"and **`{dec['winner_fit_500_seconds']:.2f} s`** full 500-team refit time."
+        )
+    else:
+        lead = "**Decision:** Refuted — no non-baseline surrogate cleared every pre-registered criterion."
+        summary = f"Evaluated on 500 Foul Play pilot teams (`49,000` stored battles; noise floors `{nf['wr49_rmse_floor']:.4f}` win rate and `{nf['turns49_rmse_floor']:.4f}` turns)."
+
+    lines = [lead, "", summary, "", *_format_cv_tables(payload)]
     lines.extend(
         [
             "",
-            "### 2. Slot-order invariance, item-swap, and Stat-Point spread-swap probes",
+            "### 3. Slot-order invariance, item-swap, spread-swap, and single-Pokémon Stat Point edit probes",
             "",
-            "All 50-team swap probes are scored out-of-fold; the canonical `Kingambit @ Black Glasses` + `Whimsicott @ Focus Sash` swap is scored on the full 500-team model. Real #489 within-lineup Foul Play dead-item penalty: `-2.2` to `-3.4 pp` per dead item.",
+            "All 50-team perturbation probes are scored out-of-fold; the canonical `Kingambit @ Black Glasses` + `Whimsicott @ Focus Sash` swap is scored on the full 500-team model. Measured within-lineup Foul Play dead-item penalty: `−2.2` to `−3.4 pp` per dead item.",
             "",
-            "| Reader name | Code ID | Slot-order max diff | General item swap nonzero | Clean->dead nonzero | Clean->dead sign-aligned (<0) | Clean->dead mean delta [95% CI] | Kingambit/Whimsicott swap | Spread swap nonzero |",
+            "| Reader name | Code ID | Slot-order max diff | General item swap nonzero | Clean → dead sign-aligned (<0) | Clean → dead mean delta [95% CI] | Kingambit/Whimsicott swap | Spread swap nonzero | Single-Pokémon SP edit nonzero |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
-    inv = payload["preflight"]["invariance_slot_order"]["per_arm"]
     for arm_id in (*SR.PRIMARY_ARMS, *SR.ABLATION_ARMS):
-        c_arm = cd[arm_id]
-        g_arm = gen[arm_id]
-        s_arm = sp[arm_id]
-        kw = canon[arm_id]
+        c_arm, g_arm, s_arm, e_arm, kw = cd[arm_id], gen[arm_id], sp[arm_id], se[arm_id], canon[arm_id]
         ci_lo, ci_hi = [100.0 * v for v in c_arm["wr_mean_delta_ci95"]]
         lines.append(
-            f"| {SR.ARM_SPECS[arm_id][0]} | `{arm_id}` | {max(inv[arm_id]['max_wr_diff'], inv[arm_id]['max_turns_diff']):.1f} | "
-            f"{100.0 * g_arm['wr_nonzero_share']:.0f}% | {100.0 * c_arm['wr_nonzero_share']:.0f}% | "
-            f"{100.0 * c_arm['wr_negative_share']:.0f}% | **{100.0 * c_arm['wr_mean_delta']:+.2f} pp** [{ci_lo:+.2f}, {ci_hi:+.2f}] | "
-            f"{100.0 * kw['delta_wr']:+.2f} pp | {100.0 * s_arm['wr_nonzero_share']:.0f}% |"
+            f"| {_arm_label(arm_id)} | `{arm_id}` | {max(inv[arm_id]['max_wr_diff'], inv[arm_id]['max_turns_diff']):.1f} | "
+            f"{100.0 * g_arm['wr_nonzero_share']:.0f}% | {100.0 * c_arm['wr_negative_share']:.0f}% | "
+            f"**{100.0 * c_arm['wr_mean_delta']:+.2f} pp** [{ci_lo:+.2f}, {ci_hi:+.2f}] | "
+            f"{100.0 * kw['delta_wr']:+.2f} pp | {100.0 * s_arm['wr_nonzero_share']:.0f}% | {100.0 * e_arm['wr_nonzero_share']:.0f}% |"
         )
     return "\n".join(lines) + "\n"
 
