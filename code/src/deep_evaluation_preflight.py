@@ -32,7 +32,7 @@ TOP50_BAND, UNIFORM_BAND = (0.40, 0.60), (0.005, 0.05)     # "near 0.50" and "ne
 # Issue #460, fixed before any Foul Play control battle: top-50 teams near 0.50, uniform-legal teams far below the cut. Foul Play
 # plays weak teams better than behaviour cloning (#447: label mean 0.262 against 0.309 is the generated teams, not uniform ones),
 # so the uniform band is "under 0.10", not "near 0.015".
-FP_UNIFORM_BAND, FP_PROBE_DEPTH, FP_CUT_TOLERANCE = (0.0, 0.10), 4, 0.0005
+FP_UNIFORM_BAND, FP_PROBE_DEPTH, FP_CUT_TOLERANCE, FP_CUT_MIN_BATTLES = (0.0, 0.10), 4, 0.0005, 8
 
 
 def private(name):
@@ -198,13 +198,17 @@ def fp_policy(runner):
 
 def fp_cut():
     """The elite cut recomputed from complete meta x meta cells in the labels database, against the value line_up_yield.FP_CUT holds;
-    prefers L.FP_REFERENCE_POLICY when complete and otherwise falls back to historical policy 10 (#447), alongside behaviour cloning (policy 8)."""
+    prefers L.FP_REFERENCE_POLICY when complete (>= 8 battles/pair across all pairs) and otherwise falls back to historical policy 10
+    (#447), alongside behaviour cloning (policy 8)."""
     import sqlite3
     con = sqlite3.connect(f"file:{L.LABELS_DB}?mode=ro", uri=True)
     try:
         cut_policy_id = L.FP_REFERENCE_POLICY
         try:
             fp, pairs, fewest = L.meta_cut(con, cut_policy_id)
+            if (fewest is None or fewest < FP_CUT_MIN_BATTLES) and cut_policy_id != L.FP_HISTORICAL_CUT_POLICY:
+                cut_policy_id = L.FP_HISTORICAL_CUT_POLICY
+                fp, pairs, fewest = L.meta_cut(con, cut_policy_id)
         except SystemExit:
             if cut_policy_id == L.FP_HISTORICAL_CUT_POLICY:
                 raise
@@ -214,9 +218,10 @@ def fp_cut():
     finally:
         con.close()
     return dict(foul_play_cut=fp, cut_policy_id=cut_policy_id, reference_policy_id=L.FP_REFERENCE_POLICY,
+                used_historical_fallback=(cut_policy_id != L.FP_REFERENCE_POLICY),
                 pairs=pairs, fewest_battles_in_a_pair=fewest, behaviour_cloning_cut_same_definition=bc,
                 behaviour_cloning_pairs=bc_pairs, stored_cut=L.FP_CUT, bc_cut_in_use=L.CUT,
-                passed=bool(abs(fp - L.FP_CUT) <= FP_CUT_TOLERANCE and pairs == 1176 and fewest >= 8),
+                passed=bool(abs(fp - L.FP_CUT) <= FP_CUT_TOLERANCE and pairs == 1176 and fewest is not None and fewest >= FP_CUT_MIN_BATTLES),
                 note="a complete round robin without ties averages 0.500 under any policy, so this definition does not give 0.531")
 
 

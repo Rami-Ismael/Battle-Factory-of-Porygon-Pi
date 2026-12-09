@@ -190,14 +190,18 @@ def comment(results, url=None):
                      f"{s['held_at_4']} | {s['held_at_16']} | {s['held_to_not_held']} | {s['not_held_to_held']} | {s['correlation']:.2f} | "
                      f"{verdict_line(gg, s)} |")
     if L.FOUL_PLAY:
+        pids = {int(s["reference_policy_id"]) for _, s in results if s.get("reference_policy_id") is not None}
+        if len(pids) > 1:
+            raise SystemExit(f"cannot combine Foul Play results from multiple policies: {sorted(pids)}")
+        pid = next(iter(pids)) if pids else L.FP_REFERENCE_POLICY
         lines += ["", "Read at the behaviour-cloning cut 0.531 instead (exploratory, same battles):", "",
                   "| Guidance | Flips | Flip share (95% interval) | Predicted | Held at 4 | Held at 16 |", "| --- | --- | --- | --- | --- | --- |"]
         for gg, s in results:
             b = s["at_bc_cut"]; lo2, hi2 = b["flip_share_interval"]
             lines.append(f"| {gg} | {b['flips']} | {b['flip_share']:.3f} ({lo2:.3f} to {hi2:.3f}) | {b['predicted']:.3f} | {b['held_at_4']} | {b['held_at_16']} |")
         lines += ["", f"Scorer: Foul Play deterministic argmax (30,000 iterations, 1 sample) on both sides, the same policy row as policy "
-                  f"{L.FP_REFERENCE_POLICY} in `{L.LABELS_DB.name}`; slots shuffled; the 49 distinct top-50 meta teams with the duplicated one weighted twice. "
-                  f"Elite cut {CUT_TEXT}: a top-50 meta team's mean win rate against the other 49 from #447's 1,176 meta x meta pairs. "
+                  f"{pid} in `{L.LABELS_DB.name}`; slots shuffled; the 49 distinct top-50 meta teams with the duplicated one weighted twice. "
+                  f"Elite cut {CUT_TEXT}: a top-50 meta team's mean win rate against the other 49 from 1,176 complete meta x meta pairs. "
                   f"Both depths battled afresh: {SHALLOW} on seed {L.FP_SEEDS[L.PER_CELL]}, {DEEP} on seed {L.FP_SEEDS[L.DEEP_DEPTH]}, each in a "
                   f"database of its own. Teams: #345's, the stored best team per elite line-up. Results: "
                   f"`~/vgc-data/results/line_up_yield_<grid>_fp_d4.json` and `_fp_d16.json`. "
@@ -212,13 +216,15 @@ def comment(results, url=None):
 
 def prediction_comment(model):
     """Foul Play: the flip share battle noise predicts, posted after the 4-battle re-battle and before any 16-battle result."""
-    pr = json.load(open(L.fresh_path(model, L.PER_CELL)))["prediction"]
+    data = json.load(open(L.fresh_path(model, L.PER_CELL)))
+    pr = data["prediction"]
+    pid = int(pr["reference_policy_id"]) if pr.get("reference_policy_id") is not None else L.stored_reference_policy_id(data)
     a, b = pr["predicted"]["interval_90"]
     g = L.DEEP_GRIDS.get(model, model)
     return "\n".join([
         f"**Prediction before the {DEEP} re-battle, guidance {g}: battle noise alone predicts {pr['predicted']['mean']:.3f} of "
         f"{pr['line_ups']} elite line-ups flip verdict (90% of draws {a:.3f} to {b:.3f}).**", "",
-        f"Made {pr['made']} from the {SHALLOW} Foul Play re-battle, before any {DEEP} battle. {pr['held_at_4']} line-ups hold at the "
+        f"Made {pr['made']} from the {SHALLOW} Foul Play re-battle (policy {pid}), before any {DEEP} battle. {pr['held_at_4']} line-ups hold at the "
         f"Foul Play elite cut {pr['cut']:.3f}; {pr['near_cut_at_4']} score within 0.036 of it. Each team's true win rate is drawn from a "
         f"normal empirical-Bayes posterior fitted to the spread of the {SHALLOW} scores (mean {pr['mean_at_4']:.3f}, SD {pr['sd_at_4']:.3f}), "
         f"then given a fresh {DEEP} score. A flat prior gives {pr['predicted_flat_prior']['mean']:.3f}; at the behaviour-cloning cut 0.531 "
@@ -231,7 +237,18 @@ def results_so_far():
     for model, g in L.DEEP_GRIDS.items():
         p = L.fresh_path(model, L.DEEP_DEPTH)
         if p.exists() and "flips" in (d := json.load(open(p))):
-            out.append((g, d["flips"]))
+            blk = dict(d["flips"])
+            if L.FOUL_PLAY:
+                deep_pid = L.stored_reference_policy_id(d)
+                sp = L.fresh_path(model, L.PER_CELL)
+                if sp.exists():
+                    shallow_pid = L.stored_reference_policy_id(json.load(open(sp)))
+                    if shallow_pid != deep_pid:
+                        raise SystemExit(f"{model}: 4-battle results used policy {shallow_pid}, 16-battle used policy {deep_pid}")
+                blk.setdefault("reference_policy_id", deep_pid)
+            out.append((g, blk))
+    if L.FOUL_PLAY and len({s["reference_policy_id"] for _, s in out}) > 1:
+        raise SystemExit(f"cannot combine Foul Play results from multiple policies: {sorted({s['reference_policy_id'] for _, s in out})}")
     return out
 
 

@@ -219,12 +219,43 @@ def cohort(model):
     return candidates([t for t in grid_teams(model) if t["ask"] in VIEWS["all_23_asks"]])
 
 
+def stored_reference_policy_id(data):
+    """Foul Play reference_policy_id recorded in a results dict; legacy #460 Foul Play files without the key came from policy 10."""
+    val = data.get("reference_policy_id")
+    return FP_HISTORICAL_CUT_POLICY if val is None else int(val)
+
+
+def carried_metadata(prev, *, foul_play=None, reference_policy_id=None):
+    """Preserve `preflight` and `prediction` from a previous results file only when they belong to the same Foul Play policy."""
+    fp = FOUL_PLAY if foul_play is None else foul_play
+    ref_pid = FP_REFERENCE_POLICY if reference_policy_id is None else int(reference_policy_id)
+    if not prev:
+        return {}
+    if not fp:
+        return {k: v for k, v in prev.items() if k in ("preflight", "prediction")}
+    keep = {}
+    pf = prev.get("preflight")
+    if isinstance(pf, dict):
+        pf_pid = (pf.get("policy") or {}).get("reference_policy_id")
+        if (int(pf_pid) if pf_pid is not None else stored_reference_policy_id(prev)) == ref_pid:
+            keep["preflight"] = pf
+    pr = prev.get("prediction")
+    if isinstance(pr, dict):
+        pr_pid = pr.get("reference_policy_id")
+        if (int(pr_pid) if pr_pid is not None else stored_reference_policy_id(prev)) == ref_pid:
+            keep["prediction"] = pr
+    return keep
+
+
 def shallow_rows(model):
-    """The 4-battle re-battle's row for each line-up of the cohort, refused unless it ran at 4 per meta team on seed 7520."""
+    """The 4-battle re-battle's row for each line-up of the cohort, refused unless depth, seed, policy and Foul Play reference match."""
     data = json.load(open(fresh_path(model, PER_CELL)))
     if (data["per_cell"], data["seed"], data.get("policy", "bc")) != (PER_CELL, shallow_seed(), POLICY):
         raise SystemExit(f"{model}: the stored re-battle ran at {data['per_cell']} per meta team on seed {data['seed']} "
                          f"under {data.get('policy', 'bc')}")
+    if FOUL_PLAY and stored_reference_policy_id(data) != FP_REFERENCE_POLICY:
+        raise SystemExit(f"{model}: the stored 4-battle Foul Play re-battle ran under policy {stored_reference_policy_id(data)}, "
+                         f"not policy {FP_REFERENCE_POLICY}")
     fresh = {r["paste"]: r for r in data["fresh"]}
     rows = {lu: fresh.get(t["paste"]) for lu, t in cohort(model).items()}
     if None in rows.values():
@@ -235,10 +266,13 @@ def shallow_rows(model):
 
 
 def deep_rows(model, data):
-    """{line-up: row} of the deep re-battle as it was battled, refused unless its depth, seed and battle counts match."""
+    """{line-up: row} of the deep re-battle as it was battled, refused unless depth, seed, policy, Foul Play reference and counts match."""
     if (data["per_cell"], data["seed"], data.get("policy", "bc")) != (DEPTH, SEED, POLICY) or SEED == shallow_seed():
         raise SystemExit(f"{model}: the deep re-battle ran at {data['per_cell']} per meta team on seed {data['seed']} "
                          f"under {data.get('policy', 'bc')}")
+    if FOUL_PLAY and stored_reference_policy_id(data) != FP_REFERENCE_POLICY:
+        raise SystemExit(f"{model}: the deep Foul Play re-battle ran under policy {stored_reference_policy_id(data)}, "
+                         f"not policy {FP_REFERENCE_POLICY}")
     rows = {line_up(r["paste"]): r for r in data["fresh"]}
     if len(rows) != len(data["fresh"]):
         raise SystemExit(f"{model}: the deep re-battle holds two teams of one line-up")
@@ -254,9 +288,10 @@ def effective_columns():
     return float(w.sum() ** 2 / (w ** 2).sum())
 
 
-def claim_depth(con, depth, policy=None):
+def claim_depth(con, depth, policy=None, reference_policy_id=None):
     """One depth and one policy per database: a cell asked for 16 battles that already holds 4 would be topped up, not battled
-    afresh. A database with battles and no recorded depth holds stored 4-battle behaviour-cloning re-battles."""
+    afresh. A database with battles and no recorded depth holds stored 4-battle behaviour-cloning re-battles; a Foul Play database
+    with battles and no recorded reference policy id holds legacy #460 policy-10 re-battles."""
     policy = policy or POLICY
     got = con.execute("SELECT value FROM meta WHERE key='line_up_yield_per_cell'").fetchone()
     any_cell = con.execute("SELECT 1 FROM cell LIMIT 1").fetchone()
@@ -267,9 +302,18 @@ def claim_depth(con, depth, policy=None):
     had = got[0] if got else ("bc" if any_cell else None)
     if had is not None and had != policy:
         raise SystemExit(f"this database holds {had} re-battles; a {policy} re-battle needs its own (LY_DB)")
+    ref_pid = None
+    if policy == "foulplay":
+        ref_pid = FP_REFERENCE_POLICY if reference_policy_id is None else int(reference_policy_id)
+        got_ref = con.execute("SELECT value FROM meta WHERE key='line_up_yield_reference_policy_id'").fetchone()
+        had_ref = int(got_ref[0]) if got_ref else (FP_HISTORICAL_CUT_POLICY if any_cell else None)
+        if had_ref is not None and had_ref != ref_pid:
+            raise SystemExit(f"this database holds Foul Play policy {had_ref} re-battles; policy {ref_pid} needs its own (LY_DB)")
     with con:
         con.execute("INSERT OR REPLACE INTO meta VALUES ('line_up_yield_per_cell', ?)", (str(depth),))
         con.execute("INSERT OR REPLACE INTO meta VALUES ('line_up_yield_policy', ?)", (policy,))
+        if ref_pid is not None:
+            con.execute("INSERT OR REPLACE INTO meta VALUES ('line_up_yield_reference_policy_id', ?)", (str(ref_pid),))
 
 
 def stored(path):
@@ -299,7 +343,7 @@ def rebattle():
     print(f"{MODEL}: {len(cand)} elite line-ups, {len(pastes)} teams, {len(pastes) * per_cell * 49} battles ({POLICY})", flush=True)
     con = fresh_db()
     claim_depth(con, per_cell)
-    extra, runner = {}, None
+    extra, runner, pid = {}, None, None
     if FOUL_PLAY:
         runner = rust_runner()
         pid, row = check_foul_play_policy(con, runner)
@@ -307,14 +351,15 @@ def rebattle():
     scores, chunk = [], int(os.environ.get("LY_CHUNK", 16)) if FOUL_PLAY else len(pastes)
     for i in range(0, len(pastes), max(chunk, 1)):      # Foul Play reports progress per chunk; a rerun plays only the deficit
         part = pastes[i:i + chunk]
-        scores += MDB.score_pastes(con, part, per_cell=per_cell, seed=SEED, origin=f"line-up-yield:{MODEL}", runner=runner)
+        scores += MDB.score_pastes(con, part, per_cell=per_cell, seed=SEED, origin=f"line-up-yield:{MODEL}",
+                                   policy_id=pid, runner=runner)
         if FOUL_PLAY:
             print(f"{MODEL}: {i + len(part)}/{len(pastes)} teams at {per_cell} per meta team", flush=True)
     if not all(s["score"] is not None and s["coverage"] == s["columns"] and s["battles"] >= per_cell * s["columns"] for s in scores):
         raise SystemExit(f"{MODEL}: a team lacks some fresh battles")
     if (DEPTH != PER_CELL or FOUL_PLAY) and not all(s["battles"] == per_cell * s["columns"] for s in scores):
         raise SystemExit(f"{MODEL}: a team holds more than {per_cell} battles per meta team; its database was not fresh")
-    keep = {k: v for k, v in stored(fresh_path(MODEL)).items() if k in ("preflight", "prediction")}
+    keep = carried_metadata(stored(fresh_path(MODEL)))
     save_yield(fresh_path(MODEL), dict(
         model=MODEL, cut=CUT, per_cell=per_cell, seed=SEED, db=str(DB), policy=POLICY, **extra, **keep,
         fresh=[dict(paste=p, fresh=s["score"], battles=s["battles"]) for p, s in zip(pastes, scores)],
@@ -462,9 +507,16 @@ def flips(model=None):
              scores=[[float(a), float(b)] for a, b in zip(p4, p16)],          # each line-up's score at 4 and at 16, for the figures
              predicted_from_4=predicted_flip_share(p4, np.full(len(lus), PER_CELL * k), DEPTH * k))
     if FOUL_PLAY:
-        before = json.load(open(fresh_path(model, PER_CELL))).get("prediction")   # written by `predict` before the 16-battle arm
+        shallow_data = json.load(open(fresh_path(model, PER_CELL)))
+        before = shallow_data.get("prediction")   # written by `predict` before the 16-battle arm
+        before_pid = before.get("reference_policy_id") if isinstance(before, dict) else None
         if not before or before["predicted"]["mean"] != s["predicted_from_4"]["mean"]:
             raise SystemExit(f"{model}: the prediction made before the {DEPTH}-battle re-battle is missing or differs")
+        if before_pid is not None and int(before_pid) != FP_REFERENCE_POLICY:
+            raise SystemExit(f"{model}: the stored prediction ran under policy {before_pid}, not policy {FP_REFERENCE_POLICY}")
+        s["reference_policy_id"] = FP_REFERENCE_POLICY
+        if data.get("policy_row"):
+            s["policy_row"] = data["policy_row"]
         # Exploratory: the same battles read at the behaviour-cloning cut, which #345 used
         s["at_bc_cut"] = dict(cut=CUT, **{key: v for key, v in flip_summary(p4 >= CUT, p16 >= CUT).items()},
                               predicted=predicted_flip_share(p4, np.full(len(lus), PER_CELL * k), DEPTH * k, cut=CUT)["mean"])
@@ -490,13 +542,17 @@ def predict(model=None):
         raise SystemExit(f"{model}: the {DEEP_DEPTH}-battle re-battle has results already; a prediction now is not a prediction")
     p4 = np.array([rows[lu]["fresh"] for lu in sorted(rows)])
     k = effective_columns()
-    out = dict(made=time.strftime("%Y-%m-%d %H:%M"), line_ups=len(p4), cut=VERDICT_CUT, held_at_4=int((p4 >= VERDICT_CUT).sum()),
+    out = dict(made=time.strftime("%Y-%m-%d %H:%M"), line_ups=len(p4), cut=VERDICT_CUT, reference_policy_id=FP_REFERENCE_POLICY,
+               held_at_4=int((p4 >= VERDICT_CUT).sum()),
                near_cut_at_4=int((abs(p4 - VERDICT_CUT) < NEAR).sum()), mean_at_4=float(p4.mean()), sd_at_4=float(p4.std()),
                effective_columns=k, predicted=predicted_flip_share(p4, np.full(len(p4), PER_CELL * k), DEEP_DEPTH * k),
                predicted_flat_prior=predicted_flip_share(p4, np.full(len(p4), PER_CELL * k), DEEP_DEPTH * k, prior=(0.5, 1.0)),
                predicted_at_bc_cut=predicted_flip_share(p4, np.full(len(p4), PER_CELL * k), DEEP_DEPTH * k, cut=CUT)["mean"])
     path = fresh_path(model, PER_CELL)
-    data = json.load(open(path)); data["prediction"] = out
+    data = json.load(open(path))
+    if data.get("policy_row"):
+        out["policy_row"] = data["policy_row"]
+    data["prediction"] = out
     save_yield(path, data)
     a, b = out["predicted"]["interval_90"]
     print(f"guidance {DEEP_GRIDS.get(model, model)}: {out['line_ups']} elite line-ups, {out['held_at_4']} held at {PER_CELL} per meta team "
