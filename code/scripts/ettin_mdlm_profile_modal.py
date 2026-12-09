@@ -18,6 +18,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -88,26 +89,53 @@ PACKAGES: tuple[str, ...] = (
 )
 
 
-def _stream(cmd: list[str], log_path: Path, env: dict[str, str], commit) -> int:
+COMMIT_INTERVAL_SECONDS = 180.0
+
+
+def _stream(
+    cmd: list[str],
+    log_path: Path,
+    env: dict[str, str],
+    commit,
+    *,
+    commit_interval: float = COMMIT_INTERVAL_SECONDS,
+    cwd: str = REMOTE_CODE,
+) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(log_path, 'a') as lf:
-        proc = subprocess.Popen(
+    stop_evt = threading.Event()
+    commit_lock = threading.Lock()
+
+    def _safe_commit() -> None:
+        with commit_lock:
+            commit()
+
+    def _heartbeat() -> None:
+        while not stop_evt.wait(commit_interval):
+            _safe_commit()
+
+    hb_thread = threading.Thread(target=_heartbeat, daemon=True)
+    hb_thread.start()
+    try:
+        with open(log_path, 'w') as lf, subprocess.Popen(
             cmd,
             env=env,
-            cwd=REMOTE_CODE,
+            cwd=cwd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
-        )
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            sys.stdout.write(line)
-            lf.write(line)
-            lf.flush()
-        rc = proc.wait()
-        commit()
-        return rc
+        ) as proc:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                sys.stdout.write(line)
+                lf.write(line)
+                lf.flush()
+            rc = proc.wait()
+    finally:
+        stop_evt.set()
+        hb_thread.join(timeout=5.0)
+    _safe_commit()
+    return rc
 
 
 def build_profile_cmd(
@@ -203,12 +231,14 @@ if modal is not None:
     for _entry in VALIDATOR_ENTRIES:
         _local = VALIDATOR / _entry
         _remote = f'{REMOTE_VALIDATOR}/{_entry}'
-        image = (
-            image.add_local_dir(_local, _remote, ignore=['**/__pycache__/**', '**/.git/**'])
-            if _local.is_dir()
-            else image.add_local_file(_local, _remote)
-        )
-    image = image.add_local_file(TABLE_LOCAL, REMOTE_TABLE)
+        if _local.exists():
+            image = (
+                image.add_local_dir(_local, _remote, ignore=['**/__pycache__/**', '**/.git/**'])
+                if _local.is_dir()
+                else image.add_local_file(_local, _remote)
+            )
+    if TABLE_LOCAL.is_file():
+        image = image.add_local_file(TABLE_LOCAL, REMOTE_TABLE)
 
     volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
     hf_volume = modal.Volume.from_name(HF_VOLUME_NAME, create_if_missing=True)
@@ -281,11 +311,8 @@ if modal is not None:
             smoke=smoke,
         )
 
-        def _commit() -> None:
-            volume.commit()
-            hf_volume.commit()
-
-        rc = _stream(cmd, log_path, env, _commit)
+        rc = _stream(cmd, log_path, env, volume.commit)
+        hf_volume.commit()
         if rc != 0:
             raise RuntimeError(f'ettin_mdlm_profile.py failed on Modal L4 (rc={rc})')
         return {
@@ -319,6 +346,9 @@ if modal is not None:
         ce_chunk_tokens: int = 2048,
         smoke: bool = False,
     ) -> None:
+        missing = [str(p) for p in (TABLE_LOCAL, *(VALIDATOR / e for e in VALIDATOR_ENTRIES)) if not p.exists()]
+        if missing:
+            raise FileNotFoundError(f'Missing required local Modal asset(s) before launch: {missing}')
         print(
             f'[ettin_mdlm_profile_modal] Launching {tag} on Modal {GPU} (${PRICE_PER_HOUR_USD:.2f}/hr, '
             f'smoke={smoke}, global_batch={global_batch}, all_global={global_attn_every_n_layers == 1}, '

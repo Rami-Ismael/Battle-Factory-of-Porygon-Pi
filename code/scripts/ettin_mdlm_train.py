@@ -674,8 +674,6 @@ def _attach_probe_fields(entry: dict[str, Any], val_metrics: dict[str, Any], pro
         ):
             if key in probe:
                 entry[f'probe_{key}'] = float(probe[key])
-        if 'seconds' in probe:
-            entry['probe_seconds'] = float(probe['seconds'])
 
 
 def _apply_phase_timings(
@@ -1206,16 +1204,46 @@ def _format_phase_timing_bits(entry: dict[str, Any]) -> str:
     parts = [
         (label, entry.get(key))
         for label, key in (
-            ('tr', 'train_seconds'),
-            ('val', 'val_seconds'),
-            ('gleg', 'guided_legality_seconds'),
-            ('uleg', 'unguided_legality_seconds'),
-            ('pr', 'probe_seconds'),
-            ('ckpt', 'checkpoint_seconds'),
+            ('train', 'train_seconds'),
+            ('validation', 'val_seconds'),
+            ('guided legality', 'guided_legality_seconds'),
+            ('unguided legality', 'unguided_legality_seconds'),
+            ('probe', 'probe_seconds'),
+            ('checkpoint', 'checkpoint_seconds'),
         )
         if entry.get(key) is not None
     ]
-    return (' (' + ' '.join(f'{label}={float(val):.1f}s' for label, val in parts) + ')') if parts else ''
+    return (' (' + ', '.join(f'{label}={float(val):.1f}s' for label, val in parts) + ')') if parts else ''
+
+
+def _reconcile_resumed_curve_timings(
+    curves: list[dict[str, Any]],
+    results_path: Path,
+    *,
+    resumed: bool = True,
+) -> None:
+    """Restore finalized checkpoint/epoch timings from `{run_name}.json` after loading `{run_name}_resume.pt`."""
+    if not resumed or not curves or not results_path.is_file():
+        return
+    try:
+        raw = json.loads(results_path.read_text())
+    except (OSError, ValueError):
+        return
+    saved_curves = raw.get('curves') if isinstance(raw, dict) else ()
+    if not isinstance(saved_curves, list):
+        return
+    by_key = {
+        (int(row['epoch']), int(row.get('step', 0))): row
+        for row in saved_curves
+        if isinstance(row, dict) and 'epoch' in row
+    }
+    for row in curves:
+        saved = by_key.get((int(row['epoch']), int(row.get('step', 0))))
+        if saved is None:
+            continue
+        for key in ('checkpoint_seconds', 'epoch_seconds'):
+            if key in saved:
+                row[key] = saved[key]
 
 
 def _format_epoch_log_line(display_name: str, epoch: int, end_epoch: int, step: int, entry: dict[str, Any]) -> str:
@@ -1320,6 +1348,7 @@ def _abort_non_finite_epoch(
             best_val_loss=ctx.selection.best_val_loss,
             best_illegal_share=ctx.selection.summary()['best_illegal_share'],
         )
+    # Note: resume.pt records checkpoint_seconds prior to its own write; normal resumes reconcile from {run_name}.json.
     eckpt.save_resume_state(
         ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.selection,
         epoch=epoch, step=step, curves=curves, provenance=ctx.provenance,
@@ -1385,6 +1414,7 @@ def _step_epoch(
     _save_epoch_checkpoints(ctx, epoch=epoch, step=step, is_best=decision.is_best, best_val_loss=best_vl_num)
     entry['checkpoint_seconds'] = round(time.perf_counter() - t_ckpt, 3)
     entry['epoch_seconds'] = round(time.perf_counter() - t_ep, 3)
+    # Note: resume.pt records checkpoint_seconds prior to its own write; normal resumes reconcile from {run_name}.json.
     eckpt.save_resume_state(
         ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.selection,
         epoch=epoch, step=step, curves=curves, provenance=ctx.provenance,
@@ -1896,6 +1926,7 @@ def train_ettin_mdlm(
     start_epoch, step, curves, saved_term_reason = (
         res_state.epoch, res_state.step, res_state.curves, res_state.terminal_stop_reason
     )
+    _reconcile_resumed_curve_timings(curves, ctx.results_path, resumed=res_state.resumed)
     resume_stop = _determine_resume_stop_reason(cfg, ctx.selection, ctx.control_guard, start_epoch, saved_term_reason)
     if resume_stop is not None:
         if cfg.vram_receipt_path:
