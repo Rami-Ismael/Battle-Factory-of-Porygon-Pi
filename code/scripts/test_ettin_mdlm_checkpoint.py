@@ -656,6 +656,125 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             m2(torch.ones((1, 4), dtype=torch.long, device=dev), torch.ones((1, 4), dtype=torch.long, device=dev)).logits.sum().backward()
             opt2.step()
 
+    def test_torch_compile_fallback_and_non_mutating_checkpoint_round_trip(self) -> None:
+        self.assertEqual(eckpt.resolve_torch_compile(True, torch.device('cpu')), (False, 'eager_fallback_cpu'))
+        self.assertEqual(eckpt.resolve_torch_compile(True, torch.device('mps')), (False, 'eager_fallback_mps'))
+        self.assertEqual(eckpt.resolve_torch_compile(False, torch.device('cuda')), (False, 'disabled'))
+
+        hub = FakeHubModelAdapter()
+        model = eckpt.build_model('17m', init_mode='random', seed=5, global_attn_every_n_layers=1, hub=hub)
+        # Default compile_model on CPU safely falls back to eager.
+        info_cpu = eckpt.compile_model(model, device=torch.device('cpu'), enabled=True)
+        self.assertFalse(info_cpu['compiled'])
+        self.assertEqual(info_cpu['reason'], 'eager_fallback_cpu')
+        self.assertFalse(eckpt.is_model_compiled(model))
+
+        # Force eager-backend compile on CPU to verify non-mutating handles and unwrapped checkpoints.
+        info = eckpt.compile_model(
+            model, device=torch.device('cpu'), enabled=True, backend='eager', _allow_non_cuda=True,
+        )
+        self.assertTrue(info['compiled'])
+        self.assertTrue(eckpt.is_model_compiled(model))
+        self.assertTrue(all('_orig_mod' not in k for k in model.state_dict()))
+
+        ids = torch.randint(0, 64, (2, 12))
+        attn = torch.ones_like(ids)
+        idx = torch.tensor([1, 3, 5, 7], dtype=torch.long)
+        logits_compiled = eckpt.sparse_slot_logits(model, ids, attn, idx, unpadded=True)
+        eckpt.uncompile_model(model)
+        self.assertFalse(eckpt.is_model_compiled(model))
+        logits_eager = eckpt.sparse_slot_logits(model, ids, attn, idx, unpadded=True)
+        self.assertLess(float((logits_compiled - logits_eager).abs().max().item()), 1e-6)
+
+        # Re-compile and verify EMA + resume checkpoint round-trips produce clean unwrapped state dicts.
+        eckpt.compile_model(model, device=torch.device('cpu'), enabled=True, backend='eager', _allow_non_cuda=True)
+        ema = eckpt.build_model('17m', init_mode='random', seed=5, global_attn_every_n_layers=1, hub=hub)
+        eckpt.compile_model(ema, device=torch.device('cpu'), enabled=True, backend='eager', _allow_non_cuda=True)
+        opt = torch.optim.AdamW(model.parameters(), lr=1e-3, betas=(0.9, 0.98), eps=1e-6)
+        prov = {
+            'scale': '17m', 'init_mode': 'random', 'epochs': 5,
+            'lr_schedule': 'gidd_cosine', 'adam_beta2': 0.98,
+            'best_metric': 'unguided_illegal_share', 'stop_metric': 'val_loss',
+            'global_attn_every_n_layers': 1,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            ema_path = Path(tmp) / 'compiled_ema.pt'
+            res_path = Path(tmp) / 'compiled_resume.pt'
+            eckpt.save_ema_checkpoint(
+                ema_path, ema, scale='17m', init_mode='random', epoch=2, step=10, best_val_loss=1.23,
+                global_attn_every_n_layers=1,
+            )
+            raw_ema = ckpt_io.load_checkpoint(ema_path, trusted_objects=True, map_location='cpu')
+            self.assertTrue(all('_orig_mod' not in k for k in raw_ema['model_state_dict']))
+            loaded_ema, _ = eckpt.load_ema_checkpoint(ema_path, expected_scale='17m', hub=hub)
+            for k, v in ema.state_dict().items():
+                self.assertTrue(torch.equal(loaded_ema.state_dict()[k], v))
+
+            ts = TrainingSelection(best_metric='unguided_illegal_share', stop_metric='val_loss', patience=3)
+            eckpt.save_resume_state(res_path, model, ema, opt, ts, epoch=2, step=10, curves=[], provenance=prov)
+            raw_res = ckpt_io.load_checkpoint(res_path, trusted_objects=True, map_location='cpu')
+            self.assertTrue(all('_orig_mod' not in k for k in raw_res['model_state_dict']))
+            self.assertTrue(all('_orig_mod' not in k for k in raw_res['ema_state_dict']))
+
+            m2 = eckpt.build_model('17m', init_mode='random', seed=9, global_attn_every_n_layers=1, hub=hub)
+            ema2 = eckpt.build_model('17m', init_mode='random', seed=9, global_attn_every_n_layers=1, hub=hub)
+            opt2 = torch.optim.AdamW(m2.parameters(), lr=1e-3, betas=(0.9, 0.98), eps=1e-6)
+            ts2 = TrainingSelection(best_metric='unguided_illegal_share', stop_metric='val_loss', patience=3)
+            restored = eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, ts2, device='cpu', expected_provenance=prov,
+            )
+            self.assertTrue(restored.resumed)
+            self.assertEqual((restored.epoch, restored.step), (2, 10))
+        eckpt.uncompile_model(model)
+        eckpt.uncompile_model(ema)
+
+    def test_modernbert_unpadded_sdpa_fast_path_matches_exact_and_has_zero_graph_breaks(self) -> None:
+        from transformers import ModernBertConfig, ModernBertForMaskedLM
+
+        for every_n in (1, 3):
+            cfg = ModernBertConfig(
+                vocab_size=128,
+                hidden_size=32,
+                intermediate_size=64,
+                num_hidden_layers=4,
+                num_attention_heads=4,
+                max_position_embeddings=64,
+                pad_token_id=0,
+                eos_token_id=1,
+                bos_token_id=2,
+                cls_token_id=2,
+                sep_token_id=1,
+                global_attn_every_n_layers=every_n,
+                local_attention=16,
+                local_rope_theta=160000.0,
+                global_rope_theta=160000.0,
+                reference_compile=False,
+            )
+            cfg._attn_implementation = 'sdpa'
+            cfg.layer_types = ['full_attention' if i % every_n == 0 else 'sliding_attention' for i in range(4)]
+            m = ModernBertForMaskedLM(cfg).eval()
+            eckpt.enforce_model_invariants(m, global_attn_every_n_layers=every_n)
+            self.assertTrue(eckpt.supports_unpadded_sdpa_fast_path(m))
+
+            ids = torch.randint(0, 128, (2, 32))
+            ones = torch.ones_like(ids)
+            h_padded_api = eckpt.backbone_hidden(m, ids, ones, unpadded=False)
+            h_fast = eckpt.backbone_hidden(m, ids, ones, unpadded=True)
+            self.assertEqual(float((h_padded_api - h_fast).abs().max().item()), 0.0)
+
+            fast_mask = eckpt._unpadded_attention_mask_arg(m)
+            exp = torch._dynamo.explain(
+                lambda x: m.model(input_ids=x, attention_mask=fast_mask).last_hidden_state
+            )(ids)
+            self.assertEqual(exp.graph_count, 1)
+            self.assertEqual(exp.graph_break_count, 0)
+            sdpa_nodes = [
+                n for n in exp.graphs[0].graph.nodes if 'scaled_dot_product_attention' in str(n.target)
+            ]
+            self.assertEqual(len(sdpa_nodes), 4)
+            if every_n == 1:
+                self.assertTrue(all(n.kwargs.get('attn_mask') is None for n in sdpa_nodes))
+
 
 if __name__ == '__main__':
     unittest.main()

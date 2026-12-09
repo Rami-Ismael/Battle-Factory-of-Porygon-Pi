@@ -637,6 +637,147 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         self.assertEqual(nan_acc.masked_count, 0.0)
         self.assertEqual(nan_acc.eligible_count, 0.0)
 
+    def test_chunked_lm_head_ce_matches_full_materialization_loss_strata_and_tied_gradients(self) -> None:
+        rows = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(6)], axis=0)
+        asks = np.linspace(0.2, 0.8, 6, dtype=np.float32)
+        step_batch, _, _ = self.batcher.assemble(rows, asks)
+        self.assertTrue(step_batch.all_unpadded)
+
+        for loss_weighting in ('inv_t', 'uniform'):
+            for micro_batch in (6, 2):
+                torch.manual_seed(42)
+                m_full = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
+                eckpt.enforce_model_invariants(m_full)
+                m_chunk = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
+                eckpt.enforce_model_invariants(m_chunk)
+                m_chunk.load_state_dict(m_full.state_dict())
+                self.assertTrue(eckpt._embeddings_tied(m_chunk))
+
+                obj_full = eobj.EttinMdlmObjective(
+                    self.batcher, device='cpu', loss_weighting=loss_weighting, ce_chunk_tokens=0,
+                )
+                obj_chunk = eobj.EttinMdlmObjective(
+                    self.batcher, device='cpu', loss_weighting=loss_weighting, ce_chunk_tokens=37,
+                )
+
+                acc_full = eobj.LossAccumulator()
+                acc_chunk = eobj.LossAccumulator()
+                res_full = obj_full.accumulate_step(
+                    m_full, step_batch, micro_batch=micro_batch,
+                    generator=torch.Generator(device='cpu').manual_seed(77),
+                    acc=acc_full, backward=True, track_strata=True,
+                )
+                res_chunk = obj_chunk.accumulate_step(
+                    m_chunk, step_batch, micro_batch=micro_batch,
+                    generator=torch.Generator(device='cpu').manual_seed(77),
+                    acc=acc_chunk, backward=True, track_strata=True,
+                )
+                self.assertTrue(res_full.finite and res_chunk.finite)
+                for key in ('loss', 'unweighted_ce', 'value_ce', 'pad_ce', 'value_weighted_loss', 'pad_weighted_loss'):
+                    self.assertAlmostEqual(
+                        float(res_full.metrics[key]), float(res_chunk.metrics[key]), delta=1e-4,
+                        msg=f'{loss_weighting} mb={micro_batch} metric={key}',
+                    )
+                self.assertEqual(res_full.metrics['by_stratum'].keys(), res_chunk.metrics['by_stratum'].keys())
+                for sk, sv in res_full.metrics['by_stratum'].items():
+                    cv = res_chunk.metrics['by_stratum'][sk]
+                    self.assertEqual(sv['value_masked_count'], cv['value_masked_count'])
+                    self.assertEqual(sv['pad_masked_count'], cv['pad_masked_count'])
+                    self.assertAlmostEqual(sv['value_ce'], cv['value_ce'], delta=1e-4)
+                    self.assertAlmostEqual(sv['pad_ce'], cv['pad_ce'], delta=1e-4)
+
+                # Tied-weight and all parameter gradients match within tight numerical tolerance.
+                for (n1, p1), (n2, p2) in zip(m_full.named_parameters(), m_chunk.named_parameters(), strict=True):
+                    self.assertEqual(n1, n2)
+                    self.assertIsNotNone(p1.grad)
+                    self.assertIsNotNone(p2.grad)
+                    max_gdiff = float((p1.grad - p2.grad).abs().max().item())
+                    self.assertLess(max_gdiff, 1e-4, f'{loss_weighting} mb={micro_batch} param={n1} diff={max_gdiff}')
+
+        # Validation (no_grad) and differentiable compute_mdlm_loss parity + zero-masked edge case.
+        val_full = obj_full.evaluate_val(m_full, rows, asks, batch_size=3, strata_t=(0.25, 0.75), shuffle_slots=False)
+        val_chunk = obj_chunk.evaluate_val(m_chunk, rows, asks, batch_size=3, strata_t=(0.25, 0.75), shuffle_slots=False)
+        for key in ('loss', 'unweighted_ce', 'value_ce', 'pad_ce'):
+            self.assertAlmostEqual(float(val_full[key]), float(val_chunk[key]), delta=1e-4)
+        self.assertEqual(
+            val_full['by_t_band_field_value_ce'].keys(), val_chunk['by_t_band_field_value_ce'].keys(),
+        )
+
+        # Differentiable compute_mdlm_loss with chunking matches unchunked gradients.
+        m_full.zero_grad(set_to_none=True)
+        m_chunk.zero_grad(set_to_none=True)
+        t_vec = torch.linspace(0.2, 0.8, 6, dtype=torch.float32)
+        u_mat = torch.rand((6, step_batch.input_ids.shape[1]), generator=torch.Generator().manual_seed(99))
+        out_f = eobj.compute_mdlm_loss(m_full, step_batch, mask_id=self.batcher.mask_id, t_values=t_vec, u_mask=u_mat, ce_chunk_tokens=0)
+        out_c = eobj.compute_mdlm_loss(m_chunk, step_batch, mask_id=self.batcher.mask_id, t_values=t_vec, u_mask=u_mat, ce_chunk_tokens=37)
+        out_f.loss.backward()
+        out_c.loss.backward()
+        self.assertAlmostEqual(float(out_f.loss.item()), float(out_c.loss.item()), delta=1e-4)
+        for p1, p2 in zip(m_full.parameters(), m_chunk.parameters(), strict=True):
+            self.assertLess(float((p1.grad - p2.grad).abs().max().item()), 1e-4)
+
+        # Zero-masked batch edge case (t=0.0): no crash, zero loss, finite.
+        m_chunk.zero_grad(set_to_none=True)
+        res_zero = obj_chunk.accumulate_step(
+            m_chunk, step_batch.slice(0, 2), micro_batch=2, backward=True, fixed_t=0.0,
+        )
+        self.assertTrue(res_zero.finite)
+        self.assertEqual(res_zero.masked_count, 0)
+        self.assertEqual(res_zero.loss, 0.0)
+
+        # Zero per-chunk aten::item syncs across many chunks (37-token chunks -> ~25 chunks).
+        m_chunk.zero_grad(set_to_none=True)
+        sync_acc = eobj.LossAccumulator()
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof:
+            res_sync = obj_chunk.accumulate_step(
+                m_chunk, step_batch, micro_batch=6, generator=torch.Generator().manual_seed(77),
+                acc=sync_acc, backward=True, track_strata=True, materialize_metrics=False,
+            )
+        self.assertTrue(res_sync.finite)
+        item_calls = sum(
+            int(ev.count) for ev in prof.key_averages()
+            if ev.key in ('aten::item', 'aten::_local_scalar_dense')
+        )
+        self.assertLessEqual(item_calls, 2)
+
+    @unittest.skipUnless(torch.cuda.is_available(), 'requires CUDA')
+    def test_chunked_lm_head_ce_matches_full_materialization_on_cuda_amp_bf16(self) -> None:
+        dev = torch.device('cuda')
+        rows = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(6)], axis=0)
+        asks = np.linspace(0.2, 0.8, 6, dtype=np.float32)
+        step_batch, _, _ = self.batcher.assemble(rows, asks)
+
+        torch.manual_seed(42)
+        m_full = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id).to(dev)
+        eckpt.enforce_model_invariants(m_full)
+        m_chunk = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id).to(dev)
+        eckpt.enforce_model_invariants(m_chunk)
+        m_chunk.load_state_dict(m_full.state_dict())
+
+        obj_full = eobj.EttinMdlmObjective(
+            self.batcher, device=dev, loss_weighting='inv_t', use_amp_bf16=True, ce_chunk_tokens=0,
+        )
+        obj_chunk = eobj.EttinMdlmObjective(
+            self.batcher, device=dev, loss_weighting='inv_t', use_amp_bf16=True, ce_chunk_tokens=37,
+        )
+        res_full = obj_full.accumulate_step(
+            m_full, step_batch, micro_batch=6, generator=torch.Generator(device=dev).manual_seed(77),
+            backward=True, track_strata=True,
+        )
+        res_chunk = obj_chunk.accumulate_step(
+            m_chunk, step_batch, micro_batch=6, generator=torch.Generator(device=dev).manual_seed(77),
+            backward=True, track_strata=True,
+        )
+        self.assertTrue(res_full.finite and res_chunk.finite)
+        for key in ('loss', 'unweighted_ce', 'value_ce', 'pad_ce', 'value_weighted_loss', 'pad_weighted_loss'):
+            self.assertAlmostEqual(float(res_full.metrics[key]), float(res_chunk.metrics[key]), delta=1e-2)
+        for (n1, p1), (n2, p2) in zip(m_full.named_parameters(), m_chunk.named_parameters(), strict=True):
+            self.assertEqual(n1, n2)
+            self.assertIsNotNone(p1.grad)
+            self.assertIsNotNone(p2.grad)
+            max_gdiff = float((p1.grad - p2.grad).abs().max().item())
+            self.assertLess(max_gdiff, 5e-2, f'CUDA amp_bf16 param={n1} diff={max_gdiff}')
+
 
 if __name__ == '__main__':
     unittest.main()

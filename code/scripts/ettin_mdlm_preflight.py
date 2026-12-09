@@ -1038,11 +1038,14 @@ def run_cuda_preflight(
     global_batch: int = 128,
     legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS,
     target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
+    compile_model: bool = True,
+    ce_chunk_tokens: int = eobj.DEFAULT_CE_CHUNK_TOKENS,
 ) -> dict[str, Any]:
     """Colab CUDA preflight: SHA-256, held-out split, ordering bias, `amp_bf16` parity (<0.5), VRAM batch autotune, 128-pass benchmark, & 3 eye-read decodes."""
     from showdown_validator import Validator
 
     device = torch.device('cuda')
+    eckpt.configure_cuda_accelerator(device, enable_tf32=True)
     spec = edata.ETTIN_SCALES[scale]
     tok = eckpt.load_tokenizer(scale)
     batcher = edata.EttinFastBatcher(tok)
@@ -1062,9 +1065,9 @@ def run_cuda_preflight(
         global_attn_every_n_layers=global_attn_every_n_layers,
         grad_checkpointing=grad_checkpointing,
     ).to(device)
-    batch, _, _ = batcher.assemble(data['train_x'][:8], data['train_w'][:8])
-    bf16_parity = eckpt.verify_cuda_bf16_parity(model, batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5)
-    objective = eobj.EttinMdlmObjective(batcher, device=device, use_amp_bf16=True)
+    objective = eobj.EttinMdlmObjective(
+        batcher, device=device, use_amp_bf16=True, ce_chunk_tokens=int(ce_chunk_tokens),
+    )
     knobs = etrain.make_cuda_vram_knobs(
         model,
         batcher,
@@ -1092,12 +1095,20 @@ def run_cuda_preflight(
         f'{recommended_batches["total_mem_mib"]:.0f} MiB, target {target_vram_frac:.0%}, '
         f'passed={recommended_batches["passed"]}): '
         f'micro_batch={recommended_batches["micro_batch"]} '
-        f'(alloc {recommended_batches["micro_batch_peak_alloc_mib"]:.0f} / res {recommended_batches["micro_batch_peak_reserved_mib"]:.0f} MiB, '
+        f'(alloc {recommended_batches["micro_batch_peak_alloc_mib"]:.0f} / reserved {recommended_batches["micro_batch_peak_reserved_mib"]:.0f} MiB, '
         f'{recommended_batches["micro_batch_vram_pct"]:.1f}%), '
         f'val_batch={recommended_batches["val_batch"]} ({recommended_batches["val_batch_vram_pct"]:.1f}%), '
         f'legality_batch={recommended_batches["legality_batch"]} ({recommended_batches["legality_batch_vram_pct"]:.1f}%)',
         flush=True,
     )
+    compile_info = eckpt.compile_model(
+        model,
+        device=device,
+        enabled=bool(compile_model),
+        compile_lm_head_chunk=(int(ce_chunk_tokens) > 0),
+    )
+    batch, _, _ = batcher.assemble(data['train_x'][:8], data['train_w'][:8])
+    bf16_parity = eckpt.verify_cuda_bf16_parity(model, batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5)
     rec_leg = int(recommended_batches['legality_batch'])
     decode_batch_sizes = tuple(sorted({min(16, rec_leg), rec_leg}))
     bench = benchmark_decode_throughput(
@@ -1136,6 +1147,10 @@ def run_cuda_preflight(
         'gpu_name': torch.cuda.get_device_name(0),
         'global_attn_every_n_layers': getattr(model.config, 'global_attn_every_n_layers', None),
         'grad_checkpointing': bool(grad_checkpointing),
+        'compile_model': bool(compile_model),
+        'compile_info': compile_info,
+        'ce_chunk_tokens': int(ce_chunk_tokens),
+        'sdpa_unpadded_fast_path': eckpt.supports_unpadded_sdpa_fast_path(model),
         'layer_types': list(getattr(model.config, 'layer_types', ()) or ()) or None,
         'git_commit': prov['git_commit'],
         'bundle_sha256': prov['bundle_sha256'],
@@ -1168,6 +1183,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--smoke-epochs', type=int, default=2)
     p.add_argument('--global-attn-every-n-layers', type=int, default=None)
     p.add_argument('--grad-checkpointing', action='store_true')
+    p.add_argument('--compile', action=argparse.BooleanOptionalAction, default=True, dest='compile_model')
+    p.add_argument('--ce-chunk-tokens', type=int, default=eobj.DEFAULT_CE_CHUNK_TOKENS)
     p.add_argument('--global-batch', type=int, default=128)
     p.add_argument('--legality-teams', type=int, default=esample.DEFAULT_LEGALITY_TEAMS)
     p.add_argument('--target-vram-frac', type=float, default=vram_tune.DEFAULT_TARGET_VRAM_FRAC)
@@ -1194,6 +1211,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 global_batch=int(args.global_batch),
                 legality_teams=int(args.legality_teams),
                 target_vram_frac=float(args.target_vram_frac),
+                compile_model=bool(args.compile_model),
+                ce_chunk_tokens=int(args.ce_chunk_tokens),
             )
         except Exception as exc:
             prov = eckpt.collect_provenance()

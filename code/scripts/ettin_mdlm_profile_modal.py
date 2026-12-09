@@ -130,6 +130,9 @@ def build_profile_cmd(
     train_batch_sweep: str = '',
     precision_sweep: bool = False,
     opt_sweep: bool = False,
+    compile_model: bool = True,
+    compile_lm_head_chunk: bool = True,
+    ce_chunk_tokens: int = 2048,
     smoke: bool = False,
 ) -> list[str]:
     cmd = [
@@ -142,6 +145,9 @@ def build_profile_cmd(
         '--out-dir', out_dir,
         '--device', 'cuda',
         '--amp-bf16',
+        '--compile' if compile_model else '--no-compile',
+        '--compile-lm-head-chunk' if compile_lm_head_chunk else '--no-compile-lm-head-chunk',
+        '--ce-chunk-tokens', str(int(ce_chunk_tokens)),
         '--global-attn-every-n-layers', str(int(global_attn_every_n_layers)),
         '--global-batch', str(int(global_batch)),
         '--micro-batch', str(int(micro_batch)),
@@ -235,6 +241,9 @@ if modal is not None:
         train_batch_sweep: str = '',
         precision_sweep: bool = False,
         opt_sweep: bool = False,
+        compile_model: bool = True,
+        compile_lm_head_chunk: bool = True,
+        ce_chunk_tokens: int = 2048,
         smoke: bool = False,
     ) -> dict[str, str]:
         out_dir = Path(VOLUME) / VOL_SUBDIR / tag
@@ -266,6 +275,9 @@ if modal is not None:
             train_batch_sweep=train_batch_sweep,
             precision_sweep=precision_sweep,
             opt_sweep=opt_sweep,
+            compile_model=compile_model,
+            compile_lm_head_chunk=compile_lm_head_chunk,
+            ce_chunk_tokens=ce_chunk_tokens,
             smoke=smoke,
         )
 
@@ -302,11 +314,15 @@ if modal is not None:
         train_batch_sweep: str = '',
         precision_sweep: bool = False,
         opt_sweep: bool = False,
+        compile_model: bool = True,
+        compile_lm_head_chunk: bool = True,
+        ce_chunk_tokens: int = 2048,
         smoke: bool = False,
     ) -> None:
         print(
             f'[ettin_mdlm_profile_modal] Launching {tag} on Modal {GPU} (${PRICE_PER_HOUR_USD:.2f}/hr, '
-            f'smoke={smoke}, global_batch={global_batch}, all_global={global_attn_every_n_layers == 1})',
+            f'smoke={smoke}, global_batch={global_batch}, all_global={global_attn_every_n_layers == 1}, '
+            f'compile={compile_model}, compile_lm_head_chunk={compile_lm_head_chunk}, ce_chunk_tokens={ce_chunk_tokens})',
             flush=True,
         )
         t0 = time.time()
@@ -329,6 +345,9 @@ if modal is not None:
             train_batch_sweep=train_batch_sweep,
             precision_sweep=precision_sweep,
             opt_sweep=opt_sweep,
+            compile_model=compile_model,
+            compile_lm_head_chunk=compile_lm_head_chunk,
+            ce_chunk_tokens=ce_chunk_tokens,
             smoke=smoke,
         )
         wall_min = (time.time() - t0) / 60.0

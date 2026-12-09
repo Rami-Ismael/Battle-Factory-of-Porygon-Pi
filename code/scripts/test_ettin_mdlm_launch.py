@@ -66,6 +66,8 @@ def _valid_receipt(**overrides: Any) -> dict[str, Any]:
         'bundle_sha256': 'sha_bundle_ok',
         'global_attn_every_n_layers': 1,
         'grad_checkpointing': False,
+        'compile_model': True,
+        'ce_chunk_tokens': 2048,
         'ordering_bias_check': {'passed': True},
         'recommended_batches': {
             'passed': True,
@@ -476,6 +478,36 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
         cd_cfg = etrain.build_wsd_cooldown_config(override_cfg, trunk_checkpoint=Path('/tmp/trunk.pt'))
         self.assertEqual(cd_cfg.guided_decoding_order, 'random')
         self.assertEqual(cd_cfg.unguided_decoding_order, 'confidence')
+
+    def test_compile_and_ce_chunk_tokens_round_trip_and_invalidate_legacy_receipts(self) -> None:
+        default_cfg = TrainConfig(scale='17m')
+        self.assertTrue(default_cfg.compile_model)
+        self.assertEqual(default_cfg.ce_chunk_tokens, 2048)
+        default_launch = EttinLaunch.for_colab_vm(default_cfg)
+        self.assertNotIn('--no-compile', default_launch.train_cmd())
+        self.assertNotIn('--ce-chunk-tokens', default_launch.train_cmd())
+
+        override_cfg = TrainConfig(scale='17m', compile_model=False, ce_chunk_tokens=0)
+        override_launch = EttinLaunch.for_colab_vm(override_cfg)
+        pf_cmd = override_launch.preflight_cmd()
+        tr_cmd = override_launch.train_cmd()
+        self.assertIn('--no-compile', pf_cmd)
+        self.assertIn('--ce-chunk-tokens', pf_cmd)
+        self.assertIn('--no-compile', tr_cmd)
+        self.assertIn('--ce-chunk-tokens', tr_cmd)
+        parsed = TrainConfig.from_args(etrain.build_arg_parser().parse_args(tr_cmd[3:]), device_type='cuda')
+        self.assertFalse(parsed.compile_model)
+        self.assertEqual(parsed.ce_chunk_tokens, 0)
+
+        # Legacy pre-#622 receipts omitting compile_model/ce_chunk_tokens force fresh autotuning.
+        legacy_receipt = _valid_receipt()
+        legacy_receipt.pop('compile_model')
+        legacy_receipt.pop('ce_chunk_tokens')
+        st_legacy = EttinLaunch.for_colab_vm(
+            TrainConfig(scale='17m', global_attn_every_n_layers=1)
+        ).check_receipt(legacy_receipt, gpu_name='NVIDIA L4', bundle_sha256='sha_bundle_ok')
+        self.assertTrue(st_legacy.valid)
+        self.assertFalse(st_legacy.batches_reusable)
 
 
 if __name__ == '__main__':

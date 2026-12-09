@@ -413,6 +413,7 @@ def _make_val_vram_workload(
                     generator=torch.Generator(device=objective.device).manual_seed(2026),
                     use_amp_bf16=objective.use_amp_bf16,
                     loss_weighting=objective.loss_weighting,
+                    ce_chunk_tokens=objective.ce_chunk_tokens,
                 )
         finally:
             model.train(was_training)
@@ -1436,9 +1437,11 @@ def _build_run_context(
         mask_mix=cfg.mask_mix,
         loss_weighting=cfg.loss_weighting,
         use_amp_bf16=use_amp,
+        ce_chunk_tokens=cfg.ce_chunk_tokens,
     )
     optimizer = build_optimizer(net, lr=cfg.peak_lr, weight_decay=cfg.weight_decay, beta2=cfg.adam_beta2)
     use_pin = bool(device.type == 'cuda' and cfg.pin_memory and torch.cuda.is_available())
+    want_compile, compile_reason = eckpt.resolve_torch_compile(cfg.compile_model, device)
     accelerator: dict[str, Any] = {
         'device': device.type,
         'amp_bf16': bool(use_amp),
@@ -1451,6 +1454,11 @@ def _build_run_context(
         'batch_prefetch': bool(cfg.prefetch_batches > 0),
         'prefetch_batches': int(cfg.prefetch_batches),
         'device_loss_accum': True,
+        'ce_chunk_tokens': int(cfg.ce_chunk_tokens),
+        'sdpa_unpadded_fast_path': eckpt.supports_unpadded_sdpa_fast_path(net),
+        'torch_compile': bool(want_compile),
+        'torch_compile_reason': compile_reason,
+        'compile_lm_head_chunk': bool(want_compile and cfg.ce_chunk_tokens > 0),
     }
     if tracker is not None and hasattr(tracker, 'start'):
         tracker.start(config={f'accel_{k}': v for k, v in accelerator.items()})
@@ -1820,6 +1828,26 @@ def _maybe_run_auto_wsd_cooldown(
     return updated_trunk
 
 
+def _maybe_compile_run_models(ctx: _RunContext) -> None:
+    """Compile `net` and `ema_net` via non-mutating CUDA handles after autotuning (`#622`)."""
+    compile_info = eckpt.compile_model(
+        ctx.net,
+        device=ctx.device,
+        enabled=ctx.cfg.compile_model,
+        compile_lm_head_chunk=(ctx.cfg.ce_chunk_tokens > 0),
+    )
+    if compile_info['compiled']:
+        eckpt.compile_model(
+            ctx.ema_net,
+            device=ctx.device,
+            enabled=True,
+            compile_lm_head_chunk=(ctx.cfg.ce_chunk_tokens > 0),
+        )
+    ctx.accelerator['torch_compile'] = bool(compile_info['compiled'])
+    ctx.accelerator['torch_compile_reason'] = str(compile_info['reason'])
+    ctx.accelerator['compile_lm_head_chunk'] = bool(compile_info['compile_lm_head_chunk'])
+
+
 def train_ettin_mdlm(
     cfg: TrainConfig,
     *,
@@ -1878,6 +1906,7 @@ def train_ettin_mdlm(
 
     cfg, vram_autotune = _maybe_autotune_cuda_batches(ctx)
     ctx = replace(ctx, cfg=cfg, vram_autotune=vram_autotune)
+    _maybe_compile_run_models(ctx)
     end_epoch = cfg.effective_end_epoch()
     val_callable, owned_validator = _open_validator(cfg, validate_fn)
     stop_reason = 'scheduled_stop' if end_epoch < cfg.epochs else 'epoch_cap'
@@ -1902,6 +1931,8 @@ def train_ettin_mdlm(
 
         trunk_rec = _finalize_run(ctx, stopped_epoch=stopped_epoch, step=step, stop_reason=stop_reason, curves=curves)
     finally:
+        eckpt.uncompile_model(ctx.net)
+        eckpt.uncompile_model(ctx.ema_net)
         if owned_validator is not None:
             owned_validator.close()
 

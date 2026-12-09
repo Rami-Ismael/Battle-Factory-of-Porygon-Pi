@@ -149,6 +149,7 @@ class EttinBatch:
     labels: torch.Tensor          # [B, L] int64 (-100 outside the 324 slot tokens)
     attention_mask: torch.Tensor  # [B, L] int64 (1 on real tokens, 0 on batch padding)
     slot_pad_mask: torch.Tensor   # [B, L] bool (True on in-slot [PAD] target tokens)
+    all_unpadded: bool = False    # True when every position is real (attention_mask is all 1s)
 
     @property
     def is_pinned(self) -> bool:
@@ -163,6 +164,7 @@ class EttinBatch:
             self.labels.pin_memory(),
             self.attention_mask.pin_memory(),
             self.slot_pad_mask.pin_memory(),
+            all_unpadded=self.all_unpadded,
         )
 
     def to(self, device: str | torch.device, *, non_blocking: bool = False) -> EttinBatch:
@@ -172,6 +174,7 @@ class EttinBatch:
             self.labels.to(device, non_blocking=nb),
             self.attention_mask.to(device, non_blocking=nb),
             self.slot_pad_mask.to(device, non_blocking=nb),
+            all_unpadded=self.all_unpadded,
         )
 
     def slice(
@@ -188,6 +191,7 @@ class EttinBatch:
             self.labels[start:end],
             self.attention_mask[start:end],
             self.slot_pad_mask[start:end],
+            all_unpadded=self.all_unpadded,
         )
         return sliced.to(device, non_blocking=non_blocking) if device is not None else sliced
 
@@ -600,13 +604,13 @@ class EttinFastBatcher:
             attention_mask.fill_(1)
             slot_pad_mask = torch.empty((batch_size, self.seq_len), dtype=torch.bool, pin_memory=True)
             torch.logical_and(labels != -100, input_ids == self.pad_id, out=slot_pad_mask)
-            return EttinBatch(input_ids, labels, attention_mask, slot_pad_mask)
+            return EttinBatch(input_ids, labels, attention_mask, slot_pad_mask, all_unpadded=True)
         input_ids = torch.from_numpy(ids)
         labels = torch.full((batch_size, self.seq_len), -100, dtype=torch.long)
         labels[:, slot_idx_t] = input_ids[:, slot_idx_t]
         attention_mask = torch.ones((batch_size, self.seq_len), dtype=torch.long)
         slot_pad_mask = (labels != -100) & (input_ids == self.pad_id)
-        return EttinBatch(input_ids, labels, attention_mask, slot_pad_mask)
+        return EttinBatch(input_ids, labels, attention_mask, slot_pad_mask, all_unpadded=True)
 
     def assemble(
         self,

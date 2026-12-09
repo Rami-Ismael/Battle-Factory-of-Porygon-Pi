@@ -376,6 +376,20 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         help='Background batch prefetch queue depth (0 disables background prefetching; default: 2)',
     ),
     _KnobSpec(
+        field='compile_model', flag='--compile', scopes=frozenset({'train', 'supervisor', 'preflight'}),
+        kind='bool_optional', default=True, dest='compile_model', render_policy='if_non_default',
+        receipt_key='compile_model',
+        help='Enable CUDA torch.compile for ModernBERT backbone + fixed-size LM-head CE chunks '
+             '(default: True; automatic eager fallback on CPU/MPS)',
+    ),
+    _KnobSpec(
+        field='ce_chunk_tokens', flag='--ce-chunk-tokens', scopes=frozenset({'train', 'supervisor', 'preflight'}),
+        arg_type=_nonneg_int, default=eobj.DEFAULT_CE_CHUNK_TOKENS, render_policy='if_non_default',
+        receipt_key='ce_chunk_tokens',
+        help=f'Masked-token chunk size for zero-recomputation LM-head cross-entropy '
+             f'(0 disables chunking; default: {eobj.DEFAULT_CE_CHUNK_TOKENS})',
+    ),
+    _KnobSpec(
         field='grad_checkpointing', flag='--grad-checkpointing',
         scopes=frozenset({'train', 'supervisor', 'preflight'}),
         kind='store_true', default=False, render_policy='if_non_default',
@@ -489,6 +503,8 @@ def _validate_batch_and_horizon(cfg: TrainConfig) -> None:
         raise ValueError(f'worse_than_control_after_epoch must be >= 0, got {cfg.worse_than_control_after_epoch}')
     if int(cfg.prefetch_batches) < 0:
         raise ValueError(f'prefetch_batches must be >= 0, got {cfg.prefetch_batches}')
+    if int(cfg.ce_chunk_tokens) < 0:
+        raise ValueError(f'ce_chunk_tokens must be >= 0, got {cfg.ce_chunk_tokens}')
 
 
 def _validate_lr_schedule(cfg: TrainConfig) -> None:
@@ -688,6 +704,8 @@ class TrainConfig:
     tf32: bool = True
     pin_memory: bool = True
     prefetch_batches: int = 2
+    compile_model: bool = True
+    ce_chunk_tokens: int = eobj.DEFAULT_CE_CHUNK_TOKENS
     grad_checkpointing: bool = False
     legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS
     legality_steps: int = esample.DEFAULT_STEPS
@@ -848,6 +866,12 @@ def _check_single_receipt_knob(cfg: TrainConfig, receipt: Mapping[str, Any], kno
     if key == 'grad_checkpointing':
         actual_bool = bool(actual) if isinstance(actual, bool) else False
         return None if actual_bool == bool(expected) else f'{key} mismatch ({actual!r} != {expected!r})'
+    if key == 'compile_model':
+        actual_bool = bool(actual) if isinstance(actual, bool) else False
+        return None if actual_bool == bool(expected) else f'{key} mismatch ({actual!r} != {expected!r})'
+    if key == 'ce_chunk_tokens':
+        actual_int = _strict_int(actual) if actual is not None else 0
+        return None if actual_int == int(expected) else f'{key} mismatch ({actual!r} != {expected!r})'
     if actual != expected:
         return f'{key} mismatch ({actual!r} != {expected!r})'
     return None
