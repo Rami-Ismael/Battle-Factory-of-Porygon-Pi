@@ -541,8 +541,10 @@ class TrainerAndResumeTest(unittest.TestCase):
                     cfg, model=model, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None, tracker=tracker
                 )
             self.assertEqual(len(rec1['curves']), 2)
-            self.assertIn('rule_shares', rec1['curves'][-1])
-            self.assertEqual(set(rec1['curves'][-1]['rule_shares']), set(ipg.RULES))
+            self.assertEqual(rec1['guided_legality_mode'], 'off')
+            self.assertFalse(rec1['curves'][-1]['guided_legality_evaluated'])
+            self.assertIn('unguided_legality', rec1['curves'][-1])
+            self.assertEqual(set(rec1['curves'][-1]['unguided_legality']['rule_shares']), set(ipg.RULES))
             self.assertIn('val_value_ce', rec1['curves'][-1])
             self.assertIn('val_pad_ce', rec1['curves'][-1])
             self.assertIn('train_by_stratum', rec1['curves'][-1])
@@ -550,8 +552,10 @@ class TrainerAndResumeTest(unittest.TestCase):
             self.assertTrue((Path(tmp) / 'unit_ettin_resume.pt').exists())
             self.assertTrue((Path(tmp) / 'unit_ettin' / 'unit_ettin_ep01.pt').exists())
             self.assertTrue(any(any(k.startswith('rule_shares/') for k in row) for row in logged_steps))
+            self.assertTrue(any(any(k.startswith('unguided/rule_shares/') for k in row) for row in logged_steps))
             self.assertTrue(any(any(k.startswith('val_stratum/') for k in row) for row in logged_steps))
             self.assertTrue(any(any(k.startswith('pad_diag/') for k in row) for row in logged_steps))
+            self.assertTrue(any(any(k.startswith('unguided/pad_diag/') for k in row) for row in logged_steps))
             # One W&B log call per epoch (never a duplicate second log call at the same epoch)
             self.assertEqual(len(logged_steps), 2)
 
@@ -1905,9 +1909,11 @@ class LrSweepControlsTest(unittest.TestCase):
                     cfg, model=m, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None, tracker=fake_tracker,
                 )
             self.assertEqual(rec['stop_reason'], 'non_finite_loss')
-            # Epoch 0 AND non-finite Epoch 1 (with rule_shares) must both be logged to W&B
+            # Epoch 0 AND non-finite Epoch 1 (with unguided rule_shares mirrored to W&B) must both be logged
             self.assertEqual([e['epoch'] for e in logged_entries], [0, 1])
-            self.assertIn('rule_shares', logged_entries[1])
+            self.assertIn('rule_shares', logged_entries[1]['unguided_legality'])
+            wb_ep1 = wandb_track.epoch_metrics(logged_entries[1], rule_shares_stream='unguided')
+            self.assertTrue(any(k.startswith('rule_shares/') for k in wb_ep1))
 
 
 class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
@@ -2026,7 +2032,7 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
                 run_name='div_unguided_arm', epochs=1, global_batch=4, micro_batch=4,
                 val_batch=2, peak_lr=3e-4, min_lr=3e-5, warmup_steps=1, patience=3, seed=0, device='cpu',
                 legality_teams=2, legality_steps=4, legality_batch=2, unguided_legality_teams=2,
-                val_strata_t=(0.5,), matched_epochs=(1,),
+                guided_legality_mode='every', val_strata_t=(0.5,), matched_epochs=(1,),
             )
             m = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
             rec = etrain.train_ettin_mdlm(
@@ -2113,7 +2119,8 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
                 scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp, run_name='leg_args',
                 epochs=1, global_batch=4, micro_batch=4, val_batch=2, legality_teams=8, legality_steps=12,
                 legality_batch=4, legality_ask=0.61, legality_guidance=2.5, legality_seed=54321,
-                unguided_legality_teams=3, constraint_probe_teams=0, val_strata_t=(0.5,), device='cpu',
+                unguided_legality_teams=3, guided_legality_mode='every', constraint_probe_teams=0,
+                val_strata_t=(0.5,), device='cpu',
             )
             with mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_spy_legality):
                 etrain.train_ettin_mdlm(cfg, model=model, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
@@ -2262,7 +2269,7 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
                 run_name='iso_off', epochs=2, stop_after_epoch=1, global_batch=4, micro_batch=4,
                 val_batch=2, peak_lr=3e-4, min_lr=3e-5, warmup_steps=1, patience=5, seed=0, device='cpu',
                 best_metric='val_loss', legality_teams=2, legality_steps=4, legality_batch=2,
-                unguided_legality_teams=0, val_strata_t=(0.5,), matched_epochs=(1,),
+                unguided_legality_teams=0, guided_legality_mode='every', val_strata_t=(0.5,), matched_epochs=(1,),
             )
             cfg_on = replace(cfg_off, out_dir=tmp2, run_name='iso_on', unguided_legality_teams=2)
             rec_off = etrain.train_ettin_mdlm(cfg_off, model=m_off, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
@@ -3154,7 +3161,7 @@ class RandomOrderUnguided619Test(unittest.TestCase):
                 run_name='rand619', epochs=2, global_batch=4, micro_batch=4, val_batch=2,
                 peak_lr=1e-3, min_lr=1e-4, warmup_steps=0, patience=0,
                 legality_teams=2, unguided_legality_teams=2, legality_steps=4, legality_batch=2,
-                constraint_probe_teams=0, shuffle_slots=False, shuffle_moves=False, val_shuffle_slots=False,
+                guided_legality_mode='every', constraint_probe_teams=0, shuffle_slots=False, shuffle_moves=False, val_shuffle_slots=False,
                 val_strata_t=(0.5,), matched_epochs=(1, 2), seed=0, device='cpu', smoke=True,
             )
             full_dir = Path(tmp) / 'full'
@@ -3229,6 +3236,378 @@ class RandomOrderUnguided619Test(unittest.TestCase):
                 validate_fn=lambda _p: None,
             )
             self.assertEqual(rec_leg['unguided_decoding_order'], 'confidence')
+
+
+class _RecordingWandbTracker:
+    """Minimal W&B tracker double recording flat epoch metrics and final summaries."""
+
+    run = None
+
+    def __init__(self, run_id: str | None = None) -> None:
+        self._run_id = run_id
+        self.logged_metrics: list[dict[str, Any]] = []
+        self.logged_summary: dict[str, Any] = {}
+
+    def start(self, **_kw):
+        return self
+
+    def metadata(self):
+        return {'run_id': self._run_id, 'mode': 'offline'} if self._run_id else None
+
+    def log_epoch(self, entry, **kw):
+        self.logged_metrics.append(wandb_track.epoch_metrics(entry, **kw))
+
+    def log_summary(self, info, **kw):
+        self.logged_summary.update(wandb_track.summary_metrics(info, **kw))
+
+
+class GuidedLegalityCadence623Test(unittest.TestCase):
+    """End-to-end CPU tests for optional/strided guided legality while keeping every-epoch unguided legality (#623)."""
+
+    @staticmethod
+    def _tiny_dataset() -> tuple[FakeEttinTokenizer, dict[str, Any]]:
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(6)], axis=0)
+        ws = np.linspace(0.3, 0.7, 6, dtype=np.float32)
+        return tok, {
+            'sha256': 'guided_cadence_sha',
+            'train_x': rows[:4], 'train_w': ws[:4],
+            'val_x': rows[4:], 'val_w': ws[4:],
+            'n_val_nats_excluded': 0,
+        }
+
+    def test_default_guided_off_skips_guided_logs_full_unguided_json_wandb_and_console(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        torch.manual_seed(6230)
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+
+        real_eval = esample.evaluate_epoch_legality
+        calls: list[tuple[float | None, float, str]] = []
+
+        def _spy_eval(*a, **kw):
+            calls.append((kw.get('ask'), float(kw.get('guidance', 1.0)), str(kw.get('decoding_order'))))
+            return real_eval(*a, **kw)
+
+        tracker = _RecordingWandbTracker(run_id='g623_off')
+
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp,
+                run_name='g623_off', epochs=2, global_batch=4, micro_batch=4, val_batch=2,
+                peak_lr=1e-3, min_lr=1e-4, warmup_steps=0, patience=0,
+                legality_teams=2, legality_steps=4, legality_batch=2,
+                constraint_probe_teams=0, shuffle_slots=False, shuffle_moves=False, val_shuffle_slots=False,
+                val_strata_t=(0.5,), matched_epochs=(1, 2), seed=0, device='cpu', smoke=True,
+            )
+            with (
+                mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_spy_eval),
+                contextlib.redirect_stdout(buf),
+            ):
+                rec = etrain.train_ettin_mdlm(
+                    cfg, model=model, tokenizer=tok, dataset=dataset,
+                    validate_fn=lambda _p: None, tracker=tracker,
+                )
+
+        # Strictly unguided (ask=None, g=1.0, random) on epochs 0, 1, 2; zero guided calls.
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(ask is None and g == 1.0 and order == 'random' for ask, g, order in calls))
+        self.assertEqual(rec['guided_legality_mode'], 'off')
+        self.assertIsNone(rec['guided_legality_every'])
+        self.assertEqual(len(rec['curves']), 3)
+        for row in rec['curves']:
+            self.assertFalse(row['guided_legality_evaluated'])
+            self.assertEqual(row['guided_legality_seconds'], 0.0)
+            self.assertNotIn('illegal_share', row)
+            self.assertNotIn('rule_shares', row)
+            ung = row['unguided_legality']
+            self.assertEqual(set(ung['rule_shares']), set(ipg.RULES))
+            self.assertIn('pad_diagnostics', ung)
+            self.assertIn('distinct_lineups', ung)
+
+        # W&B mirrors all 17 rule_shares/* and pad_diag/* cleanly from the unguided stream on every epoch.
+        self.assertEqual(len(tracker.logged_metrics), 3)
+        for m_row in tracker.logged_metrics:
+            self.assertNotIn('illegal_share', m_row)
+            self.assertIn('unguided/illegal_share', m_row)
+            self.assertIn('unguided/legal_share', m_row)
+            self.assertIn('best_illegal_share', m_row)
+            self.assertTrue(any(k.startswith('rule_shares/') for k in m_row))
+            self.assertTrue(any(k.startswith('unguided/rule_shares/') for k in m_row))
+            self.assertTrue(any(k.startswith('pad_diag/') for k in m_row))
+            self.assertTrue(any(k.startswith('unguided/pad_diag/') for k in m_row))
+            self.assertFalse(any(k.startswith('guided/rule_shares/') for k in m_row))
+        self.assertEqual(tracker.logged_summary['guided_legality_mode'], 'off')
+        self.assertNotIn('best_guided_illegal_share', tracker.logged_summary)
+        self.assertNotIn('best_guided_val_loss', tracker.logged_summary)
+        self.assertIn('best_unguided_illegal_share', tracker.logged_summary)
+        self.assertIn('guided skipped | unguided illegal', buf.getvalue())
+
+    def test_matched_and_strided_cadence_keep_wandb_rule_shares_unmixed(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        torch.manual_seed(6231)
+        base_model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+
+        def _fake_eval(*_a, **kw):
+            is_unguided = kw.get('ask') is None
+            val = 0.75 if is_unguided else 0.125
+            return {
+                'legality_teams': int(kw['n_teams']),
+                'legal_count': 0,
+                'illegal_share': val,
+                'unreadable_share': 0.0,
+                'errors_per_team': 1.0,
+                'copied_share': 0.0,
+                'distinct_lineups': 2 if is_unguided else 1,
+                'effective_species': 10.0 if is_unguided else 6.0,
+                'rule_shares': {r: (val if r == 'species used more than once' else 0.0) for r in ipg.RULES},
+                'rule_counts': {r: {'broken': 1, 'of': 2} for r in ipg.RULES},
+                'pad_diagnostics': {
+                    'mid_slot_pad_rate_multitoken': 0.2 if is_unguided else 0.05,
+                    'leading_slot_pad_rate_multitoken': 0.0,
+                },
+                'decoding_order': str(kw.get('decoding_order', 'confidence')),
+            }
+
+        for mode, extra_kw, expected_guided_epochs in (
+            ('matched', {'matched_epochs': (1, 3)}, [1, 3]),
+            ('stride', {'guided_legality_every': 2, 'matched_epochs': (1,)}, [2, 3]),
+        ):
+            tracker = _RecordingWandbTracker()
+
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg = etrain.TrainConfig(
+                    scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp,
+                    run_name=f'g623_{mode}', epochs=3, global_batch=4, micro_batch=4, val_batch=2,
+                    peak_lr=1e-3, min_lr=1e-4, warmup_steps=0, patience=0,
+                    legality_teams=2, legality_steps=4, legality_batch=2,
+                    guided_legality_mode=mode, constraint_probe_teams=0,
+                    shuffle_slots=False, shuffle_moves=False, val_shuffle_slots=False,
+                    val_strata_t=(0.5,), seed=0, device='cpu', **extra_kw,
+                )
+                with (
+                    mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_fake_eval),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    rec = etrain.train_ettin_mdlm(
+                        cfg, model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
+                        validate_fn=lambda _p: None, tracker=tracker,
+                    )
+            guided_eps = [r['epoch'] for r in rec['curves'] if r['guided_legality_evaluated']]
+            self.assertEqual(guided_eps, expected_guided_epochs, mode)
+            for row, m_row in zip(rec['curves'], tracker.logged_metrics, strict=True):
+                # rule_shares/* and pad_diag/* stay strictly unguided (0.75 / 0.2) on EVERY epoch (zero sawtooth).
+                self.assertAlmostEqual(m_row['rule_shares/species used more than once'], 0.75)
+                self.assertAlmostEqual(m_row['pad_diag/mid_slot_pad_rate_multitoken'], 0.2)
+                if row['guided_legality_evaluated']:
+                    self.assertAlmostEqual(row['illegal_share'], 0.125)
+                    self.assertAlmostEqual(m_row['illegal_share'], 0.125)
+                    self.assertAlmostEqual(m_row['guided/rule_shares/species used more than once'], 0.125)
+                    self.assertAlmostEqual(m_row['guided/pad_diag/mid_slot_pad_rate_multitoken'], 0.05)
+                else:
+                    self.assertEqual(row['guided_legality_seconds'], 0.0)
+                    self.assertNotIn('illegal_share', row)
+                    self.assertNotIn('illegal_share', m_row)
+                    self.assertNotIn('guided/rule_shares/species used more than once', m_row)
+
+    def test_exact_selection_cooldown_and_resume_parity_across_guided_modes(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        torch.manual_seed(6232)
+        base_model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+
+        def _run_with_mode(out_dir: str, *, mode: str, every: int | None = None, stop_after: int | None = None, resume: bool = False):
+            cfg = etrain.TrainConfig(
+                scale='17m', init_mode='random', table_path='in_memory', out_dir=out_dir,
+                run_name='parity_arm', epochs=4, stop_after_epoch=stop_after,
+                global_batch=4, micro_batch=4, val_batch=2,
+                peak_lr=1e-3, min_lr=1e-3, lr_schedule='wsd_constant', warmup_steps=0,
+                patience=2, best_metric='unguided_illegal_share', stop_metric='val_loss',
+                cooldown_epochs=2, legality_teams=2, unguided_legality_teams=2,
+                legality_steps=4, legality_batch=2,
+                guided_legality_mode=mode, guided_legality_every=every,
+                constraint_probe_teams=0, shuffle_slots=False, shuffle_moves=False, val_shuffle_slots=False,
+                val_strata_t=(0.5,), matched_epochs=(1, 3), seed=0, device='cpu', resume=resume,
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                return etrain.train_ettin_mdlm(
+                    cfg, model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
+                    validate_fn=lambda _p: None,
+                )
+
+        val_by_step = {0: 4.0, 1: 2.0, 2: 2.1, 3: 2.2, 4: 2.3}
+        ung_by_step = {0: 1.0, 1: 0.25, 2: 0.5, 3: 0.75, 4: 0.75}
+
+        with (
+            tempfile.TemporaryDirectory() as d_off,
+            tempfile.TemporaryDirectory() as d_matched,
+            tempfile.TemporaryDirectory() as d_stride,
+            tempfile.TemporaryDirectory() as d_every,
+            tempfile.TemporaryDirectory() as d_res,
+        ):
+            def _make_patched_run(out_dir: str, *, mode: str, every: int | None = None, stop_after: int | None = None, resume: bool = False, start_val_idx: int = 0):
+                val_idx = {'n': start_val_idx}
+
+                def _fake_val(*_a, **_kw):
+                    k = val_idx['n']
+                    val_idx['n'] += 1
+                    v = val_by_step.get(k, 1.5 - 0.1 * k)
+                    return {
+                        'loss': v, 'unweighted_ce': v, 'value_ce': v, 'pad_ce': v,
+                        'value_weighted_loss': v, 'pad_weighted_loss': v, 'by_stratum': {},
+                    }
+
+                def _fake_leg(*_a, **kw):
+                    k = max(0, val_idx['n'] - 1)
+                    is_ung = kw.get('ask') is None
+                    ill = ung_by_step.get(k, 0.125 if k % 2 == 1 else 0.5) if is_ung else 0.0
+                    return {
+                        'legality_teams': int(kw['n_teams']),
+                        'legal_count': round((1.0 - ill) * int(kw['n_teams'])),
+                        'illegal_share': ill,
+                        'unreadable_share': 0.0,
+                        'errors_per_team': ill * 2.0,
+                        'copied_share': 0.0,
+                        'rule_shares': {r: 0.0 for r in ipg.RULES},
+                        'rule_counts': {r: {'broken': 0, 'of': int(kw['n_teams'])} for r in ipg.RULES},
+                        'decoding_order': str(kw.get('decoding_order', 'confidence')),
+                    }
+
+                with (
+                    mock.patch.object(eobj.EttinMdlmObjective, 'evaluate_val', side_effect=_fake_val),
+                    mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_fake_leg),
+                ):
+                    return _run_with_mode(out_dir, mode=mode, every=every, stop_after=stop_after, resume=resume)
+
+            rec_off = _make_patched_run(d_off, mode='off')
+            rec_matched = _make_patched_run(d_matched, mode='matched')
+            rec_stride = _make_patched_run(d_stride, mode='stride', every=2)
+            rec_every = _make_patched_run(d_every, mode='every')
+
+            # Interrupt after epoch 1 under 'every', then resume with 'off' -> identical weights, selection, & cooldown!
+            _make_patched_run(d_res, mode='every', stop_after=1, resume=False, start_val_idx=0)
+            rec_res = _make_patched_run(d_res, mode='off', stop_after=None, resume=True, start_val_idx=2)
+
+            for label, rec in (('matched', rec_matched), ('stride', rec_stride), ('every', rec_every), ('resumed_every_to_off', rec_res)):
+                self.assertEqual(rec['best_epoch'], rec_off['best_epoch'], label)
+                self.assertEqual(rec['best_selection_key'], rec_off['best_selection_key'], label)
+                self.assertEqual(rec['stopped_epoch'], rec_off['stopped_epoch'], label)
+                self.assertEqual(rec['stop_reason'], rec_off['stop_reason'], label)
+                self.assertEqual(rec['cooldown']['best_epoch'], rec_off['cooldown']['best_epoch'], label)
+                self.assertEqual(rec['cooldown']['best_selection_key'], rec_off['cooldown']['best_selection_key'], label)
+
+            for d_other in (d_matched, d_stride, d_every, d_res):
+                for ckpt_name in ('parity_arm.pt', 'parity_arm_cooldown.pt'):
+                    sd_ref = ckpt_io.load_checkpoint(Path(d_off) / ckpt_name, trusted_objects=True, map_location='cpu')['model_state_dict']
+                    sd_oth = ckpt_io.load_checkpoint(Path(d_other) / ckpt_name, trusted_objects=True, map_location='cpu')['model_state_dict']
+                    for k in sd_ref:
+                        self.assertTrue(torch.allclose(sd_ref[k], sd_oth[k], atol=1e-6), f'{d_other}/{ckpt_name}:{k}')
+
+    def test_downstream_stage1_eval_reports_and_cell6_handle_unguided_only_and_strided_runs(self) -> None:
+        import ettin_lr_sweep_report as lr_rep
+        import ettin_mdlm_eval as eeval
+        import ettin_mdlm_report as emrep
+
+        def _make_curve(ep: int, *, include_guided: bool) -> dict[str, Any]:
+            row: dict[str, Any] = {
+                'epoch': ep,
+                'step': ep * 10,
+                'train_loss': 2.0 - 0.3 * ep,
+                'val_loss': 1.7 - 0.3 * ep,
+                'val_value_ce': 1.6 - 0.3 * ep,
+                'val_pad_ce': 0.5 - 0.1 * ep,
+                'guided_legality_evaluated': include_guided,
+                'unguided_legality': {
+                    'legality_teams': 64,
+                    'legal_count': 32 + 16 * ep,
+                    'illegal_share': 0.5 - 0.125 * ep,
+                    'unreadable_share': 0.0,
+                    'copied_share': 0.0,
+                    'mid_slot_pad_rate': 0.02,
+                    'rule_shares': {
+                        "move the species can't learn": 0.4 - 0.1 * ep,
+                        "ability the species can't have": 0.2 - 0.05 * ep,
+                        'Stat Points over 66': 0.1,
+                        'item used more than once': 0.05,
+                    },
+                    'rule_counts': {
+                        "move the species can't learn": {'broken': 10, 'of': 64},
+                    },
+                },
+            }
+            if include_guided:
+                row.update({
+                    'legality_teams': 64,
+                    'legal_count': 64,
+                    'illegal_share': 0.0,
+                    'copied_share': 0.0,
+                    'mid_slot_pad_rate': 0.0,
+                    'rule_shares': {
+                        "move the species can't learn": 0.0,
+                        "ability the species can't have": 0.0,
+                        'Stat Points over 66': 0.0,
+                        'item used more than once': 0.0,
+                    },
+                    'rule_counts': {"move the species can't learn": {'broken': 0, 'of': 64}},
+                })
+            return row
+
+        for label, curves in (
+            ('unguided_only', [_make_curve(1, include_guided=False), _make_curve(2, include_guided=False)]),
+            ('strided', [_make_curve(1, include_guided=False), _make_curve(2, include_guided=True)]),
+        ):
+            run_doc = {
+                'run_name': 'enc_mdlm_full_17m',
+                'reader_name': 'Pretrained Ettin 17M',
+                'guided_legality_mode': 'off' if label == 'unguided_only' else 'matched',
+                'best_epoch': 2,
+                'best_metric': 'unguided_illegal_share',
+                'best_metric_value': 0.25,
+                'best_illegal_share': 0.25,
+                'best_val_loss': 1.1,
+                'stopped_epoch': 2,
+                'stop_reason': 'epoch_cap',
+                'config': {'peak_lr': 3e-4, 'min_lr': 3e-5},
+                'curves': curves,
+            }
+            s1 = eeval.summarize_stage1({'enc_mdlm_full_17m': run_doc}, matched_epochs=(1, 2))
+            arm_s1 = s1['arms']['enc_mdlm_full_17m']
+            self.assertEqual(arm_s1['primary_legality_stream'], 'unguided', label)
+            self.assertAlmostEqual(arm_s1['early_ep1_10_gen3_9_rules']["move the species can't learn"], 0.25)
+
+            cmap = {r['epoch']: r for r in run_doc['curves']}
+            pooled = lr_rep.pooled_legality(cmap, 1, 2)
+            self.assertEqual(pooled['epochs'], [1, 2], label)
+            self.assertEqual(pooled['total'], 128, label)
+            self.assertAlmostEqual(lr_rep.mean_rule_shares(cmap, ['Stat Points over 66'], 1, 2)['Stat Points over 66'], 0.1)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                charts = emrep.write_stage1_charts({'enc_mdlm_full_17m': run_doc}, root / 'figs')
+                self.assertEqual(len(charts), 2)
+                c0_text = charts[0].read_text()
+                self.assertIn('unguided illegal share', c0_text)
+                self.assertIn('0.375', c0_text)
+                self.assertIn('0.25', c0_text)
+
+                nb_path = colab_bundle.build_notebook(root / 'test.ipynb', scale='17m')
+                nb = json.loads(nb_path.read_text())
+                summary_src = ''.join([c for c in nb['cells'] if c['cell_type'] == 'code'][-1]['source'])
+                arm_dir = root / 'outputs' / 'enc_mdlm_full_17m'
+                arm_dir.mkdir(parents=True)
+                (arm_dir / 'enc_mdlm_full_17m.json').write_text(json.dumps(run_doc))
+                patched = summary_src.replace(
+                    "Path('/content/drive/MyDrive/vgc_ettin_17m/outputs')",
+                    f'Path({str(root / "outputs")!r})',
+                )
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    exec(compile(patched, f'<cell6_{label}>', 'exec'), {})
+                out = buf.getvalue()
+                # Both unguided-only and strided runs render the continuous unguided curve (37.5% -> 25.0%, never mixing 0.0%).
+                self.assertIn('Rule-breaking curve over training (unguided)', out)
+                self.assertIn('ep 01 | train 1.7000 | val 1.4000 | illegal 37.5%', out)
+                self.assertIn('ep 02 | train 1.4000 | val 1.1000 | illegal 25.0%', out)
 
 
 if __name__ == '__main__':

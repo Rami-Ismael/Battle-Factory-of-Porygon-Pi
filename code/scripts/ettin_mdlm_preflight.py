@@ -35,6 +35,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 import cuda_vram_autotune as vram_tune
 import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
+import ettin_mdlm_launch as elaunch
 import ettin_mdlm_objective as eobj
 import ettin_mdlm_sample as esample
 import ettin_mdlm_train as etrain
@@ -505,21 +506,27 @@ def check_16_team_blank_memorization(
 
 
 def _extract_legality_curve(curves: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        {
+    stream = elaunch.primary_legality_stream(curves)
+    rows: list[dict[str, Any]] = []
+    for c in curves:
+        ung = c.get('unguided_legality') if isinstance(c.get('unguided_legality'), dict) else {}
+        primary = elaunch.curve_legality_block(c, stream)
+        rows.append({
             'epoch': int(c['epoch']),
             'train_loss': c.get('train_loss'),
             'val_loss': c.get('val_loss'),
             'val_value_ce': c.get('val_value_ce'),
             'val_pad_ce': c.get('val_pad_ce'),
-            'illegal_share': c.get('illegal_share'),
-            'copied_share': c.get('copied_share'),
-            'mid_slot_pad_rate': c.get('mid_slot_pad_rate'),
-            'leading_slot_pad_rate': c.get('leading_slot_pad_rate'),
-            'rule_shares': c.get('rule_shares', {}),
-        }
-        for c in curves
-    ]
+            'legality_stream': stream,
+            'guided_legality_evaluated': c.get('guided_legality_evaluated'),
+            'illegal_share': primary.get('illegal_share'),
+            'unguided_illegal_share': ung.get('illegal_share'),
+            'copied_share': primary.get('copied_share'),
+            'mid_slot_pad_rate': primary.get('mid_slot_pad_rate'),
+            'leading_slot_pad_rate': primary.get('leading_slot_pad_rate'),
+            'rule_shares': primary.get('rule_shares', {}),
+        })
+    return rows
 
 
 def check_256_team_overfit_and_decode(
@@ -646,13 +653,19 @@ def benchmark_decode_throughput(
     device: torch.device,
     batch_sizes: Sequence[int] = (8, 16),
     steps: int = esample.DEFAULT_STEPS,
+    ask: float | None = 0.53,
     guidance: float = 2.0,
     use_amp_bf16: bool = False,
 ) -> dict[str, Any]:
-    """Synchronized end-to-end 324-pass (1 token/pass) ask-only CFG decode throughput benchmark."""
+    """Synchronized end-to-end 324-pass (1 token/pass) decode throughput benchmark (guided CFG or unguided)."""
     model.eval()
-    cond_row = torch.from_numpy(batcher.blank_canvas_ids(0.53)).to(device)
-    uncond_row = torch.from_numpy(batcher.blank_canvas_ids(None)).to(device)
+    eff_ask = None if float(guidance) == 1.0 and ask is None else ask
+    cond_row = torch.from_numpy(batcher.blank_canvas_ids(eff_ask)).to(device)
+    uncond_row = (
+        torch.from_numpy(batcher.blank_canvas_ids(None)).to(device)
+        if (eff_ask is not None and float(guidance) != 1.0)
+        else None
+    )
 
     # Warmup 4 steps at batch 2
     esample.sample_ettin_mdlm(
@@ -660,7 +673,7 @@ def benchmark_decode_throughput(
         cond_row.unsqueeze(0).expand(2, -1),
         batcher.slot_indices,
         mask_id=batcher.mask_id,
-        canvas_uncond=uncond_row.unsqueeze(0).expand(2, -1),
+        canvas_uncond=None if uncond_row is None else uncond_row.unsqueeze(0).expand(2, -1),
         guidance=guidance,
         temperature=1.0,
         steps=4,
@@ -680,7 +693,7 @@ def benchmark_decode_throughput(
             cond_row.unsqueeze(0).expand(bsz, -1),
             batcher.slot_indices,
             mask_id=batcher.mask_id,
-            canvas_uncond=uncond_row.unsqueeze(0).expand(bsz, -1),
+            canvas_uncond=None if uncond_row is None else uncond_row.unsqueeze(0).expand(bsz, -1),
             guidance=guidance,
             temperature=1.0,
             steps=steps,
@@ -785,6 +798,8 @@ def run_mps_smoke_arms(
             del preview_model
 
             last = rec['curves'][-1]
+            last_ung = last.get('unguided_legality') if isinstance(last.get('unguided_legality'), dict) else {}
+            last_primary = last if last.get('illegal_share') is not None else last_ung
             results[arm] = {
                 'passed': bool(len(rec['curves']) == epochs + 1 and np.isfinite(last['val_loss']) and len(previews) == 3),
                 'reader_name': etrain.reader_run_name(scale, init_mode, arm),
@@ -797,10 +812,11 @@ def run_mps_smoke_arms(
                 'final_train_loss': last.get('train_loss'),
                 'final_val_value_ce': last['val_value_ce'],
                 'final_val_pad_ce': last['val_pad_ce'],
-                'final_illegal_share': last.get('illegal_share'),
-                'final_pad_token_share': last.get('pad_token_share'),
-                'final_mid_slot_pad_rate': last.get('mid_slot_pad_rate'),
-                'final_leading_slot_pad_rate': last.get('leading_slot_pad_rate'),
+                'final_illegal_share': last_primary.get('illegal_share'),
+                'final_unguided_illegal_share': last_ung.get('illegal_share'),
+                'final_pad_token_share': last_primary.get('pad_token_share'),
+                'final_mid_slot_pad_rate': last_primary.get('mid_slot_pad_rate'),
+                'final_leading_slot_pad_rate': last_primary.get('leading_slot_pad_rate'),
                 'legality_curve': _extract_legality_curve(rec['curves']),
                 'sample_previews': previews,
             }
@@ -937,6 +953,8 @@ def run_phase_bundle_smoke(
         val.close()
 
     last = trunk_rec['curves'][-1]
+    last_stream = elaunch.primary_legality_stream(trunk_rec['curves'])
+    last_primary = elaunch.curve_legality_block(last, last_stream)
     cd_last = cd_rec['curves'][-1]
     no_mask_in_slots = all(
         (p.get('emitted_special_tokens', {}).get('slot_special_counts') or {}).get('mask', 1) == 0
@@ -981,7 +999,8 @@ def run_phase_bundle_smoke(
             'final_high_t_item_value_ce': last.get('high_t_item_value_ce'),
             'final_high_t_statPoints_value_ce': last.get('high_t_statPoints_value_ce'),
             'final_constraint_probe': last.get('constraint_probe'),
-            'final_illegal_share': last.get('illegal_share'),
+            'final_illegal_share': last_primary.get('illegal_share'),
+            'final_unguided_illegal_share': (last.get('unguided_legality') or {}).get('illegal_share'),
         },
         'cooldown_summary': {
             'guided_decoding_order': cd_rec.get('guided_decoding_order'),
@@ -1037,12 +1056,23 @@ def run_cuda_preflight(
     grad_checkpointing: bool = False,
     global_batch: int = 128,
     legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS,
+    unguided_legality_teams: int | None = None,
+    guided_legality_mode: str = elaunch.DEFAULT_GUIDED_LEGALITY_MODE,
     target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC,
     compile_model: bool = True,
     ce_chunk_tokens: int = eobj.DEFAULT_CE_CHUNK_TOKENS,
 ) -> dict[str, Any]:
     """Colab CUDA preflight: SHA-256, held-out split, ordering bias, `amp_bf16` parity (<0.5), VRAM batch autotune, 128-pass benchmark, & 3 eye-read decodes."""
     from showdown_validator import Validator
+
+    legality_teams_cap = elaunch.resolve_legality_teams_cap(
+        guided_legality_mode=guided_legality_mode,
+        legality_teams=legality_teams,
+        unguided_legality_teams=unguided_legality_teams,
+    )
+    guided_enabled = guided_legality_mode != 'off'
+    legality_probe_ask: float | None = esample.DEFAULT_LEGALITY_ASK if guided_enabled else None
+    legality_probe_guidance = esample.DEFAULT_GUIDANCE if guided_enabled else 1.0
 
     device = torch.device('cuda')
     eckpt.configure_cuda_accelerator(device, enable_tf32=True)
@@ -1080,7 +1110,9 @@ def run_cuda_preflight(
         base_micro_batch=spec.default_micro_batch,
         base_val_batch=32,
         base_legality_batch=16,
-        legality_teams=legality_teams,
+        legality_teams=legality_teams_cap,
+        legality_ask=legality_probe_ask,
+        legality_guidance=legality_probe_guidance,
         include_ema_overhead=True,
         include_optim_overhead=True,
     )
@@ -1134,7 +1166,7 @@ def run_cuda_preflight(
         decode_batch_sizes = tuple(sorted({min(16, rec_leg), rec_leg}))
         bench = benchmark_decode_throughput(
             model, batcher, device=device, batch_sizes=decode_batch_sizes,
-            steps=esample.DEFAULT_STEPS, guidance=2.0, use_amp_bf16=True,
+            steps=esample.DEFAULT_STEPS, ask=legality_probe_ask, guidance=legality_probe_guidance, use_amp_bf16=True,
         )
         probe_bench = objective.evaluate_constraint_probes(model, data['val_x'], data['val_w'], max_teams=64)
         val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
@@ -1176,6 +1208,7 @@ def run_cuda_preflight(
         'compile_info': compile_info,
         'compiled_train_vram': compiled_train_vram,
         'ce_chunk_tokens': int(ce_chunk_tokens),
+        'guided_legality_mode': guided_legality_mode,
         'sdpa_unpadded_fast_path': eckpt.supports_unpadded_sdpa_fast_path(model),
         'layer_types': list(getattr(model.config, 'layer_types', ()) or ()) or None,
         'git_commit': prov['git_commit'],
@@ -1213,6 +1246,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--ce-chunk-tokens', type=int, default=eobj.DEFAULT_CE_CHUNK_TOKENS)
     p.add_argument('--global-batch', type=int, default=128)
     p.add_argument('--legality-teams', type=int, default=esample.DEFAULT_LEGALITY_TEAMS)
+    p.add_argument('--unguided-legality-teams', type=int, default=None)
+    p.add_argument(
+        '--guided-legality-mode',
+        choices=elaunch.GUIDED_LEGALITY_MODES,
+        default=elaunch.DEFAULT_GUIDED_LEGALITY_MODE,
+    )
     p.add_argument('--target-vram-frac', type=float, default=vram_tune.DEFAULT_TARGET_VRAM_FRAC)
     p.add_argument('--showdown-dir', default=None)
     return p
@@ -1236,6 +1275,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 grad_checkpointing=bool(args.grad_checkpointing),
                 global_batch=int(args.global_batch),
                 legality_teams=int(args.legality_teams),
+                unguided_legality_teams=args.unguided_legality_teams,
+                guided_legality_mode=str(args.guided_legality_mode),
                 target_vram_frac=float(args.target_vram_frac),
                 compile_model=bool(args.compile_model),
                 ce_chunk_tokens=int(args.ce_chunk_tokens),

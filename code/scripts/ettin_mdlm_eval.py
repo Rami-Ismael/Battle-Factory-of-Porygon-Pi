@@ -49,6 +49,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 import cuda_vram_autotune as vram_tune
 import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
+import ettin_mdlm_launch as elaunch
 import ettin_mdlm_objective as eobj
 import ettin_mdlm_sample as esample
 import ettin_mdlm_train as etrain
@@ -159,6 +160,7 @@ def _compact_epoch_row(row: dict[str, Any]) -> dict[str, Any]:
         'val_value_ce': row.get('val_value_ce'),
         'val_pad_ce': row.get('val_pad_ce'),
         'train_loss': row.get('train_loss'),
+        'guided_legality_evaluated': row.get('guided_legality_evaluated', row.get('illegal_share') is not None),
         'illegal_share': row.get('illegal_share'),
         'legal_share': (1.0 - float(row['illegal_share'])) if row.get('illegal_share') is not None else None,
         'unreadable_share': row.get('unreadable_share'),
@@ -180,9 +182,12 @@ def _compact_epoch_row(row: dict[str, Any]) -> dict[str, Any]:
     }
     if isinstance(row.get('unguided_legality'), dict):
         ung = row['unguided_legality']
+        ung_rs = ung.get('rule_shares') or {}
         out['unguided_legality'] = {
             'illegal_share': ung.get('illegal_share'),
             'legal_share': (1.0 - float(ung['illegal_share'])) if ung.get('illegal_share') is not None else None,
+            'unreadable_share': ung.get('unreadable_share'),
+            'copied_share': ung.get('copied_share'),
             'distinct_lineups': ung.get('distinct_lineups'),
             'effective_species': ung.get('effective_species'),
             'distinct_lineups_legal': ung.get('distinct_lineups_legal'),
@@ -190,7 +195,11 @@ def _compact_epoch_row(row: dict[str, Any]) -> dict[str, Any]:
             'novel_lineup_share': ung.get('novel_lineup_share'),
             'novel_legal_lineup_share': ung.get('novel_legal_lineup_share'),
             'novel_legal_team_share': ung.get('novel_legal_team_share'),
+            'distinct_novel_lineups': ung.get('distinct_novel_lineups'),
             'distinct_novel_lineups_legal': ung.get('distinct_novel_lineups_legal'),
+            'mid_slot_pad_rate': ung.get('mid_slot_pad_rate'),
+            'shared_rule_shares': {r: ung_rs.get(r) for r in SHARED_RULES},
+            'all_rule_shares': dict(ung_rs),
         }
     return out
 
@@ -199,13 +208,17 @@ def _early_epoch_rule_mean(
     by_epoch: dict[int, dict[str, Any]],
     rules: Sequence[str],
     epochs: Sequence[int] = tuple(range(1, 11)),
+    *,
+    stream: str = 'guided',
 ) -> dict[str, float | None]:
     out: dict[str, float | None] = {}
+    eff_stream = 'unguided' if stream == 'unguided' else 'guided'
     for rule in rules:
         vals = [
-            float((by_epoch[ep].get('rule_shares') or {})[rule])
+            float((elaunch.curve_legality_block(by_epoch[ep], eff_stream).get('rule_shares') or {})[rule])
             for ep in epochs
-            if ep in by_epoch and (by_epoch[ep].get('rule_shares') or {}).get(rule) is not None
+            if ep in by_epoch
+            and (elaunch.curve_legality_block(by_epoch[ep], eff_stream).get('rule_shares') or {}).get(rule) is not None
         ]
         out[rule] = float(np.mean(vals)) if vals else None
     return out
@@ -221,11 +234,14 @@ def summarize_stage1(
     for arm_key, run_data in arm_run_jsons.items():
         curves = list(run_data.get('curves') or ())
         by_ep = _index_curves_by_epoch(curves)
+        stream = elaunch.primary_legality_stream(curves)
         best_ep = run_data.get('best_epoch')
         final_ep = int(curves[-1]['epoch']) if curves else None
         matched = {str(ep): _compact_epoch_row(by_ep[ep]) for ep in matched_epochs if ep in by_ep}
         arms_out[arm_key] = {
             'reader_name': run_data.get('reader_name', arm_key),
+            'guided_legality_mode': run_data.get('guided_legality_mode'),
+            'primary_legality_stream': stream,
             'best_epoch': best_ep,
             'best_metric': run_data.get('best_metric', 'val_loss'),
             'best_metric_value': run_data.get('best_metric_value', run_data.get('best_val_loss')),
@@ -242,8 +258,8 @@ def summarize_stage1(
             'best_epoch_row': _compact_epoch_row(by_ep[int(best_ep)]) if best_ep is not None and int(best_ep) in by_ep else None,
             'final_epoch_row': _compact_epoch_row(by_ep[final_ep]) if final_ep is not None and final_ep in by_ep else None,
             'matched_epochs': matched,
-            'early_ep1_10_gen3_9_rules': _early_epoch_rule_mean(by_ep, GEN3_9_RULES),
-            'early_ep1_10_champions_rules': _early_epoch_rule_mean(by_ep, CHAMPIONS_RULES),
+            'early_ep1_10_gen3_9_rules': _early_epoch_rule_mean(by_ep, GEN3_9_RULES, stream=stream),
+            'early_ep1_10_champions_rules': _early_epoch_rule_mean(by_ep, CHAMPIONS_RULES, stream=stream),
         }
 
     pretrained_vs_random: dict[str, Any] = {}

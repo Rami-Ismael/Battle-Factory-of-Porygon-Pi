@@ -16,6 +16,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
+import ettin_mdlm_launch as elaunch
 from echarts_chart import write_chart
 from ettin_mdlm_eval import wilson_ci as _eval_wilson_ci
 
@@ -75,18 +76,21 @@ def _curve_map(run_data: dict[str, Any]) -> dict[int, dict[str, Any]]:
 def _all_rules(loaded: Sequence[tuple[dict[str, Any], dict[int, dict[str, Any]]]]) -> list[str]:
     names: set[str] = set()
     for _, cmap in loaded:
+        stream = elaunch.primary_legality_stream(list(cmap.values()))
         for row in cmap.values():
-            rs = row.get('rule_shares')
+            rs = elaunch.curve_legality_block(row, stream).get('rule_shares')
             if isinstance(rs, dict):
                 names.update(rs.keys())
     return sorted(names)
 
 
-def _legal_count_for_row(row: dict[str, Any]) -> tuple[int, int]:
-    n = int(row.get('legality_teams') or 64)
-    if row.get('legal_count') is not None:
-        return int(row['legal_count']), n
-    ill = row.get('illegal_share')
+def _legal_count_for_row(row: dict[str, Any], *, stream: str = 'guided') -> tuple[int, int]:
+    eff_stream = 'unguided' if stream == 'unguided' else 'guided'
+    src = elaunch.curve_legality_block(row, eff_stream)
+    n = int(src.get('legality_teams') or 64)
+    if src.get('legal_count') is not None:
+        return int(src['legal_count']), n
+    ill = src.get('illegal_share')
     if ill is None:
         return 0, 0
     return round((1.0 - float(ill)) * n), n
@@ -94,6 +98,7 @@ def _legal_count_for_row(row: dict[str, Any]) -> tuple[int, int]:
 
 def pooled_legality(curves_by_ep: dict[int, dict[str, Any]], start_ep: int = 16, end_ep: int = 20) -> dict[str, Any]:
     """Pool legal team counts across `[start_ep, end_ep]` inclusive."""
+    stream = elaunch.primary_legality_stream(list(curves_by_ep.values()))
     legal = 0
     total = 0
     epochs_present: list[int] = []
@@ -101,7 +106,7 @@ def pooled_legality(curves_by_ep: dict[int, dict[str, Any]], start_ep: int = 16,
         row = curves_by_ep.get(ep)
         if row is None:
             continue
-        k, n = _legal_count_for_row(row)
+        k, n = _legal_count_for_row(row, stream=stream)
         if n > 0:
             legal += k
             total += n
@@ -118,14 +123,15 @@ def mean_rule_shares(
     end_ep: int = 20,
 ) -> dict[str, float | None]:
     """Mean per-rule violation share across `[start_ep, end_ep]` for every rule."""
+    stream = elaunch.primary_legality_stream(list(curves_by_ep.values()))
     out: dict[str, float | None] = {}
     for rule in rules:
         vals = [
-            float(row['rule_shares'][rule])
+            float(rs[rule])
             for ep in range(start_ep, end_ep + 1)
             if (row := curves_by_ep.get(ep)) is not None
-            and isinstance(row.get('rule_shares'), dict)
-            and row['rule_shares'].get(rule) is not None
+            and isinstance((rs := elaunch.curve_legality_block(row, stream).get('rule_shares')), dict)
+            and rs.get(rule) is not None
         ]
         out[rule] = (sum(vals) / len(vals)) if vals else None
     return out
@@ -138,12 +144,13 @@ def rule_shares_by_epoch(
     end_ep: int = 20,
 ) -> dict[str, dict[int, float | None]]:
     """Per-epoch rule violation shares across `[start_ep, end_ep]` for every rule."""
+    stream = elaunch.primary_legality_stream(list(curves_by_ep.values()))
     out: dict[str, dict[int, float | None]] = {}
     for rule in rules:
         per_ep: dict[int, float | None] = {}
         for ep in range(start_ep, end_ep + 1):
             row = curves_by_ep.get(ep)
-            rs = row.get('rule_shares') if isinstance(row, dict) else None
+            rs = elaunch.curve_legality_block(row, stream).get('rule_shares') if isinstance(row, dict) else None
             val = rs.get(rule) if isinstance(rs, dict) else None
             per_ep[ep] = None if val is None else float(val)
         out[rule] = per_ep
@@ -292,13 +299,15 @@ def _legality_option(arms: list[tuple[dict[str, Any], dict[int, dict[str, Any]]]
     for arm_data, cmap in arms:
         run_name = str(arm_data.get('run_name', ''))
         meta = _arm_meta(run_name, str(arm_data.get('reader_name') or run_name))
+        stream = elaunch.primary_legality_stream(list(cmap.values()))
         pts = [
-            [ep, round((1.0 - float(row['illegal_share'])) * 100.0, 2)]
+            [ep, round((1.0 - float(src['illegal_share'])) * 100.0, 2)]
             for ep in range(1, 21)
-            if (row := cmap.get(ep)) is not None and row.get('illegal_share') is not None
+            if (row := cmap.get(ep)) is not None
+            and (src := elaunch.curve_legality_block(row, stream)).get('illegal_share') is not None
         ]
         s: dict[str, Any] = {
-            'name': meta.label,
+            'name': f'{meta.label} (unguided)' if stream == 'unguided' else meta.label,
             'type': 'line',
             'data': pts,
             'emphasis': {'focus': 'series'},
@@ -479,11 +488,21 @@ def build_report(
         subtitle='Deterministic 8-stratum fixed-t validation loss on 3,344 clean rows; 80-epoch cosine schedule.',
         note=f'Dashed lines mark control epoch 20 ({ctrl_ep20:.4f}) and the pass bar from control epoch 30 ({ctrl_ep30:.4f}).',
     )
+    leg_streams = [elaunch.primary_legality_stream(list(cmap.values())) for _, cmap in loaded]
+    leg_subtitle = (
+        '64 blank-canvas unguided draws per epoch (no target win rate, guidance 1.0, fixed seed 12345).'
+        if all(s == 'unguided' for s in leg_streams)
+        else (
+            '64 blank-canvas draws per epoch (guided ask 0.53 / guidance 2.0 where logged every epoch; unguided guidance 1.0 arms labeled).'
+            if any(s == 'unguided' for s in leg_streams)
+            else '64 blank-canvas draws per epoch at ask 0.53, guidance 2.0, 128 passes, fixed seed 12345.'
+        )
+    )
     write_chart(
         _legality_option(loaded),
         fig_dir / 'lr_sweep_legality.html',
         title='Ettin 17M unconstrained first-try legality over epochs 1 to 20',
-        subtitle='64 blank-canvas draws per epoch at ask 0.53, guidance 2.0, 128 passes, fixed seed 12345.',
+        subtitle=leg_subtitle,
         note='Shaded region highlights epochs 16 to 20 (320 pooled draws per arm) used for the legality guard.',
     )
     write_chart(
