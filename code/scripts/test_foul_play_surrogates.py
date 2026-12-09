@@ -72,7 +72,7 @@ def make_synthetic_dataset(n: int = 40, seed: int = 419):
     teams = {tid: make_realistic_team(i, rng) for i, tid in enumerate(team_ids)}
     wr49, turns49 = {}, {}
     for tid, slots in teams.items():
-        dead = sum(SR.slot_functional_features(s)[0] for s in slots)
+        dead = sum(SR.slot_functional_features(s)[:6].sum() for s in slots)
         has_tr = sum(1.0 for s in slots if "Trick Room" in s["moves"])
         has_inc = sum(1.0 for s in slots if s["species"] == "Incineroar")
         wr = 0.42 - 0.04 * dead + 0.05 * has_inc - 0.02 * has_tr + rng.uniform(-0.01, 0.01)
@@ -83,6 +83,29 @@ def make_synthetic_dataset(n: int = 40, seed: int = 419):
 
 
 class TestSpeciesBoundFeatures(unittest.TestCase):
+    def test_six_orthogonal_dead_item_categories(self):
+        cases = [
+            ({"species": "Kingambit", "ability": "Defiant", "item": "Charizardite Y", "moves": ["Kowtow Cleave"]}, "dead_wrong_mega_stone"),
+            ({"species": "Charizard", "ability": "Blaze", "item": "Charizardite Y", "moves": ["Heat Wave"]}, "active_mega_stone"),
+            ({"species": "Whimsicott", "ability": "Prankster", "item": "Black Glasses", "moves": ["Moonblast", "Tailwind"]}, "dead_type_boost"),
+            ({"species": "Kingambit", "ability": "Defiant", "item": "Black Glasses", "moves": ["Kowtow Cleave"]}, "active_type_boost"),
+            ({"species": "Garchomp", "ability": "Rough Skin", "item": "Chople Berry", "moves": ["Earthquake"]}, "dead_resist_berry"),
+            ({"species": "Kingambit", "ability": "Defiant", "item": "Chople Berry", "moves": ["Kowtow Cleave"]}, "active_resist_berry"),
+            ({"species": "Whimsicott", "ability": "Prankster", "item": "Choice Band", "moves": ["Moonblast", "Tailwind"]}, "dead_stat_boost"),
+            ({"species": "Kingambit", "ability": "Defiant", "item": "Eviolite", "moves": ["Kowtow Cleave"]}, "dead_stat_boost"),
+            ({"species": "Incineroar", "ability": "Intimidate", "item": "Booster Energy", "moves": ["Fake Out"]}, "dead_stat_boost"),
+            ({"species": "Amoonguss", "ability": "Regenerator", "item": "Assault Vest", "moves": ["Spore", "Rage Powder", "Protect", "Pollen Puff"]}, "dead_stat_boost"),
+            ({"species": "Incineroar", "ability": "Intimidate", "item": "Light Clay", "moves": ["Fake Out", "Flare Blitz"]}, "dead_utility"),
+            ({"species": "Incineroar", "ability": "Intimidate", "item": "Throat Spray", "moves": ["Fake Out", "Flare Blitz"]}, "dead_utility"),
+            ({"species": "Incineroar", "ability": "Intimidate", "item": "Loaded Dice", "moves": ["Fake Out", "Flare Blitz"]}, "dead_utility"),
+            ({"species": "Incineroar", "ability": "Intimidate", "item": "", "moves": ["Fake Out", "Flare Blitz"]}, "empty_item"),
+        ]
+        for slot, expected in cases:
+            self.assertEqual(SR.classify_slot_item_category(slot), expected, slot)
+            vec = SR.slot_functional_features(slot)
+            # Orthogonal one-hot invariant: at most one of the 9 dead/active item buckets is active
+            self.assertLessEqual(float(vec[:9].sum()), 1.0, slot)
+
     def test_slot_and_move_order_invariance_and_swap_sensitivity(self):
         _, teams, _, _ = make_synthetic_dataset(24, seed=7)
         tlist = list(teams.values())
@@ -103,7 +126,7 @@ class TestSpeciesBoundFeatures(unittest.TestCase):
         self.assertEqual(float(np.max(np.abs(base_map.transform([clean]) - base_map.transform([swapped])))), 0.0)
         x_clean, x_swap = fmap.transform([clean])[0], fmap.transform([swapped])[0]
         self.assertGreater(float(np.max(np.abs(x_clean - x_swap))), 0.0)
-        dead_idx = fmap.feature_names.index("func:primary_dead")
+        dead_idx = fmap.feature_names.index("func:dead_type_boost")
         self.assertGreater(x_swap[dead_idx], x_clean[dead_idx])
 
         sp_swap = SB._swap_spreads(clean, 0, 1)

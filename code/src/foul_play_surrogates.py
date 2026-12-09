@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import atexit
 import itertools
+import json
 import math
 import multiprocessing as mp
 import sys
@@ -33,9 +34,58 @@ STATS = MP.STATS
 LAM_GRID = MP.LAM_GRID
 PAIR_MULT = MP.PAIR_MULT
 BOUND_MULTS = (1.0, 3.0)
+FUNC_LAM_GRID = (1.0, 3.0, 10.0, 30.0)
 MIN_PAIR = MP.MIN_PAIR
 MIN_BOUND = 2
 MIN_SP_SPECIES = 5
+
+TERRAIN_EXTENDER_TRIGGERS = frozenset(
+    {
+        "electricterrain", "grassyterrain", "mistyterrain", "psychicterrain",
+        "electricsurge", "grassysurge", "mistysurge", "psychicsurge",
+        "hadronengine", "seedsower",
+    }
+)
+FUNCTIONAL_FEATURE_NAMES = (
+    "func:dead_wrong_mega_stone",
+    "func:dead_type_boost",
+    "func:dead_resist_berry",
+    "func:dead_stat_boost",
+    "func:dead_utility",
+    "func:empty_item",
+    "func:active_mega_stone",
+    "func:active_type_boost",
+    "func:active_resist_berry",
+    "func:wasted_atk_sp",
+    "func:wasted_spa_sp",
+    "func:ob_ratio_mean",
+    "func:ob_ratio_sd",
+)
+N_DISCRETE_FUNC_COUNTS = 9
+
+
+def _load_mega_stone_users() -> dict[str, frozenset[str]]:
+    raw = json.loads((IMA.DATA_DIR / "items.json").read_text())
+    items = {}
+    if all(k.isdigit() for k in raw):
+        for g in sorted(raw, key=int):
+            items.update(raw[g])
+    else:
+        items = raw
+    users: dict[str, frozenset[str]] = {}
+    for k, v in items.items():
+        ms = v.get("megaStone")
+        if isinstance(ms, dict) and ms:
+            allowed = frozenset({IMA.norm(sp) for sp in ms.keys()} | {IMA.norm(sp) for sp in ms.values()})
+            users[IMA.norm(k)] = allowed
+            if v.get("name"):
+                users[IMA.norm(v["name"])] = allowed
+    return users
+
+
+MEGA_STONE_USERS = _load_mega_stone_users()
+SOUND_MOVES = frozenset(IMA.norm(k) for k, v in IMA._MOVES.items() if (v.get("flags") or {}).get("sound"))
+MULTIHIT_MOVES = frozenset(IMA.norm(k) for k, v in IMA._MOVES.items() if v.get("multihit"))
 
 NATURE_MODS = {
     "adamant": ("Atk", "SpA"), "bold": ("Def", "Atk"), "brave": ("Atk", "Spe"),
@@ -107,27 +157,78 @@ def slot_move_categories(slot: dict[str, Any]) -> tuple[bool, bool]:
     return has_phys, has_spec
 
 
-def slot_functional_features(slot: dict[str, Any]) -> np.ndarray:
-    """Deterministic game-rule synergy indicators for one slot (9 floats, zero label leakage)."""
+def _is_dead_stat_boost(item_id: str, species_id: str, ability_id: str, has_phys: bool, has_spec: bool, n_status: int) -> bool:
+    dex_entry = IMA._DEX.get(species_id) or {}
+    checks = (
+        item_id in ("muscleband", "choiceband") and not has_phys,
+        item_id in ("wiseglasses", "choicespecs") and not has_spec,
+        item_id == "lightball" and not species_id.startswith("pikachu"),
+        item_id == "eviolite" and not dex_entry.get("evos"),
+        item_id == "boosterenergy" and ability_id not in ("protosynthesis", "quarkdrive"),
+        item_id == "assaultvest" and n_status >= 2,
+    )
+    return any(checks)
+
+
+def _is_dead_utility(item_id: str, ability_id: str, move_ids: set[str]) -> bool:
+    checks = (
+        item_id == "lightclay" and not (move_ids & IMA.SCREEN_MOVES),
+        item_id in IMA.WEATHER_ROCKS and not ((move_ids | {ability_id}) & set(IMA.WEATHER_ROCKS[item_id])),
+        item_id == "terrainextender" and not ((move_ids | {ability_id}) & TERRAIN_EXTENDER_TRIGGERS),
+        item_id == "bigroot" and not (move_ids & IMA.DRAIN_MOVES),
+        item_id == "throatspray" and not (move_ids & SOUND_MOVES),
+        item_id == "roomservice" and "trickroom" not in move_ids,
+        item_id == "loadeddice" and not (move_ids & MULTIHIT_MOVES),
+    )
+    return any(checks)
+
+
+def classify_slot_item_category(slot: dict[str, Any]) -> str:
+    """Classify one slot into an orthogonal functional item category (zero label leakage)."""
     info = IMA.classify_slot_item(slot)
     item_id = info["item_id"]
-    is_tb = item_id in IMA.TYPE_BOOST_ITEMS
-    is_rb = item_id in IMA.SE_RESIST_BERRIES or item_id == "chilanberry"
-    func_tb = float(is_tb and not info["type_boost_dead"])
-    func_rb = float(is_rb and not info["resist_berry_dead"])
+    if item_id == "":
+        return "empty_item"
+    species_id = info["species_id"]
+    if item_id in MEGA_STONE_USERS:
+        return "active_mega_stone" if species_id in MEGA_STONE_USERS[item_id] else "dead_wrong_mega_stone"
+    if info["type_boost_dead"]:
+        return "dead_type_boost"
+    if item_id in IMA.TYPE_BOOST_ITEMS:
+        return "active_type_boost"
+    if info["resist_berry_dead"]:
+        return "dead_resist_berry"
+    if item_id in IMA.SE_RESIST_BERRIES or item_id == "chilanberry":
+        return "active_resist_berry"
+    ability_id = _norm(slot.get("ability"))
+    move_ids = {_norm(m) for m in slot.get("moves", ()) if m}
+    has_phys, has_spec = slot_move_categories(slot)
+    n_status = sum(1 for m in slot.get("moves", ()) if (IMA._MOVES.get(_norm(m)) or {}).get("category") == "Status")
+    if _is_dead_stat_boost(item_id, species_id, ability_id, has_phys, has_spec, n_status):
+        return "dead_stat_boost"
+    if _is_dead_utility(item_id, ability_id, move_ids):
+        return "dead_utility"
+    return "active_other"
+
+
+def slot_functional_features(slot: dict[str, Any]) -> np.ndarray:
+    """11 orthogonal deterministic game-rule synergy indicators for one slot (zero label leakage)."""
+    cat = classify_slot_item_category(slot)
     evs = slot.get("evs") or {}
     has_phys, has_spec = slot_move_categories(slot)
     wasted_atk = float(evs.get("Atk", 0)) if not has_phys else 0.0
     wasted_spa = float(evs.get("SpA", 0)) if not has_spec else 0.0
     return np.array(
         [
-            float(info["primary_dead"]),
-            float(info["type_boost_dead"]),
-            float(info["resist_berry_dead"]),
-            float(info["extended_dead_reason"] is not None),
-            func_tb,
-            func_rb,
-            float(info["is_mega_stone"]),
+            float(cat == "dead_wrong_mega_stone"),
+            float(cat == "dead_type_boost"),
+            float(cat == "dead_resist_berry"),
+            float(cat == "dead_stat_boost"),
+            float(cat == "dead_utility"),
+            float(cat == "empty_item"),
+            float(cat == "active_mega_stone"),
+            float(cat == "active_type_boost"),
+            float(cat == "active_resist_berry"),
             wasted_atk,
             wasted_spa,
         ],
@@ -136,12 +237,10 @@ def slot_functional_features(slot: dict[str, Any]) -> np.ndarray:
 
 
 def _team_functional_summary(team: list[dict[str, Any]]) -> np.ndarray:
-    """12 permutation-invariant deterministic team synergy & offense/bulk summaries."""
+    """13 permutation-invariant deterministic team synergy & offense/bulk summaries."""
     mat = np.stack([slot_functional_features(s) for s in team])
     ob = np.array([slot_ob_ratio(s) for s in team], dtype=np.float64)
-    n_empty = sum(1.0 for s in team if not _norm(s.get("item")))
-    sums = mat.sum(axis=0)
-    return np.concatenate([sums, [n_empty, float(ob.mean()), float(ob.std())]])
+    return np.concatenate([mat.sum(axis=0), [float(ob.mean()), float(ob.std())]])
 
 
 def _slot_sp_vector(slot: dict[str, Any]) -> np.ndarray:
@@ -221,14 +320,7 @@ class SpeciesBoundFeatureMap:
         for sp in sorted(self.species_stat_idx, key=lambda s: self.species_stat_idx[s]):
             names.extend(f"sp_{sp}:{suf}" for suf in sp_suffix)
         if self.use_functional_indicators:
-            names.extend(
-                [
-                    "func:primary_dead", "func:type_boost_dead", "func:resist_berry_dead",
-                    "func:extended_dead", "func:active_type_boost", "func:active_resist_berry",
-                    "func:mega_stones", "func:wasted_atk_sp", "func:wasted_spa_sp",
-                    "func:empty_items", "func:ob_ratio_mean", "func:ob_ratio_sd",
-                ]
-            )
+            names.extend(FUNCTIONAL_FEATURE_NAMES)
         return names
 
     @classmethod
@@ -256,7 +348,10 @@ class SpeciesBoundFeatureMap:
         sp_sd = np.where(all_slot_sp.std(axis=0) > 1e-8, all_slot_sp.std(axis=0), 1.0)
         func_mat = np.stack([_team_functional_summary(t) for t in teams])
         func_mean = func_mat.mean(axis=0)
-        func_sd = np.where(func_mat.std(axis=0) > 1e-8, func_mat.std(axis=0), 1.0)
+        raw_sd = func_mat.std(axis=0)
+        func_sd = np.where(raw_sd > 1e-8, raw_sd, 1.0)
+        # Floor SD of discrete dead/active item counts at 0.5 so rare categories (e.g. wrong Mega Stone) never amplify noise.
+        func_sd[:N_DISCRETE_FUNC_COUNTS] = np.maximum(func_sd[:N_DISCRETE_FUNC_COUNTS], 0.5)
         return cls(
             base_map=base_map,
             bound_idx=bound_idx,
@@ -292,13 +387,14 @@ class SpeciesBoundFeatureMap:
     def transform(self, teams: list[list[dict[str, Any]]]) -> np.ndarray:
         return np.stack([self._encode_one(t) for t in teams])
 
-    def penalty_vector(self, lam_s: float, lam_p: float, lam_b: float) -> np.ndarray:
+    def penalty_vector(self, lam_s: float, lam_p: float, lam_b: float, lam_f: float | None = None) -> np.ndarray:
         parts = [
             self.base_map.penalty_vector(lam_s, lam_p),
             np.full(self.n_bound + self.n_sp_block, float(lam_b), dtype=np.float64),
         ]
         if self.use_functional_indicators:
-            parts.append(np.full(self.n_func, float(lam_s), dtype=np.float64))
+            lf = float(lam_s if lam_f is None else lam_f)
+            parts.append(np.full(self.n_func, lf, dtype=np.float64))
         return np.concatenate(parts)
 
 
@@ -309,6 +405,7 @@ class _DualTargetRidgeHead:
     w_pen: np.ndarray
     lam_s: float
     lam_b: float
+    lam_f: float
     loocv_mse: float
     cov_factor: np.ndarray
     sigma_resid: float
@@ -326,16 +423,16 @@ class _DualTargetRidgeHead:
         return pred, std
 
 
-def _fit_ridge_head(X_pen: np.ndarray, y: np.ndarray, pen_fn, grid: list[tuple[float, float]]) -> _DualTargetRidgeHead:
+def _fit_ridge_head(X_pen: np.ndarray, y: np.ndarray, pen_fn, grid: list[tuple[float, float, float]]) -> _DualTargetRidgeHead:
     n = len(y)
     U = np.ones((n, 1), dtype=np.float64)
     best = None
-    for lam_s, lam_b in grid:
-        pen = pen_fn(lam_s, lam_b)
+    for lam_s, lam_b, lam_f in grid:
+        pen = pen_fn(lam_s, lam_b, lam_f)
         mse, w_u, w_p = MP.solve_ridge_with_loocv(U, X_pen, y, pen)
         if best is None or mse < best[0]:
-            best = (mse, lam_s, lam_b, w_u, w_p, pen)
-    mse, lam_s, lam_b, w_u, w_p, pen = best
+            best = (mse, lam_s, lam_b, lam_f, w_u, w_p, pen)
+    mse, lam_s, lam_b, lam_f, w_u, w_p, pen = best
     X = np.hstack([U, X_pen])
     full_pen = np.concatenate([np.zeros(1, dtype=np.float64), pen])
     A = X.T @ X + np.diag(full_pen)
@@ -346,7 +443,7 @@ def _fit_ridge_head(X_pen: np.ndarray, y: np.ndarray, pen_fn, grid: list[tuple[f
     w = np.concatenate([w_u, w_p])
     resid = y - X @ w
     sigma_resid = float(np.sqrt(np.sum(resid**2) / max(n - df, 1.0)))
-    return _DualTargetRidgeHead(w_u, w_p, lam_s, lam_b, mse, cov_factor, sigma_resid)
+    return _DualTargetRidgeHead(w_u, w_p, lam_s, lam_b, lam_f, mse, cov_factor, sigma_resid)
 
 
 @dataclass
@@ -424,8 +521,8 @@ class BagOfFieldsRidgeSurrogate(_RidgeSurrogateMixin):
         t0 = time.perf_counter()
         fmap = MP.FeatureMap.fit(teams, min_pair=min_pair)
         X = fmap.transform(teams)
-        grid = [(lam, lam * PAIR_MULT) for lam in lam_grid]
-        pen_fn = lambda ls, lp: fmap.penalty_vector(ls, lp)
+        grid = [(lam, lam * PAIR_MULT, lam) for lam in lam_grid]
+        pen_fn = lambda ls, lp, _lf: fmap.penalty_vector(ls, lp)
         wr_head = _fit_ridge_head(X, np.asarray(wr, dtype=np.float64), pen_fn, grid)
         turns_head = _fit_ridge_head(X, np.asarray(turns, dtype=np.float64), pen_fn, grid)
         dt = time.perf_counter() - t0
@@ -462,6 +559,7 @@ class SpeciesBoundRidgeSurrogate(_RidgeSurrogateMixin):
         min_bound: int = MIN_BOUND,
         min_sp_species: int = MIN_SP_SPECIES,
         use_functional_indicators: bool = True,
+        func_lam_grid: tuple[float, ...] = FUNC_LAM_GRID,
         lam_grid: tuple[float, ...] = LAM_GRID,
     ) -> SpeciesBoundRidgeSurrogate:
         _ = seed
@@ -474,8 +572,9 @@ class SpeciesBoundRidgeSurrogate(_RidgeSurrogateMixin):
             use_functional_indicators=use_functional_indicators,
         )
         X = fmap.transform(teams)
-        grid = [(ls, ls * bm) for ls in lam_grid for bm in BOUND_MULTS]
-        pen_fn = lambda ls, lb: fmap.penalty_vector(ls, ls * PAIR_MULT, lb)
+        f_opts = func_lam_grid if use_functional_indicators else (1.0,)
+        grid = [(ls, ls * bm, lf) for ls in lam_grid for bm in BOUND_MULTS for lf in f_opts if not use_functional_indicators or lf <= ls]
+        pen_fn = lambda ls, lb, lf: fmap.penalty_vector(ls, ls * PAIR_MULT, lb, lf)
         wr_head = _fit_ridge_head(X, np.asarray(wr, dtype=np.float64), pen_fn, grid)
         turns_head = _fit_ridge_head(X, np.asarray(turns, dtype=np.float64), pen_fn, grid)
         dt = time.perf_counter() - t0
@@ -488,8 +587,10 @@ class SpeciesBoundRidgeSurrogate(_RidgeSurrogateMixin):
             "n_func": fmap.n_func,
             "wr_lam_s": wr_head.lam_s,
             "wr_lam_b": wr_head.lam_b,
+            "wr_lam_f": wr_head.lam_f,
             "turns_lam_s": turns_head.lam_s,
             "turns_lam_b": turns_head.lam_b,
+            "turns_lam_f": turns_head.lam_f,
             "wr_loocv_rmse": float(np.sqrt(wr_head.loocv_mse)),
             "turns_loocv_rmse": float(np.sqrt(turns_head.loocv_mse)),
         }
