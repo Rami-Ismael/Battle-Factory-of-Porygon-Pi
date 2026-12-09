@@ -838,6 +838,74 @@ class EttinCheckpointCodecTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'local_rope_theta'):
             eckpt.enforce_model_invariants(bad_rope_model, global_attn_every_n_layers=1)
 
+    def test_compile_model_routes_no_grad_eval_to_dedicated_static_eval_handle(self) -> None:
+        torch.manual_seed(6243)
+        model = TinyModernBertForMaskedLM(
+            vocab_size=64,
+            dim=16,
+            config=types.SimpleNamespace(
+                model_type='modernbert',
+                _attn_implementation='sdpa',
+                num_hidden_layers=3,
+                layer_types=['full_attention', 'full_attention', 'full_attention'],
+            ),
+        )
+        orig_fwd = model.model.forward
+        model.model.forward = lambda input_ids, attention_mask=None: orig_fwd(
+            input_ids,
+            torch.ones_like(input_ids) if (attention_mask is None or isinstance(attention_mask, dict)) else attention_mask,
+        )  # type: ignore[method-assign]
+        x = torch.randint(0, 64, (2, 12), dtype=torch.long)
+        attn = torch.ones_like(x)
+
+        eager_out = eckpt.backbone_hidden(model, x, attn, unpadded=True)
+        info = eckpt.compile_model(
+            model, device=torch.device('cpu'), enabled=True, backend='eager', _allow_non_cuda=True,
+        )
+        self.assertTrue(info['compiled'])
+        try:
+            handle = eckpt._COMPILED_MODEL_HANDLES[model]
+            self.assertIsNot(handle.eval_backbone_unpadded, handle.backbone_unpadded)
+            self.assertIsNot(handle.eval_backbone_masked, handle.backbone_masked)
+
+            called: list[str] = []
+            orig_eval_unpad = handle.eval_backbone_unpadded
+            orig_train_unpad = handle.backbone_unpadded
+            orig_eval_masked = handle.eval_backbone_masked
+            orig_train_masked = handle.backbone_masked
+            spy_handle = eckpt._CompiledModelHandles(
+                backbone_unpadded=lambda b, inp: (called.append('train_unpad'), orig_train_unpad(b, inp))[1],
+                backbone_masked=lambda b, inp, am: (called.append('train_masked'), orig_train_masked(b, inp, am))[1],
+                eval_backbone_unpadded=lambda b, inp: (called.append('eval_unpad'), orig_eval_unpad(b, inp))[1],
+                eval_backbone_masked=lambda b, inp, am: (called.append('eval_masked'), orig_eval_masked(b, inp, am))[1],
+                chunk_head_ce=handle.chunk_head_ce,
+                mode=handle.mode,
+                compile_lm_head_chunk=handle.compile_lm_head_chunk,
+            )
+            eckpt._COMPILED_MODEL_HANDLES[model] = spy_handle
+
+            with torch.no_grad():
+                eval_out = eckpt.backbone_hidden(model, x, attn, unpadded=True)
+                eval_masked_out = eckpt.backbone_hidden(model, x, attn, unpadded=False)
+            with torch.enable_grad():
+                train_out = eckpt.backbone_hidden(model, x, attn, unpadded=True)
+                train_masked_out = eckpt.backbone_hidden(model, x, attn, unpadded=False)
+
+            self.assertEqual(called, ['eval_unpad', 'eval_masked', 'train_unpad', 'train_masked'])
+            self.assertTrue(torch.allclose(eval_out, eager_out, atol=1e-6))
+            self.assertTrue(torch.allclose(eval_masked_out, eager_out, atol=1e-6))
+            self.assertTrue(torch.allclose(train_out.detach(), eager_out, atol=1e-6))
+            self.assertTrue(torch.allclose(train_masked_out.detach(), eager_out, atol=1e-6))
+        finally:
+            eckpt.uncompile_model(model)
+            if hasattr(torch, '_dynamo'):
+                torch._dynamo.reset()
+
+        # On CPU/MPS without _allow_non_cuda, compile_model must fall back cleanly to eager.
+        cpu_info = eckpt.compile_model(model, device=torch.device('cpu'), enabled=True)
+        self.assertFalse(cpu_info['compiled'])
+        self.assertEqual(cpu_info['reason'], 'eager_fallback_cpu')
+
 
 if __name__ == '__main__':
     unittest.main()

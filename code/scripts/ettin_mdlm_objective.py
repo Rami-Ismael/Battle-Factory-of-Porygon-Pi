@@ -7,9 +7,11 @@ structurally impossible to bypass mixed-granularity semantic-field / whole-Poké
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import math
 import sys
 import time
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -832,6 +834,124 @@ def _nan_step_result() -> StepResult:
     )
 
 
+_VAL_CACHE_MAX_ENTRIES = 4
+
+
+@dataclass(frozen=True)
+class _CachedValStratum:
+    """Precomputed static per-stratum mask and CSR-indexed masked positions for zero-sync validation (`#624`)."""
+
+    t_val: float
+    masked_mask: torch.Tensor   # [N, L] bool (pinned on CUDA)
+    row_idx: torch.Tensor       # [M] int32 (pinned on CUDA)
+    col_idx: torch.Tensor       # [M] int16 (pinned on CUDA)
+    labels_m: torch.Tensor      # [M] int32 (pinned on CUDA)
+    is_pad_m: torch.Tensor      # [M] bool (pinned on CUDA)
+    row_offsets: np.ndarray     # [N + 1] int64 CPU offsets into [M]
+
+
+@dataclass(frozen=True)
+class _CachedValDataset:
+    """Static deterministic validation dataset cached once per run (`#624`)."""
+
+    input_ids: torch.Tensor              # [N, L] int64 (pinned on CUDA)
+    eligible_offsets: np.ndarray         # [N + 1] int64 CPU cumulative eligible counts
+    strata: tuple[_CachedValStratum, ...]
+    pinned: bool
+
+
+def _array_fingerprint(arr: np.ndarray) -> tuple[tuple[int, ...], str, bytes]:
+    c_arr = np.ascontiguousarray(arr)
+    return (tuple(c_arr.shape), str(c_arr.dtype), hashlib.blake2b(c_arr.tobytes(), digest_size=16).digest())
+
+
+def _maybe_pin(tensor: torch.Tensor, use_pin: bool) -> torch.Tensor:
+    return tensor.pin_memory() if (use_pin and tensor.numel() > 0) else tensor
+
+
+def _build_cached_val_dataset(
+    batcher: edata.EttinFastBatcher,
+    val_x: np.ndarray,
+    val_w: np.ndarray,
+    *,
+    strata_t: Sequence[float],
+    base_seed: int,
+    shuffle_slots: bool,
+    shuffle_moves: bool,
+    use_pin: bool,
+) -> _CachedValDataset:
+    n_rows = len(val_x)
+    eval_x = (
+        edata.deterministic_shuffle_rows_84(
+            val_x,
+            empty_move_id=batcher.empty_move_id,
+            base_seed=base_seed,
+            shuffle_slots=shuffle_slots,
+            shuffle_moves=shuffle_moves,
+        )
+        if (shuffle_slots or shuffle_moves)
+        else val_x
+    )
+    if n_rows == 0:
+        empty_i64 = torch.empty((0, batcher.seq_len), dtype=torch.long)
+        empty_bool = torch.empty((0, batcher.seq_len), dtype=torch.bool)
+        empty_off = np.zeros((1,), dtype=np.int64)
+        strata = tuple(
+            _CachedValStratum(
+                t_val=float(t_val),
+                masked_mask=empty_bool,
+                row_idx=torch.empty((0,), dtype=torch.int32),
+                col_idx=torch.empty((0,), dtype=torch.int16),
+                labels_m=torch.empty((0,), dtype=torch.int32),
+                is_pad_m=torch.empty((0,), dtype=torch.bool),
+                row_offsets=empty_off,
+            )
+            for t_val in strata_t
+        )
+        return _CachedValDataset(input_ids=empty_i64, eligible_offsets=empty_off, strata=strata, pinned=False)
+
+    clean_batch, _, _ = batcher.assemble(eval_x, val_w, pin_memory=False)
+    input_ids = _maybe_pin(clean_batch.input_ids.contiguous(), use_pin)
+    labels = clean_batch.labels
+    slot_pad_mask = clean_batch.slot_pad_mask
+    maskable = labels != -100
+    elig_per_row = maskable.sum(dim=1, dtype=torch.int64).numpy()
+    eligible_offsets = np.empty((n_rows + 1,), dtype=np.int64)
+    eligible_offsets[0] = 0
+    np.cumsum(elig_per_row, out=eligible_offsets[1:])
+
+    row_ids = list(range(n_rows))
+    cached_strata: list[_CachedValStratum] = []
+    for s_idx, t_val in enumerate(strata_t):
+        u_mask = edata.deterministic_stratum_u_mask(row_ids, s_idx, batcher.seq_len, base_seed=base_seed)
+        t_f32 = float(np.float32(t_val))
+        masked_mask = (u_mask < t_f32) & maskable
+        row_idx, col_idx = torch.nonzero(masked_mask, as_tuple=True)
+        counts_per_row = masked_mask.sum(dim=1, dtype=torch.int64).numpy()
+        row_offsets = np.empty((n_rows + 1,), dtype=np.int64)
+        row_offsets[0] = 0
+        np.cumsum(counts_per_row, out=row_offsets[1:])
+        labels_m = labels[row_idx, col_idx].to(dtype=torch.int32).contiguous()
+        is_pad_m = slot_pad_mask[row_idx, col_idx].contiguous()
+        cached_strata.append(
+            _CachedValStratum(
+                t_val=float(t_val),
+                masked_mask=_maybe_pin(masked_mask.contiguous(), use_pin),
+                row_idx=_maybe_pin(row_idx.to(dtype=torch.int32).contiguous(), use_pin),
+                col_idx=_maybe_pin(col_idx.to(dtype=torch.int16).contiguous(), use_pin),
+                labels_m=_maybe_pin(labels_m, use_pin),
+                is_pad_m=_maybe_pin(is_pad_m, use_pin),
+                row_offsets=row_offsets,
+            )
+        )
+    return _CachedValDataset(
+        input_ids=input_ids,
+        eligible_offsets=eligible_offsets,
+        strata=tuple(cached_strata),
+        pinned=use_pin,
+    )
+
+
 class EttinMdlmObjective:
     """Stateful MDLM training objective, deterministic validator, and `#559` constraint-mass prober."""
 
@@ -858,6 +978,7 @@ class EttinMdlmObjective:
         self._sem_ids, self._mon_ids, self._field_type_ids = batcher.slot_group_tensors(self.device)
         self._n_sem_groups = int(batcher.semantic_group_ids.max()) + 1
         self._n_mon_groups = int(batcher.mon_group_ids.max()) + 1
+        self._val_cache: OrderedDict[Any, _CachedValDataset] = OrderedDict()
 
     def _draw_step_noise(
         self,
@@ -965,6 +1086,218 @@ class EttinMdlmObjective:
             metrics=metrics,
         )
 
+    def prepare_val_cache(
+        self,
+        val_x: np.ndarray,
+        val_w: np.ndarray,
+        *,
+        strata_t: Sequence[float] = edata.VAL_STRATA_T,
+        base_seed: int = 20261130,
+        shuffle_slots: bool = True,
+        shuffle_moves: bool | None = None,
+    ) -> _CachedValDataset:
+        """Build or retrieve the static deterministic validation cache keyed by content fingerprint (`#624`)."""
+        eff_shuffle_moves = shuffle_slots if shuffle_moves is None else bool(shuffle_moves)
+        key = (
+            _array_fingerprint(val_x),
+            _array_fingerprint(val_w),
+            tuple(float(t) for t in strata_t),
+            int(base_seed),
+            bool(shuffle_slots),
+            bool(eff_shuffle_moves),
+        )
+        cached = self._val_cache.get(key)
+        if cached is not None:
+            self._val_cache.move_to_end(key)
+            return cached
+        use_pin = self.device.type == 'cuda' and torch.cuda.is_available()
+        built = _build_cached_val_dataset(
+            self.batcher,
+            val_x,
+            val_w,
+            strata_t=strata_t,
+            base_seed=base_seed,
+            shuffle_slots=bool(shuffle_slots),
+            shuffle_moves=bool(eff_shuffle_moves),
+            use_pin=use_pin,
+        )
+        self._val_cache[key] = built
+        while len(self._val_cache) > _VAL_CACHE_MAX_ENTRIES:
+            self._val_cache.popitem(last=False)
+        return built
+
+    def _eval_cached_val_batch(
+        self,
+        model: torch.nn.Module,
+        cache: _CachedValDataset,
+        stratum: _CachedValStratum,
+        start: int,
+        end: int,
+        *,
+        w_scalar: torch.Tensor,
+        attn_cache: dict[int, torch.Tensor],
+        can_chunk: bool,
+        acc_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
+        c0 = int(stratum.row_offsets[start])
+        c1 = int(stratum.row_offsets[end])
+        n_masked = c1 - c0
+        if n_masked == 0:
+            return None
+        device = self.device
+        nb = cache.pinned
+        bsz = end - start
+        input_ids_dev = cache.input_ids[start:end].to(device=device, non_blocking=nb)
+        masked_dev = stratum.masked_mask[start:end].to(device=device, non_blocking=nb)
+        noised_ids = torch.where(masked_dev, torch.full_like(input_ids_dev, int(self.batcher.mask_id)), input_ids_dev)
+        row_idx_dev = stratum.row_idx[c0:c1].to(device=device, non_blocking=nb).to(dtype=torch.long) - start
+        col_idx_dev = stratum.col_idx[c0:c1].to(device=device, non_blocking=nb).to(dtype=torch.long)
+        labels_m = stratum.labels_m[c0:c1].to(device=device, non_blocking=nb).to(dtype=torch.long)
+        is_pad = stratum.is_pad_m[c0:c1].to(device=device, non_blocking=nb)
+        token_w = w_scalar.expand(n_masked)
+
+        attn_mask = attn_cache.get(bsz)
+        if attn_mask is None:
+            attn_mask = torch.ones((bsz, self.batcher.seq_len), device=device, dtype=torch.long)
+            attn_cache[bsz] = attn_mask
+
+        elig_b = max(1, int(cache.eligible_offsets[end] - cache.eligible_offsets[start]))
+        denom = torch.tensor(float(elig_b), device=device, dtype=torch.float32)
+
+        if can_chunk:
+            with _amp_context(device, self.use_amp_bf16):
+                hidden = eckpt.backbone_hidden(model, noised_ids, attn_mask, unpadded=True)
+            h_masked = hidden[row_idx_dev, col_idx_dev]
+            _, token_ce = _chunked_lm_head_ce(
+                model,
+                h_masked,
+                labels_m,
+                token_w,
+                denom,
+                device=device,
+                use_amp_bf16=self.use_amp_bf16,
+                chunk_tokens=self.ce_chunk_tokens,
+                backward_scale=None,
+            )
+        else:
+            with _amp_context(device, self.use_amp_bf16):
+                logits_masked = eckpt.sparse_slot_logits(
+                    model, noised_ids, attn_mask, (row_idx_dev, col_idx_dev), unpadded=True,
+                )
+            token_ce = F.cross_entropy(logits_masked.float(), labels_m, reduction='none')
+
+        weighted_nll = token_ce * token_w
+        is_val = ~is_pad
+        ce_acc = token_ce.detach().to(dtype=acc_dtype)
+        wnll_acc = weighted_nll.detach().to(dtype=acc_dtype)
+        zero_acc = ce_acc.new_zeros(())
+        float_sums = torch.stack((
+            wnll_acc.sum(),
+            ce_acc.sum(),
+            torch.where(is_val, ce_acc, zero_acc).sum(),
+            torch.where(is_val, wnll_acc, zero_acc).sum(),
+            torch.where(is_pad, ce_acc, zero_acc).sum(),
+            torch.where(is_pad, wnll_acc, zero_acc).sum(),
+        ))
+        int_counts = torch.stack((
+            is_val.sum(dtype=torch.int64),
+            is_pad.sum(dtype=torch.int64),
+        ))
+
+        n_ft = len(edata.FIELD_TYPES)
+        tok_ft = self._field_type_ids[col_idx_dev]
+        valid = is_val & (tok_ft >= 0) & (tok_ft < n_ft)
+        buckets = tok_ft.clamp(0, n_ft - 1)
+        tbf_ce = torch.zeros(n_ft, device=device, dtype=acc_dtype)
+        tbf_ce.scatter_add_(0, buckets, torch.where(valid, ce_acc, zero_acc))
+        tbf_cnt = torch.zeros(n_ft, device=device, dtype=torch.int64)
+        tbf_cnt.scatter_add_(0, buckets, valid.to(dtype=torch.int64))
+        return float_sums, int_counts, tbf_ce, tbf_cnt
+
+    def _evaluate_val_cached(
+        self,
+        model: torch.nn.Module,
+        cache: _CachedValDataset,
+        *,
+        batch_size: int,
+    ) -> tuple[dict[str, dict[str, Any]], LossAccumulator]:
+        device = self.device
+        n_rows = int(cache.input_ids.shape[0])
+        n_strata = len(cache.strata)
+        n_ft = len(edata.FIELD_TYPES)
+        acc_dtype = _acc_float_dtype(device)
+        can_chunk = _can_chunk_lm_head(model, self.ce_chunk_tokens)
+        attn_cache: dict[int, torch.Tensor] = {}
+
+        strata_floats = torch.zeros((n_strata, 6), device=device, dtype=acc_dtype)
+        strata_vp_counts = torch.zeros((n_strata, 2), device=device, dtype=torch.int64)
+        strata_tbf_ce = torch.zeros((n_strata, n_ft), device=device, dtype=acc_dtype)
+        strata_tbf_cnt = torch.zeros((n_strata, n_ft), device=device, dtype=torch.int64)
+        stratum_bands: list[int] = []
+        stratum_elig = int(cache.eligible_offsets[n_rows]) if n_rows > 0 else 0
+        stratum_masked_counts: list[int] = []
+
+        for s_idx, stratum in enumerate(cache.strata):
+            t_f32 = float(np.float32(stratum.t_val))
+            stratum_bands.append(int(t_f32 >= 0.5) + int(t_f32 >= HIGH_T_THRESHOLD))
+            stratum_masked_counts.append(int(stratum.row_offsets[n_rows]) if n_rows > 0 else 0)
+            w_scalar = _row_loss_weights(
+                torch.tensor([stratum.t_val], device=device, dtype=torch.float32), self.loss_weighting,
+            )
+            for batch_idx, start in enumerate(range(0, n_rows, int(batch_size))):
+                end = min(start + int(batch_size), n_rows)
+                res = self._eval_cached_val_batch(
+                    model, cache, stratum, start, end,
+                    w_scalar=w_scalar, attn_cache=attn_cache, can_chunk=can_chunk, acc_dtype=acc_dtype,
+                )
+                if res is None:
+                    continue
+                f_sum, vp_cnt, tbf_ce, tbf_cnt = res
+                strata_floats[s_idx].add_(f_sum)
+                strata_vp_counts[s_idx].add_(vp_cnt)
+                strata_tbf_ce[s_idx].add_(tbf_ce)
+                strata_tbf_cnt[s_idx].add_(tbf_cnt)
+                if device.type == 'mps' and (batch_idx & 7) == 7:
+                    torch.mps.synchronize()
+
+        # Single device-to-host sync across all strata, then float64 Python aggregation (exact on MPS/CUDA/CPU).
+        floats_cpu = strata_floats.detach().cpu().tolist()
+        vp_cpu = strata_vp_counts.detach().cpu().tolist()
+        tbf_ce_cpu = strata_tbf_ce.detach().cpu().tolist()
+        tbf_cnt_cpu = strata_tbf_cnt.detach().cpu().tolist()
+
+        total_acc = LossAccumulator()
+        per_stratum: dict[str, dict[str, Any]] = {}
+        for s_idx, stratum in enumerate(cache.strata):
+            f_row = floats_cpu[s_idx]
+            val_m, pad_m = int(vp_cpu[s_idx][0]), int(vp_cpu[s_idx][1])
+            band_name = _T_BAND_NAMES[stratum_bands[s_idx]]
+            tbf_dict: dict[str, tuple[float, int]] = {}
+            for ft_id, ft_name in enumerate(edata.FIELD_TYPES):
+                cnt = int(tbf_cnt_cpu[s_idx][ft_id])
+                if cnt > 0:
+                    tbf_dict[f'{band_name}:{ft_name}'] = (float(tbf_ce_cpu[s_idx][ft_id]), cnt)
+            s_acc = LossAccumulator()
+            s_acc.add(
+                EttinLossOutput(
+                    loss=torch.zeros((), dtype=torch.float32),
+                    weighted_nll_sum=float(f_row[0]),
+                    eligible_count=stratum_elig,
+                    masked_count=stratum_masked_counts[s_idx],
+                    unweighted_ce_sum=float(f_row[1]),
+                    value_ce_sum=float(f_row[2]),
+                    value_masked_count=val_m,
+                    value_weighted_nll_sum=float(f_row[3]),
+                    pad_ce_sum=float(f_row[4]),
+                    pad_masked_count=pad_m,
+                    pad_weighted_nll_sum=float(f_row[5]),
+                    t_band_field_sums=tbf_dict or None,
+                )
+            )
+            per_stratum[f't_{stratum.t_val:.4f}'] = s_acc.finalize()
+            total_acc.add_accumulator(s_acc)
+        return per_stratum, total_acc
+
     @torch.no_grad()
     def evaluate_val(
         self,
@@ -977,52 +1310,64 @@ class EttinMdlmObjective:
         base_seed: int = 20261130,
         shuffle_slots: bool = True,
         shuffle_moves: bool | None = None,
+        use_cache: bool = True,
     ) -> dict[str, Any]:
         """Deterministic 8-stratum fixed-`t` validation invariant to `batch_size`, with `(t_band, field)` CE."""
         was_training = model.training
         model.eval()
-        total_acc = LossAccumulator()
-        per_stratum: dict[str, dict[str, Any]] = {}
-        n_rows = len(val_x)
         eff_shuffle_moves = shuffle_slots if shuffle_moves is None else bool(shuffle_moves)
-        use_pin = self.device.type == 'cuda' and torch.cuda.is_available()
-        eval_x = (
-            edata.deterministic_shuffle_rows_84(
+        if use_cache:
+            cache = self.prepare_val_cache(
                 val_x,
-                empty_move_id=self.batcher.empty_move_id,
+                val_w,
+                strata_t=strata_t,
                 base_seed=base_seed,
                 shuffle_slots=shuffle_slots,
                 shuffle_moves=eff_shuffle_moves,
             )
-            if (shuffle_slots or eff_shuffle_moves)
-            else val_x
-        )
-
-        for s_idx, t_val in enumerate(strata_t):
-            s_acc = LossAccumulator()
-            for start in range(0, n_rows, int(batch_size)):
-                end = min(start + int(batch_size), n_rows)
-                row_ids = list(range(start, end))
-                batch, _, _ = self.batcher.assemble(eval_x[start:end], val_w[start:end], pin_memory=use_pin)
-                u_mask = edata.deterministic_stratum_u_mask(row_ids, s_idx, self.batcher.seq_len, base_seed=base_seed)
-                if use_pin:
-                    u_mask = u_mask.pin_memory()
-                t_vec = torch.full((end - start,), float(t_val), device=self.device, dtype=torch.float32)
-                dev_out = _compute_mdlm_loss_device(
-                    model,
-                    batch.to(self.device, non_blocking=use_pin),
-                    mask_id=self.batcher.mask_id,
-                    t_values=t_vec,
-                    u_mask=u_mask,
-                    use_amp_bf16=self.use_amp_bf16,
-                    field_type_ids=self._field_type_ids,
-                    ce_chunk_tokens=self.ce_chunk_tokens,
+            per_stratum, total_acc = self._evaluate_val_cached(model, cache, batch_size=int(batch_size))
+        else:
+            total_acc = LossAccumulator()
+            per_stratum = {}
+            n_rows = len(val_x)
+            use_pin = self.device.type == 'cuda' and torch.cuda.is_available()
+            eval_x = (
+                edata.deterministic_shuffle_rows_84(
+                    val_x,
+                    empty_move_id=self.batcher.empty_move_id,
+                    base_seed=base_seed,
+                    shuffle_slots=shuffle_slots,
+                    shuffle_moves=eff_shuffle_moves,
                 )
-                s_acc.add_device(dev_out)
-            # Finalize each stratum into Python float64 first, then merge into total_acc (0 extra syncs,
-            # eliminates cross-stratum float32 drift on Apple MPS).
-            per_stratum[f't_{t_val:.4f}'] = s_acc.finalize()
-            total_acc.add_accumulator(s_acc)
+                if (shuffle_slots or eff_shuffle_moves)
+                else val_x
+            )
+
+            for s_idx, t_val in enumerate(strata_t):
+                s_acc = LossAccumulator()
+                for start in range(0, n_rows, int(batch_size)):
+                    end = min(start + int(batch_size), n_rows)
+                    row_ids = list(range(start, end))
+                    batch, _, _ = self.batcher.assemble(eval_x[start:end], val_w[start:end], pin_memory=use_pin)
+                    u_mask = edata.deterministic_stratum_u_mask(row_ids, s_idx, self.batcher.seq_len, base_seed=base_seed)
+                    if use_pin:
+                        u_mask = u_mask.pin_memory()
+                    t_vec = torch.full((end - start,), float(t_val), device=self.device, dtype=torch.float32)
+                    dev_out = _compute_mdlm_loss_device(
+                        model,
+                        batch.to(self.device, non_blocking=use_pin),
+                        mask_id=self.batcher.mask_id,
+                        t_values=t_vec,
+                        u_mask=u_mask,
+                        use_amp_bf16=self.use_amp_bf16,
+                        field_type_ids=self._field_type_ids,
+                        ce_chunk_tokens=self.ce_chunk_tokens,
+                    )
+                    s_acc.add_device(dev_out)
+                # Finalize each stratum into Python float64 first, then merge into total_acc (0 extra syncs,
+                # eliminates cross-stratum float32 drift on Apple MPS).
+                per_stratum[f't_{t_val:.4f}'] = s_acc.finalize()
+                total_acc.add_accumulator(s_acc)
 
         if was_training:
             model.train()

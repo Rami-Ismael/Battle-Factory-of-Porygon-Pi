@@ -3663,6 +3663,151 @@ class GuidedLegalityCadence623Test(unittest.TestCase):
                 ask=None, guidance=1.0, decoding_order='bogus', use_amp_bf16=False,
             )
 
+    def test_accelerated_decode_defaults_to_masked_only_projection_and_matches_dense_bit_for_bit(self) -> None:
+        import ettin_mdlm_checkpoint as eckpt
+
+        tok, _ = self._tiny_dataset()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab)
+        torch.manual_seed(6241)
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id).eval()
+
+        # Use 10 slots so 10-step confidence decoding must project strictly 10, 9, ..., 1 tokens per pass.
+        slots_10 = batcher.slot_indices[:10]
+        cond = torch.from_numpy(batcher.blank_canvas_ids(0.53)).unsqueeze(0).expand(2, -1).clone()
+        uncond = torch.from_numpy(batcher.blank_canvas_ids(None)).unsqueeze(0).expand(2, -1).clone()
+
+        projected_counts: list[int] = []
+        real_sparse = eckpt.sparse_slot_logits
+
+        def _spy_sparse(m, inp, attn, positions, **kw):
+            projected_counts.append(int(positions.shape[-1]))
+            return real_sparse(m, inp, attn, positions, **kw)
+
+        with (
+            mock.patch.object(eckpt, 'sparse_slot_logits', side_effect=_spy_sparse),
+            mock.patch.object(torch, 'nonzero', side_effect=AssertionError('unexpected torch.nonzero in decode')),
+        ):
+            r_default = esample.sample_ettin_mdlm(
+                model, cond, slots_10, mask_id=batcher.mask_id, canvas_uncond=uncond,
+                guidance=2.0, temperature=1.0, steps=10, row_seeds=[700, 701],
+            )
+        self.assertEqual(projected_counts, list(range(10, 0, -1)))
+        self.assertFalse((r_default.ids[:, slots_10] == batcher.mask_id).any().item())
+
+        # Default sparse_masked_only=True must match dense sparse_masked_only=False bit-for-bit at T=1.0 & T=0.0
+        # on a GEMM-tiling-invariant context-sensitive model (isolates sampler logic from BLAS M-size ~1e-7 rounding).
+        class _ContextDistinctModel(nn.Module):
+            def __init__(self, seq_len: int, vocab_size: int) -> None:
+                super().__init__()
+                gen = torch.Generator().manual_seed(6249)
+                self.register_buffer('base', torch.randn(seq_len, vocab_size, generator=gen))
+
+            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                del attention_mask
+                b, seq_len = input_ids.shape
+                ctx = (input_ids.float().sum(dim=1, keepdim=True) * 1e-4).unsqueeze(-1)
+                return types.SimpleNamespace(logits=self.base[:seq_len].unsqueeze(0).expand(b, -1, -1) + ctx)
+
+        ctx_model = _ContextDistinctModel(batcher.seq_len, len(tok)).eval()
+        for temp in (1.0, 0.0):
+            for csrc in ('guided', 'cond', 'uncond'):
+                r_dense = esample.sample_ettin_mdlm(
+                    ctx_model, cond, slots_10, mask_id=batcher.mask_id, canvas_uncond=uncond,
+                    guidance=2.0, temperature=temp, steps=10, row_seeds=[700, 701],
+                    confidence_source=csrc, sparse_masked_only=False,
+                )
+                r_sparse = esample.sample_ettin_mdlm(
+                    ctx_model, cond, slots_10, mask_id=batcher.mask_id, canvas_uncond=uncond,
+                    guidance=2.0, temperature=temp, steps=10, row_seeds=[700, 701],
+                    confidence_source=csrc, sparse_masked_only=True,
+                )
+                self.assertTrue(torch.equal(r_dense.ids, r_sparse.ids), f'temp={temp} csrc={csrc}')
+                self.assertTrue(torch.equal(r_dense.commit_rank, r_sparse.commit_rank), f'temp={temp} csrc={csrc}')
+                self.assertTrue(torch.equal(r_dense.commit_step, r_sparse.commit_step), f'temp={temp} csrc={csrc}')
+
+        # Ragged initial masks (row 0 has 6 masked slots, row 1 has 3 masked slots) also match dense bit-for-bit.
+        ragged_cond = cond.clone()
+        ragged_uncond = uncond.clone()
+        ragged_cond[0, slots_10[6:]] = 7
+        ragged_uncond[0, slots_10[6:]] = 7
+        ragged_cond[1, slots_10[3:]] = 7
+        ragged_uncond[1, slots_10[3:]] = 7
+        r_rag_dense = esample.sample_ettin_mdlm(
+            ctx_model, ragged_cond, slots_10, mask_id=batcher.mask_id, canvas_uncond=ragged_uncond,
+            guidance=2.0, temperature=1.0, steps=6, row_seeds=[800, 801], sparse_masked_only=False,
+        )
+        r_rag_sparse = esample.sample_ettin_mdlm(
+            ctx_model, ragged_cond, slots_10, mask_id=batcher.mask_id, canvas_uncond=ragged_uncond,
+            guidance=2.0, temperature=1.0, steps=6, row_seeds=[800, 801], sparse_masked_only=True,
+        )
+        self.assertTrue(torch.equal(r_rag_dense.ids, r_rag_sparse.ids))
+        self.assertTrue(torch.equal(r_rag_dense.commit_rank, r_rag_sparse.commit_rank))
+        self.assertTrue(torch.equal(r_rag_dense.commit_step, r_rag_sparse.commit_step))
+
+    def test_accelerated_decode_batch_invariance_and_categorical_distribution_parity(self) -> None:
+        tok, _ = self._tiny_dataset()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab)
+        torch.manual_seed(6242)
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id).eval()
+
+        def _fake_validate(_paste: str) -> str | None:
+            return None
+
+        for ask, guidance, order in (
+            (0.53, 2.0, 'confidence'),
+            (None, 1.0, 'confidence'),
+            (None, 1.0, 'random'),
+        ):
+            b1 = esample.evaluate_epoch_legality(
+                model, batcher, _fake_validate, device=torch.device('cpu'),
+                n_teams=4, ask=ask, guidance=guidance, steps=6, seed=9100,
+                batch_size=1, keep_samples=4, decoding_order=order,
+            )
+            b3 = esample.evaluate_epoch_legality(
+                model, batcher, _fake_validate, device=torch.device('cpu'),
+                n_teams=4, ask=ask, guidance=guidance, steps=6, seed=9100,
+                batch_size=3, keep_samples=4, decoding_order=order,
+            )
+            self.assertEqual(b1['illegal_share'], b3['illegal_share'])
+            self.assertEqual(b1['rule_shares'], b3['rule_shares'])
+            self.assertEqual(b1['pad_diagnostics'], b3['pad_diagnostics'])
+            self.assertEqual(
+                [p['raw_text'] for p in b1['sample_previews']],
+                [p['raw_text'] for p in b3['sample_previews']],
+            )
+
+        # Distribution parity check against exact Categorical(softmax(logits / T)) with forbidden mask_id.
+        class _FixedLogitModel(nn.Module):
+            def __init__(self, logits_1d: torch.Tensor) -> None:
+                super().__init__()
+                self.register_buffer('logits_1d', logits_1d)
+
+            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                del attention_mask
+                b, seq_len = input_ids.shape
+                return types.SimpleNamespace(logits=self.logits_1d.view(1, 1, -1).expand(b, seq_len, -1))
+
+        base_logits = torch.tensor([1.4, -0.3, 0.8, 2.1, -1.2, 0.2, 0.5, -0.7], dtype=torch.float32)
+        for mask_id in (0, 3, 7):
+            for temp in (1.0, 0.7):
+                m_const = _FixedLogitModel(base_logits)
+                canvas = torch.full((400, 6), mask_id, dtype=torch.long)
+                res = esample.sample_ettin_mdlm(
+                    m_const, canvas, list(range(6)), mask_id=mask_id,
+                    guidance=1.0, temperature=temp, steps=1,
+                    row_seeds=list(range(1000, 1400)), decoding_order='random',
+                )
+                draws = res.ids.reshape(-1)
+                self.assertEqual(int((draws == mask_id).sum().item()), 0)
+                emp = torch.bincount(draws, minlength=len(base_logits)).float() / float(draws.numel())
+                masked_logits = base_logits.clone()
+                masked_logits[mask_id] = -math.inf
+                expected = torch.softmax(masked_logits / temp, dim=-1)
+                max_err = float((emp - expected).abs().max().item())
+                self.assertLess(max_err, 0.025, f'mask_id={mask_id} temp={temp} emp={emp.tolist()} exp={expected.tolist()}')
+
 
 if __name__ == '__main__':
     unittest.main()
