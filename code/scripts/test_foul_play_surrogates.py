@@ -279,6 +279,25 @@ class TestSurrogateModelsAndBenchmark(unittest.TestCase):
             for p in paths:
                 self.assertTrue(p.exists() and "echarts" in p.read_text())
 
+    def test_weighted_targets_supports_one_and_two_games_per_cell(self):
+        top50 = {10: 1.0, 20: 2.0}
+        games_1 = {(1, 10): {0: (1.0, 6)}, (1, 20): {0: (0.0, 9)}, (2, 10): {0: (0.5, 8)}, (2, 20): {0: (1.0, 10)}}
+        res1 = SB._weighted_targets([1, 2], top50, games_1)
+        self.assertAlmostEqual(res1["wr49"][1], 1.0 / 3.0)
+        self.assertAlmostEqual(res1["turns49"][1], (6.0 + 18.0) / 3.0)
+        self.assertIsNone(res1["noise_floor"]["wr49_split_r"])
+
+        games_2 = {
+            (1, 10): {0: (1.0, 6), 1: (0.0, 8)},
+            (1, 20): {0: (0.0, 9), 1: (1.0, 11)},
+            (2, 10): {0: (1.0, 7), 1: (1.0, 7)},
+            (2, 20): {0: (1.0, 10), 1: (1.0, 12)},
+        }
+        res2 = SB._weighted_targets([1, 2], top50, games_2)
+        self.assertAlmostEqual(res2["wr49"][1], 0.5)
+        self.assertGreater(res2["noise_floor"]["wr49_rmse_floor"], 0.0)
+        self.assertGreater(res2["noise_floor"]["turns49_rmse_floor"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
