@@ -3808,6 +3808,78 @@ class GuidedLegalityCadence623Test(unittest.TestCase):
                 max_err = float((emp - expected).abs().max().item())
                 self.assertLess(max_err, 0.025, f'mask_id={mask_id} temp={temp} emp={emp.tolist()} exp={expected.tolist()}')
 
+        # Multi-step confidence-order CFG distribution parity against an explicit reference Gumbel-max loop.
+        class _CoupledMultiStepModel(nn.Module):
+            """Context-sensitive 6-slot model where earlier committed tokens shift later slot logits."""
+
+            def __init__(self, vocab_size: int = 8, mask_id: int = 0) -> None:
+                super().__init__()
+                self.vocab_size = vocab_size
+                self.mask_id = mask_id
+                gen = torch.Generator().manual_seed(6248)
+                self.register_buffer('base', torch.randn(6, vocab_size, generator=gen) * 0.8)
+                self.register_buffer('cond_shift', torch.randn(6, vocab_size, generator=gen) * 0.4)
+
+            def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+                del attention_mask
+                b = input_ids.shape[0]
+                is_cond = (input_ids[:, 0] == 1).float().view(b, 1, 1)
+                slots = input_ids[:, 1:]
+                # Context coupling: sum of already-unmasked slot IDs biases remaining slots.
+                unmasked_sum = torch.where(slots != self.mask_id, slots, torch.zeros_like(slots)).sum(dim=1)
+                ctx_bias = torch.sin((unmasked_sum.float().unsqueeze(1) + torch.arange(self.vocab_size)) * 0.5) * 0.3
+                slot_logits = self.base.unsqueeze(0) + is_cond * self.cond_shift.unsqueeze(0) + ctx_bias.unsqueeze(1)
+                header_logits = torch.zeros((b, 1, self.vocab_size), dtype=slot_logits.dtype)
+                return types.SimpleNamespace(logits=torch.cat([header_logits, slot_logits], dim=1))
+
+        m_ms = _CoupledMultiStepModel(vocab_size=8, mask_id=0)
+        n_draws = 300
+        slot_pos = list(range(1, 7))
+        cond_ms = torch.zeros((n_draws, 7), dtype=torch.long)
+        cond_ms[:, 0] = 1
+        uncond_ms = torch.zeros((n_draws, 7), dtype=torch.long)
+        uncond_ms[:, 0] = 2
+
+        # Reference dense Gumbel-max 6-step confidence-order CFG sampler.
+        xc_ref, xu_ref = cond_ms.clone(), uncond_ms.clone()
+        rank_ref = torch.full((n_draws, 6), -1, dtype=torch.long)
+        ref_gen = torch.Generator().manual_seed(4242)
+        for st in range(6):
+            cur = xc_ref[:, 1:]
+            sm = cur == 0
+            lc = m_ms(xc_ref, torch.ones_like(xc_ref)).logits[:, 1:]
+            lu = m_ms(xu_ref, torch.ones_like(xu_ref)).logits[:, 1:]
+            guided = esample.apply_cfg_and_forbid_mask(lc, lu, guidance=2.0, mask_id=0)
+            tiny = torch.finfo(torch.float32).tiny
+            u_g = torch.rand(guided.shape, generator=ref_gen, dtype=torch.float32)
+            gumbel = -torch.log(-torch.log(u_g.clamp(min=tiny)))
+            x0 = (guided + gumbel).argmax(dim=-1)
+            conf = torch.softmax(guided, dim=-1).gather(-1, x0.unsqueeze(-1)).squeeze(-1)
+            conf = torch.where(sm, conf, torch.full_like(conf, -math.inf))
+            chosen = conf.topk(1, dim=1).indices
+            picked = x0.gather(1, chosen)
+            cur = cur.scatter(1, chosen, picked)
+            xc_ref[:, 1:] = cur
+            xu_ref[:, 1:] = cur
+            rank_ref.scatter_(1, chosen, torch.full((n_draws, 1), st, dtype=torch.long))
+
+        res_new = esample.sample_ettin_mdlm(
+            m_ms, cond_ms, slot_pos, mask_id=0, canvas_uncond=uncond_ms,
+            guidance=2.0, temperature=1.0, steps=6, row_seeds=list(range(5000, 5000 + n_draws)),
+            decoding_order='confidence', sparse_masked_only=True,
+        )
+        # Marginal token frequencies, slot-0 mean commit rank, and distinct-sequence diversity must match closely.
+        ref_tok_freq = torch.bincount(xc_ref[:, 1:].reshape(-1), minlength=8).float() / float(n_draws * 6)
+        new_tok_freq = torch.bincount(res_new.ids[:, 1:].reshape(-1), minlength=8).float() / float(n_draws * 6)
+        self.assertEqual(float(new_tok_freq[0].item()), 0.0)
+        self.assertLess(float((ref_tok_freq - new_tok_freq).abs().max().item()), 0.03)
+        ref_mean_ranks = rank_ref.float().mean(dim=0)
+        new_mean_ranks = res_new.commit_rank.float().mean(dim=0)
+        self.assertLess(float((ref_mean_ranks - new_mean_ranks).abs().max().item()), 0.25)
+        ref_distinct = len({tuple(r.tolist()) for r in xc_ref[:, 1:]})
+        new_distinct = len({tuple(r.tolist()) for r in res_new.ids[:, 1:]})
+        self.assertLess(abs(ref_distinct - new_distinct) / max(ref_distinct, 1), 0.15)
+
 
 if __name__ == '__main__':
     unittest.main()

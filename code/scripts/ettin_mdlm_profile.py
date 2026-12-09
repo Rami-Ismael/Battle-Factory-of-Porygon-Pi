@@ -910,7 +910,7 @@ def _dissect_val_phase(
     attn_cache: dict[int, torch.Tensor] = {}
     for stratum in cache.strata:
         w_scalar = eobj._row_loss_weights(
-            torch.tensor([stratum.t_val], device=device, dtype=torch.float32), objective.loss_weighting,
+            torch.tensor([stratum.t_val], device=device, dtype=torch.float32), 'inv_t',
         )
         for start in range(0, n_rows, int(batch_size)):
             end = min(start + int(batch_size), n_rows)
@@ -1057,6 +1057,58 @@ def _profile_val_phase(
     }
 
 
+def _dissect_head_and_cfg(
+    model: torch.nn.Module,
+    hidden_or_logits: torch.Tensor,
+    positions: torch.Tensor,
+    *,
+    batch_size: int,
+    has_uncond: bool,
+    mask_id: int,
+    guidance: float,
+    device: torch.device,
+    use_amp_bf16: bool,
+) -> torch.Tensor:
+    row_idx = torch.arange(batch_size, device=device).unsqueeze(1)
+    base = eckpt.unwrap_compiled_model(model)
+    with esample._autocast_ctx(device, use_amp_bf16):
+        sel = hidden_or_logits[:batch_size][row_idx, positions]
+        if has_uncond:
+            sel = torch.cat([sel, hidden_or_logits[batch_size:][row_idx, positions]], dim=0)
+        if hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder'):
+            all_logits = base.decoder(base.head(sel))
+        else:
+            all_logits = sel
+    lc = all_logits[:batch_size]
+    lu = all_logits[batch_size:] if has_uncond else None
+    if lu is not None and float(guidance) != 1.0:
+        return esample.apply_cfg_and_forbid_mask(lc, lu, guidance=guidance, mask_id=mask_id)
+    return esample._forbid_mask_raw_scores(lc, mask_id=mask_id)
+
+
+def _dissect_scatter_commit(
+    x_cond: torch.Tensor,
+    x_uncond: torch.Tensor | None,
+    slot_idx: torch.Tensor,
+    current: torch.Tensor,
+    still_masked: torch.Tensor,
+    rem_per_row: torch.Tensor,
+    chosen: torch.Tensor,
+    picked: torch.Tensor,
+    *,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    pos_in_step = torch.arange(int(chosen.shape[1]), dtype=torch.long, device=device).unsqueeze(0)
+    valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
+    updated = current.scatter(1, chosen, torch.where(valid_pick, picked, current.gather(1, chosen)))
+    x_cond[:, slot_idx] = updated
+    if x_uncond is not None:
+        x_uncond[:, slot_idx] = updated
+    next_sm = still_masked.scatter(1, chosen, still_masked.gather(1, chosen) & (~valid_pick))
+    next_rem = rem_per_row - valid_pick.sum(dim=1)
+    return updated, next_sm, next_rem
+
+
 def _dissect_decode_step_random(
     model: torch.nn.Module,
     hidden_or_logits: torch.Tensor,
@@ -1078,30 +1130,13 @@ def _dissect_decode_step_random(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     batch_size = int(x_cond.shape[0])
     chosen_pos = slot_idx[chosen]
-    row_idx = torch.arange(batch_size, device=device).unsqueeze(1)
-    base = eckpt.unwrap_compiled_model(model)
-
-    def _head_cfg():
-        with esample._autocast_ctx(device, use_amp_bf16):
-            if hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder'):
-                sel_h = hidden_or_logits[:batch_size][row_idx, chosen_pos]
-                if x_uncond is not None:
-                    sel_h = torch.cat([sel_h, hidden_or_logits[batch_size:][row_idx, chosen_pos]], dim=0)
-                all_logits = base.decoder(base.head(sel_h))
-            else:
-                sel_l = hidden_or_logits[:batch_size][row_idx, chosen_pos]
-                all_logits = (
-                    torch.cat([sel_l, hidden_or_logits[batch_size:][row_idx, chosen_pos]], dim=0)
-                    if x_uncond is not None
-                    else sel_l
-                )
-        lc = all_logits[:batch_size]
-        lu = all_logits[batch_size:] if x_uncond is not None else None
-        if lu is not None and float(guidance) != 1.0:
-            return esample.apply_cfg_and_forbid_mask(lc, lu, guidance=guidance, mask_id=mask_id)
-        return esample._forbid_mask_raw_scores(lc, mask_id=mask_id)
-
-    guided, dt_hcfg, _ = _timed_block(device, _head_cfg)
+    guided, dt_hcfg, _ = _timed_block(
+        device,
+        lambda: _dissect_head_and_cfg(
+            model, hidden_or_logits, chosen_pos, batch_size=batch_size, has_uncond=(x_uncond is not None),
+            mask_id=mask_id, guidance=guidance, device=device, use_amp_bf16=use_amp_bf16,
+        ),
+    )
     totals['decode_lm_head_and_cfg'] += dt_hcfg
     (picked, _, _), dt_sample, _ = _timed_block(
         device,
@@ -1111,19 +1146,12 @@ def _dissect_decode_step_random(
         ),
     )
     totals['decode_vectorized_sampling'] += dt_sample
-
-    def _scatter():
-        pos_in_step = torch.arange(int(chosen.shape[1]), dtype=torch.long, device=device).unsqueeze(0)
-        valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
-        updated = current.scatter(1, chosen, torch.where(valid_pick, picked, current.gather(1, chosen)))
-        x_cond[:, slot_idx] = updated
-        if x_uncond is not None:
-            x_uncond[:, slot_idx] = updated
-        next_sm = still_masked.scatter(1, chosen, still_masked.gather(1, chosen) & (~valid_pick))
-        next_rem = rem_per_row - valid_pick.sum(dim=1)
-        return updated, next_sm, next_rem
-
-    (updated, next_sm, next_rem), dt_sc, _ = _timed_block(device, _scatter)
+    (updated, next_sm, next_rem), dt_sc, _ = _timed_block(
+        device,
+        lambda: _dissect_scatter_commit(
+            x_cond, x_uncond, slot_idx, current, still_masked, rem_per_row, chosen, picked, device=device,
+        ),
+    )
     totals['decode_topk_scatter'] += dt_sc
     return updated, next_sm, next_rem
 
@@ -1135,7 +1163,8 @@ def _dissect_decode_step_confidence(
     x_cond: torch.Tensor,
     x_uncond: torch.Tensor | None,
     slot_idx: torch.Tensor,
-    masked_local: torch.Tensor,
+    masked_local: torch.Tensor | None,
+    max_rem: int,
     current: torch.Tensor,
     still_masked: torch.Tensor,
     rem_per_row: torch.Tensor,
@@ -1149,36 +1178,25 @@ def _dissect_decode_step_confidence(
     totals: dict[str, float],
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
     batch_size = int(x_cond.shape[0])
-    eval_positions = slot_idx[masked_local]
-    row_idx = torch.arange(batch_size, device=device).unsqueeze(1)
-    base = eckpt.unwrap_compiled_model(model)
-
-    def _head_cfg():
-        with esample._autocast_ctx(device, use_amp_bf16):
-            if hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder'):
-                sel_h = hidden_or_logits[:batch_size][row_idx, eval_positions]
-                if x_uncond is not None:
-                    sel_h = torch.cat([sel_h, hidden_or_logits[batch_size:][row_idx, eval_positions]], dim=0)
-                all_logits = base.decoder(base.head(sel_h))
-            else:
-                sel_l = hidden_or_logits[:batch_size][row_idx, eval_positions]
-                all_logits = (
-                    torch.cat([sel_l, hidden_or_logits[batch_size:][row_idx, eval_positions]], dim=0)
-                    if x_uncond is not None
-                    else sel_l
-                )
-        lc = all_logits[:batch_size]
-        lu = all_logits[batch_size:] if x_uncond is not None else None
-        if lu is not None and float(guidance) != 1.0:
-            return esample.apply_cfg_and_forbid_mask(lc, lu, guidance=guidance, mask_id=mask_id)
-        return esample._forbid_mask_raw_scores(lc, mask_id=mask_id)
-
-    guided, dt_hcfg, _ = _timed_block(device, _head_cfg)
+    if masked_local is not None:
+        eval_local = masked_local
+        still_masked_eval: torch.Tensor | None = None
+    else:
+        eval_local = (~still_masked).to(dtype=torch.uint8).argsort(dim=1, stable=True)[:, :max_rem]
+        still_masked_eval = torch.arange(max_rem, dtype=torch.long, device=device).unsqueeze(0) < rem_per_row.unsqueeze(1)
+    eval_positions = slot_idx[eval_local]
+    guided, dt_hcfg, _ = _timed_block(
+        device,
+        lambda: _dissect_head_and_cfg(
+            model, hidden_or_logits, eval_positions, batch_size=batch_size, has_uncond=(x_uncond is not None),
+            mask_id=mask_id, guidance=guidance, device=device, use_amp_bf16=use_amp_bf16,
+        ),
+    )
     totals['decode_lm_head_and_cfg'] += dt_hcfg
     (x0, conf, _), dt_sample, _ = _timed_block(
         device,
         lambda: esample._draw_tokens_and_conf(
-            guided, temperature=1.0, row_seeds_t=row_seeds_t, slot_ids=masked_local,
+            guided, temperature=1.0, row_seeds_t=row_seeds_t, slot_ids=eval_local,
             generator=None, step_idx=step_idx, need_guided_conf=True,
         ),
     )
@@ -1186,19 +1204,15 @@ def _dissect_decode_step_confidence(
 
     def _conf_scatter():
         assert conf is not None
-        k_top = min(int(k_commit), int(conf.shape[1]))
-        chosen_eval = conf.topk(k_top, dim=1).indices
+        eff_conf = conf if still_masked_eval is None else torch.where(still_masked_eval, conf, torch.full_like(conf, -math.inf))
+        k_top = min(int(k_commit), int(eff_conf.shape[1]))
+        chosen_eval = eff_conf.topk(k_top, dim=1).indices
         picked = x0.gather(1, chosen_eval)
-        chosen = masked_local.gather(1, chosen_eval)
-        pos_in_step = torch.arange(k_top, dtype=torch.long, device=device).unsqueeze(0)
-        valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
-        updated = current.scatter(1, chosen, torch.where(valid_pick, picked, current.gather(1, chosen)))
-        x_cond[:, slot_idx] = updated
-        if x_uncond is not None:
-            x_uncond[:, slot_idx] = updated
-        next_sm = still_masked.scatter(1, chosen, still_masked.gather(1, chosen) & (~valid_pick))
-        next_rem = rem_per_row - valid_pick.sum(dim=1)
-        next_ml = esample._remove_chosen_from_masked_local(masked_local, chosen_eval)
+        chosen = eval_local.gather(1, chosen_eval)
+        updated, next_sm, next_rem = _dissect_scatter_commit(
+            x_cond, x_uncond, slot_idx, current, still_masked, rem_per_row, chosen, picked, device=device,
+        )
+        next_ml = esample._remove_chosen_from_masked_local(masked_local, chosen_eval) if masked_local is not None else None
         return updated, next_sm, next_rem, next_ml
 
     (updated, next_sm, next_rem, next_ml), dt_sc, _ = _timed_block(device, _conf_scatter)
@@ -1217,6 +1231,7 @@ def _run_decode_dissection_step(
     still_masked: torch.Tensor,
     rem_per_row: torch.Tensor,
     masked_local: torch.Tensor | None,
+    max_rem: int,
     mask_id: int,
     guidance: float,
     use_amp_bf16: bool,
@@ -1247,12 +1262,11 @@ def _run_decode_dissection_step(
             device=device, use_amp_bf16=use_amp_bf16, totals=totals,
         )
         return updated, next_sm, next_rem, masked_local
-    assert masked_local is not None
     return _dissect_decode_step_confidence(
         model, hidden_or_logits, x_cond=x_cond, x_uncond=x_uncond, slot_idx=slot_idx,
-        masked_local=masked_local, current=current, still_masked=still_masked, rem_per_row=rem_per_row,
-        mask_id=mask_id, guidance=guidance, row_seeds_t=row_seeds_t, step_idx=step_idx,
-        k_commit=k_commit, device=device, use_amp_bf16=use_amp_bf16, totals=totals,
+        masked_local=masked_local, max_rem=max_rem, current=current, still_masked=still_masked,
+        rem_per_row=rem_per_row, mask_id=mask_id, guidance=guidance, row_seeds_t=row_seeds_t,
+        step_idx=step_idx, k_commit=k_commit, device=device, use_amp_bf16=use_amp_bf16, totals=totals,
     )
 
 
@@ -1328,7 +1342,7 @@ def _dissect_decode_passes(
         current, still_masked, rem_per_row, masked_local = _run_decode_dissection_step(
             model, x_cond=x_cond, x_uncond=x_uncond, slot_idx=slot_idx, attn=attn,
             current=current, still_masked=still_masked, rem_per_row=rem_per_row,
-            masked_local=masked_local, mask_id=batcher.mask_id, guidance=guidance,
+            masked_local=masked_local, max_rem=max_rem, mask_id=batcher.mask_id, guidance=guidance,
             use_amp_bf16=use_amp_bf16, row_seeds_t=row_seeds_t, step_idx=step_idx,
             k_commit=k_eff, order_slice=order_slice, totals=totals,
         )
@@ -2258,10 +2272,10 @@ def _verify_cuda_chunked_ce_parity(
         torch.cuda.empty_cache()
     # Compiled Inductor bf16 fuses LayerNorm/GELU/RoPE differently from eager bf16 (7-bit mantissa ~0.008 ULP).
     compiled_bf16 = bool(compile_chunk and use_amp_bf16)
-    scalar_limit = 2e-2 if compiled_bf16 else 1e-3
-    stratum_limit = 5e-2 if compiled_bf16 else 1e-3
-    abs_limit = 5e-1 if compiled_bf16 else (1e-1 if use_amp_bf16 else 1e-4)
-    rel_limit = 2e-2 if compiled_bf16 else (5e-3 if use_amp_bf16 else 1e-4)
+    scalar_limit = 1e-2 if compiled_bf16 else 1e-3
+    stratum_limit = 3e-2 if compiled_bf16 else 1e-3
+    abs_limit = 3e-1 if compiled_bf16 else (1e-1 if use_amp_bf16 else 1e-4)
+    rel_limit = 1e-2 if compiled_bf16 else (5e-3 if use_amp_bf16 else 1e-4)
     passed = bool(
         res_full.finite and res_chunk.finite
         and max(scalar_diffs.values()) < scalar_limit

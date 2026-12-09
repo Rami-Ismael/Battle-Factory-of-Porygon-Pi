@@ -843,36 +843,40 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         eckpt.enforce_model_invariants(model)
 
         for chunk_tokens in (0, 64):
-            obj = eobj.EttinMdlmObjective(
-                self.batcher, device='cpu', loss_weighting='inv_t', use_amp_bf16=False, ce_chunk_tokens=chunk_tokens,
-            )
-            ref = obj.evaluate_val(model, val_x, val_w, batch_size=3, strata_t=strata, use_cache=False)
-            cached_b1 = obj.evaluate_val(model, val_x, val_w, batch_size=1, strata_t=strata, use_cache=True)
-            cached_b3 = obj.evaluate_val(model, val_x, val_w, batch_size=3, strata_t=strata, use_cache=True)
-            cached_b7 = obj.evaluate_val(model, val_x, val_w, batch_size=7, strata_t=strata, use_cache=True)
-
-            for cand in (cached_b1, cached_b3, cached_b7):
-                for key in (
-                    'loss', 'unweighted_ce', 'value_ce', 'pad_ce',
-                    'value_weighted_loss', 'pad_weighted_loss',
-                    'high_t_item_value_ce', 'high_t_statPoints_value_ce',
-                ):
-                    self.assertAlmostEqual(float(cand[key]), float(ref[key]), delta=1e-6, msg=f'chunk={chunk_tokens} key={key}')
-                for key in ('masked_count', 'value_masked_count', 'pad_masked_count'):
-                    self.assertEqual(cand[key], ref[key])
-                self.assertEqual(set(cand['by_stratum'].keys()), set(ref['by_stratum'].keys()))
-                for sk, sref in ref['by_stratum'].items():
-                    for field in ('loss', 'unweighted_ce', 'value_ce', 'pad_ce'):
-                        self.assertAlmostEqual(float(cand['by_stratum'][sk][field]), float(sref[field]), delta=1e-6)
-                self.assertEqual(
-                    set(cand['by_t_band_field_value_ce'].keys()),
-                    set(ref['by_t_band_field_value_ce'].keys()),
+            for weighting in ('inv_t', 'uniform'):
+                obj = eobj.EttinMdlmObjective(
+                    self.batcher, device='cpu', loss_weighting=weighting, use_amp_bf16=False, ce_chunk_tokens=chunk_tokens,
                 )
-                for band, fields in ref['by_t_band_field_value_ce'].items():
-                    for fname, fval in fields.items():
+                ref = obj.evaluate_val(model, val_x, val_w, batch_size=3, strata_t=strata, use_cache=False)
+                cached_b1 = obj.evaluate_val(model, val_x, val_w, batch_size=1, strata_t=strata, use_cache=True)
+                cached_b3 = obj.evaluate_val(model, val_x, val_w, batch_size=3, strata_t=strata, use_cache=True)
+                cached_b7 = obj.evaluate_val(model, val_x, val_w, batch_size=7, strata_t=strata, use_cache=True)
+
+                for cand in (cached_b1, cached_b3, cached_b7):
+                    for key in (
+                        'loss', 'unweighted_ce', 'value_ce', 'pad_ce',
+                        'value_weighted_loss', 'pad_weighted_loss',
+                        'high_t_item_value_ce', 'high_t_statPoints_value_ce',
+                    ):
                         self.assertAlmostEqual(
-                            float(cand['by_t_band_field_value_ce'][band][fname]), float(fval), delta=1e-6,
+                            float(cand[key]), float(ref[key]), delta=1e-6,
+                            msg=f'chunk={chunk_tokens} weighting={weighting} key={key}',
                         )
+                    for key in ('masked_count', 'value_masked_count', 'pad_masked_count'):
+                        self.assertEqual(cand[key], ref[key])
+                    self.assertEqual(set(cand['by_stratum'].keys()), set(ref['by_stratum'].keys()))
+                    for sk, sref in ref['by_stratum'].items():
+                        for field in ('loss', 'unweighted_ce', 'value_ce', 'pad_ce'):
+                            self.assertAlmostEqual(float(cand['by_stratum'][sk][field]), float(sref[field]), delta=1e-6)
+                    self.assertEqual(
+                        set(cand['by_t_band_field_value_ce'].keys()),
+                        set(ref['by_t_band_field_value_ce'].keys()),
+                    )
+                    for band, fields in ref['by_t_band_field_value_ce'].items():
+                        for fname, fval in fields.items():
+                            self.assertAlmostEqual(
+                                float(cand['by_t_band_field_value_ce'][band][fname]), float(fval), delta=1e-6,
+                            )
 
     def test_cached_evaluate_val_reuses_static_tensors_avoids_nonzero_and_detects_mutations(self) -> None:
         from unittest import mock

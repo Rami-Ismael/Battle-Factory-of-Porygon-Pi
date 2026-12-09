@@ -1241,8 +1241,9 @@ class EttinMdlmObjective:
             t_f32 = float(np.float32(stratum.t_val))
             stratum_bands.append(int(t_f32 >= 0.5) + int(t_f32 >= HIGH_T_THRESHOLD))
             stratum_masked_counts.append(int(stratum.row_offsets[n_rows]) if n_rows > 0 else 0)
+            # Validation always scores the canonical 1/t ELBO bound (matching uncached evaluate_val).
             w_scalar = _row_loss_weights(
-                torch.tensor([stratum.t_val], device=device, dtype=torch.float32), self.loss_weighting,
+                torch.tensor([stratum.t_val], device=device, dtype=torch.float32), 'inv_t',
             )
             for batch_idx, start in enumerate(range(0, n_rows, int(batch_size))):
                 end = min(start + int(batch_size), n_rows)
