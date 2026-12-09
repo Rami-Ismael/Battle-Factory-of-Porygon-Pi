@@ -7,6 +7,7 @@ line_up_yield imports the Showdown validator from /tmp/vgc-pilot/src, so these t
 import importlib
 import os
 import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -20,7 +21,8 @@ PILOT_STAGED = Path("/tmp/vgc-pilot/src/hps_generate.py").exists() and Path("/tm
 
 def load(**env):
     """line_up_yield reads its settings from the environment at import."""
-    for k in ("LY_PER_CELL", "LY_SEED", "LY_DB", "LY_MODEL", "LY_SMOKE", "LY_POLICY"):
+    for k in ("LY_PER_CELL", "LY_SEED", "LY_DB", "LY_MODEL", "LY_SMOKE", "LY_POLICY",
+              "LY_LABELS_DB", "LY_FP_REFERENCE_POLICY"):
         os.environ.pop(k, None)
     os.environ.update(env)
     import line_up_yield
@@ -225,24 +227,53 @@ class FoulPlay(unittest.TestCase):
         with self.assertRaises(SystemExit):
             load(LY_POLICY="random")
 
+    def tearDown(self):
+        load()
+
     def test_a_database_keeps_one_policy(self):
         L = load(LY_POLICY="foulplay", LY_PER_CELL="4")
         con = OneDepthPerDatabase.con(None)
         L.claim_depth(con, 4)
         with self.assertRaises(SystemExit):
             L.claim_depth(con, 4, "bc")
+        with self.assertRaises(SystemExit):
+            L.claim_depth(con, 4, "foulplay", reference_policy_id=10)
         con2 = OneDepthPerDatabase.con(None); con2.execute("INSERT INTO cell VALUES (1, 1, 2, 4)")   # stored behaviour-cloning battles
         with self.assertRaises(SystemExit):
             L.claim_depth(con2, 4)
+        # Legacy #460 Foul Play DB (has cells and line_up_yield_policy='foulplay', no reference_policy_id meta key) is policy 10.
+        con3 = OneDepthPerDatabase.con(None)
+        con3.executemany("INSERT INTO meta VALUES (?, ?)", [("line_up_yield_per_cell", "4"), ("line_up_yield_policy", "foulplay")])
+        con3.execute("INSERT INTO cell VALUES (1, 1, 2, 4)")
+        with self.assertRaises(SystemExit):
+            L.claim_depth(con3, 4)
+        L.claim_depth(con3, 4, "foulplay", reference_policy_id=10)
 
-    def test_shallow_and_deep_rows_refuse_behaviour_cloning_results(self):
+    def test_shallow_and_deep_rows_refuse_behaviour_cloning_and_other_foul_play_policies(self):
         L = load(LY_POLICY="foulplay", LY_PER_CELL="16")
         team = "Pikachu @ Light Ball\nAbility: Static\n- Protect"
-        good = dict(per_cell=16, seed=L.SEED, policy="foulplay", fresh=[dict(paste=team, fresh=0.5, battles=16 * 49)])
+        good = dict(per_cell=16, seed=L.SEED, policy="foulplay", reference_policy_id=11,
+                    fresh=[dict(paste=team, fresh=0.5, battles=16 * 49)])
         self.assertEqual(len(L.deep_rows("m", good)), 1)
-        for bad in (dict(policy="bc"), dict(seed=L.DEEP_SEED)):
+        for bad in (dict(policy="bc"), dict(seed=L.DEEP_SEED), dict(reference_policy_id=10), dict(reference_policy_id=None)):
             with self.assertRaises(SystemExit):
                 L.deep_rows("m", {**good, **bad})
+
+    def test_carried_metadata_drops_stale_preflight_and_prediction_across_policies(self):
+        L = load(LY_POLICY="foulplay", LY_PER_CELL="16")
+        prev10 = dict(
+            reference_policy_id=10,
+            preflight=dict(policy=dict(reference_policy_id=10, passed=True)),
+            prediction=dict(reference_policy_id=10, line_ups=10),
+        )
+        self.assertEqual(L.carried_metadata(prev10, reference_policy_id=11), {})
+        self.assertEqual(set(L.carried_metadata(prev10, reference_policy_id=10)), {"preflight", "prediction"})
+        prev11_pf_only = dict(
+            reference_policy_id=10,
+            preflight=dict(policy=dict(reference_policy_id=11, passed=True)),
+            prediction=dict(line_ups=10),
+        )
+        self.assertEqual(set(L.carried_metadata(prev11_pf_only, reference_policy_id=11)), {"preflight"})
 
     def test_meta_cut_of_a_round_robin_is_one_half(self):
         L = load(LY_POLICY="foulplay", LY_PER_CELL="16")
@@ -264,14 +295,121 @@ class FoulPlay(unittest.TestCase):
         load(LY_POLICY="foulplay", LY_PER_CELL="16")
         import deep_evaluation_post as P
         P = importlib.reload(P)
-        blk = {**Comment.block(None, 0.22, 0.17, 0.27, "16"), "at_bc_cut": dict(flips=50, flip_share=0.18, flip_share_interval=[0.14, 0.23],
-                                                                              predicted=0.2, held_at_4=90, held_at_16=88)}
+        blk = {**Comment.block(None, 0.22, 0.17, 0.27, "16"), "reference_policy_id": 10,
+               "at_bc_cut": dict(flips=50, flip_share=0.18, flip_share_interval=[0.14, 0.23],
+                                 predicted=0.2, held_at_4=90, held_at_16=88)}
+        # Even under default LY_FP_REFERENCE_POLICY=11, comment reports the stored policy 10 from the results.
         text = P.comment([(2, blk)])
         self.assertTrue(text.startswith("**Foul Play deep evaluation, guidance 2:"))
         self.assertIn("elite cut 0.500", text); self.assertIn("Foul Play deterministic argmax", text)
+        self.assertIn("as policy 10 in", text)
         self.assertIn("| 2 | 50 | 0.180 (0.140 to 0.230) | 0.200 | 90 | 88 |", text)
         self.assertNotIn("behaviour-cloning policy on both sides", text)
         self.assertEqual(P.group_of(0.505, 0.495), 1)                    # held at 4, lost at 16, at the Foul Play cut
+        # Mixing policy 10 and policy 11 guidances in one comment is refused.
+        blk11 = {**blk, "reference_policy_id": 11}
+        with self.assertRaises(SystemExit):
+            P.comment([(2, blk), (4, blk11)])
+
+    def test_reference_policy_defaults_to_11_and_accepts_env_override(self):
+        with tempfile.TemporaryDirectory() as td:
+            labels_db = Path(td) / "labels.sqlite"
+            lcon = sqlite3.connect(labels_db)
+            lcon.executescript(
+                "CREATE TABLE policy (policy_id INTEGER PRIMARY KEY, row_policy TEXT, col_policy TEXT, simulator TEXT);"
+            )
+            row10 = "rust_foulplay_det:iterations=30000:samples=1:engine=619d926f17ebb229:agent=ea97a60ca833992e+slots-shuffled"
+            row11 = "rust_foulplay_det:iterations=30000:samples=1:engine=546db4ef237ee712:agent=4d3a784a139a0a7a+slots-shuffled"
+            sim = "showdown-runtime:test"
+            lcon.executemany(
+                "INSERT INTO policy VALUES (?, ?, ?, ?)",
+                [(10, row10, row10, sim), (11, row11, row11, sim)],
+            )
+            lcon.commit()
+            lcon.close()
+
+            class FakeRunner:
+                def __init__(self, row):
+                    self.row = row
+
+                def register(self, con):
+                    con.execute("INSERT OR REPLACE INTO policy VALUES (1, ?, ?, ?)", (self.row, self.row, sim))
+                    return 1
+
+            work = sqlite3.connect(":memory:")
+            work.execute("CREATE TABLE policy (policy_id INTEGER PRIMARY KEY, row_policy TEXT, col_policy TEXT, simulator TEXT)")
+
+            L = load(LY_POLICY="foulplay", LY_LABELS_DB=str(labels_db))
+            self.assertEqual(L.FP_REFERENCE_POLICY, 11)
+            self.assertEqual(L.check_foul_play_policy(work, FakeRunner(row11)), (1, row11))
+            with self.assertRaises(SystemExit):
+                L.check_foul_play_policy(work, FakeRunner(row10))
+
+            L10 = load(LY_POLICY="foulplay", LY_LABELS_DB=str(labels_db), LY_FP_REFERENCE_POLICY="10")
+            self.assertEqual(L10.FP_REFERENCE_POLICY, 10)
+            self.assertEqual(L10.check_foul_play_policy(work, FakeRunner(row10)), (1, row10))
+            work.close()
+
+    def test_fp_cut_falls_back_to_historical_policy_10_until_reference_has_meta_pairs(self):
+        with tempfile.TemporaryDirectory() as td:
+            labels_db = Path(td) / "labels.sqlite"
+            lcon = sqlite3.connect(labels_db)
+            lcon.executescript(
+                "CREATE TABLE team_set (set_name TEXT, team_id INTEGER, weight REAL);"
+                "CREATE TABLE cell (policy_id INTEGER, lo INTEGER, hi INTEGER, lo_wins INTEGER, hi_wins INTEGER, ties INTEGER, battles INTEGER);"
+            )
+            lcon.executemany("INSERT INTO team_set VALUES ('top50', ?, 1)", [(1,), (2,), (3,)])
+            lcon.executemany(
+                "INSERT INTO cell VALUES (?, ?, ?, ?, ?, 0, 8)",
+                [
+                    (8, 1, 2, 4, 4), (8, 1, 3, 4, 4), (8, 2, 3, 4, 4),
+                    (10, 1, 2, 5, 3), (10, 1, 3, 4, 4), (10, 2, 3, 3, 5),
+                    (11, 1, 2, 4, 4),  # incomplete under policy 11
+                ],
+            )
+            lcon.commit()
+            lcon.close()
+
+            load(LY_POLICY="foulplay", LY_PER_CELL="16", LY_LABELS_DB=str(labels_db))
+            import deep_evaluation_preflight as PF
+            PF = importlib.reload(PF)
+            res = PF.fp_cut()
+            self.assertEqual(res["reference_policy_id"], 11)
+            self.assertEqual(res["cut_policy_id"], 10)
+            self.assertTrue(res["used_historical_fallback"])
+            self.assertAlmostEqual(res["foul_play_cut"], 0.5)
+
+            # Policy 11 with all pairs present but < 8 battles/pair still falls back to historical policy 10.
+            lcon = sqlite3.connect(labels_db)
+            lcon.executemany(
+                "INSERT INTO cell VALUES (11, ?, ?, ?, ?, 0, 2)",
+                [(1, 3, 1, 1), (2, 3, 1, 1)],
+            )
+            lcon.commit()
+            lcon.close()
+            res_low = PF.fp_cut()
+            self.assertEqual(res_low["cut_policy_id"], 10)
+            self.assertTrue(res_low["used_historical_fallback"])
+
+            # Once policy 11 has all meta x meta pairs at >= 8 battles, fp_cut uses policy 11 directly.
+            lcon = sqlite3.connect(labels_db)
+            lcon.execute("UPDATE cell SET lo_wins=4, hi_wins=4, battles=8 WHERE policy_id=11")
+            lcon.commit()
+            lcon.close()
+            res11 = PF.fp_cut()
+            self.assertEqual(res11["cut_policy_id"], 11)
+            self.assertFalse(res11["used_historical_fallback"])
+            self.assertAlmostEqual(res11["foul_play_cut"], 0.5)
+
+            # Incomplete historical policy 10 re-raises when explicitly requested via LY_FP_REFERENCE_POLICY=10.
+            lcon = sqlite3.connect(labels_db)
+            lcon.execute("DELETE FROM cell WHERE policy_id=10 AND lo=2 AND hi=3")
+            lcon.commit()
+            lcon.close()
+            load(LY_POLICY="foulplay", LY_PER_CELL="16", LY_LABELS_DB=str(labels_db), LY_FP_REFERENCE_POLICY="10")
+            PF = importlib.reload(PF)
+            with self.assertRaises(SystemExit):
+                PF.fp_cut()
 
 
 if __name__ == "__main__":
