@@ -84,25 +84,53 @@ def make_synthetic_dataset(n: int = 40, seed: int = 419):
 
 class TestSpeciesBoundFeatures(unittest.TestCase):
     def test_six_orthogonal_dead_item_categories(self):
+        # Every rule paired with both a dead case and an active case
         cases = [
+            # 1. Wrong Mega Stone vs matching Mega Stone
             ({"species": "Kingambit", "ability": "Defiant", "item": "Charizardite Y", "moves": ["Kowtow Cleave"]}, "dead_wrong_mega_stone"),
             ({"species": "Charizard", "ability": "Blaze", "item": "Charizardite Y", "moves": ["Heat Wave"]}, "active_mega_stone"),
+            # 2. Dead vs active type-boost item
             ({"species": "Whimsicott", "ability": "Prankster", "item": "Black Glasses", "moves": ["Moonblast", "Tailwind"]}, "dead_type_boost"),
             ({"species": "Kingambit", "ability": "Defiant", "item": "Black Glasses", "moves": ["Kowtow Cleave"]}, "active_type_boost"),
+            # 3. Dead vs active resist berry
             ({"species": "Garchomp", "ability": "Rough Skin", "item": "Chople Berry", "moves": ["Earthquake"]}, "dead_resist_berry"),
             ({"species": "Kingambit", "ability": "Defiant", "item": "Chople Berry", "moves": ["Kowtow Cleave"]}, "active_resist_berry"),
+            # 4. Dead vs active stat/category/attack-only boost items
             ({"species": "Whimsicott", "ability": "Prankster", "item": "Choice Band", "moves": ["Moonblast", "Tailwind"]}, "dead_stat_boost"),
+            ({"species": "Kingambit", "ability": "Defiant", "item": "Choice Band", "moves": ["Kowtow Cleave", "Iron Head"]}, "active_other"),
+            ({"species": "Kingambit", "ability": "Defiant", "item": "Choice Specs", "moves": ["Kowtow Cleave", "Protect"]}, "dead_stat_boost"),
+            ({"species": "Whimsicott", "ability": "Prankster", "item": "Choice Specs", "moves": ["Moonblast", "Dazzling Gleam"]}, "active_other"),
             ({"species": "Kingambit", "ability": "Defiant", "item": "Eviolite", "moves": ["Kowtow Cleave"]}, "dead_stat_boost"),
+            ({"species": "Porygon2", "ability": "Download", "item": "Eviolite", "moves": ["Ice Beam", "Trick Room"]}, "active_other"),
             ({"species": "Incineroar", "ability": "Intimidate", "item": "Booster Energy", "moves": ["Fake Out"]}, "dead_stat_boost"),
+            ({"species": "Flutter Mane", "ability": "Protosynthesis", "item": "Booster Energy", "moves": ["Moonblast"]}, "active_other"),
             ({"species": "Amoonguss", "ability": "Regenerator", "item": "Assault Vest", "moves": ["Spore", "Rage Powder", "Protect", "Pollen Puff"]}, "dead_stat_boost"),
-            ({"species": "Whimsicott", "ability": "Prankster", "item": "Life Orb", "moves": ["Tailwind", "Encore", "Helping Hand", "Protect"]}, "dead_stat_boost"),
-            ({"species": "Whimsicott", "ability": "Prankster", "item": "Expert Belt", "moves": ["Tailwind", "Encore", "Helping Hand", "Protect"]}, "dead_stat_boost"),
+            ({"species": "Incineroar", "ability": "Intimidate", "item": "Assault Vest", "moves": ["Fake Out", "Flare Blitz", "Knock Off", "U-turn"]}, "active_other"),
+            ({"species": "Klefki", "ability": "Prankster", "item": "Life Orb", "moves": ["Calm Mind", "Protect", "Reflect", "Trick Room"]}, "dead_stat_boost"),
             ({"species": "Whimsicott", "ability": "Prankster", "item": "Life Orb", "moves": ["Moonblast", "Tailwind", "Encore", "Protect"]}, "active_other"),
+            ({"species": "Whimsicott", "ability": "Prankster", "item": "Expert Belt", "moves": ["Tailwind", "Encore", "Helping Hand", "Protect"]}, "dead_stat_boost"),
+            ({"species": "Garchomp", "ability": "Rough Skin", "item": "Expert Belt", "moves": ["Earthquake", "Dragon Claw", "Protect"]}, "active_other"),
+            ({"species": "Lycanroc-Dusk", "ability": "Tough Claws", "item": "Scope Lens", "moves": ["Bulk Up", "Howl", "Protect", "Scary Face"]}, "dead_stat_boost"),
+            ({"species": "Lycanroc-Dusk", "ability": "Tough Claws", "item": "Scope Lens", "moves": ["Rock Slide", "Close Combat", "Protect"]}, "active_other"),
+            ({"species": "Sinistcha", "ability": "Hospitality", "item": "Shell Bell", "moves": ["Life Dew", "Protect", "Rage Powder", "Trick Room"]}, "dead_stat_boost"),
+            ({"species": "Sinistcha", "ability": "Hospitality", "item": "Shell Bell", "moves": ["Matcha Gotcha", "Protect", "Rage Powder", "Trick Room"]}, "active_other"),
+            ({"species": "Corviknight", "ability": "Mirror Armor", "item": "Metronome", "moves": ["Bulk Up", "Protect", "Rain Dance", "Tailwind"]}, "dead_stat_boost"),
+            ({"species": "Corviknight", "ability": "Mirror Armor", "item": "Metronome", "moves": ["Brave Bird", "Protect", "Tailwind"]}, "active_other"),
+            ({"species": "Corviknight", "ability": "Mirror Armor", "item": "King's Rock", "moves": ["Light Screen", "Protect", "Scary Face", "Taunt"]}, "dead_stat_boost"),
+            ({"species": "Garchomp", "ability": "Rough Skin", "item": "King's Rock", "moves": ["Rock Slide", "Earthquake", "Protect"]}, "active_other"),
+            # 5. Dead vs active utility items (including Wide Lens / Zoom Lens)
             ({"species": "Incineroar", "ability": "Intimidate", "item": "Light Clay", "moves": ["Fake Out", "Flare Blitz"]}, "dead_utility"),
+            ({"species": "Klefki", "ability": "Prankster", "item": "Light Clay", "moves": ["Reflect", "Light Screen", "Protect"]}, "active_other"),
             ({"species": "Incineroar", "ability": "Intimidate", "item": "Throat Spray", "moves": ["Fake Out", "Flare Blitz"]}, "dead_utility"),
+            ({"species": "Sylveon", "ability": "Pixilate", "item": "Throat Spray", "moves": ["Hyper Voice", "Protect"]}, "active_other"),
             ({"species": "Incineroar", "ability": "Intimidate", "item": "Loaded Dice", "moves": ["Fake Out", "Flare Blitz"]}, "dead_utility"),
-            ({"species": "Whimsicott", "ability": "Prankster", "item": "Wide Lens", "moves": ["Moonblast", "Tailwind", "Encore", "Protect"]}, "dead_utility"),
+            ({"species": "Garchomp", "ability": "Rough Skin", "item": "Loaded Dice", "moves": ["Scale Shot", "Earthquake", "Protect"]}, "active_other"),
+            ({"species": "Whimsicott", "ability": "Prankster", "item": "Wide Lens", "moves": ["Dazzling Gleam", "Encore", "Tailwind", "U-turn"]}, "dead_utility"),
+            ({"species": "Gengar", "ability": "Cursed Body", "item": "Wide Lens", "moves": ["Ice Punch", "Protect", "Psychic Noise", "Sludge Bomb"]}, "dead_utility"),
             ({"species": "Charizard", "ability": "Blaze", "item": "Wide Lens", "moves": ["Heat Wave", "Protect", "Air Slash", "Solar Beam"]}, "active_other"),
+            ({"species": "Whimsicott", "ability": "Prankster", "item": "Zoom Lens", "moves": ["Dazzling Gleam", "Moonblast", "Protect", "Solar Beam"]}, "dead_utility"),
+            ({"species": "Gengar", "ability": "Cursed Body", "item": "Zoom Lens", "moves": ["Will-O-Wisp", "Sludge Bomb", "Protect"]}, "active_other"),
+            # 6. Empty item
             ({"species": "Incineroar", "ability": "Intimidate", "item": "", "moves": ["Fake Out", "Flare Blitz"]}, "empty_item"),
         ]
         for slot, expected in cases:
