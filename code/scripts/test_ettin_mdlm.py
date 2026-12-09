@@ -3626,6 +3626,43 @@ class GuidedLegalityCadence623Test(unittest.TestCase):
                 self.assertIn('ep 01 | train 1.7000 | val 1.4000 | unguided illegal 37.5%', out)
                 self.assertIn('ep 02 | train 1.4000 | val 1.1000 | unguided illegal 25.0%', out)
 
+    def test_preflight_benchmark_decode_throughput_supports_unguided_and_guided(self) -> None:
+        import ettin_mdlm_preflight as epreflight
+
+        tok, _ = self._tiny_dataset()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        batcher = edata.EttinFastBatcher(tok, vocab)
+        torch.manual_seed(6233)
+        model = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+
+        ung = epreflight.benchmark_decode_throughput(
+            model, batcher, device=torch.device('cpu'), batch_sizes=(2,), steps=2,
+            ask=None, guidance=1.0, decoding_order='random', use_amp_bf16=False,
+        )
+        self.assertTrue(ung['passed'])
+        self.assertEqual(len(ung['benchmarks']), 1)
+        ung_row = ung['benchmarks'][0]
+        self.assertIsNone(ung_row['ask'])
+        self.assertEqual(ung_row['guidance'], 1.0)
+        self.assertEqual(ung_row['decoding_order'], 'random')
+        self.assertGreater(ung_row['teams_per_sec'], 0.0)
+
+        gui = epreflight.benchmark_decode_throughput(
+            model, batcher, device=torch.device('cpu'), batch_sizes=(2,), steps=2,
+            ask=0.53, guidance=2.0, decoding_order='confidence', use_amp_bf16=False,
+        )
+        self.assertTrue(gui['passed'])
+        gui_row = gui['benchmarks'][0]
+        self.assertAlmostEqual(gui_row['ask'], 0.53)
+        self.assertEqual(gui_row['guidance'], 2.0)
+        self.assertEqual(gui_row['decoding_order'], 'confidence')
+
+        with self.assertRaises(ValueError):
+            epreflight.benchmark_decode_throughput(
+                model, batcher, device=torch.device('cpu'), batch_sizes=(2,), steps=2,
+                ask=None, guidance=1.0, decoding_order='bogus', use_amp_bf16=False,
+            )
+
 
 if __name__ == '__main__':
     unittest.main()
