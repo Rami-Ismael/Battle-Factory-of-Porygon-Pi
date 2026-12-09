@@ -1876,7 +1876,7 @@ def _maybe_compile_run_models(ctx: _RunContext) -> None:
     ctx.accelerator['torch_compile'] = bool(compile_info['compiled'])
     ctx.accelerator['torch_compile_reason'] = str(compile_info['reason'])
     ctx.accelerator['compile_lm_head_chunk'] = bool(compile_info['compile_lm_head_chunk'])
-    if ctx.tracker is not None:
+    if ctx.tracker is not None and hasattr(ctx.tracker, 'start'):
         ctx.tracker.start(
             config={
                 'accel_torch_compile': bool(compile_info['compiled']),

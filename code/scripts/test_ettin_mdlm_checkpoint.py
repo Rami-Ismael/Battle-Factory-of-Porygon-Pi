@@ -1,6 +1,7 @@
 """Interface-level CPU-only tests for Ettin model lifecycle & checkpoint codec (`ettin_mdlm_checkpoint.py`)."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import sys
@@ -728,6 +729,7 @@ class EttinCheckpointCodecTest(unittest.TestCase):
         eckpt.uncompile_model(model)
         eckpt.uncompile_model(ema)
 
+    @unittest.skipUnless(importlib.util.find_spec('transformers'), 'transformers is not in code/requirements.txt')
     def test_modernbert_unpadded_sdpa_fast_path_matches_exact_and_has_zero_graph_breaks(self) -> None:
         from transformers import ModernBertConfig, ModernBertForMaskedLM
 
