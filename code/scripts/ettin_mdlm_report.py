@@ -399,7 +399,7 @@ def write_stage1_charts(
             opt_2,
             fig_dir / 'stage1_rule_breakdown.html',
             title='Stage 1: Gen 3-9 Pokémon knowledge rules vs. Champions Stat Point arithmetic over training',
-            subtitle='Solid: illegal move; dashed: illegal ability; dotted: Stat Points over 66 (unconstrained 64-team draws)',
+            subtitle='Solid: illegal move; dashed: illegal ability; dotted: Stat Points over 66 (unconstrained unguided 64-team draws)',
             note='Tests Prediction 1: pretrained Gen 3-9 knowledge should drop learnset/ability violations earlier than random-init.',
             height=440,
         )

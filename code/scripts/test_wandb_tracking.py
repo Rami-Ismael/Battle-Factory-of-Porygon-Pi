@@ -156,16 +156,23 @@ class WandbHelpers(unittest.TestCase):
             },
         }
         got = WT.epoch_metrics(entry)
-        self.assertEqual(got["distinct_lineups"], 48)
-        self.assertAlmostEqual(got["effective_species"], 27.5)
-        self.assertAlmostEqual(got["novel_legal_team_share"], 0.68)
-        self.assertEqual(got["distinct_novel_lineups_legal"], 34)
+        self.assertEqual(got["guided/distinct_lineups"], 48)
+        self.assertAlmostEqual(got["guided/effective_species"], 27.5)
+        self.assertAlmostEqual(got["guided/novel_legal_team_share"], 0.68)
+        self.assertEqual(got["guided/distinct_novel_lineups_legal"], 34)
+        self.assertAlmostEqual(got["guided/illegal_share"], 0.2)
+        self.assertAlmostEqual(got["guided/legal_share"], 0.8)
+        self.assertAlmostEqual(got["illegal_share"], 0.4)
+        self.assertAlmostEqual(got["legal_share"], 0.6)
+        self.assertAlmostEqual(got["effective_species"], 32.0)
+        self.assertEqual(got["distinct_novel_lineups_legal"], 18)
         self.assertAlmostEqual(got["unguided/illegal_share"], 0.4)
         self.assertAlmostEqual(got["unguided/legal_share"], 0.6)
         self.assertAlmostEqual(got["unguided/effective_species"], 32.0)
         self.assertEqual(got["unguided/distinct_novel_lineups_legal"], 18)
         self.assertNotIn("unguided/novel_legal_lineup_share", got)
         self.assertAlmostEqual(got["unguided/rule_shares/item used more than once"], 0.125)
+        self.assertAlmostEqual(got["rule_shares/item used more than once"], 0.125)
 
         summary = WT.summary_metrics({"best_epoch": 5, "stopped_epoch": 5, "best_val_loss": 1.2, "curves": [entry]})
         self.assertAlmostEqual(summary["final_effective_species"], 27.5)
@@ -299,16 +306,17 @@ class WandbHelpers(unittest.TestCase):
             },
         }
         got_auto = WT.epoch_metrics(skipped_entry)
-        self.assertNotIn("illegal_share", got_auto)
-        self.assertNotIn("legal_share", got_auto)
+        self.assertAlmostEqual(got_auto["illegal_share"], 0.625)
+        self.assertAlmostEqual(got_auto["legal_share"], 0.375)
+        self.assertNotIn("guided/illegal_share", got_auto)
         self.assertAlmostEqual(got_auto["unguided/illegal_share"], 0.625)
         self.assertAlmostEqual(got_auto["unguided/legal_share"], 0.375)
         self.assertAlmostEqual(got_auto["rule_shares/species used more than once"], 0.5)
         self.assertAlmostEqual(got_auto["rule_shares/item used more than once"], 0.125)
         self.assertAlmostEqual(got_auto["unguided/rule_shares/species used more than once"], 0.5)
 
-        # Guided + unguided epoch: rule_shares/* stays strictly unguided,
-        # while guided rule shares log cleanly under guided/rule_shares/*.
+        # Guided + unguided epoch: top-level illegal_share, legal_share, and rule_shares/* all stay strictly
+        # unguided (one consistent stream), while guided metrics log cleanly under guided/*.
         strided_guided_entry = {
             "epoch": 5,
             "train_loss": 1.0,
@@ -325,15 +333,17 @@ class WandbHelpers(unittest.TestCase):
             },
         }
         got_strided = WT.epoch_metrics(strided_guided_entry)
-        self.assertAlmostEqual(got_strided["illegal_share"], 0.05)
-        self.assertAlmostEqual(got_strided["legal_share"], 0.95)
+        self.assertAlmostEqual(got_strided["illegal_share"], 0.50)
+        self.assertAlmostEqual(got_strided["legal_share"], 0.50)
+        self.assertAlmostEqual(got_strided["guided/illegal_share"], 0.05)
+        self.assertAlmostEqual(got_strided["guided/legal_share"], 0.95)
         self.assertAlmostEqual(got_strided["rule_shares/species used more than once"], 0.4)
         self.assertAlmostEqual(got_strided["rule_shares/item used more than once"], 0.10)
         self.assertAlmostEqual(got_strided["guided/rule_shares/species used more than once"], 0.0)
         self.assertAlmostEqual(got_strided["guided/rule_shares/item used more than once"], 0.05)
         self.assertAlmostEqual(got_strided["unguided/rule_shares/species used more than once"], 0.4)
 
-        # Summary metrics for an unguided-only run must not fabricate best_guided_* keys.
+        # Summary metrics for an unguided-only run must keep best_epoch losses without fabricating best_guided_* keys.
         info = {
             "best_epoch": 2,
             "best_metric": "unguided_illegal_share",
@@ -348,6 +358,8 @@ class WandbHelpers(unittest.TestCase):
         sm = WT.summary_metrics(info, stop_reason="epoch_cap", checkpoint_name="/tmp/run.pt")
         self.assertEqual(sm["guided_legality_mode"], "off")
         self.assertNotIn("guided_legality_every", sm)
+        self.assertAlmostEqual(sm["best_epoch_train_loss"], 1.3)
+        self.assertAlmostEqual(sm["best_epoch_val_loss"], 1.4)
         self.assertNotIn("best_guided_illegal_share", sm)
         self.assertNotIn("best_guided_train_loss", sm)
         self.assertNotIn("best_guided_val_loss", sm)

@@ -454,6 +454,11 @@ def build_report(
     ctrl_data = json.loads(Path(control_path).read_text())
     ctrl_curves = _curve_map(ctrl_data)
     ctrl_pooled = pooled_legality(ctrl_curves, 16, 20)
+    if ctrl_pooled['total'] <= 0:
+        raise ValueError(
+            f'Control run {control_path} has no unguided_legality data for epochs 16-20; '
+            'pass a --control JSON containing per-epoch unguided_legality curves'
+        )
     ctrl_ep20 = float(ctrl_curves[20]['val_loss'])
     ctrl_ep30 = float(ctrl_curves[30]['val_loss'])
 
@@ -492,13 +497,13 @@ def build_report(
         _rule_breaks_option(summaries, active_rules),
         fig_dir / 'lr_sweep_rule_breaks.html',
         title='Active rule-breaking shares in epochs 16 to 20 by peak learning rate',
-        subtitle='Mean share of unconstrained teams violating every rule with >= 1% violations across epochs 16 to 20.',
+        subtitle='Mean share of unconstrained unguided teams violating every rule with >= 1% violations across epochs 16 to 20.',
     )
     write_chart(
         _rule_curves_option(summaries, panel_rules),
         fig_dir / 'lr_sweep_rule_curves.html',
         title='Rule-breaking log over training (epochs 1 to 20) by peak learning rate',
-        subtitle='Per-epoch share of unconstrained teams breaking each of the six most frequent rules (64 draws/epoch).',
+        subtitle='Per-epoch share of unconstrained unguided teams breaking each of the six most frequent rules (64 draws/epoch).',
         height=560,
     )
 

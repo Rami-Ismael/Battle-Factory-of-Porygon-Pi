@@ -814,7 +814,6 @@ def _wandb_pad_diag_scalars(entry: dict[str, Any]) -> dict[str, float]:
     extra: dict[str, float] = {}
     if ung_pd is not None:
         extra.update(_flatten_pad_diag_dict(ung_pd, namespace='pad_diag'))
-        extra.update(_flatten_pad_diag_dict(ung_pd, namespace='unguided/pad_diag'))
     if guided_pd is not None:
         extra.update(_flatten_pad_diag_dict(guided_pd, namespace='guided/pad_diag'))
     return extra
@@ -857,7 +856,6 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
         prov['legality_steps'] = int(cfg.legality_steps)
     elif cfg.best_metric == 'guided_illegal_share':
         prov['legality_teams'] = int(cfg.legality_teams)
-        prov['guided_legality_mode'] = str(cfg.guided_legality_mode)
         prov['guided_decoding_order'] = str(cfg.guided_decoding_order)
         prov['legality_seed'] = int(cfg.legality_seed)
         prov['legality_steps'] = int(cfg.legality_steps)
@@ -900,7 +898,7 @@ def _run_eval_and_legality(
     ctx: _RunContext,
     validate_fn: Callable[[str], str | None],
     *,
-    epoch: int = 0,
+    epoch: int,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, float]]:
     cfg = ctx.cfg
     ung_n = int(cfg.unguided_legality_teams or 0)
@@ -1089,10 +1087,7 @@ def _save_epoch_checkpoints(
         _save_run_ema_checkpoint(
             ctx, ctx.out_dir / f'{ctx.run_name}.pt', epoch=epoch, step=step, best_val_loss=best_val_loss
         )
-    save_matched = epoch in cfg.matched_epochs or (
-        cfg.lr_schedule == 'wsd_constant' and epoch > 80 and epoch % 10 == 0
-    )
-    if save_matched:
+    if cfg.is_matched_epoch(epoch):
         ep_dir = ctx.out_dir / ctx.run_name
         _save_run_ema_checkpoint(
             ctx, ep_dir / f'{ctx.run_name}_ep{epoch:02d}.pt', epoch=epoch, step=step, best_val_loss=best_val_loss

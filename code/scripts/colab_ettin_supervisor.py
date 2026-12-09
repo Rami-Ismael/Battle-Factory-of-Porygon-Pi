@@ -4,7 +4,7 @@ Replaces ad-hoc external scripts under `~/vgc-data/` and enforces both the `AGEN
 Google Colab GPU memory utilization contract and the mandatory eye-read confirmation gate:
   - Exports `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` on every CUDA subprocess.
   - Runs `ettin_mdlm_preflight.py --mode cuda-preflight --target-vram-frac 0.85` and validates
-    cached receipts against `(gpu_name, scale, global_batch, legality_teams, target_vram_frac)`.
+    cached receipts against `(gpu_name, scale, global_batch, legality_teams, guided_legality_mode, target_vram_frac)`.
   - Enforces the `AGENTS.md` eye-read gate: prints the 3 CUDA smoke decodes and stops the VM
     until launched with `--confirm-eye-read <12-char-preview-sha>`.
   - Passes preflight-tuned batches + `--vram-receipt` when the live GPU matches, or live

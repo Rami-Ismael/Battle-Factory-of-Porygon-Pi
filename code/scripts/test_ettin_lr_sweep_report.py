@@ -113,6 +113,15 @@ class EttinLrSweepReportTest(unittest.TestCase):
             self.assertIn('Clears loss bar, holds legality', md)
             self.assertIn('Clears loss bar, loses legality', md)
 
+            # A control JSON lacking unguided_legality must fail fast instead of emitting a bogus 0/0 verdict.
+            bad_ctrl = root / 'legacy_ctrl.json'
+            bad_ctrl.write_text(json.dumps({
+                'run_name': 'enc_mdlm_full_17m',
+                'curves': [{'epoch': ep, 'val_loss': 0.3, 'illegal_share': 0.5} for ep in range(1, 31)],
+            }))
+            with self.assertRaisesRegex(ValueError, 'no unguided_legality data'):
+                lr_rep.build_report([p_pass], control_path=bad_ctrl, out_dir=root / 'bad_out')
+
 
 if __name__ == '__main__':
     unittest.main()

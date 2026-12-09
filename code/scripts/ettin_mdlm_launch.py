@@ -417,7 +417,7 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
     _KnobSpec(
         field='legality_teams', flag='--legality-teams', scopes=frozenset({'train', 'supervisor', 'preflight'}),
         arg_type=_positive_int, default=esample.DEFAULT_LEGALITY_TEAMS, render_policy='always',
-        help='Fixed-seed teams sampled per epoch for rule-breaking, diversity, and novel line-up log (must be >= 1)',
+        help='Fixed-seed team count for guided legality sampling and default for --unguided-legality-teams (must be >= 1)',
     ),
     _KnobSpec(
         field='legality_steps', flag='--legality-steps', scopes=frozenset({'train', 'supervisor'}),
@@ -448,8 +448,9 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         choices=GUIDED_LEGALITY_MODES, default=DEFAULT_GUIDED_LEGALITY_MODE, render_policy='if_non_default',
         receipt_key='guided_legality_mode',
         help='When to run Classifier-Free Guidance legality decoding during training: '
-             'off (default, rely on every-epoch unguided legality + Stage 2), matched (--matched-epochs + final), '
-             'stride (every --guided-legality-every epochs + final), or every (every epoch)',
+             'off (default, rely on every-epoch unguided legality + Stage 2), '
+             'matched (--matched-epochs + final epoch of --epochs; not run on early stop or --stop-after-epoch), '
+             'stride (every --guided-legality-every epochs + final epoch of --epochs), or every (every epoch)',
     ),
     _KnobSpec(
         field='guided_legality_every', flag='--guided-legality-every',
@@ -513,8 +514,11 @@ def _validate_core_bounds(cfg: TrainConfig) -> None:
             'legality_teams must be >= 1: every text diffusion training run must log '
             f'per-epoch rule-breaking shares (AGENTS.md), got {cfg.legality_teams}'
         )
-    if int(cfg.unguided_legality_teams or 0) < 0:
-        raise ValueError(f'unguided_legality_teams must be >= 0, got {cfg.unguided_legality_teams}')
+    if int(cfg.unguided_legality_teams or 0) < 1:
+        raise ValueError(
+            'Every text diffusion training run must evaluate unguided legality every epoch (AGENTS.md): '
+            f'unguided_legality_teams must be >= 1, got {cfg.unguided_legality_teams!r}'
+        )
     if int(cfg.patience) < 0:
         raise ValueError(f'patience must be >= 0 (0 disables early stopping), got {cfg.patience}')
 
@@ -593,11 +597,6 @@ def _validate_guided_legality_cadence(cfg: TrainConfig) -> None:
             'best_metric="guided_illegal_share" requires guided_legality_mode="every" '
             f'(got {cfg.guided_legality_mode!r})'
         )
-    if int(cfg.unguided_legality_teams or 0) < 1:
-        raise ValueError(
-            'Every text diffusion training run must evaluate unguided legality every epoch (AGENTS.md): '
-            f'unguided_legality_teams must be >= 1, got {cfg.unguided_legality_teams!r}'
-        )
 
 
 def _validate_recipe_and_selection(cfg: TrainConfig) -> None:
@@ -605,11 +604,6 @@ def _validate_recipe_and_selection(cfg: TrainConfig) -> None:
         raise ValueError(f'best_metric must be one of {BEST_METRICS}, got {cfg.best_metric!r}')
     if cfg.stop_metric not in STOP_METRICS:
         raise ValueError(f'stop_metric must be one of {STOP_METRICS}, got {cfg.stop_metric!r}')
-    if cfg.best_metric == 'unguided_illegal_share' and int(cfg.unguided_legality_teams or 0) < 1:
-        raise ValueError(
-            'best_metric="unguided_illegal_share" requires unguided_legality_teams >= 1 '
-            f'(got {cfg.unguided_legality_teams})'
-        )
     _validate_guided_legality_cadence(cfg)
     esample.validate_decoding_order(cfg.guided_decoding_order)
     esample.validate_decoding_order(cfg.unguided_decoding_order)
@@ -810,6 +804,11 @@ class TrainConfig:
             unguided_legality_teams=self.unguided_legality_teams,
         )
 
+    def is_matched_epoch(self, epoch: int) -> bool:
+        """Return True iff `epoch` is a scheduled matched-epoch checkpoint/evaluation milestone."""
+        ep = int(epoch)
+        return ep in self.matched_epochs or (self.lr_schedule == 'wsd_constant' and ep > 80 and ep % 10 == 0)
+
     def should_evaluate_guided_legality(self, epoch: int) -> bool:
         """Return True iff Classifier-Free Guidance legality decoding runs at `epoch`."""
         ep = int(epoch)
@@ -819,11 +818,7 @@ class TrainConfig:
         if mode == 'every':
             return True
         if mode == 'matched':
-            return (
-                ep in self.matched_epochs
-                or (self.lr_schedule == 'wsd_constant' and ep > 80 and ep % 10 == 0)
-                or (ep > 0 and ep == int(self.epochs))
-            )
+            return self.is_matched_epoch(ep) or (ep > 0 and ep == int(self.epochs))
         if mode == 'stride':
             stride = int(self.guided_legality_every or 0)
             return ep > 0 and stride > 0 and (ep % stride == 0 or ep == int(self.epochs))

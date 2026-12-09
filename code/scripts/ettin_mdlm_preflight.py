@@ -651,15 +651,16 @@ def benchmark_decode_throughput(
     steps: int = esample.DEFAULT_STEPS,
     ask: float | None = 0.53,
     guidance: float = 2.0,
+    decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER,
     use_amp_bf16: bool = False,
 ) -> dict[str, Any]:
     """Synchronized end-to-end 324-pass (1 token/pass) decode throughput benchmark (guided CFG or unguided)."""
     model.eval()
-    eff_ask = None if float(guidance) == 1.0 and ask is None else ask
-    cond_row = torch.from_numpy(batcher.blank_canvas_ids(eff_ask)).to(device)
+    esample.validate_decoding_order(decoding_order)
+    cond_row = torch.from_numpy(batcher.blank_canvas_ids(ask)).to(device)
     uncond_row = (
         torch.from_numpy(batcher.blank_canvas_ids(None)).to(device)
-        if (eff_ask is not None and float(guidance) != 1.0)
+        if (ask is not None and float(guidance) != 1.0)
         else None
     )
 
@@ -673,6 +674,7 @@ def benchmark_decode_throughput(
         guidance=guidance,
         temperature=1.0,
         steps=4,
+        decoding_order=decoding_order,
         use_amp_bf16=use_amp_bf16,
     )
     _sync_device(device)
@@ -694,6 +696,7 @@ def benchmark_decode_throughput(
             temperature=1.0,
             steps=steps,
             generator=gen,
+            decoding_order=decoding_order,
             use_amp_bf16=use_amp_bf16,
         )
         _sync_device(device)
@@ -701,7 +704,9 @@ def benchmark_decode_throughput(
         rows.append({
             'batch_size': int(bsz),
             'steps': int(steps),
+            'ask': ask,
             'guidance': float(guidance),
+            'decoding_order': decoding_order,
             'seconds': round(dt, 3),
             'sec_per_team': round(dt / bsz, 4),
             'teams_per_sec': round(bsz / dt, 3),
@@ -1155,9 +1160,15 @@ def run_cuda_preflight(
         bf16_parity = eckpt.verify_cuda_bf16_parity(model, batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5)
         rec_leg = int(recommended_batches['legality_batch'])
         decode_batch_sizes = tuple(sorted({min(16, rec_leg), rec_leg}))
+        bench_order = (
+            esample.DEFAULT_GUIDED_DECODING_ORDER
+            if guided_enabled
+            else esample.DEFAULT_UNGUIDED_DECODING_ORDER
+        )
         bench = benchmark_decode_throughput(
             model, batcher, device=device, batch_sizes=decode_batch_sizes,
-            steps=esample.DEFAULT_STEPS, ask=legality_probe_ask, guidance=legality_probe_guidance, use_amp_bf16=True,
+            steps=esample.DEFAULT_STEPS, ask=legality_probe_ask, guidance=legality_probe_guidance,
+            decoding_order=bench_order, use_amp_bf16=True,
         )
         probe_bench = objective.evaluate_constraint_probes(model, data['val_x'], data['val_w'], max_teams=64)
         val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
@@ -1236,8 +1247,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--compile', action=argparse.BooleanOptionalAction, default=True, dest='compile_model')
     p.add_argument('--ce-chunk-tokens', type=int, default=eobj.DEFAULT_CE_CHUNK_TOKENS)
     p.add_argument('--global-batch', type=int, default=128)
-    p.add_argument('--legality-teams', type=int, default=esample.DEFAULT_LEGALITY_TEAMS)
-    p.add_argument('--unguided-legality-teams', type=int, default=None)
+    p.add_argument('--legality-teams', type=elaunch._positive_int, default=esample.DEFAULT_LEGALITY_TEAMS)
+    p.add_argument('--unguided-legality-teams', type=elaunch._positive_int, default=None)
     p.add_argument(
         '--guided-legality-mode',
         choices=elaunch.GUIDED_LEGALITY_MODES,

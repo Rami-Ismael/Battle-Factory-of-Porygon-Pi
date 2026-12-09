@@ -555,7 +555,6 @@ class TrainerAndResumeTest(unittest.TestCase):
             self.assertTrue(any(any(k.startswith('unguided/rule_shares/') for k in row) for row in logged_steps))
             self.assertTrue(any(any(k.startswith('val_stratum/') for k in row) for row in logged_steps))
             self.assertTrue(any(any(k.startswith('pad_diag/') for k in row) for row in logged_steps))
-            self.assertTrue(any(any(k.startswith('unguided/pad_diag/') for k in row) for row in logged_steps))
             # One W&B log call per epoch (never a duplicate second log call at the same epoch)
             self.assertEqual(len(logged_steps), 2)
 
@@ -3339,19 +3338,22 @@ class GuidedLegalityCadence623Test(unittest.TestCase):
             self.assertIn('pad_diagnostics', ung)
             self.assertIn('distinct_lineups', ung)
 
-        # W&B mirrors all 17 rule_shares/* and pad_diag/* cleanly from the unguided stream on every epoch.
+        # W&B mirrors illegal_share, legal_share, all 17 rule_shares/*, and pad_diag/* from the unguided stream.
         self.assertEqual(len(tracker.logged_metrics), 3)
         for m_row in tracker.logged_metrics:
-            self.assertNotIn('illegal_share', m_row)
+            self.assertIn('illegal_share', m_row)
+            self.assertIn('legal_share', m_row)
+            self.assertAlmostEqual(m_row['illegal_share'], m_row['unguided/illegal_share'])
+            self.assertNotIn('guided/illegal_share', m_row)
             self.assertIn('unguided/illegal_share', m_row)
             self.assertIn('unguided/legal_share', m_row)
             self.assertIn('best_illegal_share', m_row)
             self.assertTrue(any(k.startswith('rule_shares/') for k in m_row))
             self.assertTrue(any(k.startswith('unguided/rule_shares/') for k in m_row))
             self.assertTrue(any(k.startswith('pad_diag/') for k in m_row))
-            self.assertTrue(any(k.startswith('unguided/pad_diag/') for k in m_row))
             self.assertFalse(any(k.startswith('guided/rule_shares/') for k in m_row))
         self.assertEqual(tracker.logged_summary['guided_legality_mode'], 'off')
+        self.assertIn('best_epoch_val_loss', tracker.logged_summary)
         self.assertNotIn('best_guided_illegal_share', tracker.logged_summary)
         self.assertNotIn('best_guided_val_loss', tracker.logged_summary)
         self.assertIn('best_unguided_illegal_share', tracker.logged_summary)
@@ -3410,18 +3412,21 @@ class GuidedLegalityCadence623Test(unittest.TestCase):
             guided_eps = [r['epoch'] for r in rec['curves'] if r['guided_legality_evaluated']]
             self.assertEqual(guided_eps, expected_guided_epochs, mode)
             for row, m_row in zip(rec['curves'], tracker.logged_metrics, strict=True):
-                # rule_shares/* and pad_diag/* stay strictly unguided (0.75 / 0.2) on EVERY epoch (zero sawtooth).
+                # Top-level illegal_share, rule_shares/*, and pad_diag/* stay strictly unguided on EVERY epoch (zero sawtooth).
+                self.assertAlmostEqual(m_row['illegal_share'], 0.75)
+                self.assertAlmostEqual(m_row['legal_share'], 0.25)
                 self.assertAlmostEqual(m_row['rule_shares/species used more than once'], 0.75)
                 self.assertAlmostEqual(m_row['pad_diag/mid_slot_pad_rate_multitoken'], 0.2)
                 if row['guided_legality_evaluated']:
                     self.assertAlmostEqual(row['illegal_share'], 0.125)
-                    self.assertAlmostEqual(m_row['illegal_share'], 0.125)
+                    self.assertAlmostEqual(m_row['guided/illegal_share'], 0.125)
+                    self.assertAlmostEqual(m_row['guided/legal_share'], 0.875)
                     self.assertAlmostEqual(m_row['guided/rule_shares/species used more than once'], 0.125)
                     self.assertAlmostEqual(m_row['guided/pad_diag/mid_slot_pad_rate_multitoken'], 0.05)
                 else:
                     self.assertEqual(row['guided_legality_seconds'], 0.0)
                     self.assertNotIn('illegal_share', row)
-                    self.assertNotIn('illegal_share', m_row)
+                    self.assertNotIn('guided/illegal_share', m_row)
                     self.assertNotIn('guided/rule_shares/species used more than once', m_row)
 
     def test_exact_selection_cooldown_and_resume_parity_across_guided_modes(self) -> None:

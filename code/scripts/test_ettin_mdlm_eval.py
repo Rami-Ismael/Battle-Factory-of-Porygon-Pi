@@ -310,10 +310,16 @@ class EttinEvalHarnessTests(unittest.TestCase):
                 'stopped_epoch': 2,
                 'stop_reason': 'epoch_cap',
                 'curves': [
-                    {'epoch': 1, 'step': 1673, 'val_loss': 4.0, 'val_value_ce': 3.2, 'val_pad_ce': 0.4,
-                     'illegal_share': 0.7, 'rule_shares': base_rules},
-                    {'epoch': 2, 'step': 3346, 'val_loss': 3.5, 'val_value_ce': 2.8, 'val_pad_ce': 0.3,
-                     'illegal_share': 0.4, 'rule_shares': base_rules},
+                    {
+                        'epoch': 1, 'step': 1673, 'val_loss': 4.0, 'val_value_ce': 3.2, 'val_pad_ce': 0.4,
+                        'guided_legality_evaluated': False,
+                        'unguided_legality': {'illegal_share': 0.7, 'rule_shares': base_rules},
+                    },
+                    {
+                        'epoch': 2, 'step': 3346, 'val_loss': 3.5, 'val_value_ce': 2.8, 'val_pad_ce': 0.3,
+                        'guided_legality_evaluated': False,
+                        'unguided_legality': {'illegal_share': 0.4, 'rule_shares': base_rules},
+                    },
                 ],
             },
         }
@@ -362,6 +368,11 @@ class EttinEvalHarnessTests(unittest.TestCase):
                 html = Path(fig_path).read_text()
                 self.assertIn('echarts@6.1.0', html)
                 self.assertIn('focus', html)
+            stage1_main = (Path(td) / 'figures' / 'stage1_training_and_rules.html').read_text()
+            self.assertIn('0.7', stage1_main)
+            self.assertIn('0.4', stage1_main)
+            stage1_rules = (Path(td) / 'figures' / 'stage1_rule_breakdown.html').read_text()
+            self.assertIn('0.2', stage1_rules)
 
     def test_sort_task_moves_meta_and_eval_origins(self) -> None:
         import matchup_cache_metrics as mcm
