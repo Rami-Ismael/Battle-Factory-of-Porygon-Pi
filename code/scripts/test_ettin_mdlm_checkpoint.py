@@ -762,10 +762,7 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             h_fast = eckpt.backbone_hidden(m, ids, ones, unpadded=True)
             self.assertEqual(float((h_padded_api - h_fast).abs().max().item()), 0.0)
 
-            fast_mask = eckpt._unpadded_attention_mask_arg(m)
-            exp = torch._dynamo.explain(
-                lambda x: m.model(input_ids=x, attention_mask=fast_mask).last_hidden_state
-            )(ids)
+            exp = torch._dynamo.explain(eckpt._modernbert_unpadded_hidden)(m, ids)
             self.assertEqual(exp.graph_count, 1)
             self.assertEqual(exp.graph_break_count, 0)
             sdpa_nodes = [
@@ -774,6 +771,27 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             self.assertEqual(len(sdpa_nodes), 4)
             if every_n == 1:
                 self.assertTrue(all(n.kwargs.get('attn_mask') is None for n in sdpa_nodes))
+
+            # Non-SDPA attention implementations must NOT take the unpadded SDPA fast path.
+            m.config._attn_implementation = 'eager'
+            self.assertFalse(eckpt.supports_unpadded_sdpa_fast_path(m))
+
+    def test_compiled_model_registry_releases_model_on_gc_without_explicit_uncompile(self) -> None:
+        import gc
+        import weakref
+
+        model = TinyModernBertForMaskedLM(vocab_size=64, dim=16)
+        ref = weakref.ref(model)
+        info = eckpt.compile_model(model, device=torch.device('cpu'), backend='eager', _allow_non_cuda=True)
+        self.assertTrue(info['compiled'])
+        self.assertTrue(eckpt.is_model_compiled(model))
+        ids = torch.randint(0, 64, (2, 8))
+        out = eckpt.backbone_hidden(model, ids, torch.ones_like(ids), unpadded=False)
+        self.assertEqual(tuple(out.shape), (2, 8, 16))
+        del out, model
+        gc.collect()
+        self.assertIsNone(ref())
+        self.assertEqual(len(eckpt._COMPILED_MODEL_HANDLES), 0)
 
     def test_transformers_v5_rope_parameters_and_attention_type_invariants(self) -> None:
         v5_cfg = types.SimpleNamespace(

@@ -1418,7 +1418,12 @@ def _benchmark_one_opt_variant(
     spec = edata.ETTIN_SCALES[cfg.scale]
     optimizer = etrain.build_optimizer(model, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
     objective = eobj.EttinMdlmObjective(
-        batcher, device=device, mask_mix=cfg.mask_mix, loss_weighting=cfg.loss_weighting, use_amp_bf16=use_amp_bf16,
+        batcher,
+        device=device,
+        mask_mix=cfg.mask_mix,
+        loss_weighting=cfg.loss_weighting,
+        use_amp_bf16=use_amp_bf16,
+        ce_chunk_tokens=0,
     )
     compiled_backbone = (
         torch.compile(lambda x, m: model.model(input_ids=x, attention_mask=m).last_hidden_state)
@@ -1495,6 +1500,8 @@ def _benchmark_one_opt_variant(
             'oom': True,
         }
     finally:
+        if use_compile and hasattr(torch, '_dynamo'):
+            torch._dynamo.reset()
         if device.type == 'cuda':
             torch.cuda.empty_cache()
 
@@ -1670,7 +1677,7 @@ def _run_train_sweeps(
     full_tr = max(len(train_x), DEFAULT_FULL_TRAIN_ROWS) if not cfg.smoke else len(train_x)
     rows: list[dict[str, Any]] = []
     for gb, mb in cfg.train_batch_sweep:
-        accum_tag = 'no accum' if gb == mb else f'{math.ceil(gb / mb)}x{mb} accum'
+        accum_tag = 'no gradient accumulation' if gb == mb else f'{math.ceil(gb / mb)}x{mb} gradient accumulation'
         rows.append(
             _benchmark_one_train_variant(
                 base_model, batcher, train_x, train_w, cfg, device=device,
@@ -1682,11 +1689,11 @@ def _run_train_sweeps(
     if cfg.precision_sweep and device.type == 'cuda':
         ref_gb, ref_mb = (64, 64)
         variants = (
-            ('batch=64 (no accum), fp32 weights + amp_bf16 + TF32', ref_gb, ref_mb, 'float32', True, True),
-            ('batch=64 (no accum), pure bf16 weights', ref_gb, ref_mb, 'bfloat16', False, False),
-            ('batch=128 (no accum), pure bf16 weights', 128, 128, 'bfloat16', False, False),
-            ('batch=64 (no accum), fp32 weights + TF32 (no bf16)', ref_gb, ref_mb, 'float32', False, True),
-            ('batch=64 (no accum), pure fp32 (no bf16, no TF32)', ref_gb, ref_mb, 'float32', False, False),
+            ('batch=64 (no gradient accumulation), fp32 weights + amp_bf16 + TF32', ref_gb, ref_mb, 'float32', True, True),
+            ('batch=64 (no gradient accumulation), pure bf16 weights', ref_gb, ref_mb, 'bfloat16', False, False),
+            ('batch=128 (no gradient accumulation), pure bf16 weights', 128, 128, 'bfloat16', False, False),
+            ('batch=64 (no gradient accumulation), fp32 weights + TF32 (no bf16)', ref_gb, ref_mb, 'float32', False, True),
+            ('batch=64 (no gradient accumulation), pure fp32 (no bf16, no TF32)', ref_gb, ref_mb, 'float32', False, False),
         )
         for label, gb, mb, wdt, amp, tf32 in variants:
             rows.append(
@@ -1755,7 +1762,7 @@ def _format_train_sweep_markdown(sweep_rows: Sequence[dict[str, Any]]) -> list[s
         '',
         '## Training batch-size (no gradient accumulation) & precision sweep',
         '',
-        '| Variant | Batch size (global / per-pass) | Steps per epoch | ms per step | Teams per second | Estimated train epoch (s) | Peak GPU memory |',
+        '| Variant | Batch size (global / step) | Steps per epoch | ms per step | Teams per second | Estimated train epoch (s) | Peak GPU memory |',
         '|---|---|---:|---:|---:|---:|---:|',
     ]
     for r in sweep_rows:
@@ -1785,7 +1792,7 @@ def format_profile_markdown(receipt: dict[str, Any]) -> str:
         f"- **Device:** `{receipt['device_name']}` (`{receipt['device']}`, `amp_bf16={receipt['amp_bf16']}`, "
         f"`torch={receipt['torch_version']}`)",
         f"- **Recipe:** `global_attn_every_n_layers={receipt['global_attn_every_n_layers']}`, "
-        f"batch size `{receipt['batches']['global_batch']}` (per-pass `{receipt['batches']['micro_batch']}`), "
+        f"batch size `{receipt['batches']['global_batch']}` (step batch `{receipt['batches']['micro_batch']}`), "
         f"validation batch `{receipt['batches']['val_batch']}`, legality batch `{receipt['batches']['legality_batch']}`, "
         f"`ce_chunk_tokens={acc.get('ce_chunk_tokens', 0)}`, `torch_compile={acc.get('torch_compile', False)}`",
         f"- **Estimated full epoch (`214,055` train / `3,344` val × 8 / `64` guided + `64` unguided 324-pass):** "
@@ -1905,11 +1912,19 @@ def _verify_cuda_chunked_ce_parity(
 ) -> dict[str, Any]:
     """Verify chunked LM-head CE matches full materialization on CUDA (`amp_bf16`) for loss, strata, & tied grads."""
     base = eckpt.unwrap_compiled_model(model)
+    compile_chunk = eckpt.is_model_compiled(base)
     m_full = copy.deepcopy(base).to(device).train()
     m_chunk = copy.deepcopy(base).to(device).train()
     eckpt.enforce_model_invariants(m_full)
     eckpt.enforce_model_invariants(m_chunk)
     probe_chunk = max(1, min(int(ce_chunk_tokens), 512))
+    if compile_chunk:
+        eckpt.compile_model(
+            m_chunk,
+            device=device,
+            enabled=True,
+            compile_lm_head_chunk=(eckpt.get_compiled_chunk_head_ce(base) is not None),
+        )
 
     obj_full = eobj.EttinMdlmObjective(
         batcher, device=device, loss_weighting=loss_weighting, use_amp_bf16=use_amp_bf16, ce_chunk_tokens=0,
@@ -1918,14 +1933,17 @@ def _verify_cuda_chunked_ce_parity(
         batcher, device=device, loss_weighting=loss_weighting, use_amp_bf16=use_amp_bf16, ce_chunk_tokens=probe_chunk,
     )
     n_rows = int(batch.input_ids.shape[0])
-    res_full = obj_full.accumulate_step(
-        m_full, batch, micro_batch=n_rows, generator=torch.Generator(device=device).manual_seed(2026),
-        backward=True, track_strata=True,
-    )
-    res_chunk = obj_chunk.accumulate_step(
-        m_chunk, batch, micro_batch=n_rows, generator=torch.Generator(device=device).manual_seed(2026),
-        backward=True, track_strata=True,
-    )
+    try:
+        res_full = obj_full.accumulate_step(
+            m_full, batch, micro_batch=n_rows, generator=torch.Generator(device=device).manual_seed(2026),
+            backward=True, track_strata=True,
+        )
+        res_chunk = obj_chunk.accumulate_step(
+            m_chunk, batch, micro_batch=n_rows, generator=torch.Generator(device=device).manual_seed(2026),
+            backward=True, track_strata=True,
+        )
+    finally:
+        eckpt.uncompile_model(m_chunk)
     scalar_diffs = {
         k: abs(float(res_full.metrics[k]) - float(res_chunk.metrics[k]))
         for k in ('loss', 'unweighted_ce', 'value_ce', 'pad_ce', 'value_weighted_loss', 'pad_weighted_loss')
@@ -1982,6 +2000,7 @@ def _verify_cuda_chunked_ce_parity(
         )
     return {
         'passed': passed,
+        'compiled': bool(compile_chunk),
         'amp_bf16': bool(use_amp_bf16),
         'probe_chunk_tokens': int(probe_chunk),
         'max_scalar_diff': float(max(scalar_diffs.values())),
@@ -2091,29 +2110,30 @@ def run_profile(
         enabled=cfg.compile_model,
         compile_lm_head_chunk=(cfg.compile_lm_head_chunk and cfg.ce_chunk_tokens > 0),
     )
-    if compile_info['compiled']:
-        eckpt.compile_model(
-            ema_net,
-            device=device,
-            enabled=True,
-            compile_lm_head_chunk=(cfg.compile_lm_head_chunk and cfg.ce_chunk_tokens > 0),
-        )
     bf16_parity: dict[str, Any] | None = None
     chunked_ce_parity: dict[str, Any] | None = None
-    if device.type == 'cuda' and use_amp:
-        parity_x, parity_w = etrain._tile_rows(train_x, train_w, 8)
-        parity_batch, _, _ = batcher.assemble(parity_x, parity_w)
-        bf16_parity = eckpt.verify_cuda_bf16_parity(
-            net, parity_batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5,
-        )
-        if cfg.ce_chunk_tokens > 0:
-            chunked_ce_parity = _verify_cuda_chunked_ce_parity(
-                net, batcher, parity_batch, device=device, use_amp_bf16=use_amp,
-                loss_weighting=cfg.loss_weighting, ce_chunk_tokens=cfg.ce_chunk_tokens,
-            )
-    need_val_proc = any(p in cfg.phases for p in ('guided_legality', 'unguided_legality'))
-    val_callable, owned_val = _open_validator(cfg, validate_fn) if need_val_proc else ((lambda _p: None), None)
+    owned_val = None
     try:
+        if compile_info['compiled']:
+            eckpt.compile_model(
+                ema_net,
+                device=device,
+                enabled=True,
+                compile_lm_head_chunk=(cfg.compile_lm_head_chunk and cfg.ce_chunk_tokens > 0),
+            )
+        if device.type == 'cuda' and use_amp:
+            parity_x, parity_w = etrain._tile_rows(train_x, train_w, 8)
+            parity_batch, _, _ = batcher.assemble(parity_x, parity_w)
+            bf16_parity = eckpt.verify_cuda_bf16_parity(
+                net, parity_batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5,
+            )
+            if cfg.ce_chunk_tokens > 0:
+                chunked_ce_parity = _verify_cuda_chunked_ce_parity(
+                    net, batcher, parity_batch, device=device, use_amp_bf16=use_amp,
+                    loss_weighting=cfg.loss_weighting, ce_chunk_tokens=cfg.ce_chunk_tokens,
+                )
+        need_val_proc = any(p in cfg.phases for p in ('guided_legality', 'unguided_legality'))
+        val_callable, owned_val = _open_validator(cfg, validate_fn) if need_val_proc else ((lambda _p: None), None)
         phases_out = _run_selected_phases(
             cfg, model=net, ema_model=ema_net, optimizer=optimizer, batcher=batcher, objective=objective,
             train_x=train_x, train_w=train_w, val_x=val_x, val_w=val_w, val_callable=val_callable,
@@ -2122,6 +2142,8 @@ def run_profile(
     finally:
         eckpt.uncompile_model(net)
         eckpt.uncompile_model(ema_net)
+        if compile_info['compiled'] and hasattr(torch, '_dynamo'):
+            torch._dynamo.reset()
         if owned_val is not None:
             owned_val.close()
 

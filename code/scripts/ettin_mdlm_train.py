@@ -1846,6 +1846,21 @@ def _maybe_compile_run_models(ctx: _RunContext) -> None:
     ctx.accelerator['torch_compile'] = bool(compile_info['compiled'])
     ctx.accelerator['torch_compile_reason'] = str(compile_info['reason'])
     ctx.accelerator['compile_lm_head_chunk'] = bool(compile_info['compile_lm_head_chunk'])
+    if ctx.tracker is not None:
+        ctx.tracker.start(
+            config={
+                'accel_torch_compile': bool(compile_info['compiled']),
+                'accel_torch_compile_reason': str(compile_info['reason']),
+                'accel_compile_lm_head_chunk': bool(compile_info['compile_lm_head_chunk']),
+            },
+        )
+
+
+def _cleanup_compiled_run_models(ctx: _RunContext) -> None:
+    eckpt.uncompile_model(ctx.net)
+    eckpt.uncompile_model(ctx.ema_net)
+    if ctx.accelerator.get('torch_compile') and hasattr(torch, '_dynamo'):
+        torch._dynamo.reset()
 
 
 def train_ettin_mdlm(
@@ -1908,11 +1923,12 @@ def train_ettin_mdlm(
     ctx = replace(ctx, cfg=cfg, vram_autotune=vram_autotune)
     _maybe_compile_run_models(ctx)
     end_epoch = cfg.effective_end_epoch()
-    val_callable, owned_validator = _open_validator(cfg, validate_fn)
+    owned_validator = None
     stop_reason = 'scheduled_stop' if end_epoch < cfg.epochs else 'epoch_cap'
     stopped_epoch = start_epoch
 
     try:
+        val_callable, owned_validator = _open_validator(cfg, validate_fn)
         if start_epoch == 0 and not curves:
             ep0_stop = _run_epoch_zero(ctx, val_callable, curves, end_epoch=end_epoch)
             if ep0_stop is not None:
@@ -1931,8 +1947,7 @@ def train_ettin_mdlm(
 
         trunk_rec = _finalize_run(ctx, stopped_epoch=stopped_epoch, step=step, stop_reason=stop_reason, curves=curves)
     finally:
-        eckpt.uncompile_model(ctx.net)
-        eckpt.uncompile_model(ctx.ema_net)
+        _cleanup_compiled_run_models(ctx)
         if owned_validator is not None:
             owned_validator.close()
 

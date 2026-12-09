@@ -1107,30 +1107,55 @@ def run_cuda_preflight(
         enabled=bool(compile_model),
         compile_lm_head_chunk=(int(ce_chunk_tokens) > 0),
     )
-    batch, _, _ = batcher.assemble(data['train_x'][:8], data['train_w'][:8])
-    bf16_parity = eckpt.verify_cuda_bf16_parity(model, batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5)
-    rec_leg = int(recommended_batches['legality_batch'])
-    decode_batch_sizes = tuple(sorted({min(16, rec_leg), rec_leg}))
-    bench = benchmark_decode_throughput(
-        model, batcher, device=device, batch_sizes=decode_batch_sizes,
-        steps=esample.DEFAULT_STEPS, guidance=2.0, use_amp_bf16=True,
-    )
-    probe_bench = objective.evaluate_constraint_probes(model, data['val_x'], data['val_w'], max_teams=64)
-    val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
+    compiled_train_vram: dict[str, Any] | None = None
     try:
-        previews = esample.decode_eye_read_previews(
-            model,
-            batcher,
-            val,
-            device=device,
-            asks=(0.33, 0.53, 0.67),
-            guidance=esample.DEFAULT_GUIDANCE,
-            temperature=esample.DEFAULT_TEMPERATURE,
-            steps=esample.DEFAULT_STEPS,
-            use_amp_bf16=True,
+        if compile_info['compiled']:
+            rec_mb = int(recommended_batches['micro_batch'])
+            sx, sw = etrain._tile_rows(data['train_x'], data['train_w'], rec_mb)
+            compiled_batch, _, _ = batcher.assemble(sx, sw)
+            model.train()
+            model.zero_grad(set_to_none=True)
+            for step_idx in range(2):
+                if step_idx == 1:
+                    torch.cuda.synchronize(device)
+                    torch.cuda.reset_peak_memory_stats(device)
+                objective.accumulate_step(
+                    model, compiled_batch, micro_batch=rec_mb,
+                    generator=torch.Generator(device=device).manual_seed(2026 + step_idx),
+                    backward=True, track_strata=False,
+                )
+                model.zero_grad(set_to_none=True)
+            torch.cuda.synchronize(device)
+            compiled_train_vram = {'micro_batch': rec_mb, **vram_tune.cuda_epoch_vram_stats(device)}
+            model.eval()
+        batch, _, _ = batcher.assemble(data['train_x'][:8], data['train_w'][:8])
+        bf16_parity = eckpt.verify_cuda_bf16_parity(model, batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5)
+        rec_leg = int(recommended_batches['legality_batch'])
+        decode_batch_sizes = tuple(sorted({min(16, rec_leg), rec_leg}))
+        bench = benchmark_decode_throughput(
+            model, batcher, device=device, batch_sizes=decode_batch_sizes,
+            steps=esample.DEFAULT_STEPS, guidance=2.0, use_amp_bf16=True,
         )
+        probe_bench = objective.evaluate_constraint_probes(model, data['val_x'], data['val_w'], max_teams=64)
+        val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
+        try:
+            previews = esample.decode_eye_read_previews(
+                model,
+                batcher,
+                val,
+                device=device,
+                asks=(0.33, 0.53, 0.67),
+                guidance=esample.DEFAULT_GUIDANCE,
+                temperature=esample.DEFAULT_TEMPERATURE,
+                steps=esample.DEFAULT_STEPS,
+                use_amp_bf16=True,
+            )
+        finally:
+            val.close()
     finally:
-        val.close()
+        eckpt.uncompile_model(model)
+        if compile_info['compiled'] and hasattr(torch, '_dynamo'):
+            torch._dynamo.reset()
     _print_eye_read_previews(f'CUDA amp_bf16 Ettin {scale.upper()}', previews)
     no_mask_in_slots = all(
         (p.get('emitted_special_tokens', {}).get('slot_special_counts') or {}).get('mask', 1) == 0
@@ -1149,6 +1174,7 @@ def run_cuda_preflight(
         'grad_checkpointing': bool(grad_checkpointing),
         'compile_model': bool(compile_model),
         'compile_info': compile_info,
+        'compiled_train_vram': compiled_train_vram,
         'ce_chunk_tokens': int(ce_chunk_tokens),
         'sdpa_unpadded_fast_path': eckpt.supports_unpadded_sdpa_fast_path(model),
         'layer_types': list(getattr(model.config, 'layer_types', ()) or ()) or None,

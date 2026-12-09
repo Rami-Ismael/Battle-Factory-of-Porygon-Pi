@@ -308,7 +308,7 @@ def _chunk_lm_head_ce_step(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     with _amp_context(device, use_amp_bf16):
         if use_compiled and compiled_chunk_fn is not None:
-            return compiled_chunk_fn(h_c, labels_c, weights_c, denom)
+            return compiled_chunk_fn(base, h_c, labels_c, weights_c, denom)
         logits_c = base.decoder(base.head(h_c))
     ce_c = F.cross_entropy(logits_c.float(), labels_c, reduction='none')
     loss_c = (ce_c * weights_c).sum() / denom
@@ -332,7 +332,9 @@ def _chunked_lm_head_ce(
     n_masked = int(h_masked.shape[0])
     if n_masked == 0:
         empty_ce = torch.empty((0,), device=device, dtype=torch.float32)
-        zero_loss = h_masked.sum().float() * 0.0
+        with _amp_context(device, use_amp_bf16):
+            empty_logits = base.decoder(base.head(h_masked))
+        zero_loss = empty_logits.sum().float() * 0.0
         if backward_scale is not None and zero_loss.requires_grad:
             zero_loss.backward()
             return zero_loss.detach(), empty_ce

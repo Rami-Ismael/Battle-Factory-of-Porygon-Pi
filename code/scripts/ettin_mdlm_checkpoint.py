@@ -143,16 +143,23 @@ def configure_cuda_accelerator(device: torch.device, *, enable_tf32: bool = True
     }
 
 
-COMPILE_MODES: tuple[str, ...] = ('default', 'reduce-overhead', 'max-autotune-no-cudagraphs')
+COMPILE_MODES: tuple[str, ...] = ('default', 'max-autotune-no-cudagraphs')
 
 
 @dataclass(frozen=True)
 class _CompiledModelHandles:
-    """Non-mutating sidecar holding compiled callables so `model.state_dict()` stays 100% unwrapped (`#622`)."""
+    """Non-mutating sidecar holding compiled callables so `model.state_dict()` stays 100% unwrapped (`#622`).
 
-    backbone_unpadded: Callable[[torch.Tensor], torch.Tensor]
-    backbone_masked: Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
-    chunk_head_ce: Callable[[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]] | None
+    Callables accept `base` as an explicit first argument so registry values hold zero strong references
+    back to the `WeakKeyDictionary` key.
+    """
+
+    backbone_unpadded: Callable[[torch.nn.Module, torch.Tensor], torch.Tensor]
+    backbone_masked: Callable[[torch.nn.Module, torch.Tensor, torch.Tensor | None], torch.Tensor]
+    chunk_head_ce: (
+        Callable[[torch.nn.Module, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
+        | None
+    )
     mode: str
     compile_lm_head_chunk: bool
 
@@ -213,8 +220,12 @@ def _is_all_full_attention(model: torch.nn.Module) -> bool:
 
 
 def supports_unpadded_sdpa_fast_path(model: torch.nn.Module) -> bool:
-    """Return True when `model` is a ModernBERT backbone that supports zero-mask unpadded SDPA dispatch."""
-    return _is_modernbert_backbone(model)
+    """Return True when `model` is a ModernBERT SDPA backbone that supports zero-mask unpadded dispatch."""
+    if not _is_modernbert_backbone(model):
+        return False
+    base = unwrap_compiled_model(model)
+    attn_impl = getattr(getattr(base, 'config', None), '_attn_implementation', None)
+    return attn_impl in (None, 'sdpa')
 
 
 def _unpadded_attention_mask_arg(model: torch.nn.Module) -> dict[str, None] | None:
@@ -264,10 +275,38 @@ def uncompile_model(model: torch.nn.Module) -> None:
 
 def get_compiled_chunk_head_ce(
     model: torch.nn.Module,
-) -> Callable[[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]] | None:
+) -> (
+    Callable[[torch.nn.Module, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
+    | None
+):
     """Return the compiled fixed-size chunk LM-head + float32 CE callable for `model`, or `None`."""
     handle = _COMPILED_MODEL_HANDLES.get(unwrap_compiled_model(model))
     return None if handle is None else handle.chunk_head_ce
+
+
+def _compiled_backbone_unpadded_impl(base: torch.nn.Module, input_ids: torch.Tensor) -> torch.Tensor:
+    return _modernbert_unpadded_hidden(base, input_ids)
+
+
+def _compiled_backbone_masked_impl(
+    base: torch.nn.Module,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor | None,
+) -> torch.Tensor:
+    return base.model(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
+
+
+def _compiled_chunk_head_ce_impl(
+    base: torch.nn.Module,
+    h_c: torch.Tensor,
+    labels_c: torch.Tensor,
+    weights_c: torch.Tensor,
+    denom: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    logits_c = base.decoder(base.head(h_c))
+    ce_c = F.cross_entropy(logits_c.float(), labels_c, reduction='none')
+    loss_c = (ce_c * weights_c).sum() / denom
+    return ce_c, loss_c
 
 
 def _compile_ineligibility_reason(
@@ -317,31 +356,12 @@ def compile_model(
         return {'compiled': False, 'reason': skip_reason, 'mode': mode, 'compile_lm_head_chunk': False}
 
     compile_kw: dict[str, Any] = {'backend': backend} if backend is not None else {'mode': mode}
-
-    def _backbone_unpadded(input_ids: torch.Tensor) -> torch.Tensor:
-        return _modernbert_unpadded_hidden(base, input_ids)
-
-    def _backbone_masked(input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
-        return base.model(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
-
-    compiled_chunk_fn = None
-    if compile_lm_head_chunk:
-        def _chunk_head_ce(
-            h_c: torch.Tensor,
-            labels_c: torch.Tensor,
-            weights_c: torch.Tensor,
-            denom: torch.Tensor,
-        ) -> tuple[torch.Tensor, torch.Tensor]:
-            logits_c = base.decoder(base.head(h_c))
-            ce_c = F.cross_entropy(logits_c.float(), labels_c, reduction='none')
-            loss_c = (ce_c * weights_c).sum() / denom
-            return ce_c, loss_c
-
-        compiled_chunk_fn = torch.compile(_chunk_head_ce, **compile_kw)
-
+    compiled_chunk_fn = (
+        torch.compile(_compiled_chunk_head_ce_impl, **compile_kw) if compile_lm_head_chunk else None
+    )
     _COMPILED_MODEL_HANDLES[base] = _CompiledModelHandles(
-        backbone_unpadded=torch.compile(_backbone_unpadded, **compile_kw),
-        backbone_masked=torch.compile(_backbone_masked, **compile_kw),
+        backbone_unpadded=torch.compile(_compiled_backbone_unpadded_impl, **compile_kw),
+        backbone_masked=torch.compile(_compiled_backbone_masked_impl, **compile_kw),
         chunk_head_ce=compiled_chunk_fn,
         mode=mode,
         compile_lm_head_chunk=bool(compile_lm_head_chunk),
@@ -579,7 +599,7 @@ def _backbone_hidden_eager(
     base = unwrap_compiled_model(model)
     if attention_mask is not None and attention_mask.ndim != 2:
         raise ValueError(f'ModernBERT requires a 2D (B, L) attention_mask, got shape {tuple(attention_mask.shape)}')
-    if unpadded and _is_modernbert_backbone(base):
+    if unpadded and supports_unpadded_sdpa_fast_path(base):
         return _modernbert_unpadded_hidden(base, input_ids)
     return base.model(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
 
@@ -597,10 +617,9 @@ def backbone_hidden(
         raise ValueError(f'ModernBERT requires a 2D (B, L) attention_mask, got shape {tuple(attention_mask.shape)}')
     handle = _COMPILED_MODEL_HANDLES.get(base)
     if handle is not None:
-        if unpadded and _is_modernbert_backbone(base):
-            return handle.backbone_unpadded(input_ids)
-        assert attention_mask is not None
-        return handle.backbone_masked(input_ids, attention_mask)
+        if unpadded and supports_unpadded_sdpa_fast_path(base):
+            return handle.backbone_unpadded(base, input_ids)
+        return handle.backbone_masked(base, input_ids, attention_mask)
     return _backbone_hidden_eager(base, input_ids, attention_mask, unpadded=unpadded)
 
 
