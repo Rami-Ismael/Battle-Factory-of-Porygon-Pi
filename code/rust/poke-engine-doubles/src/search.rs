@@ -14,12 +14,75 @@ fn boost_w(b: i8) -> f32 {
     BOOST_TABLE[(b.clamp(-6, 6) + 6) as usize]
 }
 
-/// Exact poke-engine genx/evaluate.rs static evaluation extended to both active slots.
-pub fn evaluate_singles(state: &BattleState, dex: &Dex) -> f32 {
-    eval_side_singles(state, dex, 0) - eval_side_singles(state, dex, 1)
+fn ability_immune_to(ab: Ability, atk_type: u8, gravity: bool, item: Item) -> bool {
+    match ab {
+        Ability::Levitate => atk_type == TYPE_GROUND && !gravity && item != Item::IronBall,
+        Ability::FlashFire | Ability::WellBakedBody => atk_type == TYPE_FIRE,
+        Ability::WaterAbsorb | Ability::StormDrain | Ability::DrySkin => atk_type == TYPE_WATER,
+        Ability::VoltAbsorb | Ability::LightningRod | Ability::MotorDrive => atk_type == TYPE_ELECTRIC,
+        Ability::SapSipper => atk_type == TYPE_GRASS,
+        Ability::EarthEater => atk_type == TYPE_GROUND,
+        _ => false,
+    }
 }
 
-fn eval_side_singles(state: &BattleState, dex: &Dex, s: usize) -> f32 {
+/// Whether `p`'s currently held item is functionally usable (prevents leaf evals from awarding
+/// static item bonuses to dead type-boost items or resist berries that cannot activate).
+pub fn item_is_functional(p: &Mon, dex: &Dex, gravity: bool) -> bool {
+    match p.item {
+        Item::None => false,
+        Item::TypeBoost(t) => {
+            for k in 0..p.move_count as usize {
+                let mv = &dex.moves[p.moves[k] as usize];
+                if mv.category == Category::Status {
+                    continue;
+                }
+                let mut mtype = mv.move_type;
+                if mtype == TYPE_NORMAL {
+                    mtype = match p.ability {
+                        Ability::Pixilate => TYPE_FAIRY,
+                        Ability::Aerilate => TYPE_FLYING,
+                        Ability::Refrigerate => TYPE_ICE,
+                        _ => mtype,
+                    };
+                }
+                if mtype == t {
+                    return true;
+                }
+            }
+            false
+        }
+        Item::ResistBerry(t) => {
+            if ability_immune_to(p.ability, t, gravity, p.item) {
+                return false;
+            }
+            let eff = TYPE_CHART[t as usize][p.types[0] as usize] * TYPE_CHART[t as usize][p.types[1] as usize];
+            eff > 1.0
+        }
+        Item::ChilanBerry => !p.has_type(TYPE_GHOST),
+        // Activating a resist berry by its own effect stays neutral in leaf eval so tree search
+        // does not penalize a Pokémon for surviving a hit with its berry.
+        Item::ConsumedResistBerry => true,
+        Item::MuscleBand | Item::ChoiceBand => (0..p.move_count as usize)
+            .any(|k| dex.moves[p.moves[k] as usize].category == Category::Physical),
+        Item::WiseGlasses | Item::ChoiceSpecs => (0..p.move_count as usize)
+            .any(|k| dex.moves[p.moves[k] as usize].category == Category::Special),
+        _ => true,
+    }
+}
+
+/// Exact poke-engine genx/evaluate.rs static evaluation extended to both active slots.
+pub fn evaluate_singles(state: &BattleState, dex: &Dex) -> f32 {
+    eval_side_singles(state, dex, 0, true) - eval_side_singles(state, dex, 1, true)
+}
+
+/// Team-preview singles evaluation without the static item bonus, so preview picks lineups by
+/// simulated 3-turn combat outcomes rather than benching dead-item holders via an additive constant.
+pub fn evaluate_singles_preview(state: &BattleState, dex: &Dex) -> f32 {
+    eval_side_singles(state, dex, 0, false) - eval_side_singles(state, dex, 1, false)
+}
+
+fn eval_side_singles(state: &BattleState, dex: &Dex, s: usize, include_item_bonus: bool) -> f32 {
     let side = &state.sides[s];
     let gravity = state.gravity > 0;
     let mut score = 0.0f32;
@@ -70,7 +133,7 @@ fn eval_side_singles(state: &BattleState, dex: &Dex, s: usize) -> f32 {
             STATUS_SLP | STATUS_PAR => ps -= 25.0,
             _ => {}
         }
-        if p.item != Item::None {
+        if include_item_bonus && item_is_functional(p, dex, gravity) {
             ps += 10.0;
         }
         score += ps.max(0.0) + 30.0;
@@ -109,10 +172,15 @@ fn eval_side_singles(state: &BattleState, dex: &Dex, s: usize) -> f32 {
 /// VGC 4v4 doubles static evaluator: higher KO value, Trick Room / Tailwind speed-tier awareness,
 /// Fake Out pressure, doubles volatiles, down-weighted entry hazards.
 pub fn evaluate_doubles(state: &BattleState, dex: &Dex) -> f32 {
-    eval_side_doubles(state, dex, 0) - eval_side_doubles(state, dex, 1)
+    eval_side_doubles(state, dex, 0, true) - eval_side_doubles(state, dex, 1, true)
 }
 
-fn eval_side_doubles(state: &BattleState, dex: &Dex, s: usize) -> f32 {
+/// Team-preview doubles evaluation without the static item bonus.
+pub fn evaluate_doubles_preview(state: &BattleState, dex: &Dex) -> f32 {
+    eval_side_doubles(state, dex, 0, false) - eval_side_doubles(state, dex, 1, false)
+}
+
+fn eval_side_doubles(state: &BattleState, dex: &Dex, s: usize, include_item_bonus: bool) -> f32 {
     let side = &state.sides[s];
     let foe = &state.sides[1 - s];
     let gravity = state.gravity > 0;
@@ -166,7 +234,7 @@ fn eval_side_doubles(state: &BattleState, dex: &Dex, s: usize) -> f32 {
             STATUS_PAR => ps -= 28.0,
             _ => {}
         }
-        if p.item != Item::None {
+        if include_item_bonus && item_is_functional(p, dex, gravity) {
             ps += 8.0;
         }
         score += ps.max(0.0) + 65.0;
@@ -983,7 +1051,7 @@ pub fn run_preview_search(
         let mut st = build_preview_battle(teams, dex, opts[p[0]], opts[p[1]]);
         let sc = if is_rollout {
             random_playout(&mut st, dex, &mut rng, 45);
-            st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles(&st, dex), 0.009))
+            st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles_preview(&st, dex), 0.009))
         } else {
             // 3 tactical turns to capture lead interactions (Fake Out, Tailwind, Trick Room, KOs) + static eval
             for _ in 0..3 {
@@ -992,9 +1060,9 @@ pub fn run_preview_search(
             }
             st.terminal().unwrap_or_else(|| {
                 if use_singles {
-                    sigmoid(evaluate_singles(&st, dex), 0.0125)
+                    sigmoid(evaluate_singles_preview(&st, dex), 0.0125)
                 } else {
-                    sigmoid(evaluate_doubles(&st, dex), 0.009)
+                    sigmoid(evaluate_doubles_preview(&st, dex), 0.009)
                 }
             })
         };

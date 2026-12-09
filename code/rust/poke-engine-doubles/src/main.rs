@@ -884,4 +884,90 @@ mod tests {
         assert_eq!(Item::from_id_for_format("throatspray", false, mb.format.is_champions), Item::Other);
         assert_eq!(Item::from_id_for_format("throatspray", false, rf.format.is_champions), Item::ThroatSpray);
     }
+
+    #[test]
+    fn resist_berries_halve_supereffective_damage_and_consume_only_when_weak() {
+        let mb = load_regmb_dex();
+        let atk = make_mon(&mb, "sneasler", &["closecombat"], "Fighting", "other", "");
+        let dummy = make_mon(&mb, "whimsicott", &["protect"], "Fairy", "other", "");
+        let incin_berry = make_mon(&mb, "incineroar", &["protect"], "Fire", "other", "chopleberry");
+        let incin_none = make_mon(&mb, "incineroar", &["protect"], "Fire", "other", "");
+        let garchomp_berry = make_mon(&mb, "garchomp", &["protect"], "Dragon", "other", "chopleberry");
+        let garchomp_none = make_mon(&mb, "garchomp", &["protect"], "Dragon", "other", "");
+
+        let mv_cc = &mb.moves[mb.move_id("closecombat") as usize];
+        let mut st_weak = two_mon_state(atk, dummy, incin_berry, dummy);
+        let st_weak_none = two_mon_state(atk, dummy, incin_none, dummy);
+        let (d_berry, eff_w, _, _) = compute_damage(&st_weak, &mb, 0, 0, 1, 0, mv_cc, false, &mut Rng::new(7));
+        let (d_plain, _, _, _) = compute_damage(&st_weak_none, &mb, 0, 0, 1, 0, mv_cc, false, &mut Rng::new(7));
+        assert_eq!(eff_w, 2.0);
+        assert!(d_berry <= (d_plain / 2) + 1 && d_berry >= (d_plain / 2).saturating_sub(1));
+
+        // Executing the hit consumes Chople Berry into ConsumedResistBerry (neutral in leaf eval)
+        let mut rng = Rng::new(7);
+        step(
+            &mut st_weak,
+            &mb,
+            [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut rng,
+        );
+        assert_eq!(st_weak.sides[1].mons[0].item, Item::ConsumedResistBerry);
+        assert!(
+            item_is_functional(&st_weak.sides[1].mons[0], &mb, false),
+            "consuming a resist berry by its own effect must not incur a static item-loss penalty"
+        );
+        // ConsumedResistBerry acts like Item::None for Knock Off (no 1.5x boost)
+        let mv_ko = &mb.moves[mb.move_id("knockoff") as usize];
+        let mut st_ko_consumed = two_mon_state(atk, dummy, incin_none, dummy);
+        st_ko_consumed.sides[1].mons[0].item = Item::ConsumedResistBerry;
+        let st_ko_none = two_mon_state(atk, dummy, incin_none, dummy);
+        let (d_ko_consumed, _, _, _) = compute_damage(&st_ko_consumed, &mb, 0, 0, 1, 0, mv_ko, false, &mut Rng::new(7));
+        let (d_ko_none, _, _, _) = compute_damage(&st_ko_none, &mb, 0, 0, 1, 0, mv_ko, false, &mut Rng::new(7));
+        assert_eq!(d_ko_consumed, d_ko_none);
+
+        // Non-weak Garchomp gets zero damage reduction and does NOT consume Chople Berry
+        let mut st_neutral = two_mon_state(atk, dummy, garchomp_berry, dummy);
+        let st_neutral_none = two_mon_state(atk, dummy, garchomp_none, dummy);
+        let (dn_berry, eff_n, _, _) = compute_damage(&st_neutral, &mb, 0, 0, 1, 0, mv_cc, false, &mut Rng::new(7));
+        let (dn_plain, _, _, _) = compute_damage(&st_neutral_none, &mb, 0, 0, 1, 0, mv_cc, false, &mut Rng::new(7));
+        assert_eq!(eff_n, 1.0);
+        assert_eq!(dn_berry, dn_plain);
+        step(
+            &mut st_neutral,
+            &mb,
+            [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
+            &mut Rng::new(7),
+        );
+        assert_eq!(st_neutral.sides[1].mons[0].item, Item::ResistBerry(TYPE_FIGHTING));
+    }
+
+    #[test]
+    fn leaf_eval_does_not_reward_dead_type_boost_or_resist_berry() {
+        let mb = load_regmb_dex();
+        let kingambit_ok = make_mon(&mb, "kingambit", &["kowtowcleave", "protect"], "Dark", "other", "blackglasses");
+        let whimsicott_dead_mw = make_mon(&mb, "whimsicott", &["moonblast", "tailwind", "protect"], "Fairy", "other", "mysticwater");
+        let garchomp_dead_ch = make_mon(&mb, "garchomp", &["earthquake", "dragonclaw"], "Dragon", "other", "chopleberry");
+        let incin_ok_ch = make_mon(&mb, "incineroar", &["flareblitz", "protect"], "Fire", "other", "chopleberry");
+        let basc_dead_ch = make_mon(&mb, "basculegion", &["wavecrash", "protect"], "Water", "other", "chopleberry");
+        let garchomp_none = make_mon(&mb, "garchomp", &["earthquake", "dragonclaw"], "Dragon", "other", "");
+
+        assert!(item_is_functional(&kingambit_ok, &mb, false));
+        assert!(item_is_functional(&incin_ok_ch, &mb, false));
+        assert!(!item_is_functional(&whimsicott_dead_mw, &mb, false));
+        assert!(!item_is_functional(&garchomp_dead_ch, &mb, false));
+        assert!(!item_is_functional(&basc_dead_ch, &mb, false));
+
+        // Dead Chople Berry on Garchomp scores identically to holding no item in both static evaluators
+        let st = two_mon_state(garchomp_dead_ch, garchomp_none, garchomp_none, garchomp_none);
+        assert_eq!(evaluate_singles(&st, &mb), 0.0);
+        assert_eq!(evaluate_doubles(&st, &mb), 0.0);
+
+        // Team-preview evaluators omit the additive item bonus so preview picks by simulated combat,
+        // not by benching dead-item holders via a static constant.
+        let st_prev = two_mon_state(incin_ok_ch, garchomp_none, garchomp_dead_ch, garchomp_none);
+        assert!(evaluate_singles(&st_prev, &mb) > 0.0);
+        assert!(evaluate_doubles(&st_prev, &mb) > 0.0);
+        assert_eq!(evaluate_singles_preview(&st_prev, &mb), 0.0);
+        assert_eq!(evaluate_doubles_preview(&st_prev, &mb), 0.0);
+    }
 }

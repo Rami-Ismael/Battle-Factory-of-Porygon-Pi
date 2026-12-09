@@ -831,8 +831,8 @@ pub fn compute_damage(
             bp = 50.0 + 50.0 * (fainted as f32);
         }
         "facade" if atk.status != STATUS_NONE => bp *= 2.0,
-        "acrobatics" if atk.item == Item::None => bp *= 2.0,
-        "knockoff" if !matches!(def.item, Item::None | Item::MegaStone | Item::OgerponMask) => bp *= 1.5,
+        "acrobatics" if matches!(atk.item, Item::None | Item::ConsumedResistBerry) => bp *= 2.0,
+        "knockoff" if !matches!(def.item, Item::None | Item::ConsumedResistBerry | Item::MegaStone | Item::OgerponMask) => bp *= 1.5,
         "expandingforce" if state.terrain == TERRAIN_PSYCHIC && atk.is_grounded(state.gravity > 0) => bp *= 1.5,
         "lowkick" | "grassknot" => {
             let w = dex.species[def.species_id as usize].weight_hg;
@@ -1078,6 +1078,17 @@ pub fn compute_damage(
     }
     if ally_has_ability(state, def_side, def_slot, Ability::FriendGuard) {
         dmg *= 0.75;
+    }
+    let hits_sub = (def.volatiles & V_SUBSTITUTE) != 0 && (mv.flags & (FLAG_SOUND | FLAG_BYPASS_SUB)) == 0;
+    if !hits_sub {
+        let resist_proc = match def.item {
+            Item::ResistBerry(t) => t == mtype && eff > 1.0,
+            Item::ChilanBerry => mtype == TYPE_NORMAL,
+            _ => false,
+        };
+        if resist_proc {
+            dmg *= 0.5;
+        }
     }
     (dmg.floor().max(1.0) as u16, eff, crit, mtype)
 }
@@ -1611,6 +1622,14 @@ fn execute_move(
                         tm.sub_hp -= dmg;
                     }
                 } else {
+                    let resist_proc = match tm.item {
+                        Item::ResistBerry(t) => t == mtype_used && eff > 1.0,
+                        Item::ChilanBerry => mtype_used == TYPE_NORMAL,
+                        _ => false,
+                    };
+                    if resist_proc {
+                        tm.item = Item::ConsumedResistBerry;
+                    }
                     let was_full = tm.hp == tm.max_hp;
                     if dmg >= tm.hp {
                         if (tm.volatiles & V_ENDURE) != 0 {
