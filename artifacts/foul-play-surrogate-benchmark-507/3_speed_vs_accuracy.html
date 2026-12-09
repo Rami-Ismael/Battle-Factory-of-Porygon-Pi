@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Online MAP-Elites speed vs accuracy: 500-team refit time and 8,000-child batch scoring</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:390px}
+</style>
+</head>
+<body>
+<main>
+<h1>Online MAP-Elites speed vs accuracy: 500-team refit time and 8,000-child batch scoring</h1>
+<p class="sub">Lower-left is faster and more accurate. Every arm stays well below the 60-second online refit budget (8–9 refits per MAP-Elites run).</p>
+<div id="chart"></div>
+<p class="note">Measured on local laptop CPU (single-threaded XGBoost / CPU PyTorch Deep Sets 3-MLP / closed-form LOOCV ridge).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "item", "formatter": "js:p => p.seriesName + '<br>500-team refit: ' + p.value[0].toFixed(2) + 's<br>49-opponent win-rate RMSE: ' + p.value[1].toFixed(4) + '<br>8,000-team predict: ' + p.value[2].toFixed(2) + 's'"}, "grid": {"left": 74, "right": 48, "top": 46, "bottom": 56}, "xAxis": {"type": "log", "name": "500-team refit wall-clock time (seconds, log scale)", "nameLocation": "middle", "nameGap": 34, "min": 0.05, "max": 100}, "yAxis": {"type": "value", "name": "5-fold 49-opponent win-rate RMSE (lower is better)", "min": 0.083, "max": 0.0915}, "series": [{"name": "Bag-of-fields ridge", "type": "scatter", "symbolSize": 18, "itemStyle": {"color": "#8a8984"}, "emphasis": {"focus": "series"}, "data": [[0.187, 0.0894, 0.393]], "label": {"show": true, "position": "top", "distance": 8, "formatter": "Bag-of-fields ridge\nfit 0.19s · 8k score 0.39s", "fontSize": 11, "color": "#8a8984", "fontWeight": "bold"}}, {"name": "Species-bound ridge", "type": "scatter", "symbolSize": 18, "itemStyle": {"color": "#2a6fdb"}, "emphasis": {"focus": "series"}, "data": [[1.218, 0.084, 1.722]], "label": {"show": true, "position": "top", "distance": 8, "formatter": "Species-bound ridge\nfit 1.22s · 8k score 1.72s", "fontSize": 11, "color": "#2a6fdb", "fontWeight": "bold"}}, {"name": "Species-bound XGBoost", "type": "scatter", "symbolSize": 18, "itemStyle": {"color": "#0f766e"}, "emphasis": {"focus": "series"}, "data": [[33.798, 0.0844, 2.421]], "label": {"show": true, "position": "top", "distance": 8, "formatter": "Species-bound XGBoost\nfit 33.80s · 8k score 2.42s", "fontSize": 11, "color": "#0f766e", "fontWeight": "bold"}}, {"name": "Deep Sets 3-MLP", "type": "scatter", "symbolSize": 18, "itemStyle": {"color": "#c2410c"}, "emphasis": {"focus": "series"}, "data": [[6.342, 0.0847, 1.581]], "label": {"show": true, "position": "top", "distance": 8, "formatter": "Deep Sets 3-MLP\nfit 6.34s · 8k score 1.58s", "fontSize": 11, "color": "#c2410c", "fontWeight": "bold"}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

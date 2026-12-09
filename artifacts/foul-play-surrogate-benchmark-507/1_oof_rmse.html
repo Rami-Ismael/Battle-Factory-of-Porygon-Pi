@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Out-of-fold RMSE on 49-opponent win rate and mean battle turns (standard vs lineup-grouped folds)</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:440px}
+</style>
+</head>
+<body>
+<main>
+<h1>Out-of-fold RMSE on 49-opponent win rate and mean battle turns (standard vs lineup-grouped folds)</h1>
+<p class="sub">Lower bars are better. Comparing standard 5-fold cross-validation against lineup-grouped 5-fold cross-validation (436 unseen 6-species lineups) confirms gains are not driven by repeated lineups.</p>
+<div id="chart"></div>
+<p class="note">Dashed green lines show the irreducible two-battle noise floors from game-0 vs game-1 split halves (0.0386 win rate; 0.2717 turns).</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"legend": {"top": 0}, "title": [{"text": "49-opponent win-rate RMSE", "left": "20%", "top": 28, "textStyle": {"fontSize": 13}}, {"text": "Mean battle length in turns RMSE", "left": "68%", "top": 28, "textStyle": {"fontSize": 13}}], "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "grid": [{"left": 56, "width": "41%", "top": 64, "bottom": 66}, {"left": "55%", "right": 24, "top": 64, "bottom": 66}], "xAxis": [{"gridIndex": 0, "type": "category", "data": ["Bag-of-fields ridge", "Species-bound ridge", "Species-bound XGBoost", "Deep Sets 3-MLP", "Training-fold mean"], "axisLabel": {"rotate": 18, "fontSize": 10.5}}, {"gridIndex": 1, "type": "category", "data": ["Bag-of-fields ridge", "Species-bound ridge", "Species-bound XGBoost", "Deep Sets 3-MLP", "Training-fold mean"], "axisLabel": {"rotate": 18, "fontSize": 10.5}}], "yAxis": [{"gridIndex": 0, "type": "value", "min": 0.0, "max": 0.175, "name": "RMSE"}, {"gridIndex": 1, "type": "value", "min": 0.0, "max": 1.6, "name": "turns RMSE"}], "series": [{"name": "Standard 5-fold (win rate)", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "data": [0.0894, 0.084, 0.0844, 0.0847, 0.1527], "itemStyle": {"color": "#2a6fdb"}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "js:p => p.value.toFixed(3)", "fontSize": 10}, "markLine": {"silent": true, "symbol": "none", "lineStyle": {"color": "#15803d", "type": "dashed", "width": 1.6}, "label": {"formatter": "noise floor 0.039", "color": "#15803d", "position": "insideEndTop", "fontSize": 10.5}, "data": [{"yAxis": 0.0386}]}}, {"name": "Lineup-grouped 5-fold (win rate)", "type": "bar", "xAxisIndex": 0, "yAxisIndex": 0, "data": [0.0893, 0.0853, 0.0862, 0.0826, 0.1529], "itemStyle": {"color": "#93c5fd"}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "js:p => p.value.toFixed(3)", "fontSize": 10}}, {"name": "Standard 5-fold (battle turns)", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "data": [0.759, 0.762, 0.776, 0.846, 1.397], "itemStyle": {"color": "#0f766e"}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "js:p => p.value.toFixed(2)", "fontSize": 10}, "markLine": {"silent": true, "symbol": "none", "lineStyle": {"color": "#15803d", "type": "dashed", "width": 1.6}, "label": {"formatter": "noise floor 0.27", "color": "#15803d", "position": "insideEndTop", "fontSize": 10.5}, "data": [{"yAxis": 0.272}]}}, {"name": "Lineup-grouped 5-fold (battle turns)", "type": "bar", "xAxisIndex": 1, "yAxisIndex": 1, "data": [0.756, 0.774, 0.765, 0.825, 1.397], "itemStyle": {"color": "#5eead4"}, "emphasis": {"focus": "series"}, "label": {"show": true, "position": "top", "formatter": "js:p => p.value.toFixed(2)", "fontSize": 10}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
