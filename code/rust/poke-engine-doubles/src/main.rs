@@ -803,7 +803,7 @@ mod tests {
         assert_eq!(st.sides[0].mons[0].volatiles & V_PROTO_MASK, 0, "sun-driven Protosynthesis must clear when Sun ends");
         assert_ne!(st.sides[0].mons[1].volatiles & V_PROTO_MASK, 0, "Booster Energy should activate once Sun ends");
         assert_ne!(st.sides[0].mons[1].volatiles & V_PROTO_BOOSTER, 0);
-        assert_eq!(st.sides[0].mons[1].item, Item::None);
+        assert_eq!(st.sides[0].mons[1].item, Item::Consumed);
     }
 
     #[test]
@@ -903,7 +903,7 @@ mod tests {
         assert_eq!(eff_w, 2.0);
         assert!(d_berry <= (d_plain / 2) + 1 && d_berry >= (d_plain / 2).saturating_sub(1));
 
-        // Executing the hit consumes Chople Berry into ConsumedResistBerry (neutral in leaf eval)
+        // Executing the hit consumes Chople Berry into Item::Consumed (neutral in leaf eval)
         let mut rng = Rng::new(7);
         step(
             &mut st_weak,
@@ -911,19 +911,27 @@ mod tests {
             [[parse_slot_action("move 1 1"), parse_slot_action("pass")], [parse_slot_action("pass"), parse_slot_action("pass")]],
             &mut rng,
         );
-        assert_eq!(st_weak.sides[1].mons[0].item, Item::ConsumedResistBerry);
+        assert_eq!(st_weak.sides[1].mons[0].item, Item::Consumed);
         assert!(
             item_is_functional(&st_weak.sides[1].mons[0], &mb, false),
             "consuming a resist berry by its own effect must not incur a static item-loss penalty"
         );
-        // ConsumedResistBerry acts like Item::None for Knock Off (no 1.5x boost)
+        // Item::Consumed acts like Item::None for Knock Off (no 1.5x boost) and Acrobatics (2x power)
         let mv_ko = &mb.moves[mb.move_id("knockoff") as usize];
         let mut st_ko_consumed = two_mon_state(atk, dummy, incin_none, dummy);
-        st_ko_consumed.sides[1].mons[0].item = Item::ConsumedResistBerry;
+        st_ko_consumed.sides[1].mons[0].item = Item::Consumed;
         let st_ko_none = two_mon_state(atk, dummy, incin_none, dummy);
         let (d_ko_consumed, _, _, _) = compute_damage(&st_ko_consumed, &mb, 0, 0, 1, 0, mv_ko, false, &mut Rng::new(7));
         let (d_ko_none, _, _, _) = compute_damage(&st_ko_none, &mb, 0, 0, 1, 0, mv_ko, false, &mut Rng::new(7));
         assert_eq!(d_ko_consumed, d_ko_none);
+
+        let mv_acro = &mb.moves[mb.move_id("acrobatics") as usize];
+        let mut st_acro_consumed = two_mon_state(atk, dummy, incin_none, dummy);
+        st_acro_consumed.sides[0].mons[0].item = Item::Consumed;
+        let st_acro_none = two_mon_state(atk, dummy, incin_none, dummy);
+        let (d_acro_consumed, _, _, _) = compute_damage(&st_acro_consumed, &mb, 0, 0, 1, 0, mv_acro, false, &mut Rng::new(7));
+        let (d_acro_none, _, _, _) = compute_damage(&st_acro_none, &mb, 0, 0, 1, 0, mv_acro, false, &mut Rng::new(7));
+        assert_eq!(d_acro_consumed, d_acro_none);
 
         // Non-weak Garchomp gets zero damage reduction and does NOT consume Chople Berry
         let mut st_neutral = two_mon_state(atk, dummy, garchomp_berry, dummy);

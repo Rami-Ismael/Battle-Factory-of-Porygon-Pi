@@ -613,3 +613,24 @@ def audit_rows_84(rows84, vocab_values, *, top_pairs=25, luts=None):
         n_teams, n_slots, n_non_mega, int(primary_dead.sum()), int(tb_dead.sum()), int(rb_dead.sum()),
         int(ext_dead.sum()), teams_dead, item_counts, dead_by_item, dead_by_pair, slot_stats, top_pairs=top_pairs,
     )
+
+
+def mirror_spreads_for_swaps(spreads_path, swaps, out_path):
+    """Copy a Foul Play spreads JSON and duplicate each `(species, live_item)` row under `dead_item`.
+
+    Prevents `Spreads.candidates()` from sampling different opponent Stat Points between clean
+    teams and item-swapped twins when the swapped item has no rows for that species.
+    """
+    raw = json.loads(Path(spreads_path).read_text())
+    for species, live_item, dead_item in swaps:
+        sp_id = norm(species)
+        rows = raw.get(sp_id, [])
+        dead_norm = norm(dead_item)
+        live_norm = norm(live_item)
+        if any(norm(r.get("item", "")) == dead_norm for r in rows):
+            continue
+        for row in [r for r in rows if norm(r.get("item", "")) == live_norm]:
+            rows.append({**row, "item": dead_item})
+        raw[sp_id] = rows
+    Path(out_path).write_text(json.dumps(raw))
+    return Path(out_path)

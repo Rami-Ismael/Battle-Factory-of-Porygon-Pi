@@ -43,6 +43,7 @@ pub fn item_is_functional(p: &Mon, dex: &Dex, gravity: bool) -> bool {
                         Ability::Pixilate => TYPE_FAIRY,
                         Ability::Aerilate => TYPE_FLYING,
                         Ability::Refrigerate => TYPE_ICE,
+                        Ability::Galvanize => TYPE_ELECTRIC,
                         _ => mtype,
                     };
                 }
@@ -60,9 +61,9 @@ pub fn item_is_functional(p: &Mon, dex: &Dex, gravity: bool) -> bool {
             eff > 1.0
         }
         Item::ChilanBerry => !p.has_type(TYPE_GHOST),
-        // Activating a resist berry by its own effect stays neutral in leaf eval so tree search
-        // does not penalize a Pokémon for surviving a hit with its berry.
-        Item::ConsumedResistBerry => true,
+        // Activating any consumable item by its own effect stays neutral in leaf eval so tree
+        // search does not penalize a Pokémon for using its berry, Focus Sash, or Booster Energy.
+        Item::Consumed => true,
         Item::MuscleBand | Item::ChoiceBand => (0..p.move_count as usize)
             .any(|k| dex.moves[p.moves[k] as usize].category == Category::Physical),
         Item::WiseGlasses | Item::ChoiceSpecs => (0..p.move_count as usize)

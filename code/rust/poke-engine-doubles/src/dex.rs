@@ -436,7 +436,7 @@ pub enum Item {
     TypeBoost(u8),
     ResistBerry(u8),
     ChilanBerry,
-    ConsumedResistBerry,
+    Consumed,
     MegaStone,
 }
 

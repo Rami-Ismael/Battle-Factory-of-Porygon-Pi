@@ -334,7 +334,7 @@ fn apply_boost(mon: &mut Mon, stat: usize, mut delta: i8, is_self: bool) {
                     mon.boosts[s] = 0;
                 }
             }
-            mon.item = Item::None;
+            mon.item = Item::Consumed;
         }
     }
 }
@@ -363,7 +363,7 @@ fn check_proto_quark(state: &mut BattleState, side_idx: usize, mon_idx: usize) {
         || (mon.ability == Ability::QuarkDrive && state.terrain == TERRAIN_ELECTRIC);
     let mut from_booster = false;
     if !weather_or_terrain && mon.item == Item::BoosterEnergy {
-        mon.item = Item::None;
+        mon.item = Item::Consumed;
         from_booster = true;
     }
     // Highest stat among atk(1), def(2), spa(3), spd(4), spe(5)
@@ -418,7 +418,7 @@ pub fn check_field_triggers(state: &mut BattleState) {
                 _ => None,
             };
             if let Some(stat) = seed_boost {
-                state.sides[s].mons[idx].item = Item::None;
+                state.sides[s].mons[idx].item = Item::Consumed;
                 apply_boost(&mut state.sides[s].mons[idx], stat, 1, true);
             }
             check_proto_quark(state, s, idx);
@@ -689,16 +689,16 @@ fn check_berries(mon: &mut Mon) {
     match mon.item {
         Item::SitrusBerry if mon.hp * 2 <= mon.max_hp => {
             mon.hp = (mon.hp + (mon.max_hp / 4).max(1)).min(mon.max_hp);
-            mon.item = Item::None;
+            mon.item = Item::Consumed;
         }
         Item::PinchBerry if mon.hp * 4 <= mon.max_hp => {
             mon.hp = (mon.hp + (mon.max_hp / 3).max(1)).min(mon.max_hp);
-            mon.item = Item::None;
+            mon.item = Item::Consumed;
         }
         Item::LumBerry if mon.status != STATUS_NONE || (mon.volatiles & V_CONFUSION) != 0 => {
             mon.status = STATUS_NONE;
             mon.volatiles &= !V_CONFUSION;
-            mon.item = Item::None;
+            mon.item = Item::Consumed;
         }
         _ => {}
     }
@@ -831,8 +831,8 @@ pub fn compute_damage(
             bp = 50.0 + 50.0 * (fainted as f32);
         }
         "facade" if atk.status != STATUS_NONE => bp *= 2.0,
-        "acrobatics" if matches!(atk.item, Item::None | Item::ConsumedResistBerry) => bp *= 2.0,
-        "knockoff" if !matches!(def.item, Item::None | Item::ConsumedResistBerry | Item::MegaStone | Item::OgerponMask) => bp *= 1.5,
+        "acrobatics" if matches!(atk.item, Item::None | Item::Consumed) => bp *= 2.0,
+        "knockoff" if !matches!(def.item, Item::None | Item::Consumed | Item::MegaStone | Item::OgerponMask) => bp *= 1.5,
         "expandingforce" if state.terrain == TERRAIN_PSYCHIC && atk.is_grounded(state.gravity > 0) => bp *= 1.5,
         "lowkick" | "grassknot" => {
             let w = dex.species[def.species_id as usize].weight_hg;
@@ -1407,7 +1407,7 @@ fn execute_move(
     // Special charge moves that skip if weather doesn't make them instant (approximate 2-turn delay)
     let consume_power_herb = |m: &mut Mon| -> bool {
         if !dex.format.is_champions && m.item == Item::PowerHerb {
-            m.item = Item::None;
+            m.item = Item::Consumed;
             true
         } else {
             false
@@ -1628,7 +1628,7 @@ fn execute_move(
                         _ => false,
                     };
                     if resist_proc {
-                        tm.item = Item::ConsumedResistBerry;
+                        tm.item = Item::Consumed;
                     }
                     let was_full = tm.hp == tm.max_hp;
                     if dmg >= tm.hp {
@@ -1637,7 +1637,7 @@ fn execute_move(
                         } else if was_full && (tm.item == Item::FocusSash || tm.ability == Ability::Sturdy) {
                             dmg = tm.hp - 1;
                             if tm.item == Item::FocusSash {
-                                tm.item = Item::None;
+                                tm.item = Item::Consumed;
                             }
                         } else {
                             dmg = tm.hp;
@@ -1657,7 +1657,7 @@ fn execute_move(
                         }
                         check_berries(tm);
                         if eff > 1.0 && tm.item == Item::WeaknessPolicy {
-                            tm.item = Item::None;
+                            tm.item = Item::Consumed;
                             apply_boost(tm, 0, 2, true);
                             apply_boost(tm, 2, 2, true);
                         }
@@ -1766,7 +1766,7 @@ fn execute_move(
             apply_boost(am, 2, -1, true);
         }
         if am.item == Item::ThroatSpray && (mv.flags & FLAG_SOUND) != 0 {
-            am.item = Item::None;
+            am.item = Item::Consumed;
             apply_boost(am, 2, 1, true);
         }
         if mv.drain_num > 0 && total_dealt > 0 {

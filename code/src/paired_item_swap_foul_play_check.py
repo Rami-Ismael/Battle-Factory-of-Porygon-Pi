@@ -36,7 +36,7 @@ from slot_order import shuffle_paste
 
 OUT_DIR = Path(os.environ.get("PAIRED_SWAP_OUT", Path.home() / "vgc-data" / "diagnose_mismatched_items_489" / "paired_battles"))
 SQLITE_PATH = Path.home() / "vgc-data" / "matchup_regmb.sqlite"
-DEFAULT_BIN = Path.home() / "vgc-data" / "uniform_vs_masked_fair_432" / "run" / "rust" / "poke-engine-doubles" / "target" / "release" / "poke-engine-doubles"
+DEFAULT_BIN = RMR.BIN
 
 MIRROR_CONFIGS = (
     ("fp_det_10k", "Foul Play det argmax (10k iters)", dict(policy="rust_foulplay_det", samples=1, ms=1000, previewMs=1000, iterations=10000)),
@@ -106,25 +106,49 @@ def load_pairs_and_opponents(sqlite_path, n_pairs=16):
     return pairs, opps
 
 
-def _engine_env(bin_path):
+def _engine_env(bin_path, spreads_path=None):
     return {
         **os.environ,
         "SHOWDOWN_RUNTIME": str(RMR.RUNTIME),
         "VGC_FORMAT": RMR.REGMB_FORMAT,
-        "FOUL_PLAY_SPREADS": str(RMR.SPREADS),
+        "FOUL_PLAY_SPREADS": str(spreads_path or RMR.SPREADS),
         "RUST_ENGINE_BIN": str(bin_path),
         "VGC_DEX": str(RMR.DEX),
         "REGMB_DEX": str(RMR.DEX),
     }
 
 
-def _bootstrap_ci(diffs, seed=20261208, n_boot=5000):
+def _collect_pair_swaps(pairs):
+    swaps = []
+    for pair in pairs:
+        c_slots = IMA.parse_paste_slots(pair["clean"])
+        s_slots = IMA.parse_paste_slots(pair["swapped"])
+        for cs, ss in zip(c_slots, s_slots):
+            if IMA.norm(cs["item"]) != IMA.norm(ss["item"]):
+                swaps.append((cs["species"], cs["item"], ss["item"]))
+    return swaps
+
+
+def _bootstrap_ci(diffs, weights=None, seed=20261208, n_boot=5000):
     arr = np.asarray(diffs, dtype=np.float64)
     rng = np.random.default_rng(seed)
     idx = rng.integers(0, len(arr), size=(n_boot, len(arr)))
-    means = arr[idx].mean(axis=1)
+    if weights is None:
+        means = arr[idx].mean(axis=1)
+    else:
+        w = np.asarray(weights, dtype=np.float64)
+        means = (arr[idx] * w[idx]).sum(axis=1) / w[idx].sum(axis=1)
     lo, hi = np.quantile(means, [0.025, 0.975])
     return float(lo), float(hi)
+
+
+def _weighted_delta_stats(deltas, weights, mean_delta):
+    if len(deltas) <= 1 or weights.sum() <= 0:
+        return 0.0, 0.0, 0.0
+    w_norm = weights / weights.sum()
+    se = float(np.sqrt(np.sum((w_norm ** 2) * ((deltas - mean_delta) ** 2)) * (len(deltas) / (len(deltas) - 1))))
+    ci_lo, ci_hi = _bootstrap_ci(deltas, weights=weights)
+    return se, ci_lo, ci_hi
 
 
 def run_mirror_check(pairs, spec, env, *, games_per_pair=10, workers=8):
@@ -219,7 +243,7 @@ def run_paired_meta_check(pairs, opps, spec, env, *, workers=8):
     asyncio.run(RMR.play_node(games, spec, on_done, workers=workers, concurrency=1, timeout=180, env=env))
     secs = time.perf_counter() - t0
 
-    per_pair, cell_deltas = [], []
+    per_pair, cell_deltas, cell_weights = [], [], []
     clean_tot = swap_tot = w_tot = 0.0
     for pi, pair in enumerate(pairs):
         c_num = s_num = den = 0.0
@@ -233,6 +257,7 @@ def run_paired_meta_check(pairs, opps, spec, env, *, workers=8):
             s_num += wt * rs[0]
             den += wt
             cell_deltas.append(rs[0] - rc[0])
+            cell_weights.append(wt)
         c_wr = c_num / den if den else 0.0
         s_wr = s_num / den if den else 0.0
         clean_tot += c_num
@@ -248,11 +273,11 @@ def run_paired_meta_check(pairs, opps, spec, env, *, workers=8):
         ))
 
     deltas = np.array(cell_deltas, dtype=np.float64)
+    wts = np.array(cell_weights, dtype=np.float64)
     pair_deltas = np.array([p["delta_swapped_minus_clean"] for p in per_pair], dtype=np.float64)
     mean_dead = float(np.mean([p["n_dead"] for p in pairs]))
-    ci_lo, ci_hi = _bootstrap_ci(deltas)
     mean_delta = float(swap_tot / w_tot - clean_tot / w_tot) if w_tot else 0.0
-    se_delta = float(deltas.std(ddof=1) / np.sqrt(len(deltas))) if len(deltas) > 1 else 0.0
+    se_delta, ci_lo, ci_hi = _weighted_delta_stats(deltas, wts, mean_delta)
     return dict(
         n_pairs=len(pairs),
         n_paired_matchups=len(deltas),
@@ -326,18 +351,25 @@ def main():
     ap.add_argument("--mirror-pairs", type=int, default=16)
     ap.add_argument("--mirror-games", type=int, default=10)
     ap.add_argument("--meta-pairs", type=int, default=8)
+    ap.add_argument("--no-mirror-spreads", action="store_true", help="Use raw unmirrored spreads table instead of mirroring swapped items.")
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     res_path = out_dir / "results.json"
-    env = _engine_env(Path(args.bin))
     pairs, opps = load_pairs_and_opponents(SQLITE_PATH, n_pairs=max(args.mirror_pairs, args.meta_pairs))
+    spreads_path = RMR.SPREADS
+    if not args.no_mirror_spreads:
+        spreads_path = IMA.mirror_spreads_for_swaps(RMR.SPREADS, _collect_pair_swaps(pairs), out_dir / "mirrored_spreads.json")
+    bin_path = Path(args.bin)
+    env = _engine_env(bin_path, spreads_path=spreads_path)
     print(f"Loaded {len(pairs)} clean human teams (mean dead added = {np.mean([p['n_dead'] for p in pairs]):.2f}) and {len(opps)} top-50 opponents", flush=True)
 
     payload = {
-        "bin": str(args.bin),
-        "bin_sha256_prefix": RMR.sha256_file(Path(args.bin))[:16],
+        "bin": str(bin_path),
+        "bin_mtime": bin_path.stat().st_mtime,
+        "bin_sha256_prefix": RMR.sha256_file(bin_path)[:16],
+        "mirrored_spreads": not args.no_mirror_spreads,
         "pairs": [dict(team_id=p["team_id"], n_dead=p["n_dead"], dead_pairs=p["dead_pairs"]) for p in pairs],
         "mirror": {},
         "paired_meta": {},
