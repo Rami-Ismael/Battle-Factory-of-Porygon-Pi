@@ -1561,10 +1561,24 @@ def _benchmark_one_train_variant(
         torch.backends.cudnn.allow_tf32 = bool(allow_tf32)
     model = copy.deepcopy(base_model).to(device=device, dtype=getattr(torch, weights_dtype)).train()
     ema_model = copy.deepcopy(model).eval()
+    net_params = tuple(model.parameters())
+    ema_params = tuple(ema_model.parameters())
     spec = edata.ETTIN_SCALES[cfg.scale]
     optimizer = etrain.build_optimizer(model, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
     objective = eobj.EttinMdlmObjective(
-        batcher, device=device, mask_mix=cfg.mask_mix, loss_weighting=cfg.loss_weighting, use_amp_bf16=use_amp_bf16,
+        batcher,
+        device=device,
+        mask_mix=cfg.mask_mix,
+        loss_weighting=cfg.loss_weighting,
+        use_amp_bf16=use_amp_bf16,
+        ce_chunk_tokens=cfg.ce_chunk_tokens,
+    )
+    use_pin = device.type == 'cuda' and torch.cuda.is_available()
+    compile_info = eckpt.compile_model(
+        model,
+        device=device,
+        enabled=cfg.compile_model,
+        compile_lm_head_chunk=(cfg.compile_lm_head_chunk and cfg.ce_chunk_tokens > 0),
     )
     rng = np.random.default_rng(cfg.seed + 50_001)
     mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 50_002)
@@ -1574,22 +1588,25 @@ def _benchmark_one_train_variant(
         sx, sw = etrain._tile_rows(train_x, train_w, global_batch)
         step_batch, _, _ = batcher.assemble(
             sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
-            label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT, rng=rng,
+            label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT,
+            rng=rng, pin_memory=use_pin,
         )
         optimizer.zero_grad(set_to_none=True)
         res = objective.accumulate_step(
-            model, step_batch, micro_batch=micro_batch, generator=mask_gen, backward=True, track_strata=True,
+            model, step_batch, micro_batch=micro_batch, generator=mask_gen,
+            backward=True, track_strata=True, materialize_metrics=False,
         )
         if not res.finite:
             raise RuntimeError(f'Non-finite loss in variant {label}')
-        _ = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item())
+        _ = torch.nn.utils.clip_grad_norm_(net_params, 1.0)
         optimizer.step()
         optimizer.zero_grad(set_to_none=True)
         step_num[0] += 1
-        etrain.update_ema(ema_model, model, step=step_num[0], decay=0.999)
+        etrain.update_ema(ema_model, model, step=step_num[0], decay=0.999, ema_params=ema_params, model_params=net_params)
 
     try:
-        for _ in range(max(1, int(cfg.train_warmup_steps))):
+        warmup = max(3 if compile_info['compiled'] else 1, int(cfg.train_warmup_steps))
+        for _ in range(warmup):
             _one_step()
         mem_base = _reset_memory_stats(device)
         n_steps = max(1, int(cfg.train_timing_steps))
@@ -1606,6 +1623,8 @@ def _benchmark_one_train_variant(
             'weights_dtype': weights_dtype,
             'amp_bf16': bool(use_amp_bf16),
             'tf32': bool(allow_tf32) if device.type == 'cuda' else None,
+            'compiled': bool(compile_info['compiled']),
+            'ce_chunk_tokens': int(cfg.ce_chunk_tokens),
             'oom': False,
             'ms_per_step': round(ms_per_step, 2),
             'teams_per_sec': round(float(global_batch) * 1000.0 / max(ms_per_step, 1e-6), 1),
@@ -1624,9 +1643,14 @@ def _benchmark_one_train_variant(
             'weights_dtype': weights_dtype,
             'amp_bf16': bool(use_amp_bf16),
             'tf32': bool(allow_tf32) if device.type == 'cuda' else None,
+            'compiled': bool(compile_info['compiled']),
+            'ce_chunk_tokens': int(cfg.ce_chunk_tokens),
             'oom': True,
         }
     finally:
+        eckpt.uncompile_model(model)
+        if compile_info['compiled'] and hasattr(torch, '_dynamo'):
+            torch._dynamo.reset()
         if device.type == 'cuda':
             torch.backends.cuda.matmul.allow_tf32 = prev_mm
             torch.backends.cudnn.allow_tf32 = prev_cn
@@ -1652,7 +1676,7 @@ def _run_train_sweeps(
                 base_model, batcher, train_x, train_w, cfg, device=device,
                 label=f'batch={gb} ({accum_tag}), fp32 weights + amp_bf16={use_amp}',
                 global_batch=gb, micro_batch=mb, weights_dtype='float32',
-                use_amp_bf16=use_amp, allow_tf32=False, full_train_rows=full_tr,
+                use_amp_bf16=use_amp, allow_tf32=cfg.tf32, full_train_rows=full_tr,
             )
         )
     if cfg.precision_sweep and device.type == 'cuda':
