@@ -7,6 +7,7 @@ line_up_yield imports the Showdown validator from /tmp/vgc-pilot/src, so these t
 import importlib
 import os
 import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -20,7 +21,8 @@ PILOT_STAGED = Path("/tmp/vgc-pilot/src/hps_generate.py").exists() and Path("/tm
 
 def load(**env):
     """line_up_yield reads its settings from the environment at import."""
-    for k in ("LY_PER_CELL", "LY_SEED", "LY_DB", "LY_MODEL", "LY_SMOKE", "LY_POLICY"):
+    for k in ("LY_PER_CELL", "LY_SEED", "LY_DB", "LY_MODEL", "LY_SMOKE", "LY_POLICY",
+              "LY_LABELS_DB", "LY_FP_REFERENCE_POLICY"):
         os.environ.pop(k, None)
     os.environ.update(env)
     import line_up_yield
@@ -272,6 +274,85 @@ class FoulPlay(unittest.TestCase):
         self.assertIn("| 2 | 50 | 0.180 (0.140 to 0.230) | 0.200 | 90 | 88 |", text)
         self.assertNotIn("behaviour-cloning policy on both sides", text)
         self.assertEqual(P.group_of(0.505, 0.495), 1)                    # held at 4, lost at 16, at the Foul Play cut
+
+    def test_reference_policy_defaults_to_11_and_accepts_env_override(self):
+        with tempfile.TemporaryDirectory() as td:
+            labels_db = Path(td) / "labels.sqlite"
+            lcon = sqlite3.connect(labels_db)
+            lcon.executescript(
+                "CREATE TABLE policy (policy_id INTEGER PRIMARY KEY, row_policy TEXT, col_policy TEXT, simulator TEXT);"
+            )
+            row10 = "rust_foulplay_det:iterations=30000:samples=1:engine=619d926f17ebb229:agent=ea97a60ca833992e+slots-shuffled"
+            row11 = "rust_foulplay_det:iterations=30000:samples=1:engine=546db4ef237ee712:agent=4d3a784a139a0a7a+slots-shuffled"
+            sim = "showdown-runtime:test"
+            lcon.executemany(
+                "INSERT INTO policy VALUES (?, ?, ?, ?)",
+                [(10, row10, row10, sim), (11, row11, row11, sim)],
+            )
+            lcon.commit()
+            lcon.close()
+
+            class FakeRunner:
+                def __init__(self, row):
+                    self.row = row
+
+                def register(self, con):
+                    con.execute("INSERT OR REPLACE INTO policy VALUES (1, ?, ?, ?)", (self.row, self.row, sim))
+                    return 1
+
+            work = sqlite3.connect(":memory:")
+            work.execute("CREATE TABLE policy (policy_id INTEGER PRIMARY KEY, row_policy TEXT, col_policy TEXT, simulator TEXT)")
+
+            L = load(LY_POLICY="foulplay", LY_LABELS_DB=str(labels_db))
+            self.assertEqual(L.FP_REFERENCE_POLICY, 11)
+            self.assertEqual(L.check_foul_play_policy(work, FakeRunner(row11)), (1, row11))
+            with self.assertRaises(SystemExit):
+                L.check_foul_play_policy(work, FakeRunner(row10))
+
+            L10 = load(LY_POLICY="foulplay", LY_LABELS_DB=str(labels_db), LY_FP_REFERENCE_POLICY="10")
+            self.assertEqual(L10.FP_REFERENCE_POLICY, 10)
+            self.assertEqual(L10.check_foul_play_policy(work, FakeRunner(row10)), (1, row10))
+            work.close()
+
+    def test_fp_cut_falls_back_to_historical_policy_10_until_reference_has_meta_pairs(self):
+        with tempfile.TemporaryDirectory() as td:
+            labels_db = Path(td) / "labels.sqlite"
+            lcon = sqlite3.connect(labels_db)
+            lcon.executescript(
+                "CREATE TABLE team_set (set_name TEXT, team_id INTEGER, weight REAL);"
+                "CREATE TABLE cell (policy_id INTEGER, lo INTEGER, hi INTEGER, lo_wins INTEGER, hi_wins INTEGER, ties INTEGER, battles INTEGER);"
+            )
+            lcon.executemany("INSERT INTO team_set VALUES ('top50', ?, 1)", [(1,), (2,), (3,)])
+            lcon.executemany(
+                "INSERT INTO cell VALUES (?, ?, ?, ?, ?, 0, 8)",
+                [
+                    (8, 1, 2, 4, 4), (8, 1, 3, 4, 4), (8, 2, 3, 4, 4),
+                    (10, 1, 2, 5, 3), (10, 1, 3, 4, 4), (10, 2, 3, 3, 5),
+                    (11, 1, 2, 4, 4),  # incomplete under policy 11
+                ],
+            )
+            lcon.commit()
+            lcon.close()
+
+            load(LY_POLICY="foulplay", LY_PER_CELL="16", LY_LABELS_DB=str(labels_db))
+            import deep_evaluation_preflight as PF
+            PF = importlib.reload(PF)
+            res = PF.fp_cut()
+            self.assertEqual(res["reference_policy_id"], 11)
+            self.assertEqual(res["cut_policy_id"], 10)
+            self.assertAlmostEqual(res["foul_play_cut"], 0.5)
+
+            # Once policy 11 has all meta x meta pairs, fp_cut uses policy 11 directly.
+            lcon = sqlite3.connect(labels_db)
+            lcon.executemany(
+                "INSERT INTO cell VALUES (11, ?, ?, ?, ?, 0, 8)",
+                [(1, 3, 4, 4), (2, 3, 4, 4)],
+            )
+            lcon.commit()
+            lcon.close()
+            res11 = PF.fp_cut()
+            self.assertEqual(res11["cut_policy_id"], 11)
+            self.assertAlmostEqual(res11["foul_play_cut"], 0.5)
 
 
 if __name__ == "__main__":

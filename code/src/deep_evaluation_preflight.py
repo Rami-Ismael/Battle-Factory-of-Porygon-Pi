@@ -9,9 +9,10 @@ generation probes are skipped with the reason written.
     LY_POLICY=foulplay LY_PER_CELL=16 LY_MODEL=sched_species_first python line_up_yield.py preflight   (issue #460)
 
 Under Foul Play the probes battle at 4 per meta team in private databases under ~/vgc-data/deep_evaluation_foulplay/, check the
-Rust runner lands under #447's policy 10, recompute the elite cut from policy 10's meta x meta cells, and save under `preflight`
-in line_up_yield_<model>_fp_d16.json. The prediction moves to `line_up_yield.py predict`, after the 4-battle re-battle, because
-the stored 4-battle scores are behaviour cloning's.
+Rust runner lands under the reference Foul Play policy (`LY_FP_REFERENCE_POLICY`, default 11 from PR #642 / #644), recompute the
+elite cut from complete meta x meta cells (falling back to historical policy 10 from #447 until policy 11 has all 1,176 pairs),
+and save under `preflight` in line_up_yield_<model>_fp_d16.json. The prediction moves to `line_up_yield.py predict`, after the
+4-battle re-battle, because the stored 4-battle scores are behaviour cloning's.
 """
 import json
 import math
@@ -189,23 +190,31 @@ def fp_independence():
 
 
 def fp_policy(runner):
-    """The Rust runner's policy row, registered in a scratch database, equals #447's policy 10 in the labels database."""
+    """The Rust runner's policy row, registered in a scratch database, equals the reference Foul Play policy in the labels database."""
     con = private("policy")
     _, row = L.check_foul_play_policy(con, runner)
     return dict(row_policy=row, reference_policy_id=L.FP_REFERENCE_POLICY, labels_db=str(L.LABELS_DB), passed=True)
 
 
 def fp_cut():
-    """The elite cut recomputed from #447's meta x meta cells (policy 10), against the value line_up_yield.FP_CUT holds; the same
-    computation on behaviour cloning's cells (policy 8) is reported beside it."""
+    """The elite cut recomputed from complete meta x meta cells in the labels database, against the value line_up_yield.FP_CUT holds;
+    prefers L.FP_REFERENCE_POLICY when complete and otherwise falls back to historical policy 10 (#447), alongside behaviour cloning (policy 8)."""
     import sqlite3
     con = sqlite3.connect(f"file:{L.LABELS_DB}?mode=ro", uri=True)
     try:
-        fp, pairs, fewest = L.meta_cut(con, L.FP_REFERENCE_POLICY)
+        cut_policy_id = L.FP_REFERENCE_POLICY
+        try:
+            fp, pairs, fewest = L.meta_cut(con, cut_policy_id)
+        except SystemExit:
+            if cut_policy_id == L.FP_HISTORICAL_CUT_POLICY:
+                raise
+            cut_policy_id = L.FP_HISTORICAL_CUT_POLICY
+            fp, pairs, fewest = L.meta_cut(con, cut_policy_id)
         bc, bc_pairs, _ = L.meta_cut(con, 8)
     finally:
         con.close()
-    return dict(foul_play_cut=fp, pairs=pairs, fewest_battles_in_a_pair=fewest, behaviour_cloning_cut_same_definition=bc,
+    return dict(foul_play_cut=fp, cut_policy_id=cut_policy_id, reference_policy_id=L.FP_REFERENCE_POLICY,
+                pairs=pairs, fewest_battles_in_a_pair=fewest, behaviour_cloning_cut_same_definition=bc,
                 behaviour_cloning_pairs=bc_pairs, stored_cut=L.FP_CUT, bc_cut_in_use=L.CUT,
                 passed=bool(abs(fp - L.FP_CUT) <= FP_CUT_TOLERANCE and pairs == 1176 and fewest >= 8),
                 note="a complete round robin without ties averages 0.500 under any policy, so this definition does not give 0.531")

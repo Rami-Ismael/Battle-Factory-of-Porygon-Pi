@@ -196,7 +196,7 @@ def comment(results, url=None):
             b = s["at_bc_cut"]; lo2, hi2 = b["flip_share_interval"]
             lines.append(f"| {gg} | {b['flips']} | {b['flip_share']:.3f} ({lo2:.3f} to {hi2:.3f}) | {b['predicted']:.3f} | {b['held_at_4']} | {b['held_at_16']} |")
         lines += ["", f"Scorer: Foul Play deterministic argmax (30,000 iterations, 1 sample) on both sides, the same policy row as policy "
-                  f"{L.FP_REFERENCE_POLICY} of #447; slots shuffled; the 49 distinct top-50 meta teams with the duplicated one weighted twice. "
+                  f"{L.FP_REFERENCE_POLICY} in `{L.LABELS_DB.name}`; slots shuffled; the 49 distinct top-50 meta teams with the duplicated one weighted twice. "
                   f"Elite cut {CUT_TEXT}: a top-50 meta team's mean win rate against the other 49 from #447's 1,176 meta x meta pairs. "
                   f"Both depths battled afresh: {SHALLOW} on seed {L.FP_SEEDS[L.PER_CELL]}, {DEEP} on seed {L.FP_SEEDS[L.DEEP_DEPTH]}, each in a "
                   f"database of its own. Teams: #345's, the stored best team per elite line-up. Results: "

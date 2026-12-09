@@ -19,7 +19,7 @@ LY_POLICY=foulplay re-battles under Foul Play deterministic argmax (the Rust lab
 issue #460: both depths battle afresh (the stored 4-battle re-battles are behaviour cloning), each in its own database
 (~/vgc-data/deep_evaluation_foulplay/fresh_fp_d<depth>.sqlite) on its own seed, results "..._fp_d<depth>.json". A line-up holds at
 the Foul Play elite cut, FP_CUT; the grid's candidates are still the teams at or above the behaviour-cloning cut, as #345 chose them.
-Every battle must land under the same Rust policy row as policy 10 of the labels database (#447).
+Every battle must land under the same Rust policy row as `LY_FP_REFERENCE_POLICY` (default `11`, the PR #642 updated Foul Play deterministic argmax policy in `~/vgc-data/matchup_regmb.sqlite`, #644; historical pre-PR-#642 runs used `10`).
 
     LY_POLICY=foulplay LY_PER_CELL=16 LY_MODEL=sched_species_first python line_up_yield.py preflight
     LY_POLICY=foulplay LY_PER_CELL=4  LY_MODEL=sched_species_first python line_up_yield.py rebattle | predict
@@ -62,8 +62,9 @@ if POLICY not in ("bc", "foulplay"):
     raise SystemExit(f"LY_POLICY={POLICY}: bc (behaviour cloning, the default) or foulplay (Foul Play deterministic argmax)")
 FOUL_PLAY = POLICY == "foulplay"
 FP_DIR = Path.home() / "vgc-data" / "deep_evaluation_foulplay"
-LABELS_DB = Path(os.environ.get("LY_LABELS_DB", Path.home() / "vgc-data" / "matchup_regmb.sqlite"))   # holds #447's policy 10
-FP_REFERENCE_POLICY = 10                                  # Foul Play deterministic argmax as #447 registered it
+LABELS_DB = Path(os.environ.get("LY_LABELS_DB", Path.home() / "vgc-data" / "matchup_regmb.sqlite"))   # holds registered Foul Play policies
+FP_REFERENCE_POLICY = int(os.environ.get("LY_FP_REFERENCE_POLICY", 11))   # PR #642 / #644 updated Foul Play deterministic argmax (historical pre-PR-#642: 10)
+FP_HISTORICAL_CUT_POLICY = 10                             # #447's 1,176 meta x meta round-robin cells (fallback for fp_cut before policy 11 has full meta x meta)
 SHALLOW_DB = Path.home() / "vgc-data" / "masking_rate_battles" / "fresh.sqlite"   # the 4-battle re-battles of DEEP_GRIDS
 DEEP_GRIDS = {"sched_species_first": 2, "sched_species_first_g4": 4, "sched_species_first_g8": 8}   # grid ID: guidance
 COLUMNS = 49                                              # distinct top-50 meta teams; the duplicated one is weighted twice
@@ -169,25 +170,27 @@ def rust_runner(workers=None):
                                workers=int(workers or os.environ.get("LY_WORKERS", 8)))
 
 
-def reference_policy():
-    """(row_policy, simulator) of policy 10 in the labels database, read only."""
+def reference_policy(policy_id=None):
+    """(row_policy, simulator) of the reference Foul Play policy in the labels database, read only."""
     import sqlite3
+    pid = FP_REFERENCE_POLICY if policy_id is None else int(policy_id)
     con = sqlite3.connect(f"file:{LABELS_DB}?mode=ro", uri=True)
     try:
-        got = con.execute("SELECT row_policy, col_policy, simulator FROM policy WHERE policy_id=?", (FP_REFERENCE_POLICY,)).fetchone()
+        got = con.execute("SELECT row_policy, col_policy, simulator FROM policy WHERE policy_id=?", (pid,)).fetchone()
     finally:
         con.close()
     if got is None or got[0] != got[1] or not got[0].startswith("rust_foulplay_det:"):
-        raise SystemExit(f"{LABELS_DB}: policy {FP_REFERENCE_POLICY} is {got}, not Foul Play deterministic argmax")
+        raise SystemExit(f"{LABELS_DB}: policy {pid} is {got}, not Foul Play deterministic argmax")
     return got[0], got[2]
 
 
-def check_foul_play_policy(con, runner):
-    """This runner's policy row in `con`: refused unless it is #447's policy 10 (same engine, dex, spreads, agent and runtime)."""
+def check_foul_play_policy(con, runner, reference_policy_id=None):
+    """This runner's policy row in `con`: refused unless it matches the reference Foul Play policy (same engine, dex, spreads, agent and runtime)."""
+    ref_pid = FP_REFERENCE_POLICY if reference_policy_id is None else int(reference_policy_id)
     pid = runner.register(con)
     row, sim = con.execute("SELECT row_policy, simulator FROM policy WHERE policy_id=?", (pid,)).fetchone()
-    if (row, sim) != reference_policy():
-        raise SystemExit(f"the Rust runner's inputs differ from policy {FP_REFERENCE_POLICY}: {row} on {sim}")
+    if (row, sim) != reference_policy(ref_pid):
+        raise SystemExit(f"the Rust runner's inputs differ from policy {ref_pid}: {row} on {sim}")
     return pid, row
 
 
