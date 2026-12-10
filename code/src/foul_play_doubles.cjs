@@ -1453,6 +1453,8 @@ class Agent {
         policy: subPolicy,
         ms,
         iterations: this.iterations,
+        // One fixed-budget sample: stop once no remaining iteration can change the pick (PR #651, same choices).
+        earlyStop: this.iterations > 0 && this.samples === 1,
         seed,
         state: serializeBattle(b),
         myOptions: myOptStrings,
