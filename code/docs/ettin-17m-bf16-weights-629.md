@@ -107,7 +107,7 @@ How much the legality check can resolve: near the cooled checkpoint's 41.0% ille
 
 ## Launch
 
-First check the queue with `python3 ~/vgc-data/whats_running.py`, and wait behind anything running. The run root is `~/vgc-data/ettin_17m_bf16_weights_629/`, new and never reused. The Weights & Biases group is `ettin-17m-bf16-weights-629`. Arms run one at a time on one L4 session, in the order `r1`, `bf16_master`, `bf16_sr`, `bf16_nearest`, `r2`, so the two control runs bracket the others.
+First check the queue with `python3 ~/vgc-data/whats_running.py`, and wait behind anything running. The run root is `~/vgc-data/ettin_17m_bf16_weights_629/`, new and never reused. The Weights & Biases group is `ettin-17m-bf16-weights-629`. The throughput sweep runs first, because it also shows whether the bfloat16 modes compile and run on the L4 before any parity arm spends time. Then the arms run one at a time, each on a fresh L4 session, in the order `r1`, `bf16_master`, `bf16_sr`, `bf16_nearest`, `r2`, so the two control runs bracket the others.
 
 The supervisor template below takes one call per arm. The supervisor uploads the local `--init-from-checkpoint` file to the VM, checks its SHA-256, and always passes `--amp-bf16`; the trainer applies autocast to training only in `fp32` mode and to evaluation in every mode.
 
@@ -131,9 +131,9 @@ python3 code/scripts/colab_ettin_supervisor.py \
   --legality-steps 324 --unguided-legality-teams 64 \
   --weights-mode <fp32|bf16_master|bf16_sr|bf16_nearest> \
   --wandb-group ettin-17m-bf16-weights-629 \
-  --skip-stage2 \
+  --stage2-checkpoint final --stage2-args "--n-teams 2048 --ask n/a --guidance 1.0" \
   --confirm-eye-read <12-char sha from preflight>
-# --skip-stage2: the supervisor's own Stage 2 is not used; the 2,048-team check below replaces it.
+# Stage 2 scores <arm>_final.pt on 2,048 unguided teams; its standalone form is shown below.
 ```
 
 The equivalent bare trainer command runs on the VM. Every flag appears in `ettin_mdlm_train.py --help` (checked 2026-12-10).

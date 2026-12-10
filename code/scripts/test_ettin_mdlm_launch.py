@@ -764,6 +764,18 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
         self.assertEqual(cd_cfg.guided_decoding_order, 'random')
         self.assertEqual(cd_cfg.unguided_decoding_order, 'confidence')
 
+
+    def test_stage2_extra_args_are_appended_last_and_parse(self) -> None:
+        import ettin_mdlm_eval as eeval
+        launch = EttinLaunch.for_colab_vm(TrainConfig(scale='17m'))
+        extra = ['--n-teams', '2048', '--ask', 'n/a', '--guidance', '1.0']
+        s2_cmd = launch.stage2_cmd(checkpoint_name=f'{launch.arm}_final.pt', extra_args=extra)
+        self.assertEqual(s2_cmd[-len(extra):], extra)
+        parsed = eeval.build_arg_parser().parse_args(s2_cmd[s2_cmd.index('stage2'):])
+        self.assertEqual(parsed.n_teams, 2048)
+        self.assertIsNone(parsed.ask)
+        self.assertTrue(parsed.checkpoint.endswith('_final.pt'))
+
     def test_compile_and_ce_chunk_tokens_round_trip_and_invalidate_legacy_receipts(self) -> None:
         default_cfg = TrainConfig(scale='17m')
         self.assertTrue(default_cfg.compile_model)

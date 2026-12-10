@@ -18,7 +18,7 @@ import hashlib
 import json
 import math
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -1359,8 +1359,12 @@ class EttinLaunch:
         *,
         checkpoint_name: str | None = None,
         steps: int | None = None,
+        extra_args: Sequence[str] = (),
     ) -> list[str]:
-        """Render the `ettin_mdlm_eval.py stage2` command for this arm's deliverable checkpoint."""
+        """Render the `ettin_mdlm_eval.py stage2` command for this arm's deliverable checkpoint.
+
+        `extra_args` are appended last, so a repeated flag such as `--n-teams 2048` overrides the default.
+        """
         ckpt_file = checkpoint_name or f'{self.arm}.pt'
         eff_steps = int(self.config.legality_steps if steps is None else steps)
         if eff_steps < 1:
@@ -1386,4 +1390,5 @@ class EttinLaunch:
             '--target-vram-frac', str(float(self.config.target_vram_frac)),
             '--showdown-dir', self.validator_dir,
         ])
+        cmd.extend(str(arg) for arg in extra_args)
         return cmd

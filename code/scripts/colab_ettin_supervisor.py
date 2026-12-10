@@ -566,10 +566,11 @@ def _run_verified_stage2(
     runs_root: Path,
     *,
     checkpoint_name: str | None = None,
+    extra_args: Sequence[str] = (),
 ) -> Path:
     ckpt_file = checkpoint_name or f'{launch.arm}.pt'
     out_stem = Path(ckpt_file).stem
-    s2_cmd = launch.stage2_cmd(checkpoint_name=ckpt_file)
+    s2_cmd = launch.stage2_cmd(checkpoint_name=ckpt_file, extra_args=extra_args)
     s2_log = launch.log_path(f'stage2_{out_stem}')
     launched = vm.launch_detached(
         s2_cmd, log_path=s2_log, cwd=_REMOTE_CODE_DIR, env=launch.cuda_env(wandb_mode='offline'),
@@ -596,6 +597,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--max-active-sessions', type=int, default=2)
     p.add_argument('--heartbeat-sec', type=float, default=240.0)
     p.add_argument('--skip-stage2', action='store_true')
+    p.add_argument(
+        '--stage2-checkpoint', default='best', choices=('best', 'final'),
+        help='Checkpoint Stage 2 scores: the selected best EMA checkpoint, or the EMA at the last epoch '
+             '(<arm>_final.pt), which compares arms at the same step count',
+    )
+    p.add_argument(
+        '--stage2-args', default=None,
+        help='Extra ettin_mdlm_eval.py stage2 flags as one quoted string, appended last so they override the '
+             'defaults (e.g. "--n-teams 2048 --ask n/a --guidance 1.0")',
+    )
     p.add_argument(
         '--profile-args', default=None,
         help='Run ettin_mdlm_profile.py with these flags (one quoted string, e.g. "--phases none '
@@ -764,7 +775,12 @@ def _finish_terminal_run(
             raise RuntimeError(f'[{arm}] WSD cooldown did not finish cleanly')
         deliverable_ckpt = f'{cd_arm}.pt'
     if not args.skip_stage2:
-        _run_verified_stage2(vm, launch, runs_root, checkpoint_name=deliverable_ckpt)
+        if args.stage2_checkpoint == 'final':
+            deliverable_ckpt = f'{Path(deliverable_ckpt).stem}_final.pt'
+        _run_verified_stage2(
+            vm, launch, runs_root, checkpoint_name=deliverable_ckpt,
+            extra_args=shlex.split(args.stage2_args) if args.stage2_args else (),
+        )
     vm.stop()
     best_ill = final_data.get('best_illegal_share')
     ill_note = f' best_illegal={float(best_ill):.4f}' if best_ill is not None else ''
