@@ -10,7 +10,7 @@ const {RustEngineClient, serializeBattle, BIN, DEX} = require('../src/rust_engin
 
 function parseArgs(argv) {
   const cfg = {format: FORMAT, dex: DEX, bin: BIN, teamsDir: null, teamsJson: null, games: 20,
-    teamLimit: 20, jsonl: null, samples: 200};
+    teamLimit: 20, jsonl: null, samples: 200, jsonlGames: [0, Infinity]};
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === '--format' && argv[i + 1]) cfg.format = argv[++i];
     else if (argv[i] === '--dex' && argv[i + 1]) cfg.dex = path.resolve(argv[++i]);
@@ -21,6 +21,8 @@ function parseArgs(argv) {
     else if (argv[i] === '--team-limit' && argv[i + 1]) cfg.teamLimit = Number(argv[++i]);
     else if (argv[i] === '--jsonl' && argv[i + 1]) cfg.jsonl = path.resolve(argv[++i]);
     else if (argv[i] === '--samples' && argv[i + 1]) cfg.samples = Number(argv[++i]);
+    // Sample and write only games in [start, end); earlier games still play so choices stay the same.
+    else if (argv[i] === '--jsonl-games' && argv[i + 1]) cfg.jsonlGames = argv[++i].split(':').map(Number);
   }
   return cfg;
 }
@@ -290,7 +292,8 @@ async function main() {
         rustRuns.push(await client.request({cmd: 'step', state: wire, p1: c1, p2: c2, seed: 100 + g * 100 + t * 10 + r}));
       }
       let pre = null, preTags = null, moves = null, preFainted = null;
-      if (out) {
+      const sampleThis = out && g >= cfg.jsonlGames[0] && g < cfg.jsonlGames[1];
+      if (sampleThis) {
         pre = JSON.stringify(b.toJSON());   // a string: fromJSON reuses the arrays it is given
         preTags = new Set();
         moves = [];
@@ -312,6 +315,12 @@ async function main() {
         const parts = l.split('|');
         return `${parts[2].slice(0, 2)}:${parts[2].slice(5).trim()}`;
       }));
+      // Showdown refused a choice (or the turn did not resolve): the other side's choice would stay
+      // queued and be played next turn instead of the audited one, so this game stops here.
+      if (!accepted) {
+        if (sampleThis) out.write(JSON.stringify({game: g, turn: t, p1: c1, p2: c2, choices_accepted: false}) + '\n');
+        break;
+      }
       if (rbHolders.size > 0) rbTurns++;
       turns++;
       const rustHp = rustRuns.map(rr => [0, 1].map(s => rustOutcome(rr, ids, s).map(x => x[0])));
@@ -336,7 +345,7 @@ async function main() {
           }
         });
       }
-      if (out) {
+      if (sampleThis) {
         const smp = await sampleTurn(b, pre, c1, c2, wire, client, g, t, cfg.samples, names, ids);
         const mons = [];
         preMons.forEach((ms, s) => ms.forEach((p, i) => {
