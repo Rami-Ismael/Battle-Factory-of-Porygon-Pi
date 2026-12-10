@@ -155,6 +155,10 @@ struct StepOut {
     p2_hp: Vec<u16>,
     p1_status: Vec<u8>,
     p2_status: Vec<u8>,
+    /// Each output position's move ids. Showdown and this engine both reorder a side's Pokémon on a
+    /// switch, so a caller matching outcomes to Pokémon across a pivot needs an identity per position.
+    p1_moves: Vec<[u16; 4]>,
+    p2_moves: Vec<[u16; 4]>,
     turn: u16,
     terminal: Option<f32>,
 }
@@ -430,6 +434,8 @@ fn main() {
                     p2_hp: (0..st.sides[1].mon_count as usize).map(|i| st.sides[1].mons[i].hp).collect(),
                     p1_status: (0..st.sides[0].mon_count as usize).map(|i| st.sides[0].mons[i].status).collect(),
                     p2_status: (0..st.sides[1].mon_count as usize).map(|i| st.sides[1].mons[i].status).collect(),
+                    p1_moves: (0..st.sides[0].mon_count as usize).map(|i| st.sides[0].mons[i].moves).collect(),
+                    p2_moves: (0..st.sides[1].mon_count as usize).map(|i| st.sides[1].mons[i].moves).collect(),
                     turn: st.turn,
                     terminal: st.terminal(),
                 };
