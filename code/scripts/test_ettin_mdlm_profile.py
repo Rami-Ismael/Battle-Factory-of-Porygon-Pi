@@ -873,12 +873,10 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         self.assertAlmostEqual(sum(v['share_pct'] for v in comp['components'].values()), 100.0, delta=0.2)
 
     def test_timer_none_zero_overhead_sync_safety_and_public_helpers(self) -> None:
-        from unittest import mock
         import torch
         import cuda_vram_autotune as vram_tune
         import ettin_mdlm_objective as eobj
         import ettin_mdlm_sample as esample
-        import phase_timer
 
         tok = FakeEttinTokenizer()
         ds = _make_dataset(n_train=4, n_val=2)
@@ -889,47 +887,42 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         cond = torch.from_numpy(batcher.blank_canvas_ids(None)).unsqueeze(0).expand(2, -1)
         obj.prepare_val_cache(ds['val_x'], ds['val_w'], strata_t=(0.25,))
 
-        def _sync_call_count(prof: torch.profiler.profile) -> int:
-            rows = [
-                {'name': str(ev.key), 'count': int(ev.count)}
-                for ev in prof.key_averages()
-                if eprof._is_sync_op(str(ev.key))
-            ]
-            return eprof._count_sync_calls(rows)
+        sync_ops = ('aten::item', 'aten::_local_scalar_dense', 'aten::nonzero')
 
-        with (
-            mock.patch.object(
-                phase_timer.DevicePhaseTimer, 'span', side_effect=AssertionError('unexpected timer span'),
-            ) as span_spy,
-            mock.patch.object(
-                phase_timer, 'sync_device', side_effect=AssertionError('unexpected sync_device'),
-            ) as sync_spy,
-        ):
-            with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof_train:
-                res = obj.accumulate_step(
-                    model, step_batch, micro_batch=2, generator=torch.Generator().manual_seed(5),
-                    backward=True, track_strata=True, materialize_metrics=False, timer=None,
-                )
-            self.assertTrue(res.finite)
-            with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof_val:
-                _ = obj.evaluate_val(model, ds['val_x'], ds['val_w'], batch_size=2, strata_t=(0.25,), timer=None)
-            with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof_sample_none:
-                _ = esample.sample_ettin_mdlm(
-                    model, cond, batcher.slot_indices, mask_id=batcher.mask_id,
-                    steps=2, row_seeds=[1, 2], decoding_order='random', timer=None,
-                )
-            span_spy.assert_not_called()
-            sync_spy.assert_not_called()
+        def _sync_op_counts(prof: torch.profiler.profile) -> dict[str, int]:
+            return {str(ev.key): int(ev.count) for ev in prof.key_averages() if str(ev.key) in sync_ops}
 
-        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof_sample_rec:
-            _ = esample.sample_ettin_mdlm(
-                model, cond, batcher.slot_indices, mask_id=batcher.mask_id,
-                steps=2, row_seeds=[1, 2], decoding_order='random', timer=_RecordingPhaseTimer(),
+        cpu = torch.profiler.ProfilerActivity.CPU
+        with torch.profiler.profile(activities=[cpu]) as prof_train:
+            res = obj.accumulate_step(
+                model, step_batch, micro_batch=2, generator=torch.Generator().manual_seed(5),
+                backward=True, track_strata=True, materialize_metrics=False, timer=None,
             )
+        self.assertTrue(res.finite)
+        with torch.profiler.profile(activities=[cpu]) as prof_val:
+            _ = obj.evaluate_val(model, ds['val_x'], ds['val_w'], batch_size=2, strata_t=(0.25,), timer=None)
 
-        self.assertLessEqual(_sync_call_count(prof_train), 3)
-        self.assertEqual(_sync_call_count(prof_val), 0)
-        self.assertEqual(_sync_call_count(prof_sample_none), _sync_call_count(prof_sample_rec))
+        # Counts measured with this exact setup. Training and validation match the pre-refactor code (d953e537):
+        # one host read per optimizer step, none in validation. Decoding makes none; before #649 the step
+        # schedule's float32 arithmetic made one CPU `.item()` per planned pass.
+        self.assertEqual(
+            _sync_op_counts(prof_train),
+            {'aten::item': 1, 'aten::_local_scalar_dense': 1, 'aten::nonzero': 2},
+        )
+        self.assertEqual(_sync_op_counts(prof_val), {})
+        for steps in (2, 4):
+            for order in ('random', 'confidence'):
+                for timer in (None, _RecordingPhaseTimer()):
+                    with torch.profiler.profile(activities=[cpu]) as prof_sample:
+                        _ = esample.sample_ettin_mdlm(
+                            model, cond, batcher.slot_indices, mask_id=batcher.mask_id,
+                            steps=steps, row_seeds=[1, 2], decoding_order=order, timer=timer,
+                        )
+                    self.assertEqual(
+                        _sync_op_counts(prof_sample),
+                        {},
+                        f'steps={steps} order={order} timer={type(timer).__name__}',
+                    )
 
         # Public utility helpers promoted out of private module internals.
         sliced_x, sliced_w = etrain.tile_rows(ds['train_x'], ds['train_w'], 2)
