@@ -349,6 +349,10 @@ def summarize(rows, x, y):
             "mean_turns": sum(r["turns"] for r in rows) / n if n else None}
 
 
+# Policies whose turn search honours lazyExpand (search.rs run_slot_mcts): not rust_foulplay_joint or
+# rust_montecarlo (other search loops).
+LAZY_EXPAND_POLICIES = ("rust_foulplay", "rust_foulplay_det", "rust_foulplay_doubles", "rust_foulplay_hybrid",
+                        "rust_uct_rollout")
 LEADS_FIRST_POLICIES = ("rust_foulplay", "rust_foulplay_det", "rust_foulplay_doubles", "rust_foulplay_joint",
                         "rust_foulplay_hybrid")
 PREVIEW_LEAD_ITERS, PREVIEW_BACK_ITERS = 2500, 500   # the engine's defaults (search.rs)
@@ -385,6 +389,12 @@ def side_budget(args, side):
         preview = turn if preview is None else preview
         agent["previewIterations"] = preview
         record["preview_iterations"] = preview
+    lazy = getattr(args, f"{side}_lazy_expand")
+    if lazy and policy not in LAZY_EXPAND_POLICIES:
+        sys.exit(f"--{side}-lazy-expand needs one of {', '.join(LAZY_EXPAND_POLICIES)}; {name} is {policy}")
+    if lazy:
+        agent["lazyExpand"] = True
+        record["lazy_expand"] = True
     return {"agent": agent, "record": record}
 
 
@@ -518,6 +528,10 @@ def make_parser():
                    help="fixed iterations per sample for both sides (0 = time budget); --x/--y-iterations override it")
     for side in ("x", "y"):
         name = side.upper()
+        m.add_argument(f"--{side}-lazy-expand", action="store_true",
+                       help=f"{name}'s Rust turn searches build a node's option lists on its first revisit "
+                            f"instead of at creation: faster, but it changes choices. One of "
+                            f"{', '.join(LAZY_EXPAND_POLICIES)}; Team Preview ignores it")
         m.add_argument(f"--{side}-iterations", type=int, default=None,
                        help=f"{name}'s fixed iterations per sample on battle turns (default: --iterations)")
         m.add_argument(f"--{side}-preview-iterations", type=int, default=None,
