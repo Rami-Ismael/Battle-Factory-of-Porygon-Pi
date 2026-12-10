@@ -729,16 +729,36 @@ fn do_switch(state: &mut BattleState, dex: &Dex, side_idx: usize, slot: usize, t
     }
 }
 
-fn has_ruin(state: &BattleState, ab: Ability) -> bool {
+const RUIN_TABLETS: u8 = 1;
+const RUIN_SWORD: u8 = 2;
+const RUIN_VESSEL: u8 = 4;
+const RUIN_BEADS: u8 = 8;
+
+/// Which Ruin abilities are on the field, as a bit set, from one pass over the four active slots
+/// (the damage formula asks about two of them per hit).
+#[inline]
+fn ruin_mask(state: &BattleState) -> u8 {
+    let mut mask = 0u8;
     for s in 0..2 {
         for slot in 0..2 {
             let idx = state.sides[s].active[slot];
-            if idx >= 0 && state.sides[s].mons[idx as usize].alive() && state.sides[s].mons[idx as usize].ability == ab {
-                return true;
+            if idx < 0 {
+                continue;
+            }
+            let m = &state.sides[s].mons[idx as usize];
+            let bit = match m.ability {
+                Ability::TabletsOfRuin => RUIN_TABLETS,
+                Ability::SwordOfRuin => RUIN_SWORD,
+                Ability::VesselOfRuin => RUIN_VESSEL,
+                Ability::BeadsOfRuin => RUIN_BEADS,
+                _ => continue,
+            };
+            if m.alive() {
+                mask |= bit;
             }
         }
     }
-    false
+    mask
 }
 
 fn ally_has_ability(state: &BattleState, side_idx: usize, slot: usize, ab: Ability) -> bool {
@@ -1037,6 +1057,7 @@ pub fn compute_damage(
         d_stat *= boost_mult(db);
     }
 
+    let ruin = ruin_mask(state);
     if is_phys {
         if matches!(atk.ability, Ability::HugePower | Ability::PurePower) { a_stat *= 2.0; }
         if atk.ability == Ability::Hustle { a_stat *= 1.5; }
@@ -1045,8 +1066,8 @@ pub fn compute_damage(
         if atk.ability == Ability::OrichalcumPulse && state.weather == WEATHER_SUN { a_stat *= 1.3333; }
         if atk.item == Item::ChoiceBand { a_stat *= 1.5; }
         if (atk.volatiles & V_PROTO_ATK) != 0 { a_stat *= 1.3; }
-        if has_ruin(state, Ability::TabletsOfRuin) && atk.ability != Ability::TabletsOfRuin { a_stat *= 0.75; }
-        if has_ruin(state, Ability::SwordOfRuin) && def.ability != Ability::SwordOfRuin { d_stat *= 0.75; }
+        if (ruin & RUIN_TABLETS) != 0 && atk.ability != Ability::TabletsOfRuin { a_stat *= 0.75; }
+        if (ruin & RUIN_SWORD) != 0 && def.ability != Ability::SwordOfRuin { d_stat *= 0.75; }
         if def.ability == Ability::MarvelScale && def.status != STATUS_NONE && !ignore_ab { d_stat *= 1.5; }
         if state.weather == WEATHER_SNOW && def.has_type(TYPE_ICE) { d_stat *= 1.5; }
         if (def.volatiles & V_PROTO_DEF) != 0 { d_stat *= 1.3; }
@@ -1054,8 +1075,8 @@ pub fn compute_damage(
         if atk.ability == Ability::HadronEngine && state.terrain == TERRAIN_ELECTRIC { a_stat *= 1.3333; }
         if atk.item == Item::ChoiceSpecs { a_stat *= 1.5; }
         if (atk.volatiles & V_PROTO_SPA) != 0 { a_stat *= 1.3; }
-        if has_ruin(state, Ability::VesselOfRuin) && atk.ability != Ability::VesselOfRuin { a_stat *= 0.75; }
-        if has_ruin(state, Ability::BeadsOfRuin) && def.ability != Ability::BeadsOfRuin { d_stat *= 0.75; }
+        if (ruin & RUIN_VESSEL) != 0 && atk.ability != Ability::VesselOfRuin { a_stat *= 0.75; }
+        if (ruin & RUIN_BEADS) != 0 && def.ability != Ability::BeadsOfRuin { d_stat *= 0.75; }
         if def.item == Item::AssaultVest { d_stat *= 1.5; }
         if state.weather == WEATHER_SAND && def.has_type(TYPE_ROCK) { d_stat *= 1.5; }
         if (def.volatiles & V_PROTO_SPD) != 0 { d_stat *= 1.3; }
