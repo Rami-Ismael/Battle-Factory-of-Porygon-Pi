@@ -451,13 +451,47 @@ pub fn run_search(
     max_iters: u32,
     seed: u64,
     p1_override: Option<[Vec<SlotAction>; 2]>,
+    early_stop: bool,
 ) -> SearchResult {
     let mut rng = Rng::new(seed);
     match mode {
         SearchMode::FlatMonteCarlo => run_flat_mc(root_state, dex, ms, max_iters, &mut rng, p1_override),
         SearchMode::FoulPlayJoint => run_joint_mcts(root_state, dex, ms, max_iters, &mut rng, p1_override),
-        _ => run_slot_mcts(root_state, dex, mode, ms, max_iters, &mut rng, p1_override),
+        _ => run_slot_mcts(root_state, dex, mode, ms, max_iters, &mut rng, p1_override, early_stop),
     }
+}
+
+/// The option one of our root slots will be given, once no remaining iteration can change it.
+///
+/// Mirrors the final pick in `run_slot_mcts` (most visits among options compatible with the
+/// partner's pick, else among all options). Each iteration adds exactly one visit to one option of
+/// each root slot, so a leader whose visits exceed the runner-up's by more than `remaining` stays
+/// the leader. A single eligible option is decided at once. Returns `None` while undecided.
+fn root_slot_decided(list: &[OptStat], taken: Option<SlotAction>, remaining: u32) -> Option<SlotAction> {
+    let eligible = |o: &OptStat| taken.map_or(true, |t| SlotAction::compatible(o.action, t));
+    let any_eligible = list.iter().any(eligible);
+    let mut best: Option<&OptStat> = None;
+    let mut second = 0u32;
+    let mut count = 0usize;
+    for o in list.iter().filter(|o| !any_eligible || eligible(o)) {
+        count += 1;
+        match best {
+            Some(b) if o.n <= b.n => second = second.max(o.n),
+            _ => {
+                if let Some(b) = best {
+                    second = second.max(b.n);
+                }
+                best = Some(o);
+            }
+        }
+    }
+    let best = best?;
+    // The Foul Play agent also refuses two optional passes, which this engine cannot see in its
+    // options, so a Pass leader beside a Pass partner stays undecided unless it is the only option.
+    if count > 1 && best.action == SlotAction::Pass && taken == Some(SlotAction::Pass) {
+        return None;
+    }
+    (count == 1 || best.n > second + remaining).then_some(best.action)
 }
 
 /// A slot-MCTS tree node. Each `(start, len)` pair indexes one option list in the shared
@@ -523,8 +557,12 @@ fn run_slot_mcts(
     max_iters: u32,
     rng: &mut Rng,
     p1_override: Option<[Vec<SlotAction>; 2]>,
+    early_stop: bool,
 ) -> SearchResult {
     let use_singles = matches!(mode, SearchMode::FoulPlay | SearchMode::FoulPlayDet);
+    // Early stop needs a fixed iteration budget and a deterministic final pick: `foulplay` draws
+    // among near-best options in proportion to visits, so stopping early would change its draw.
+    let early_stop = early_stop && max_iters > 0 && !matches!(mode, SearchMode::FoulPlay);
     let root_eval = if use_singles {
         evaluate_singles(root_state, dex)
     } else {
@@ -556,6 +594,15 @@ fn run_slot_mcts(
             }
         } else if iterations & 63 == 0 && t0.elapsed().as_millis() as u64 >= ms {
             break;
+        }
+        if early_stop && iterations & 255 == 0 && iterations > 0 {
+            let remaining = max_iters - iterations;
+            let root = nodes[0];
+            if let Some(a0) = root_slot_decided(opt_list(&arena, root.slots[0][0]), None, remaining) {
+                if root_slot_decided(opt_list(&arena, root.slots[0][1]), Some(a0), remaining).is_some() {
+                    break;
+                }
+            }
         }
         let mut st = *root_state;
         let mut node_idx = 0usize;
@@ -1201,5 +1248,44 @@ pub fn run_preview_search(
         iterations: visits,
         options,
         foe_affinities: foe_aff,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opt(action: SlotAction, n: u32) -> OptStat {
+        OptStat { action, n, w: 0.0 }
+    }
+    fn mv(i: u8) -> SlotAction {
+        SlotAction::Move { move_idx: i, target: 1, mega: false, terastallize: false }
+    }
+
+    #[test]
+    fn early_stop_needs_a_lead_larger_than_the_iterations_left() {
+        let list = [opt(mv(0), 600), opt(mv(1), 300), opt(mv(2), 100)];
+        assert_eq!(root_slot_decided(&list, None, 300), None, "a tie at the end must stay open");
+        assert_eq!(root_slot_decided(&list, None, 299), Some(mv(0)));
+    }
+
+    #[test]
+    fn early_stop_decides_a_single_option_at_once() {
+        assert_eq!(root_slot_decided(&[opt(SlotAction::Switch(2), 0)], None, 30_000), Some(SlotAction::Switch(2)));
+    }
+
+    #[test]
+    fn early_stop_ignores_options_incompatible_with_the_partner() {
+        // Switching to the partner's switch-in is excluded, so the runner-up decides alone.
+        let list = [opt(SlotAction::Switch(2), 900), opt(mv(0), 10), opt(mv(1), 5)];
+        assert_eq!(root_slot_decided(&list, Some(SlotAction::Switch(2)), 4), Some(mv(0)));
+        assert_eq!(root_slot_decided(&list, Some(SlotAction::Switch(2)), 5), None);
+    }
+
+    #[test]
+    fn early_stop_leaves_a_pass_beside_a_pass_open() {
+        let list = [opt(SlotAction::Pass, 900), opt(SlotAction::Switch(2), 10)];
+        assert_eq!(root_slot_decided(&list, Some(SlotAction::Pass), 0), None);
+        assert_eq!(root_slot_decided(&[opt(SlotAction::Pass, 0)], Some(SlotAction::Pass), 9), Some(SlotAction::Pass));
     }
 }

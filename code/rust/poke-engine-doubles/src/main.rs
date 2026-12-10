@@ -123,6 +123,10 @@ struct Request {
     my_options: Option<[Vec<String>; 2]>,
     p1: Option<String>,
     p2: Option<String>,
+    /// Stop a fixed-budget search once no remaining iteration can change the chosen action.
+    /// Off by default: the choice stays the same, but reported visits and iterations shrink.
+    #[serde(default, rename = "earlyStop")]
+    early_stop: bool,
 }
 
 fn default_seed() -> u64 {
@@ -401,7 +405,7 @@ fn main() {
                         v1.iter().map(|s| parse_slot_action(s)).collect(),
                     ]
                 });
-                let res = run_search(&st, &dex, mode, req.ms.max(1), req.iterations, req.seed, ov);
+                let res = run_search(&st, &dex, mode, req.ms.max(1), req.iterations, req.seed, ov, req.early_stop);
                 let map_v = |v: Vec<(String, f32, u32, f32)>| {
                     v.into_iter()
                         .map(|(choice, share, n, w)| OptOut { choice, share, n, w })
@@ -434,10 +438,10 @@ fn main() {
             }
             "bench" => {
                 let ms = req.ms.max(200);
-                let r_mcts = run_search(&st, &dex, SearchMode::FoulPlayDoubles, ms, 0, 1, None);
-                let r_joint = run_search(&st, &dex, SearchMode::FoulPlayJoint, ms, 0, 2, None);
-                let r_uct = run_search(&st, &dex, SearchMode::UctRollout, ms, 0, 3, None);
-                let r_mc = run_search(&st, &dex, SearchMode::FlatMonteCarlo, ms, 0, 4, None);
+                let r_mcts = run_search(&st, &dex, SearchMode::FoulPlayDoubles, ms, 0, 1, None, false);
+                let r_joint = run_search(&st, &dex, SearchMode::FoulPlayJoint, ms, 0, 2, None, false);
+                let r_uct = run_search(&st, &dex, SearchMode::UctRollout, ms, 0, 3, None, false);
+                let r_mc = run_search(&st, &dex, SearchMode::FlatMonteCarlo, ms, 0, 4, None, false);
                 let scale = 1000.0 / (ms as f64);
                 writeln!(
                     stdout,
