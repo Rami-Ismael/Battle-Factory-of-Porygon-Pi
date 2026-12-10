@@ -1,5 +1,12 @@
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::BuildHasherDefault;
+
+/// The dex's maps hash with fixed SipHash keys instead of std's per-process random ones, so the
+/// work done at dex load is the same on every run. No output depends on map order (keys are sorted
+/// before ids are assigned); the point is a reproducible profile for the profile-guided build
+/// (code/scripts/build_engine.py), and with it a reproducible binary.
+type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<DefaultHasher>>;
 use std::fs;
 use std::path::Path;
 
@@ -1007,7 +1014,7 @@ impl Dex {
         let format = FormatConfig::from_format(&format_id, raw.rules.as_ref());
 
         let mut species = Vec::with_capacity(raw.species.len() + 1);
-        let mut species_by_id = HashMap::with_capacity(raw.species.len());
+        let mut species_by_id = HashMap::with_capacity_and_hasher(raw.species.len(), Default::default());
         // index 0 = placeholder
         species.push(SpeciesData {
             id: String::new(),
@@ -1047,7 +1054,7 @@ impl Dex {
         }
 
         let mut moves = Vec::with_capacity(raw.moves.len() + 1);
-        let mut move_by_id = HashMap::with_capacity(raw.moves.len());
+        let mut move_by_id = HashMap::with_capacity_and_hasher(raw.moves.len(), Default::default());
         moves.push(MoveData {
             id: "struggle".into(),
             tag: MoveTag::None,
@@ -1326,13 +1333,13 @@ impl Dex {
                 || matches!(m.id.as_str(), "solarbeam" | "solarblade" | "electroshot" | "meteorbeam");
         }
 
-        let mut mega_stones = HashMap::new();
+        let mut mega_stones = HashMap::default();
         for (id, it) in &raw.items {
             if it.mega_stone.is_some() {
                 mega_stones.insert(id.clone(), true);
             }
         }
-        let mut mega_map = HashMap::new();
+        let mut mega_map = HashMap::default();
         if format.allow_mega {
             for (pair, target_sp) in &raw.mega_map {
                 if let Some((base_sp, item_id)) = pair.split_once(':') {
