@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Both safe bfloat16-weight modes keep most of the unsafe speedup: master copy 99%, stochastic rounding 89%</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:300px}
+</style>
+</head>
+<body>
+<main>
+<h1>Both safe bfloat16-weight modes keep most of the unsafe speedup: master copy 99%, stochastic rounding 89%</h1>
+<p class="sub">Time saved per training step against float32 weights with bfloat16 autocast (mean of two timings, 576.0 ms per step). NVIDIA L4, compiled model with chunked cross-entropy, batch size 256, 30 timed steps per arm, one process.</p>
+<div id="chart"></div>
+<p class="note">Grey band: the two float32 timings, one before and one after the other arms, differ by 4.55 ms. A mode passes if it saves at least half of the reference&#x27;s 70.5 ms, that is, at most 540.8 ms per step. Measured ms per step: float32 573.8 and 578.3, unsafe reference 505.5, master copy 506.5, stochastic rounding 513.4. Stochastic rounding&#x27;s optimizer step takes 12.9 ms against 3.2 ms for the reference, which covers its 7.9 ms shortfall.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"baseOption": {"backgroundColor": "transparent", "animation": false, "textStyle": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Helvetica, Arial, sans-serif"}, "grid": {"left": 190, "right": 40, "top": 40, "bottom": 52}, "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "valueFormatter": "js:v => v.toFixed(1) + ' ms saved per step'"}, "xAxis": {"type": "value", "min": 0, "max": 100, "interval": 10, "name": "Time saved per training step against float32 weights (ms)", "nameLocation": "middle", "nameGap": 30, "nameTextStyle": {"color": "#52514e", "fontSize": 13}, "axisLabel": {"color": "#52514e", "fontSize": 12}, "splitLine": {"lineStyle": {"opacity": 0.35}}}, "yAxis": {"type": "category", "inverse": true, "data": ["Unsafe reference:\nnearest rounding, bfloat16\nAdamW state and EMA", "Master copy,\nbfloat16 weights", "Stochastic rounding,\nbfloat16 weights"], "axisTick": {"show": false}, "axisLabel": {"show": true, "color": "#52514e", "fontSize": 13, "lineHeight": 17}}, "series": [{"type": "bar", "barWidth": 26, "data": [{"value": 70.5, "itemStyle": {"color": "#8a8983"}, "label": {"fontWeight": "normal"}}, {"value": 69.56, "itemStyle": {"color": "#1495d4"}, "label": {"fontWeight": "bold"}}, {"value": 62.63, "itemStyle": {"color": "#1495d4"}, "label": {"fontWeight": "bold"}}], "label": {"show": true, "position": "right", "fontSize": 13, "color": "#52514e", "formatter": "js:p => [\"70.5 ms saved\", \"99% kept (69.6 ms saved)\", \"89% kept (62.6 ms saved)\"][p.dataIndex]"}, "emphasis": {"focus": "series"}, "markArea": {"silent": true, "itemStyle": {"color": "#a3a29b", "opacity": 0.22}, "label": {"show": false}, "data": [[{"xAxis": 0}, {"xAxis": 4.55}]]}, "markLine": {"silent": true, "symbol": "none", "lineStyle": {"type": "dashed", "color": "#52514e", "width": 1.5}, "label": {"position": "start", "distance": 6, "color": "#52514e", "fontSize": 12, "formatter": "Pass bar: half the reference's saving (35.3 ms)"}, "data": [{"xAxis": 35.252}]}}]}, "media": [{"query": {"maxWidth": 560}, "option": {"grid": {"left": 6, "right": 14, "top": 40, "bottom": 52}, "xAxis": {"max": 80, "interval": 20, "name": "Time saved per training step (ms)"}, "yAxis": {"axisLabel": {"show": false}}, "series": [{"barWidth": 20, "label": {"position": [0, -20], "align": "left", "backgroundColor": "#fff", "padding": [1, 3, 1, 0], "formatter": "js:p => [\"Unsafe reference: 70.5 ms saved\", \"Master copy: 99% kept (69.6 ms saved)\", \"Stochastic rounding: 89% kept (62.6 ms saved)\"][p.dataIndex]"}, "markLine": {"label": {"formatter": "Pass bar: half (35.3 ms)"}}}]}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#8a8983": "#77766f", "#1495d4": "#22a7e0", "#a3a29b": "#77766f"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

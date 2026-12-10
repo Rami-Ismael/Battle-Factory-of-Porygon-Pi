@@ -1,0 +1,47 @@
+{
+ "gpu": "NVIDIA L4",
+ "batch_size": 256,
+ "timed_steps": 30,
+ "model": "compiled model with chunked cross-entropy",
+ "control_mean_ms": 576.02,
+ "control_gap_ms": 4.55,
+ "unsafe_gain_ms": 70.5,
+ "pass_bar_gain_ms": 35.252,
+ "pass_bar_ms_per_step": 540.77,
+ "arms": {
+  "fp32_first": {
+   "optimizer_ms": 4.5,
+   "ms_per_step": 573.75,
+   "gain_ms": 2.27,
+   "share_of_unsafe_gain": 0.0323
+  },
+  "bf16_unsafe_reference": {
+   "optimizer_ms": 3.2,
+   "ms_per_step": 505.52,
+   "gain_ms": 70.5,
+   "share_of_unsafe_gain": 1.0
+  },
+  "bf16_master": {
+   "optimizer_ms": 5.3,
+   "ms_per_step": 506.46,
+   "gain_ms": 69.56,
+   "share_of_unsafe_gain": 0.9867
+  },
+  "bf16_sr": {
+   "optimizer_ms": 12.9,
+   "ms_per_step": 513.39,
+   "gain_ms": 62.63,
+   "share_of_unsafe_gain": 0.8884
+  },
+  "fp32_last": {
+   "optimizer_ms": 4.6,
+   "ms_per_step": 578.3,
+   "gain_ms": -2.27,
+   "share_of_unsafe_gain": -0.0323
+  }
+ },
+ "sources": [
+  "profile_summary_from_log.md",
+  "weights_mode_sweep_l4.log"
+ ]
+}
