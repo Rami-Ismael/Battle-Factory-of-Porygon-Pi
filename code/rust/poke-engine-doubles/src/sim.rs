@@ -190,33 +190,58 @@ pub fn slot_options(state: &BattleState, dex: &Dex, side_idx: usize) -> [Vec<Slo
     [f[0].as_slice().to_vec(), f[1].as_slice().to_vec()]
 }
 
+/// Receives one side's options as `slot_options_emit` produces them: all of slot 0's, then all of
+/// slot 1's.
+pub trait OptSink {
+    fn push(&mut self, slot: usize, a: SlotAction);
+    fn is_empty(&self, slot: usize) -> bool;
+}
+
+impl OptSink for [ActList; 2] {
+    #[inline]
+    fn push(&mut self, slot: usize, a: SlotAction) {
+        self[slot].push(a);
+    }
+    #[inline]
+    fn is_empty(&self, slot: usize) -> bool {
+        self[slot].is_empty()
+    }
+}
+
 pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [ActList; 2] {
+    let mut out = [ActList::new(), ActList::new()];
+    slot_options_emit(state, dex, side_idx, &mut out);
+    out
+}
+
+/// Generate one side's options straight into `out`, so the search can write them into its option
+/// arena without building (and copying) two fixed 48-entry lists first.
+#[inline]
+pub fn slot_options_emit<S: OptSink>(state: &BattleState, dex: &Dex, side_idx: usize, out: &mut S) {
     let side = &state.sides[side_idx];
     let foe = &state.sides[1 - side_idx];
     let (bench, bench_len) = side.bench_alive();
 
     if state.needs_force_switch(side_idx) {
-        let mut out = [ActList::new(), ActList::new()];
         let need_count = (side.force_switch[0] as usize) + (side.force_switch[1] as usize);
         let short = bench_len < need_count;
         for slot in 0..2 {
             if !side.force_switch[slot] {
-                out[slot].push(SlotAction::Pass);
+                out.push(slot, SlotAction::Pass);
             } else if bench_len == 0 {
-                out[slot].push(SlotAction::Pass);
+                out.push(slot, SlotAction::Pass);
             } else {
                 for b in 0..bench_len {
-                    out[slot].push(SlotAction::Switch(bench[b]));
+                    out.push(slot, SlotAction::Switch(bench[b]));
                 }
                 if short {
-                    out[slot].push(SlotAction::Pass);
+                    out.push(slot, SlotAction::Pass);
                 }
             }
         }
-        return out;
+        return;
     }
 
-    let mut out = [ActList::new(), ActList::new()];
     let mut foes = [0i8; 2];
     let mut foe_n = 0usize;
     for fslot in 0..2 {
@@ -230,7 +255,7 @@ pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [A
     for slot in 0..2 {
         let mi = side.active[slot];
         if mi < 0 || !side.mons[mi as usize].alive() {
-            out[slot].push(SlotAction::Pass);
+            out.push(slot, SlotAction::Pass);
             continue;
         }
         let me = &side.mons[mi as usize];
@@ -299,14 +324,14 @@ pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [A
                 }
             }
             for k in 0..tn {
-                out[slot].push(SlotAction::Move {
+                out.push(slot, SlotAction::Move {
                     move_idx: i as u8,
                     target: targets[k],
                     mega: false,
                     terastallize: false,
                 });
                 if can_mega {
-                    out[slot].push(SlotAction::Move {
+                    out.push(slot, SlotAction::Move {
                         move_idx: i as u8,
                         target: targets[k],
                         mega: true,
@@ -314,7 +339,7 @@ pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [A
                     });
                 }
                 if can_tera {
-                    out[slot].push(SlotAction::Move {
+                    out.push(slot, SlotAction::Move {
                         move_idx: i as u8,
                         target: targets[k],
                         mega: false,
@@ -325,11 +350,11 @@ pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [A
         }
         if !me.is_trapped {
             for b in 0..bench_len {
-                out[slot].push(SlotAction::Switch(bench[b]));
+                out.push(slot, SlotAction::Switch(bench[b]));
             }
         }
-        if out[slot].is_empty() {
-            out[slot].push(SlotAction::Move {
+        if out.is_empty(slot) {
+            out.push(slot, SlotAction::Move {
                 move_idx: 0,
                 target: if foe_n > 0 { foes[0] } else { 1 },
                 mega: false,
@@ -337,7 +362,6 @@ pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [A
             });
         }
     }
-    out
 }
 
 fn apply_boost(mon: &mut Mon, stat: usize, mut delta: i8, is_self: bool) {
@@ -705,16 +729,36 @@ fn do_switch(state: &mut BattleState, dex: &Dex, side_idx: usize, slot: usize, t
     }
 }
 
-fn has_ruin(state: &BattleState, ab: Ability) -> bool {
+const RUIN_TABLETS: u8 = 1;
+const RUIN_SWORD: u8 = 2;
+const RUIN_VESSEL: u8 = 4;
+const RUIN_BEADS: u8 = 8;
+
+/// Which Ruin abilities are on the field, as a bit set, from one pass over the four active slots
+/// (the damage formula asks about two of them per hit).
+#[inline]
+fn ruin_mask(state: &BattleState) -> u8 {
+    let mut mask = 0u8;
     for s in 0..2 {
         for slot in 0..2 {
             let idx = state.sides[s].active[slot];
-            if idx >= 0 && state.sides[s].mons[idx as usize].alive() && state.sides[s].mons[idx as usize].ability == ab {
-                return true;
+            if idx < 0 {
+                continue;
+            }
+            let m = &state.sides[s].mons[idx as usize];
+            let bit = match m.ability {
+                Ability::TabletsOfRuin => RUIN_TABLETS,
+                Ability::SwordOfRuin => RUIN_SWORD,
+                Ability::VesselOfRuin => RUIN_VESSEL,
+                Ability::BeadsOfRuin => RUIN_BEADS,
+                _ => continue,
+            };
+            if m.alive() {
+                mask |= bit;
             }
         }
     }
-    false
+    mask
 }
 
 fn ally_has_ability(state: &BattleState, side_idx: usize, slot: usize, ab: Ability) -> bool {
@@ -809,7 +853,7 @@ fn effective_move_type(dex: &Dex, state: &BattleState, atk: &Mon, mv: &MoveData)
             return TYPE_ROCK;
         }
     }
-    if mv.id == "weatherball" && state.weather != WEATHER_NONE {
+    if mv.tag == MoveTag::WeatherBall && state.weather != WEATHER_NONE {
         return match state.weather {
             WEATHER_SUN => TYPE_FIRE,
             WEATHER_RAIN => TYPE_WATER,
@@ -860,21 +904,21 @@ pub fn compute_damage(
         }
     }
 
-    match mv.id.as_str() {
-        "weatherball" if state.weather != WEATHER_NONE => {
+    match mv.tag {
+        MoveTag::WeatherBall if state.weather != WEATHER_NONE => {
             bp = 100.0;
         }
-        "lastrespects" => {
+        MoveTag::LastRespects => {
             let fainted = (0..state.sides[atk_side].mon_count as usize)
                 .filter(|&i| !state.sides[atk_side].mons[i].alive())
                 .count();
             bp = 50.0 + 50.0 * (fainted as f32);
         }
-        "facade" if atk.status != STATUS_NONE => bp *= 2.0,
-        "acrobatics" if matches!(atk.item, Item::None | Item::Consumed) => bp *= 2.0,
-        "knockoff" if !matches!(def.item, Item::None | Item::Consumed | Item::MegaStone | Item::OgerponMask) => bp *= 1.5,
-        "expandingforce" if state.terrain == TERRAIN_PSYCHIC && atk.is_grounded(state.gravity > 0) => bp *= 1.5,
-        "lowkick" | "grassknot" => {
+        MoveTag::Facade if atk.status != STATUS_NONE => bp *= 2.0,
+        MoveTag::Acrobatics if matches!(atk.item, Item::None | Item::Consumed) => bp *= 2.0,
+        MoveTag::KnockOff if !matches!(def.item, Item::None | Item::Consumed | Item::MegaStone | Item::OgerponMask) => bp *= 1.5,
+        MoveTag::ExpandingForce if state.terrain == TERRAIN_PSYCHIC && atk.is_grounded(state.gravity > 0) => bp *= 1.5,
+        MoveTag::LowKick | MoveTag::GrassKnot => {
             let w = dex.species[def.species_id as usize].weight_hg;
             bp = if w < 100 { 20.0 }
                 else if w < 250 { 40.0 }
@@ -887,7 +931,7 @@ pub fn compute_damage(
     }
     if mv.move_type == TYPE_NORMAL
         && !(mv.is_tera_blast && atk.terastallized)
-        && !(mv.id == "weatherball" && state.weather != WEATHER_NONE)
+        && !(mv.tag == MoveTag::WeatherBall && state.weather != WEATHER_NONE)
         && matches!(
             atk.ability,
             Ability::Pixilate | Ability::Aerilate | Ability::Refrigerate | Ability::Galvanize
@@ -976,7 +1020,7 @@ pub fn compute_damage(
     }
     if def.is_grounded(state.gravity > 0) {
         if state.terrain == TERRAIN_MISTY && mtype == TYPE_DRAGON { bp *= 0.5; }
-        if state.terrain == TERRAIN_GRASSY && matches!(mv.id.as_str(), "earthquake" | "bulldoze") { bp *= 0.5; }
+        if state.terrain == TERRAIN_GRASSY && matches!(mv.tag, MoveTag::Earthquake | MoveTag::Bulldoze) { bp *= 0.5; }
     }
 
     // Gen 9 Terastallization 60 BP floor for matching Tera-type single-hit non-priority moves
@@ -1013,6 +1057,7 @@ pub fn compute_damage(
         d_stat *= boost_mult(db);
     }
 
+    let ruin = ruin_mask(state);
     if is_phys {
         if matches!(atk.ability, Ability::HugePower | Ability::PurePower) { a_stat *= 2.0; }
         if atk.ability == Ability::Hustle { a_stat *= 1.5; }
@@ -1021,8 +1066,8 @@ pub fn compute_damage(
         if atk.ability == Ability::OrichalcumPulse && state.weather == WEATHER_SUN { a_stat *= 1.3333; }
         if atk.item == Item::ChoiceBand { a_stat *= 1.5; }
         if (atk.volatiles & V_PROTO_ATK) != 0 { a_stat *= 1.3; }
-        if has_ruin(state, Ability::TabletsOfRuin) && atk.ability != Ability::TabletsOfRuin { a_stat *= 0.75; }
-        if has_ruin(state, Ability::SwordOfRuin) && def.ability != Ability::SwordOfRuin { d_stat *= 0.75; }
+        if (ruin & RUIN_TABLETS) != 0 && atk.ability != Ability::TabletsOfRuin { a_stat *= 0.75; }
+        if (ruin & RUIN_SWORD) != 0 && def.ability != Ability::SwordOfRuin { d_stat *= 0.75; }
         if def.ability == Ability::MarvelScale && def.status != STATUS_NONE && !ignore_ab { d_stat *= 1.5; }
         if state.weather == WEATHER_SNOW && def.has_type(TYPE_ICE) { d_stat *= 1.5; }
         if (def.volatiles & V_PROTO_DEF) != 0 { d_stat *= 1.3; }
@@ -1030,8 +1075,8 @@ pub fn compute_damage(
         if atk.ability == Ability::HadronEngine && state.terrain == TERRAIN_ELECTRIC { a_stat *= 1.3333; }
         if atk.item == Item::ChoiceSpecs { a_stat *= 1.5; }
         if (atk.volatiles & V_PROTO_SPA) != 0 { a_stat *= 1.3; }
-        if has_ruin(state, Ability::VesselOfRuin) && atk.ability != Ability::VesselOfRuin { a_stat *= 0.75; }
-        if has_ruin(state, Ability::BeadsOfRuin) && def.ability != Ability::BeadsOfRuin { d_stat *= 0.75; }
+        if (ruin & RUIN_VESSEL) != 0 && atk.ability != Ability::VesselOfRuin { a_stat *= 0.75; }
+        if (ruin & RUIN_BEADS) != 0 && def.ability != Ability::BeadsOfRuin { d_stat *= 0.75; }
         if def.item == Item::AssaultVest { d_stat *= 1.5; }
         if state.weather == WEATHER_SAND && def.has_type(TYPE_ROCK) { d_stat *= 1.5; }
         if (def.volatiles & V_PROTO_SPD) != 0 { d_stat *= 1.3; }
@@ -1096,7 +1141,7 @@ pub fn compute_damage(
         }
     }
     dmg *= eff;
-    if is_phys && atk.status == STATUS_BRN && atk.ability != Ability::Guts && mv.id != "facade" {
+    if is_phys && atk.status == STATUS_BRN && atk.ability != Ability::Guts && mv.tag != MoveTag::Facade {
         dmg *= 0.5;
     }
     // Doubles screens (2/3)
@@ -1354,122 +1399,126 @@ fn execute_move(
         }
     }
 
-    // Special tactical doubles status moves
-    if mv.is_follow_me {
-        state.sides[side_idx].mons[a_idx].volatiles |= V_FOLLOW_ME;
-        return;
-    }
-    if mv.is_rage_powder {
-        state.sides[side_idx].mons[a_idx].volatiles |= V_RAGE_POWDER;
-        return;
-    }
-    if mv.is_helping_hand {
-        let ally = state.sides[side_idx].active[1 - slot];
-        if ally >= 0 && state.sides[side_idx].mons[ally as usize].alive() {
-            state.sides[side_idx].mons[ally as usize].volatiles |= V_HELPING_HAND;
+    // Everything from here to target resolution needs a move with a pre-target effect; a plain
+    // move skips the lot (see `MoveData::has_pre_effect`).
+    if mv.has_pre_effect {
+        // Special tactical doubles status moves
+        if mv.is_follow_me {
+            state.sides[side_idx].mons[a_idx].volatiles |= V_FOLLOW_ME;
+            return;
         }
-        return;
-    }
+        if mv.is_rage_powder {
+            state.sides[side_idx].mons[a_idx].volatiles |= V_RAGE_POWDER;
+            return;
+        }
+        if mv.is_helping_hand {
+            let ally = state.sides[side_idx].active[1 - slot];
+            if ally >= 0 && state.sides[side_idx].mons[ally as usize].alive() {
+                state.sides[side_idx].mons[ally as usize].volatiles |= V_HELPING_HAND;
+            }
+            return;
+        }
 
-    // Field / side condition setters
-    if mv.pseudo_weather == PW_TRICKROOM {
-        state.trick_room = if state.trick_room > 0 { 0 } else { 5 };
-        return;
-    }
-    if mv.pseudo_weather == PW_GRAVITY {
-        state.gravity = 5;
-        return;
-    }
-    if mv.weather != WEATHER_NONE {
-        let item = state.sides[side_idx].mons[a_idx].item;
-        state.weather = mv.weather;
-        state.weather_turns = match (mv.weather, item) {
-            (WEATHER_SUN, Item::HeatRock)
-            | (WEATHER_RAIN, Item::DampRock)
-            | (WEATHER_SAND, Item::SmoothRock)
-            | (WEATHER_SNOW, Item::IcyRock) => 8,
-            _ => 5,
+        // Field / side condition setters
+        if mv.pseudo_weather == PW_TRICKROOM {
+            state.trick_room = if state.trick_room > 0 { 0 } else { 5 };
+            return;
+        }
+        if mv.pseudo_weather == PW_GRAVITY {
+            state.gravity = 5;
+            return;
+        }
+        if mv.weather != WEATHER_NONE {
+            let item = state.sides[side_idx].mons[a_idx].item;
+            state.weather = mv.weather;
+            state.weather_turns = match (mv.weather, item) {
+                (WEATHER_SUN, Item::HeatRock)
+                | (WEATHER_RAIN, Item::DampRock)
+                | (WEATHER_SAND, Item::SmoothRock)
+                | (WEATHER_SNOW, Item::IcyRock) => 8,
+                _ => 5,
+            };
+            if !dex.format.is_champions {
+                check_field_triggers(state);
+            }
+            return;
+        }
+        if mv.terrain != TERRAIN_NONE {
+            let item = state.sides[side_idx].mons[a_idx].item;
+            state.terrain = mv.terrain;
+            state.terrain_turns = if item == Item::TerrainExtender { 8 } else { 5 };
+            if !dex.format.is_champions {
+                check_field_triggers(state);
+            }
+            return;
+        }
+        if mv.side_condition != SC_NONE {
+            let item = state.sides[side_idx].mons[a_idx].item;
+            let foe = 1 - side_idx;
+            let clay = if item == Item::LightClay { 8 } else { 5 };
+            match mv.side_condition {
+                SC_REFLECT => state.sides[side_idx].reflect = clay,
+                SC_LIGHTSCREEN => state.sides[side_idx].light_screen = clay,
+                SC_AURORAVEIL if state.weather == WEATHER_SNOW => state.sides[side_idx].aurora_veil = clay,
+                SC_TAILWIND => state.sides[side_idx].tailwind = 4,
+                SC_SAFEGUARD => state.sides[side_idx].safeguard = 5,
+                SC_MIST => state.sides[side_idx].mist = 5,
+                SC_STEALTHROCK => state.sides[foe].stealth_rock = true,
+                SC_SPIKES => state.sides[foe].spikes = (state.sides[foe].spikes + 1).min(3),
+                SC_TOXICSPIKES => state.sides[foe].toxic_spikes = (state.sides[foe].toxic_spikes + 1).min(2),
+                SC_STICKYWEB => state.sides[foe].sticky_web = true,
+                _ => {}
+            }
+            return;
+        }
+
+        // Substitute
+        if mv.volatile == VOL_SUBSTITUTE && mv.category == Category::Status {
+            let m = &mut state.sides[side_idx].mons[a_idx];
+            let cost = (m.max_hp / 4).max(1);
+            if (m.volatiles & V_SUBSTITUTE) == 0 && m.hp > cost {
+                m.hp -= cost;
+                m.sub_hp = cost;
+                m.volatiles |= V_SUBSTITUTE;
+            }
+            return;
+        }
+
+        // Self-heal moves (Recover, Roost, Synthesis, Moonlight, Protect-like heals)
+        if mv.heal_num > 0 && mv.target == TargetKind::SelfTarget {
+            let m = &mut state.sides[side_idx].mons[a_idx];
+            let heal = ((m.max_hp as u32) * (mv.heal_num as u32) / (mv.heal_den as u32)).max(1) as u16;
+            m.hp = (m.hp + heal).min(m.max_hp);
+            return;
+        }
+
+        // Special charge moves that skip if weather doesn't make them instant (approximate 2-turn delay)
+        let consume_power_herb = |m: &mut Mon| -> bool {
+            if !dex.format.is_champions && m.item == Item::PowerHerb {
+                m.item = Item::Consumed;
+                true
+            } else {
+                false
+            }
         };
-        if !dex.format.is_champions {
-            check_field_triggers(state);
-        }
-        return;
-    }
-    if mv.terrain != TERRAIN_NONE {
-        let item = state.sides[side_idx].mons[a_idx].item;
-        state.terrain = mv.terrain;
-        state.terrain_turns = if item == Item::TerrainExtender { 8 } else { 5 };
-        if !dex.format.is_champions {
-            check_field_triggers(state);
-        }
-        return;
-    }
-    if mv.side_condition != SC_NONE {
-        let item = state.sides[side_idx].mons[a_idx].item;
-        let foe = 1 - side_idx;
-        let clay = if item == Item::LightClay { 8 } else { 5 };
-        match mv.side_condition {
-            SC_REFLECT => state.sides[side_idx].reflect = clay,
-            SC_LIGHTSCREEN => state.sides[side_idx].light_screen = clay,
-            SC_AURORAVEIL if state.weather == WEATHER_SNOW => state.sides[side_idx].aurora_veil = clay,
-            SC_TAILWIND => state.sides[side_idx].tailwind = 4,
-            SC_SAFEGUARD => state.sides[side_idx].safeguard = 5,
-            SC_MIST => state.sides[side_idx].mist = 5,
-            SC_STEALTHROCK => state.sides[foe].stealth_rock = true,
-            SC_SPIKES => state.sides[foe].spikes = (state.sides[foe].spikes + 1).min(3),
-            SC_TOXICSPIKES => state.sides[foe].toxic_spikes = (state.sides[foe].toxic_spikes + 1).min(2),
-            SC_STICKYWEB => state.sides[foe].sticky_web = true,
-            _ => {}
-        }
-        return;
-    }
-
-    // Substitute
-    if mv.volatile == VOL_SUBSTITUTE && mv.category == Category::Status {
-        let m = &mut state.sides[side_idx].mons[a_idx];
-        let cost = (m.max_hp / 4).max(1);
-        if (m.volatiles & V_SUBSTITUTE) == 0 && m.hp > cost {
-            m.hp -= cost;
-            m.sub_hp = cost;
-            m.volatiles |= V_SUBSTITUTE;
-        }
-        return;
-    }
-
-    // Self-heal moves (Recover, Roost, Synthesis, Moonlight, Protect-like heals)
-    if mv.heal_num > 0 && mv.target == TargetKind::SelfTarget {
-        let m = &mut state.sides[side_idx].mons[a_idx];
-        let heal = ((m.max_hp as u32) * (mv.heal_num as u32) / (mv.heal_den as u32)).max(1) as u16;
-        m.hp = (m.hp + heal).min(m.max_hp);
-        return;
-    }
-
-    // Special charge moves that skip if weather doesn't make them instant (approximate 2-turn delay)
-    let consume_power_herb = |m: &mut Mon| -> bool {
-        if !dex.format.is_champions && m.item == Item::PowerHerb {
-            m.item = Item::Consumed;
-            true
-        } else {
-            false
-        }
-    };
-    if (mv.id == "solarbeam" || mv.id == "solarblade")
-        && state.weather != WEATHER_SUN
-        && state.sides[side_idx].mons[a_idx].ability != Ability::MegaSol
-        && !consume_power_herb(&mut state.sides[side_idx].mons[a_idx])
-    {
-        return;
-    }
-    if mv.id == "electroshot" && state.weather != WEATHER_RAIN {
-        apply_boost(&mut state.sides[side_idx].mons[a_idx], 2, 1, true);
-        if !consume_power_herb(&mut state.sides[side_idx].mons[a_idx]) {
+        if matches!(mv.tag, MoveTag::SolarBeam | MoveTag::SolarBlade)
+            && state.weather != WEATHER_SUN
+            && state.sides[side_idx].mons[a_idx].ability != Ability::MegaSol
+            && !consume_power_herb(&mut state.sides[side_idx].mons[a_idx])
+        {
             return;
         }
-    }
-    if !dex.format.is_champions && mv.id == "meteorbeam" {
-        apply_boost(&mut state.sides[side_idx].mons[a_idx], 2, 1, true);
-        if !consume_power_herb(&mut state.sides[side_idx].mons[a_idx]) {
-            return;
+        if mv.tag == MoveTag::ElectroShot && state.weather != WEATHER_RAIN {
+            apply_boost(&mut state.sides[side_idx].mons[a_idx], 2, 1, true);
+            if !consume_power_herb(&mut state.sides[side_idx].mons[a_idx]) {
+                return;
+            }
+        }
+        if !dex.format.is_champions && mv.tag == MoveTag::MeteorBeam {
+            apply_boost(&mut state.sides[side_idx].mons[a_idx], 2, 1, true);
+            if !consume_power_herb(&mut state.sides[side_idx].mons[a_idx]) {
+                return;
+            }
         }
     }
 
