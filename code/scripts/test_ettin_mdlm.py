@@ -3880,6 +3880,29 @@ class GuidedLegalityCadence623Test(unittest.TestCase):
         new_distinct = len({tuple(r.tolist()) for r in res_new.ids[:, 1:]})
         self.assertLess(abs(ref_distinct - new_distinct) / max(ref_distinct, 1), 0.15)
 
+    def test_deterministic_order_permutations_honors_generator_device_and_empty_batch(self) -> None:
+        empty = esample._deterministic_order_permutations(
+            6, 0, row_seeds=None, generator=None, device=torch.device('cpu')
+        )
+        self.assertEqual(tuple(empty.shape), (0, 6))
+
+        seen_devices: list[object] = []
+        orig_randperm = torch.randperm
+
+        def _spy_randperm(n: int, *, generator=None, device=None, **kwargs):
+            seen_devices.append(device)
+            return orig_randperm(n)
+
+        class _FakeCudaGen:
+            device = torch.device('cuda:0')
+
+        with mock.patch.object(torch, 'randperm', side_effect=_spy_randperm):
+            perms = esample._deterministic_order_permutations(
+                8, 2, row_seeds=None, generator=_FakeCudaGen(), device=torch.device('cpu')
+            )
+        self.assertEqual(tuple(perms.shape), (2, 8))
+        self.assertEqual(seen_devices, [torch.device('cuda:0'), torch.device('cuda:0')])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -78,16 +78,21 @@ def _deterministic_order_permutations(
     device: torch.device,
 ) -> torch.Tensor:
     """Build per-row permutations over `0..num_slots-1` keyed solely by `(row_seed, 'order')`."""
-    perms = torch.empty((batch_size, num_slots), dtype=torch.long)
     if row_seeds is not None:
+        perms = torch.empty((batch_size, num_slots), dtype=torch.long)
         if len(row_seeds) != batch_size:
             raise ValueError(f'row_seeds length ({len(row_seeds)}) != batch size ({batch_size})')
         for idx, rseed in enumerate(row_seeds):
             row_gen = torch.Generator().manual_seed(order_seed_for_row(int(rseed)))
             perms[idx] = torch.randperm(num_slots, generator=row_gen)
-    else:
-        for idx in range(batch_size):
-            perms[idx] = torch.randperm(num_slots, generator=generator)
+        return perms.to(device=device)
+    if batch_size == 0:
+        return torch.empty((0, num_slots), dtype=torch.long, device=device)
+    gen_device = getattr(generator, 'device', None) or torch.device('cpu')
+    perms = torch.stack(
+        [torch.randperm(num_slots, generator=generator, device=gen_device) for _ in range(batch_size)],
+        dim=0,
+    )
     return perms.to(device=device)
 
 
