@@ -279,7 +279,7 @@ class MatchBudgetFlags(unittest.TestCase):
         self.assertEqual(y["agent"], {"iterations": 30000, "previewLeadsFirst": True, "previewLeadIters": 2500,
                                       "previewBackIters": 800})
         self.assertEqual(y["record"], {"policy": "rust_foulplay_det", "iterations": 30000, "preview_leads_first": True,
-                                       "preview_lead_iters": 2500, "preview_back_iters": 800})
+                                       "early_stop": False, "preview_lead_iters": 2500, "preview_back_iters": 800})
 
     def test_conflicting_or_ignored_preview_flags_are_rejected(self):
         for flags, message in [
@@ -297,6 +297,39 @@ class MatchBudgetFlags(unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             B.side_budget(args, "x")
         self.assertIn("needs one of rust_foulplay", str(caught.exception.code))
+
+    def test_early_stop_is_off_by_default_and_sent_and_recorded_when_on(self):
+        x, y = self.budgets("--iterations", "30000", "--samples", "1", "--y-early-stop")
+        self.assertNotIn("earlyStop", x["agent"])
+        self.assertEqual(x["agent"], {"iterations": 30000, "previewIterations": 30000})
+        self.assertFalse(x["record"]["early_stop"])
+        self.assertEqual(y["agent"], {"iterations": 30000, "earlyStop": True, "previewIterations": 30000})
+        self.assertEqual(y["record"], {"policy": "rust_foulplay_det", "iterations": 30000, "preview_leads_first": False,
+                                       "early_stop": True, "preview_iterations": 30000})
+
+    def test_early_stop_is_rejected_where_the_engine_ignores_it_or_it_could_change_the_pick(self):
+        for flags, message in [
+            (("--samples", "1", "--x-early-stop"), "--x-early-stop needs fixed turn iterations"),
+            (("--iterations", "30000", "--y-iterations", "0", "--samples", "1", "--y-early-stop"),
+             "--y-early-stop needs fixed turn iterations"),
+            (("--iterations", "30000", "--x-early-stop"), "--x-early-stop needs --samples 1"),
+        ]:
+            with self.assertRaises(SystemExit) as caught:
+                self.budgets(*flags)
+            self.assertIn(message, str(caught.exception.code))
+        sys.path.insert(0, str(SRC))
+        import foul_play_doubles_battles as B
+        for policy in ("rust_foulplay", "rust_foulplay_joint", "rust_montecarlo", "foulplay_det"):
+            args = B.make_parser().parse_args(["match", policy, "rust_foulplay_det", "--out", "u", "--iterations",
+                                               "30000", "--samples", "1", "--x-early-stop"])
+            with self.assertRaises(SystemExit) as caught:
+                B.side_budget(args, "x")
+            self.assertIn("--x-early-stop needs one of rust_foulplay_det", str(caught.exception.code))
+            self.assertIn(f"X is {policy}", str(caught.exception.code))
+        for policy in B.EARLY_STOP_POLICIES:
+            args = B.make_parser().parse_args(["match", policy, "rust_foulplay_det", "--out", "u", "--iterations",
+                                               "30000", "--samples", "1", "--x-early-stop"])
+            self.assertTrue(B.side_budget(args, "x")["agent"]["earlyStop"])
 
 if __name__ == "__main__":
     unittest.main()
