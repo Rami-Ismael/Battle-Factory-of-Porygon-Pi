@@ -351,10 +351,15 @@ fn can_clash(taken: Option<SlotAction>) -> bool {
     matches!(taken, Some(t) if t.switch_target().is_some() || t.is_mega() || t.is_tera())
 }
 
+// `ucb_pick_slot` keeps option indices in bytes.
+const _: () = assert!(MAX_SLOT_OPTIONS <= 256);
+
 fn ucb_pick_slot(list: &[OptStat], ln_n: f32, taken: Option<SlotAction>, rng: &mut Rng) -> usize {
     let mut best = 0usize;
     let mut best_s = f32::NEG_INFINITY;
-    let mut unvisited = [0usize; MAX_SLOT_OPTIONS];
+    // Byte indices (a list holds at most MAX_SLOT_OPTIONS < 256 options): the array is zeroed on
+    // every pick, and 48 bytes cost 2 stores where 48 `usize`s cost 12 (384 bytes).
+    let mut unvisited = [0u8; MAX_SLOT_OPTIONS];
     let mut u_len = 0usize;
     let taken = if can_clash(taken) { taken } else { None };
     let two_ln = 2.0 * ln_n;
@@ -366,7 +371,7 @@ fn ucb_pick_slot(list: &[OptStat], ln_n: f32, taken: Option<SlotAction>, rng: &m
         }
         if o.n == 0 {
             if u_len < MAX_SLOT_OPTIONS {
-                unvisited[u_len] = i;
+                unvisited[u_len] = i as u8;
                 u_len += 1;
             }
             continue;
@@ -379,7 +384,7 @@ fn ucb_pick_slot(list: &[OptStat], ln_n: f32, taken: Option<SlotAction>, rng: &m
         best = if better { i } else { best };
     }
     if u_len > 0 {
-        unvisited[rng.gen_range(u_len)]
+        unvisited[rng.gen_range(u_len)] as usize
     } else {
         best
     }
