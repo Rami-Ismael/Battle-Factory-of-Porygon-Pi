@@ -258,5 +258,45 @@ class FoulPlayDoublesRegF(unittest.TestCase):
             con.close()
 
 
+class MatchBudgetFlags(unittest.TestCase):
+    """foul_play_doubles_battles.py match: per-side turn and Team Preview budgets (no runtime needed)."""
+
+    def budgets(self, *flags):
+        sys.path.insert(0, str(SRC))
+        import foul_play_doubles_battles as B
+        args = B.make_parser().parse_args(["match", "rust_foulplay_det", "rust_foulplay_det", "--out", "unused", *flags])
+        return [B.side_budget(args, side) for side in ("x", "y")]
+
+    def test_turn_and_preview_budgets_are_set_per_side(self):
+        x, y = self.budgets("--iterations", "30000", "--x-iterations", "10000", "--x-preview-iterations", "30000")
+        self.assertEqual(x["agent"], {"iterations": 10000, "previewIterations": 30000})
+        self.assertEqual(y["agent"], {"iterations": 30000, "previewIterations": 30000})
+        self.assertEqual((x["record"]["iterations"], x["record"]["preview_iterations"]), (10000, 30000))
+
+    def test_leads_first_sends_and_records_its_stage_budgets(self):
+        x, y = self.budgets("--iterations", "30000", "--y-preview-leads-first", "--y-preview-back-iters", "800")
+        self.assertEqual(x["agent"], {"iterations": 30000, "previewIterations": 30000})
+        self.assertEqual(y["agent"], {"iterations": 30000, "previewLeadsFirst": True, "previewLeadIters": 2500,
+                                      "previewBackIters": 800})
+        self.assertEqual(y["record"], {"policy": "rust_foulplay_det", "iterations": 30000, "preview_leads_first": True,
+                                       "preview_lead_iters": 2500, "preview_back_iters": 800})
+
+    def test_conflicting_or_ignored_preview_flags_are_rejected(self):
+        for flags, message in [
+            (("--x-preview-leads-first", "--x-preview-iterations", "30000"),
+             "--x-preview-iterations and --x-preview-leads-first both set"),
+            (("--y-preview-lead-iters", "100"), "need --y-preview-leads-first"),
+            (("--x-preview-leads-first", "--x-preview-lead-iters", "0"), "must be in 1..1000000"),
+        ]:
+            with self.assertRaises(SystemExit) as caught:
+                self.budgets(*flags)
+            self.assertIn(message, str(caught.exception.code))
+        sys.path.insert(0, str(SRC))
+        import foul_play_doubles_battles as B
+        args = B.make_parser().parse_args(["match", "rust_montecarlo", "foulplay", "--out", "u", "--x-preview-leads-first"])
+        with self.assertRaises(SystemExit) as caught:
+            B.side_budget(args, "x")
+        self.assertIn("needs one of rust_foulplay", str(caught.exception.code))
+
 if __name__ == "__main__":
     unittest.main()

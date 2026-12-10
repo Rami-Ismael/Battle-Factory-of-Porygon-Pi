@@ -349,6 +349,52 @@ def summarize(rows, x, y):
             "mean_turns": sum(r["turns"] for r in rows) / n if n else None}
 
 
+LEADS_FIRST_POLICIES = ("rust_foulplay", "rust_foulplay_det", "rust_foulplay_doubles", "rust_foulplay_joint",
+                        "rust_foulplay_hybrid")
+PREVIEW_LEAD_ITERS, PREVIEW_BACK_ITERS = 2500, 500   # the engine's defaults (search.rs)
+PREVIEW_STAGE_ITERS_MAX = 1_000_000                  # the engine's per-stage cap
+
+
+def side_budget(args, side):
+    """One side's search budget from the match flags: the Agent options it is given and what config.json records."""
+    name, policy = side.upper(), getattr(args, side)
+    turn = getattr(args, f"{side}_iterations")
+    turn = args.iterations if turn is None else turn
+    preview = getattr(args, f"{side}_preview_iterations")
+    leads_first = getattr(args, f"{side}_preview_leads_first")
+    lead, back = getattr(args, f"{side}_preview_lead_iters"), getattr(args, f"{side}_preview_back_iters")
+    if leads_first and preview is not None:
+        sys.exit(f"--{side}-preview-iterations and --{side}-preview-leads-first both set: leads-first Team Preview "
+                 f"runs a fixed --{side}-preview-lead-iters + --{side}-preview-back-iters budget and ignores "
+                 f"the iterations flags")
+    if not leads_first and (lead is not None or back is not None):
+        sys.exit(f"--{side}-preview-lead-iters / --{side}-preview-back-iters need --{side}-preview-leads-first")
+    if leads_first and policy not in LEADS_FIRST_POLICIES:
+        sys.exit(f"--{side}-preview-leads-first needs one of {', '.join(LEADS_FIRST_POLICIES)}; {name} is {policy}")
+    for flag, v in ((f"--{side}-preview-lead-iters", lead), (f"--{side}-preview-back-iters", back)):
+        if v is not None and not 0 < v <= PREVIEW_STAGE_ITERS_MAX:
+            sys.exit(f"{flag} must be in 1..{PREVIEW_STAGE_ITERS_MAX}, got {v}")
+    agent = {"iterations": turn}
+    record = {"policy": policy, "iterations": turn, "preview_leads_first": leads_first}
+    if leads_first:
+        lead = PREVIEW_LEAD_ITERS if lead is None else lead
+        back = PREVIEW_BACK_ITERS if back is None else back
+        agent.update(previewLeadsFirst=True, previewLeadIters=lead, previewBackIters=back)
+        record.update(preview_lead_iters=lead, preview_back_iters=back)
+    else:
+        preview = turn if preview is None else preview
+        agent["previewIterations"] = preview
+        record["preview_iterations"] = preview
+    return {"agent": agent, "record": record}
+
+
+def engine_binary():
+    """The Rust engine the runner's agents start (rust_engine_client.cjs: RUST_ENGINE_BIN or the release build)."""
+    path = Path(os.environ.get("RUST_ENGINE_BIN") or REPO / "rust/poke-engine-doubles/target/release/poke-engine-doubles")
+    sha = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    return {"path": str(path), "sha256": sha}
+
+
 def git_head():
     try:
         return subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
@@ -454,7 +500,7 @@ def summarize_noise(rows, policy_name):
             "fallbacks": sum(a.get("fallbacks", 0) for a in all_agents)}
 
 
-def main():
+def make_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
     sub.add_parser("spreads", help="build the Stat Points dataset from the VGCPastes pool")
@@ -468,7 +514,24 @@ def main():
     m.add_argument("--samples", type=int, default=4, help="sampled battles per decision (Foul Play's parallelism)")
     m.add_argument("--ms", type=int, default=250, help="search time per sampled battle, ms")
     m.add_argument("--preview-ms", type=int, default=1000, help="search time per sample at team preview, ms")
-    m.add_argument("--iterations", type=int, default=0, help="fixed iterations per sample (0 = time budget)")
+    m.add_argument("--iterations", type=int, default=0,
+                   help="fixed iterations per sample for both sides (0 = time budget); --x/--y-iterations override it")
+    for side in ("x", "y"):
+        name = side.upper()
+        m.add_argument(f"--{side}-iterations", type=int, default=None,
+                       help=f"{name}'s fixed iterations per sample on battle turns (default: --iterations)")
+        m.add_argument(f"--{side}-preview-iterations", type=int, default=None,
+                       help=f"{name}'s Team Preview iterations per sample (default: {name}'s turn iterations); "
+                            f"not allowed with --{side}-preview-leads-first")
+        m.add_argument(f"--{side}-preview-leads-first", action="store_true",
+                       help=f"{name}'s Rust Team Preview searches lead pairs first, then back pairs, on a fixed "
+                            f"budget of --{side}-preview-lead-iters + --{side}-preview-back-iters iterations per "
+                            f"sample (default 2,500 + 500); it ignores --preview-ms and the iterations flags. "
+                            f"Rust policies scored by greedy turns only (not rust_montecarlo / rust_uct_rollout)")
+        m.add_argument(f"--{side}-preview-lead-iters", type=int, default=None,
+                       help=f"stage 1 budget (lead pairs) of {name}'s leads-first Team Preview (default 2,500)")
+        m.add_argument(f"--{side}-preview-back-iters", type=int, default=None,
+                       help=f"stage 2 budget (back pairs) of {name}'s leads-first Team Preview (default 500)")
     m.add_argument("--timeout", type=int, default=1800)
     m.add_argument("--out", type=Path, required=True)
     n = sub.add_parser("noise", help="self-play battle noise measurement on fixed top-50 team pairs")
@@ -485,7 +548,13 @@ def main():
     n.add_argument("--iterations", type=int, default=0)
     n.add_argument("--timeout", type=int, default=1800)
     n.add_argument("--out", type=Path, required=True)
-    args = ap.parse_args()
+    return ap
+
+
+def main():
+    args = make_parser().parse_args()
+    if args.command == "match":
+        sides = {side: side_budget(args, side) for side in ("x", "y")}
     if args.command == "spreads":
         build_spreads()
         return
@@ -518,7 +587,8 @@ def main():
                                                   "true_matchup_sd", "icc", "label_se_49", "split_half_r", "fallbacks")}),
               flush=True)
         os._exit(0)
-    jobs = schedule({"policy": args.x, **spec}, {"policy": args.y, **spec}, args.pairs, args.seed)
+    jobs = schedule({"policy": args.x, **spec, **sides["x"]["agent"]}, {"policy": args.y, **spec, **sides["y"]["agent"]},
+                    args.pairs, args.seed)
     args.out.mkdir(parents=True, exist_ok=True)
     done_ids = set()
     if (args.out / "battles.jsonl").exists():   # resume: keep finished battles, play the rest
@@ -526,6 +596,8 @@ def main():
     todo = [j for j in jobs if j["id"] not in done_ids]
     config = {"x": args.x, "y": args.y, "pairs": args.pairs, "seed": args.seed, "samples": args.samples,
               "ms": args.ms, "preview_ms": args.preview_ms, "iterations": args.iterations,
+              **{f"{side}_budget": b["record"] for side, b in sides.items()},
+              "engine": engine_binary(),
               "workers": args.workers, "concurrency": args.concurrency,
               "format": FORMAT, "git_head": git_head(), "foul_play_source": "pmariglia/foul-play 8f541f8, poke-engine f7b147f",
               "bc_checkpoint": "/tmp/bc_100.zip", "opponents": "top-50 meta teams, slots shuffled per pair",
