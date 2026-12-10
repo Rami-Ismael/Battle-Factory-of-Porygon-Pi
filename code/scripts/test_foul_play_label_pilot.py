@@ -87,6 +87,18 @@ class Pilot(unittest.TestCase):
             self.assertEqual(first["team_ids"], again["team_ids"])
             with self.assertRaises(ValueError): P.sample(self.con, out, n=5, seed=2)
 
+    def test_extended_draw_holds_only_the_teams_the_smaller_draw_lacks(self):
+        split = (self.meta[:3], self.meta[3:])
+        root = Path(self.d.name)
+        with mock.patch.object(P, "meta_split", lambda con: split):
+            small = P.sample(self.con, root / "small", n=3, seed=1)
+            big = P.sample(self.con, root / "big", n=6, seed=1, extends=root / "small" / "pilot_teams.json")
+            pool = P.eligible(self.con, self.meta, H.team_ids(self.con))
+            self.assertEqual(sorted(small["team_ids"] + big["team_ids"]), P.draw(pool, 6, 1))
+            self.assertFalse(set(small["team_ids"]) & set(big["team_ids"]))
+            with self.assertRaises(ValueError):                    # another seed's draw does not contain it
+                P.sample(self.con, root / "other", n=6, seed=2, extends=root / "small" / "pilot_teams.json")
+
     def test_first_two_reads_the_row_side_and_skips_failed_games(self):
         games = {(3, 9): {0: 1.0, 2: 0.0, 3: 0.5}}                # game 1 failed
         self.assertEqual(P.first_two(games, 3, 9), (1.0, 0.0))
