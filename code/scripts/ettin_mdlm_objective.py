@@ -20,13 +20,17 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
+import torch.utils.checkpoint
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+_SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
+for _d in (_SCRIPTS_DIR, _SRC_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
 import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
+from phase_timer import PhaseTimer
 
 LOSS_WEIGHTINGS: tuple[str, ...] = ('inv_t', 'uniform')
 DEFAULT_MASK_MIX: tuple[float, float, float] = (0.0, 0.0, 1.0)
@@ -317,6 +321,75 @@ def _chunk_lm_head_ce_step(
     return ce_c, loss_c
 
 
+def _chunked_head_forward_and_local_backward(
+    base: torch.nn.Module,
+    compiled_fn: Any,
+    h_masked: torch.Tensor,
+    labels_m: torch.Tensor,
+    weights_m: torch.Tensor,
+    denom: torch.Tensor,
+    *,
+    device: torch.device,
+    use_amp_bf16: bool,
+    step: int,
+    scale_f: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    n_masked = int(h_masked.shape[0])
+    loss_sum = torch.zeros((), device=device, dtype=torch.float32)
+    ce_chunks: list[torch.Tensor] = []
+    grad_chunks: list[torch.Tensor] = []
+    for start in range(0, n_masked, step):
+        end = min(start + step, n_masked)
+        h_c = h_masked[start:end].detach().requires_grad_(True)
+        use_comp = compiled_fn is not None and (end - start) == step
+        ce_c, loss_c = _chunk_lm_head_ce_step(
+            base,
+            compiled_fn,
+            h_c,
+            labels_m[start:end],
+            weights_m[start:end],
+            denom,
+            device=device,
+            use_amp_bf16=use_amp_bf16,
+            use_compiled=use_comp,
+        )
+        loss_sum = loss_sum + loss_c.detach()
+        (loss_c * scale_f).backward()
+        assert h_c.grad is not None
+        grad_chunks.append(h_c.grad)
+        ce_chunks.append(ce_c.detach())
+    return loss_sum, torch.cat(ce_chunks, dim=0), torch.cat(grad_chunks, dim=0)
+
+
+def _chunked_empty_lm_head_ce(
+    base: torch.nn.Module,
+    h_masked: torch.Tensor,
+    *,
+    device: torch.device,
+    use_amp_bf16: bool,
+    backward_scale: float | None,
+    timer: PhaseTimer | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    empty_ce = torch.empty((0,), device=device, dtype=torch.float32)
+    if timer is None:
+        with _amp_context(device, use_amp_bf16):
+            empty_logits = base.decoder(base.head(h_masked))
+        zero_loss = empty_logits.sum().float() * 0.0
+    else:
+        with timer.span('lm_head_and_ce_fwd'):
+            with _amp_context(device, use_amp_bf16):
+                empty_logits = base.decoder(base.head(h_masked))
+            zero_loss = empty_logits.sum().float() * 0.0
+    if backward_scale is not None and zero_loss.requires_grad:
+        if timer is None:
+            zero_loss.backward()
+        else:
+            with timer.span('backward'):
+                zero_loss.backward()
+        return zero_loss.detach(), empty_ce
+    return zero_loss, empty_ce
+
+
 def _chunked_lm_head_ce(
     model: torch.nn.Module,
     h_masked: torch.Tensor,
@@ -328,51 +401,40 @@ def _chunked_lm_head_ce(
     use_amp_bf16: bool,
     chunk_tokens: int,
     backward_scale: float | None,
+    timer: PhaseTimer | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Zero-recomputation chunked LM-head + float32 CE over masked tokens with zero per-chunk syncs (`#622`)."""
     base = eckpt.unwrap_compiled_model(model)
     n_masked = int(h_masked.shape[0])
     if n_masked == 0:
-        empty_ce = torch.empty((0,), device=device, dtype=torch.float32)
-        with _amp_context(device, use_amp_bf16):
-            empty_logits = base.decoder(base.head(h_masked))
-        zero_loss = empty_logits.sum().float() * 0.0
-        if backward_scale is not None and zero_loss.requires_grad:
-            zero_loss.backward()
-            return zero_loss.detach(), empty_ce
-        return zero_loss, empty_ce
+        return _chunked_empty_lm_head_ce(
+            base, h_masked, device=device, use_amp_bf16=use_amp_bf16,
+            backward_scale=backward_scale, timer=timer,
+        )
 
     step = max(1, int(chunk_tokens))
     compiled_fn = eckpt.get_compiled_chunk_head_ce(base)
 
     if backward_scale is not None:
-        loss_sum = torch.zeros((), device=device, dtype=torch.float32)
         scale_f = float(backward_scale)
-        ce_chunks: list[torch.Tensor] = []
-        grad_chunks: list[torch.Tensor] = []
-        for start in range(0, n_masked, step):
-            end = min(start + step, n_masked)
-            h_c = h_masked[start:end].detach().requires_grad_(True)
-            use_comp = compiled_fn is not None and (end - start) == step
-            ce_c, loss_c = _chunk_lm_head_ce_step(
-                base,
-                compiled_fn,
-                h_c,
-                labels_m[start:end],
-                weights_m[start:end],
-                denom,
-                device=device,
-                use_amp_bf16=use_amp_bf16,
-                use_compiled=use_comp,
+        if timer is None:
+            loss_sum, ce_all, grad_h = _chunked_head_forward_and_local_backward(
+                base, compiled_fn, h_masked, labels_m, weights_m, denom,
+                device=device, use_amp_bf16=use_amp_bf16, step=step, scale_f=scale_f,
             )
-            loss_sum = loss_sum + loss_c.detach()
-            (loss_c * scale_f).backward()
-            assert h_c.grad is not None
-            grad_chunks.append(h_c.grad)
-            ce_chunks.append(ce_c.detach())
+        else:
+            with timer.span('lm_head_and_ce_fwd'):
+                loss_sum, ce_all, grad_h = _chunked_head_forward_and_local_backward(
+                    base, compiled_fn, h_masked, labels_m, weights_m, denom,
+                    device=device, use_amp_bf16=use_amp_bf16, step=step, scale_f=scale_f,
+                )
         if h_masked.requires_grad:
-            h_masked.backward(torch.cat(grad_chunks, dim=0))
-        return loss_sum, torch.cat(ce_chunks, dim=0)
+            if timer is None:
+                h_masked.backward(grad_h)
+            else:
+                with timer.span('backward'):
+                    h_masked.backward(grad_h)
+        return loss_sum, ce_all
 
     if not torch.is_grad_enabled():
         loss_sum = torch.zeros((), device=device, dtype=torch.float32)
@@ -428,28 +490,25 @@ def _chunked_lm_head_ce(
     return torch.stack(loss_terms).sum(), torch.cat(ce_chunks, dim=0)
 
 
-def _compute_mdlm_loss_device(
-    model: torch.nn.Module,
+def _prepare_masked_step_tensors(
     batch: edata.EttinBatch,
     *,
     mask_id: int,
-    t_values: torch.Tensor | None = None,
-    u_mask: torch.Tensor | None = None,
-    generator: torch.Generator | None = None,
-    use_amp_bf16: bool = False,
-    track_strata: bool = False,
-    loss_weighting: str = 'inv_t',
-    field_type_ids: torch.Tensor | None = None,
-    strata_t: Sequence[float] = edata.VAL_STRATA_T,
-    ce_chunk_tokens: int = 0,
-    backward_scale: float | None = None,
-) -> _DeviceLossOutput:
-    """Single-forward absorbing MDLM loss with device-resident stat accumulation and optional chunked LM-head CE.
-
-    Shares a single `torch.nonzero(masked_mask, as_tuple=True)` call across hidden selection, labels, weights,
-    padding, and stratum bucketing. When `ce_chunk_tokens > 0` and `backward_scale` is set, runs zero-recomputation
-    chunked LM-head CE backward in-place with zero per-chunk GPU-CPU syncs (`#622`).
-    """
+    t_values: torch.Tensor | None,
+    u_mask: torch.Tensor | None,
+    generator: torch.Generator | None,
+    loss_weighting: str,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
     device = batch.input_ids.device
     batch_size, seq_len = batch.input_ids.shape
     maskable = batch.labels != -100
@@ -463,7 +522,6 @@ def _compute_mdlm_loss_device(
         if u_mask is None
         else u_mask.to(device=device, dtype=torch.float32, non_blocking=(device.type == 'cuda' and u_mask.is_pinned()))
     )
-
     masked_mask = (u < t.unsqueeze(1).expand(batch_size, seq_len)) & maskable
     noised_ids = torch.where(masked_mask, torch.full_like(batch.input_ids, int(mask_id)), batch.input_ids)
     eligible_count_t = maskable.sum(dtype=torch.int64)
@@ -472,36 +530,25 @@ def _compute_mdlm_loss_device(
     labels_m = batch.labels[row_idx, col_idx]
     token_w = _row_loss_weights(t, loss_weighting)[row_idx]
     denom = eligible_count_t.to(dtype=torch.float32).clamp_min(1.0)
+    return t, noised_ids, eligible_count_t, masked_count_t, row_idx, col_idx, labels_m, token_w, denom
 
-    if _can_chunk_lm_head(model, ce_chunk_tokens):
-        with _amp_context(device, use_amp_bf16):
-            hidden = eckpt.backbone_hidden(
-                model, noised_ids, batch.attention_mask, unpadded=batch.all_unpadded,
-            )
-        h_masked = hidden[row_idx, col_idx]
-        loss, token_ce = _chunked_lm_head_ce(
-            model,
-            h_masked,
-            labels_m,
-            token_w,
-            denom,
-            device=device,
-            use_amp_bf16=use_amp_bf16,
-            chunk_tokens=ce_chunk_tokens,
-            backward_scale=backward_scale,
-        )
-        weighted_nll = token_ce * token_w
-    else:
-        with _amp_context(device, use_amp_bf16):
-            logits_masked = eckpt.sparse_slot_logits(
-                model, noised_ids, batch.attention_mask, (row_idx, col_idx), unpadded=batch.all_unpadded,
-            )
-        token_ce = F.cross_entropy(logits_masked.float(), labels_m, reduction='none')
-        weighted_nll = token_ce * token_w
-        loss = weighted_nll.sum() / denom
-        if backward_scale is not None:
-            (loss * float(backward_scale)).backward()
 
+def _build_device_loss_output(
+    batch: edata.EttinBatch,
+    *,
+    loss: torch.Tensor,
+    token_ce: torch.Tensor,
+    weighted_nll: torch.Tensor,
+    t: torch.Tensor,
+    row_idx: torch.Tensor,
+    col_idx: torch.Tensor,
+    eligible_count_t: torch.Tensor,
+    masked_count_t: torch.Tensor,
+    track_strata: bool,
+    strata_t: Sequence[float],
+    field_type_ids: torch.Tensor | None,
+) -> _DeviceLossOutput:
+    device = batch.input_ids.device
     is_pad = batch.slot_pad_mask[row_idx, col_idx]
     is_val = ~is_pad
     acc_dtype = _acc_float_dtype(device)
@@ -545,6 +592,170 @@ def _compute_mdlm_loss_device(
         t_band_field_ce=tbf_ce,
         t_band_field_counts=tbf_counts,
     )
+
+
+def _compute_mdlm_loss_device(
+    model: torch.nn.Module,
+    batch: edata.EttinBatch,
+    *,
+    mask_id: int,
+    t_values: torch.Tensor | None = None,
+    u_mask: torch.Tensor | None = None,
+    generator: torch.Generator | None = None,
+    use_amp_bf16: bool = False,
+    track_strata: bool = False,
+    loss_weighting: str = 'inv_t',
+    field_type_ids: torch.Tensor | None = None,
+    strata_t: Sequence[float] = edata.VAL_STRATA_T,
+    ce_chunk_tokens: int = 0,
+    backward_scale: float | None = None,
+    timer: PhaseTimer | None = None,
+) -> _DeviceLossOutput:
+    """Single-forward absorbing MDLM loss with device-resident stat accumulation and optional chunked LM-head CE.
+
+    Shares a single `torch.nonzero(masked_mask, as_tuple=True)` call across hidden selection, labels, weights,
+    padding, and stratum bucketing. When `ce_chunk_tokens > 0` and `backward_scale` is set, runs zero-recomputation
+    chunked LM-head CE backward in-place with zero per-chunk GPU-CPU syncs (`#622`).
+    """
+    device = batch.input_ids.device
+    if timer is None:
+        t, noised_ids, eligible_count_t, masked_count_t, row_idx, col_idx, labels_m, token_w, denom = (
+            _prepare_masked_step_tensors(
+                batch,
+                mask_id=mask_id,
+                t_values=t_values,
+                u_mask=u_mask,
+                generator=generator,
+                loss_weighting=loss_weighting,
+            )
+        )
+    else:
+        with timer.span('noise_and_mask_prep'):
+            t, noised_ids, eligible_count_t, masked_count_t, row_idx, col_idx, labels_m, token_w, denom = (
+                _prepare_masked_step_tensors(
+                    batch,
+                    mask_id=mask_id,
+                    t_values=t_values,
+                    u_mask=u_mask,
+                    generator=generator,
+                    loss_weighting=loss_weighting,
+                )
+            )
+
+    if _can_chunk_lm_head(model, ce_chunk_tokens):
+        if timer is None:
+            with _amp_context(device, use_amp_bf16):
+                hidden = eckpt.backbone_hidden(
+                    model, noised_ids, batch.attention_mask, unpadded=batch.all_unpadded,
+                )
+            h_masked = hidden[row_idx, col_idx]
+            loss, token_ce = _chunked_lm_head_ce(
+                model,
+                h_masked,
+                labels_m,
+                token_w,
+                denom,
+                device=device,
+                use_amp_bf16=use_amp_bf16,
+                chunk_tokens=ce_chunk_tokens,
+                backward_scale=backward_scale,
+            )
+        else:
+            with timer.span('modernbert_backbone_fwd'):
+                with _amp_context(device, use_amp_bf16):
+                    hidden = eckpt.backbone_hidden(
+                        model, noised_ids, batch.attention_mask, unpadded=batch.all_unpadded,
+                    )
+            h_masked = hidden[row_idx, col_idx]
+            if backward_scale is not None:
+                loss, token_ce = _chunked_lm_head_ce(
+                    model,
+                    h_masked,
+                    labels_m,
+                    token_w,
+                    denom,
+                    device=device,
+                    use_amp_bf16=use_amp_bf16,
+                    chunk_tokens=ce_chunk_tokens,
+                    backward_scale=backward_scale,
+                    timer=timer,
+                )
+            else:
+                with timer.span('lm_head_and_ce_fwd'):
+                    loss, token_ce = _chunked_lm_head_ce(
+                        model,
+                        h_masked,
+                        labels_m,
+                        token_w,
+                        denom,
+                        device=device,
+                        use_amp_bf16=use_amp_bf16,
+                        chunk_tokens=ce_chunk_tokens,
+                        backward_scale=None,
+                    )
+        weighted_nll = token_ce * token_w
+    elif timer is None:
+        with _amp_context(device, use_amp_bf16):
+            logits_masked = eckpt.sparse_slot_logits(
+                model, noised_ids, batch.attention_mask, (row_idx, col_idx), unpadded=batch.all_unpadded,
+            )
+        token_ce = F.cross_entropy(logits_masked.float(), labels_m, reduction='none')
+        weighted_nll = token_ce * token_w
+        loss = weighted_nll.sum() / denom
+        if backward_scale is not None:
+            (loss * float(backward_scale)).backward()
+    else:
+        base = eckpt.unwrap_compiled_model(model)
+        has_split_head = hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder')
+        with timer.span('modernbert_backbone_fwd'):
+            with _amp_context(device, use_amp_bf16):
+                if has_split_head:
+                    hidden_or_logits = eckpt.backbone_hidden(
+                        base, noised_ids, batch.attention_mask, unpadded=batch.all_unpadded,
+                    )
+                else:
+                    hidden_or_logits = base(input_ids=noised_ids, attention_mask=batch.attention_mask).logits
+        with timer.span('lm_head_and_ce_fwd'):
+            with _amp_context(device, use_amp_bf16):
+                selected = hidden_or_logits[row_idx, col_idx]
+                logits_masked = base.decoder(base.head(selected)) if has_split_head else selected
+            token_ce = F.cross_entropy(logits_masked.float(), labels_m, reduction='none')
+            weighted_nll = token_ce * token_w
+            loss = weighted_nll.sum() / denom
+        if backward_scale is not None:
+            with timer.span('backward'):
+                (loss * float(backward_scale)).backward()
+
+    if timer is None:
+        return _build_device_loss_output(
+            batch,
+            loss=loss,
+            token_ce=token_ce,
+            weighted_nll=weighted_nll,
+            t=t,
+            row_idx=row_idx,
+            col_idx=col_idx,
+            eligible_count_t=eligible_count_t,
+            masked_count_t=masked_count_t,
+            track_strata=track_strata,
+            strata_t=strata_t,
+            field_type_ids=field_type_ids,
+        )
+    with timer.span('loss_sync_and_stratum_bucketing'):
+        return _build_device_loss_output(
+            batch,
+            loss=loss,
+            token_ce=token_ce,
+            weighted_nll=weighted_nll,
+            t=t,
+            row_idx=row_idx,
+            col_idx=col_idx,
+            eligible_count_t=eligible_count_t,
+            masked_count_t=masked_count_t,
+            track_strata=track_strata,
+            strata_t=strata_t,
+            field_type_ids=field_type_ids,
+        )
 
 
 def _materialize_loss_output(dev_out: _DeviceLossOutput) -> EttinLossOutput:
@@ -1006,6 +1217,48 @@ class EttinMdlmObjective:
         )
         return _StepNoiseDraw(t=t, u=u)
 
+    def _run_step_microbatch(
+        self,
+        model: torch.nn.Module,
+        step_batch: edata.EttinBatch,
+        draw: _StepNoiseDraw,
+        micro_start: int,
+        micro_end: int,
+        *,
+        step_rows: float,
+        non_blocking: bool,
+        backward: bool,
+        track_strata: bool,
+        step_acc: LossAccumulator,
+        timer: PhaseTimer | None,
+    ) -> torch.Tensor:
+        if timer is None:
+            chunk = step_batch.slice(micro_start, micro_end, device=self.device, non_blocking=non_blocking)
+        else:
+            with timer.span('h2d_transfer'):
+                chunk = step_batch.slice(micro_start, micro_end, device=self.device, non_blocking=non_blocking)
+        chunk_draw = draw.slice(micro_start, micro_end)
+        bwd_scale = (float(micro_end - micro_start) / step_rows) if backward else None
+        dev_out = _compute_mdlm_loss_device(
+            model,
+            chunk,
+            mask_id=self.batcher.mask_id,
+            t_values=chunk_draw.t,
+            u_mask=chunk_draw.u,
+            use_amp_bf16=self.use_amp_bf16,
+            track_strata=track_strata,
+            loss_weighting=self.loss_weighting,
+            ce_chunk_tokens=self.ce_chunk_tokens,
+            backward_scale=bwd_scale,
+            timer=timer,
+        )
+        if timer is None:
+            step_acc.add_device(dev_out)
+            return torch.isfinite(dev_out.loss.detach())
+        with timer.span('loss_sync_and_stratum_bucketing'):
+            step_acc.add_device(dev_out)
+            return torch.isfinite(dev_out.loss.detach())
+
     def accumulate_step(
         self,
         model: torch.nn.Module,
@@ -1018,6 +1271,7 @@ class EttinMdlmObjective:
         track_strata: bool = True,
         fixed_t: float | None = None,
         materialize_metrics: bool = True,
+        timer: PhaseTimer | None = None,
     ) -> StepResult:
         """Draw global-step noise once, accumulate gradients/metrics on-device, and check finiteness at step boundary.
 
@@ -1028,7 +1282,11 @@ class EttinMdlmObjective:
         if mb < 1:
             raise ValueError(f'micro_batch must be >= 1, got {micro_batch}')
         step_n, seq_len = int(step_batch.input_ids.shape[0]), int(step_batch.input_ids.shape[1])
-        draw = self._draw_step_noise(step_n, seq_len, generator=generator, fixed_t=fixed_t)
+        if timer is None:
+            draw = self._draw_step_noise(step_n, seq_len, generator=generator, fixed_t=fixed_t)
+        else:
+            with timer.span('noise_and_mask_prep'):
+                draw = self._draw_step_noise(step_n, seq_len, generator=generator, fixed_t=fixed_t)
         step_acc = LossAccumulator()
         step_rows = float(max(step_n, 1))
         non_blocking = self.device.type == 'cuda' and step_batch.is_pinned
@@ -1036,31 +1294,25 @@ class EttinMdlmObjective:
 
         for micro_start in range(0, step_n, mb):
             micro_end = min(micro_start + mb, step_n)
-            chunk = step_batch.slice(micro_start, micro_end, device=self.device, non_blocking=non_blocking)
-            chunk_draw = draw.slice(micro_start, micro_end)
-            bwd_scale = (float(micro_end - micro_start) / step_rows) if backward else None
-            dev_out = _compute_mdlm_loss_device(
-                model,
-                chunk,
-                mask_id=self.batcher.mask_id,
-                t_values=chunk_draw.t,
-                u_mask=chunk_draw.u,
-                use_amp_bf16=self.use_amp_bf16,
-                track_strata=track_strata,
-                loss_weighting=self.loss_weighting,
-                ce_chunk_tokens=self.ce_chunk_tokens,
-                backward_scale=bwd_scale,
+            chunk_finite = self._run_step_microbatch(
+                model, step_batch, draw, micro_start, micro_end,
+                step_rows=step_rows, non_blocking=non_blocking,
+                backward=backward, track_strata=track_strata, step_acc=step_acc, timer=timer,
             )
-            chunk_finite = torch.isfinite(dev_out.loss.detach())
             step_finite_t = chunk_finite if step_finite_t is None else (step_finite_t & chunk_finite)
-            step_acc.add_device(dev_out)
 
-        if step_finite_t is not None and not bool(step_finite_t.item()):
+        if timer is None:
+            is_finite = step_finite_t is None or bool(step_finite_t.item())
+            if is_finite and acc is not None:
+                acc.add_accumulator(step_acc)
+        else:
+            with timer.span('loss_sync_and_stratum_bucketing'):
+                is_finite = step_finite_t is None or bool(step_finite_t.item())
+                if is_finite and acc is not None:
+                    acc.add_accumulator(step_acc)
+        if not is_finite:
             model.zero_grad(set_to_none=True)
             return _nan_step_result()
-
-        if acc is not None:
-            acc.add_accumulator(step_acc)
 
         if not materialize_metrics:
             return StepResult(
@@ -1126,27 +1378,17 @@ class EttinMdlmObjective:
             self._val_cache.popitem(last=False)
         return built
 
-    def _eval_cached_val_batch(
+    def _transfer_cached_val_batch(
         self,
-        model: torch.nn.Module,
         cache: _CachedValDataset,
         stratum: _CachedValStratum,
         start: int,
         end: int,
-        *,
-        w_scalar: torch.Tensor,
-        attn_cache: dict[int, torch.Tensor],
-        can_chunk: bool,
-        acc_dtype: torch.dtype,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
-        c0 = int(stratum.row_offsets[start])
-        c1 = int(stratum.row_offsets[end])
-        n_masked = c1 - c0
-        if n_masked == 0:
-            return None
+        c0: int,
+        c1: int,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         device = self.device
         nb = cache.pinned
-        bsz = end - start
         input_ids_dev = cache.input_ids[start:end].to(device=device, non_blocking=nb)
         masked_dev = stratum.masked_mask[start:end].to(device=device, non_blocking=nb)
         noised_ids = torch.where(masked_dev, torch.full_like(input_ids_dev, int(self.batcher.mask_id)), input_ids_dev)
@@ -1154,16 +1396,24 @@ class EttinMdlmObjective:
         col_idx_dev = stratum.col_idx[c0:c1].to(device=device, non_blocking=nb).to(dtype=torch.long)
         labels_m = stratum.labels_m[c0:c1].to(device=device, non_blocking=nb).to(dtype=torch.long)
         is_pad = stratum.is_pad_m[c0:c1].to(device=device, non_blocking=nb)
-        token_w = w_scalar.expand(n_masked)
+        return noised_ids, row_idx_dev, col_idx_dev, labels_m, is_pad
 
-        attn_mask = attn_cache.get(bsz)
-        if attn_mask is None:
-            attn_mask = torch.ones((bsz, self.batcher.seq_len), device=device, dtype=torch.long)
-            attn_cache[bsz] = attn_mask
-
-        elig_b = max(1, int(cache.eligible_offsets[end] - cache.eligible_offsets[start]))
-        denom = torch.tensor(float(elig_b), device=device, dtype=torch.float32)
-
+    def _forward_and_stats_cached_val_batch(
+        self,
+        model: torch.nn.Module,
+        noised_ids: torch.Tensor,
+        attn_mask: torch.Tensor,
+        row_idx_dev: torch.Tensor,
+        col_idx_dev: torch.Tensor,
+        labels_m: torch.Tensor,
+        is_pad: torch.Tensor,
+        token_w: torch.Tensor,
+        denom: torch.Tensor,
+        *,
+        can_chunk: bool,
+        acc_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        device = self.device
         if can_chunk:
             with _amp_context(device, self.use_amp_bf16):
                 hidden = eckpt.backbone_hidden(model, noised_ids, attn_mask, unpadded=True)
@@ -1214,12 +1464,64 @@ class EttinMdlmObjective:
         tbf_cnt.scatter_add_(0, buckets, valid.to(dtype=torch.int64))
         return float_sums, int_counts, tbf_ce, tbf_cnt
 
+    def _eval_cached_val_batch(
+        self,
+        model: torch.nn.Module,
+        cache: _CachedValDataset,
+        stratum: _CachedValStratum,
+        start: int,
+        end: int,
+        *,
+        w_scalar: torch.Tensor,
+        attn_cache: dict[int, torch.Tensor],
+        can_chunk: bool,
+        acc_dtype: torch.dtype,
+        timer: PhaseTimer | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None:
+        c0 = int(stratum.row_offsets[start])
+        c1 = int(stratum.row_offsets[end])
+        n_masked = c1 - c0
+        if n_masked == 0:
+            return None
+        device = self.device
+        bsz = end - start
+        attn_mask = attn_cache.get(bsz)
+        if attn_mask is None:
+            attn_mask = torch.ones((bsz, self.batcher.seq_len), device=device, dtype=torch.long)
+            attn_cache[bsz] = attn_mask
+
+        if timer is None:
+            noised_ids, row_idx_dev, col_idx_dev, labels_m, is_pad = self._transfer_cached_val_batch(
+                cache, stratum, start, end, c0, c1,
+            )
+        else:
+            with timer.span('val_h2d_transfer'):
+                noised_ids, row_idx_dev, col_idx_dev, labels_m, is_pad = self._transfer_cached_val_batch(
+                    cache, stratum, start, end, c0, c1,
+                )
+
+        token_w = w_scalar.expand(n_masked)
+        elig_b = max(1, int(cache.eligible_offsets[end] - cache.eligible_offsets[start]))
+        denom = torch.tensor(float(elig_b), device=device, dtype=torch.float32)
+
+        if timer is None:
+            return self._forward_and_stats_cached_val_batch(
+                model, noised_ids, attn_mask, row_idx_dev, col_idx_dev, labels_m, is_pad,
+                token_w, denom, can_chunk=can_chunk, acc_dtype=acc_dtype,
+            )
+        with timer.span('val_model_fwd_and_ce'):
+            return self._forward_and_stats_cached_val_batch(
+                model, noised_ids, attn_mask, row_idx_dev, col_idx_dev, labels_m, is_pad,
+                token_w, denom, can_chunk=can_chunk, acc_dtype=acc_dtype,
+            )
+
     def _evaluate_val_cached(
         self,
         model: torch.nn.Module,
         cache: _CachedValDataset,
         *,
         batch_size: int,
+        timer: PhaseTimer | None = None,
     ) -> tuple[dict[str, dict[str, Any]], LossAccumulator]:
         device = self.device
         n_rows = int(cache.input_ids.shape[0])
@@ -1250,6 +1552,7 @@ class EttinMdlmObjective:
                 res = self._eval_cached_val_batch(
                     model, cache, stratum, start, end,
                     w_scalar=w_scalar, attn_cache=attn_cache, can_chunk=can_chunk, acc_dtype=acc_dtype,
+                    timer=timer,
                 )
                 if res is None:
                     continue
@@ -1312,21 +1615,35 @@ class EttinMdlmObjective:
         shuffle_slots: bool = True,
         shuffle_moves: bool | None = None,
         use_cache: bool = True,
+        timer: PhaseTimer | None = None,
     ) -> dict[str, Any]:
         """Deterministic 8-stratum fixed-`t` validation invariant to `batch_size`, with `(t_band, field)` CE."""
         was_training = model.training
         model.eval()
         eff_shuffle_moves = shuffle_slots if shuffle_moves is None else bool(shuffle_moves)
         if use_cache:
-            cache = self.prepare_val_cache(
-                val_x,
-                val_w,
-                strata_t=strata_t,
-                base_seed=base_seed,
-                shuffle_slots=shuffle_slots,
-                shuffle_moves=eff_shuffle_moves,
+            if timer is None:
+                cache = self.prepare_val_cache(
+                    val_x,
+                    val_w,
+                    strata_t=strata_t,
+                    base_seed=base_seed,
+                    shuffle_slots=shuffle_slots,
+                    shuffle_moves=eff_shuffle_moves,
+                )
+            else:
+                with timer.span('val_cache_lookup'):
+                    cache = self.prepare_val_cache(
+                        val_x,
+                        val_w,
+                        strata_t=strata_t,
+                        base_seed=base_seed,
+                        shuffle_slots=shuffle_slots,
+                        shuffle_moves=eff_shuffle_moves,
+                    )
+            per_stratum, total_acc = self._evaluate_val_cached(
+                model, cache, batch_size=int(batch_size), timer=timer,
             )
-            per_stratum, total_acc = self._evaluate_val_cached(model, cache, batch_size=int(batch_size))
         else:
             total_acc = LossAccumulator()
             per_stratum = {}
@@ -1354,16 +1671,32 @@ class EttinMdlmObjective:
                     if use_pin:
                         u_mask = u_mask.pin_memory()
                     t_vec = torch.full((end - start,), float(t_val), device=self.device, dtype=torch.float32)
-                    dev_out = _compute_mdlm_loss_device(
-                        model,
-                        batch.to(self.device, non_blocking=use_pin),
-                        mask_id=self.batcher.mask_id,
-                        t_values=t_vec,
-                        u_mask=u_mask,
-                        use_amp_bf16=self.use_amp_bf16,
-                        field_type_ids=self._field_type_ids,
-                        ce_chunk_tokens=self.ce_chunk_tokens,
-                    )
+                    if timer is None:
+                        batch_dev = batch.to(self.device, non_blocking=use_pin)
+                        dev_out = _compute_mdlm_loss_device(
+                            model,
+                            batch_dev,
+                            mask_id=self.batcher.mask_id,
+                            t_values=t_vec,
+                            u_mask=u_mask,
+                            use_amp_bf16=self.use_amp_bf16,
+                            field_type_ids=self._field_type_ids,
+                            ce_chunk_tokens=self.ce_chunk_tokens,
+                        )
+                    else:
+                        with timer.span('val_h2d_transfer'):
+                            batch_dev = batch.to(self.device, non_blocking=use_pin)
+                        with timer.span('val_model_fwd_and_ce'):
+                            dev_out = _compute_mdlm_loss_device(
+                                model,
+                                batch_dev,
+                                mask_id=self.batcher.mask_id,
+                                t_values=t_vec,
+                                u_mask=u_mask,
+                                use_amp_bf16=self.use_amp_bf16,
+                                field_type_ids=self._field_type_ids,
+                                ce_chunk_tokens=self.ce_chunk_tokens,
+                            )
                     s_acc.add_device(dev_out)
                 # Finalize each stratum into Python float64 first, then merge into total_acc (0 extra syncs,
                 # eliminates cross-stratum float32 drift on Apple MPS).

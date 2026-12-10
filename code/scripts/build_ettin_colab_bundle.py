@@ -65,6 +65,7 @@ REPO_SCRIPT_FILES: tuple[str, ...] = (
 )
 REPO_SRC_FILES: tuple[str, ...] = (
     'cuda_vram_autotune.py',
+    'phase_timer.py',
     'team_codec.py',
     'lr_schedule84.py',
     'early_stopping.py',

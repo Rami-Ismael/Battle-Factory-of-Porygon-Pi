@@ -337,7 +337,8 @@ class StepBatchPrefetcher:
             self._thread = None
 
 
-def _tile_rows(rows_x: np.ndarray, rows_w: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
+def tile_rows(rows_x: np.ndarray, rows_w: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
+    """Slice or cyclically tile `(rows_x, rows_w)` to exactly `count` rows."""
     if len(rows_x) >= count:
         return rows_x[:count], rows_w[:count]
     reps = math.ceil(count / max(len(rows_x), 1))
@@ -367,7 +368,7 @@ def _make_train_vram_workload(
         model.zero_grad(set_to_none=True)
         try:
             with torch.random.fork_rng(**fork_kw):
-                sx, sw = _tile_rows(train_x, train_w, bsz)
+                sx, sw = tile_rows(train_x, train_w, bsz)
                 batch, _, _ = batcher.assemble(sx, sw, pin_memory=(objective.device.type == 'cuda'))
                 objective.accumulate_step(
                     model,
@@ -402,7 +403,7 @@ def _make_val_vram_workload(
         model.eval()
         try:
             with torch.no_grad(), torch.random.fork_rng(**fork_kw):
-                sx, sw = _tile_rows(val_x, val_w, bsz)
+                sx, sw = tile_rows(val_x, val_w, bsz)
                 batch, _, _ = batcher.assemble(sx, sw)
                 batch = batch.to(objective.device)
                 eobj.compute_mdlm_loss(

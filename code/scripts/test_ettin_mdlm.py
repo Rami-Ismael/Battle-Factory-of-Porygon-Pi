@@ -1450,6 +1450,7 @@ class ColabBundleBuilderTest(unittest.TestCase):
             self.assertIn('repo/code/scripts/ettin_mdlm_sample.py', names)
             self.assertIn('repo/code/scripts/ettin_mdlm_preflight.py', names)
             self.assertIn('repo/code/src/cuda_vram_autotune.py', names)
+            self.assertIn('repo/code/src/phase_timer.py', names)
             self.assertIn('repo/code/data/nats_check_1024.npz', names)
             self.assertIn('repo/code/data/ettin_17m_control_curve.json', names)
             self.assertIn('repo/code/src/wandb_tracking.py', names)
@@ -1462,7 +1463,8 @@ class ColabBundleBuilderTest(unittest.TestCase):
                 [
                     sys.executable, '-c',
                     'import sys; sys.path.insert(0, "scripts"); sys.path.insert(0, "src"); '
-                    'import cuda_vram_autotune, ettin_mdlm_checkpoint, ettin_mdlm_objective, ettin_mdlm_train, ettin_mdlm_preflight, ettin_mdlm_eval',
+                    'import cuda_vram_autotune, phase_timer, ettin_mdlm_checkpoint, ettin_mdlm_objective, '
+                    'ettin_mdlm_sample, ettin_mdlm_train, ettin_mdlm_preflight, ettin_mdlm_eval, ettin_mdlm_profile',
                 ],
                 cwd=str(extract_dir / 'repo/code'),
                 capture_output=True,

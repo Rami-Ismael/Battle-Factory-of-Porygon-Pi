@@ -445,6 +445,38 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
         self.assertIn(src_dir / 'showdown_validator.py', visited)
         self.assertIn(src_dir / 'matchup_cache_metrics.py', visited)
 
+    def test_modal_image_file_lists_cover_full_ast_import_closure_of_ettin_entrypoints(self) -> None:
+        import ettin_mdlm_modal as modal_runner
+
+        code_dir = Path(__file__).resolve().parents[1]
+        scripts_dir, src_dir = code_dir / 'scripts', code_dir / 'src'
+        shipped_scripts, shipped_src = set(modal_runner.SCRIPT_FILES), set(modal_runner.SRC_FILES)
+        seed_names = ('ettin_mdlm_train.py', 'ettin_mdlm_preflight.py', 'ettin_mdlm_eval.py', 'ettin_mdlm_profile.py')
+        for seed in seed_names:
+            self.assertIn(seed, shipped_scripts, f'Seed entrypoint missing from Modal SCRIPT_FILES: {seed}')
+        queue = [scripts_dir / seed for seed in seed_names]
+        visited: set[Path] = set()
+        missing_scripts: set[str] = set()
+        missing_src: set[str] = set()
+        while queue:
+            cur = queue.pop()
+            if cur in visited or not cur.exists():
+                continue
+            visited.add(cur)
+            for name in _all_import_names(cur):
+                s_path, src_path = scripts_dir / f'{name}.py', src_dir / f'{name}.py'
+                if s_path.exists():
+                    if s_path.name not in shipped_scripts:
+                        missing_scripts.add(s_path.name)
+                    queue.append(s_path)
+                elif src_path.exists():
+                    if src_path.name not in shipped_src:
+                        missing_src.add(src_path.name)
+                    queue.append(src_path)
+        self.assertEqual(missing_scripts, set(), f'Missing script(s) in Modal SCRIPT_FILES: {sorted(missing_scripts)}')
+        self.assertEqual(missing_src, set(), f'Missing src module(s) in Modal SRC_FILES: {sorted(missing_src)}')
+        self.assertIn(src_dir / 'phase_timer.py', visited)
+
     def test_committed_colab_notebook_matches_generator_and_persists_recipe(self) -> None:
         committed = Path(__file__).resolve().parents[1] / 'notebooks/train_ettin_17m_mdlm_colab.ipynb'
         with tempfile.TemporaryDirectory() as tmp:

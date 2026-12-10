@@ -1139,7 +1139,7 @@ def run_cuda_preflight(
     try:
         if compile_info['compiled']:
             rec_mb = int(recommended_batches['micro_batch'])
-            sx, sw = etrain._tile_rows(data['train_x'], data['train_w'], rec_mb)
+            sx, sw = etrain.tile_rows(data['train_x'], data['train_w'], rec_mb)
             compiled_batch, _, _ = batcher.assemble(sx, sw)
             model.train()
             model.zero_grad(set_to_none=True)

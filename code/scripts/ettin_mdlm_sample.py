@@ -43,6 +43,7 @@ import ettin_mdlm_data as edata
 import inplace_prompt_grid as ipg
 import masked_diffusion_memory_bench as memory_bench
 import masked_diffusion_text as diffusion_text
+from phase_timer import PhaseTimer
 import team_codec
 
 DEFAULT_LEGALITY_TEAMS = 64
@@ -154,41 +155,21 @@ def _autocast_ctx(device: torch.device, use_amp_bf16: bool):
     return contextlib.nullcontext()
 
 
-def _step_branch_log_probs(
-    model: torch.nn.Module,
-    x_cond: torch.Tensor,
-    x_uncond: torch.Tensor | None,
-    positions: torch.Tensor,
+def _select_hidden_positions(tensor: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+    if positions.ndim == 1:
+        return tensor.index_select(1, positions)
+    batch_idx = torch.arange(tensor.shape[0], device=tensor.device).unsqueeze(1)
+    return tensor[batch_idx, positions]
+
+
+def _finalize_branch_scores(
+    logits_cond: torch.Tensor,
+    logits_uncond: torch.Tensor | None,
     *,
     guidance: float,
     mask_id: int,
-    use_amp_bf16: bool,
-    need_branches: bool = False,
-    attn_mask: torch.Tensor | None = None,
+    need_branches: bool,
 ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-    """Compute guided scores (or raw no-mask logits when unguided) and optional normalized branch log-probs."""
-    device = x_cond.device
-    batch_size, seq_len = x_cond.shape
-    with _autocast_ctx(device, use_amp_bf16):
-        if x_uncond is not None:
-            both = torch.cat([x_cond, x_uncond], dim=0)
-            attn = (
-                attn_mask
-                if (attn_mask is not None and attn_mask.shape == (2 * batch_size, seq_len))
-                else torch.ones((2 * batch_size, seq_len), dtype=torch.long, device=device)
-            )
-            pos_both = positions if positions.ndim == 1 else torch.cat([positions, positions], dim=0)
-            both_logits = eckpt.sparse_slot_logits(model, both, attn, pos_both, unpadded=True)
-            logits_cond, logits_uncond = both_logits[:batch_size], both_logits[batch_size:]
-        else:
-            attn = (
-                attn_mask
-                if (attn_mask is not None and attn_mask.shape == (batch_size, seq_len))
-                else torch.ones((batch_size, seq_len), dtype=torch.long, device=device)
-            )
-            logits_cond = eckpt.sparse_slot_logits(model, x_cond, attn, positions, unpadded=True)
-            logits_uncond = None
-
     if not need_branches:
         if logits_uncond is not None and float(guidance) != 1.0:
             guided = apply_cfg_and_forbid_mask(logits_cond, logits_uncond, guidance=guidance, mask_id=mask_id)
@@ -215,6 +196,68 @@ def _step_branch_log_probs(
     lp_cond_nomask[..., mask_id] = -math.inf
     lp_cond_nomask = F.log_softmax(lp_cond_nomask, dim=-1)
     return guided, lp_cond_nomask, lp_uncond_nomask
+
+
+def _step_branch_log_probs(
+    model: torch.nn.Module,
+    x_cond: torch.Tensor,
+    x_uncond: torch.Tensor | None,
+    positions: torch.Tensor,
+    *,
+    guidance: float,
+    mask_id: int,
+    use_amp_bf16: bool,
+    need_branches: bool = False,
+    attn_mask: torch.Tensor | None = None,
+    timer: PhaseTimer | None = None,
+) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+    """Compute guided scores (or raw no-mask logits when unguided) and optional normalized branch log-probs."""
+    device = x_cond.device
+    batch_size, seq_len = x_cond.shape
+    if x_uncond is not None:
+        inp = torch.cat([x_cond, x_uncond], dim=0)
+        attn = (
+            attn_mask
+            if (attn_mask is not None and attn_mask.shape == (2 * batch_size, seq_len))
+            else torch.ones((2 * batch_size, seq_len), dtype=torch.long, device=device)
+        )
+        pos_eff = positions if positions.ndim == 1 else torch.cat([positions, positions], dim=0)
+    else:
+        inp = x_cond
+        attn = (
+            attn_mask
+            if (attn_mask is not None and attn_mask.shape == (batch_size, seq_len))
+            else torch.ones((batch_size, seq_len), dtype=torch.long, device=device)
+        )
+        pos_eff = positions
+
+    if timer is None:
+        with _autocast_ctx(device, use_amp_bf16):
+            all_logits = eckpt.sparse_slot_logits(model, inp, attn, pos_eff, unpadded=True)
+        logits_cond = all_logits[:batch_size] if x_uncond is not None else all_logits
+        logits_uncond = all_logits[batch_size:] if x_uncond is not None else None
+        return _finalize_branch_scores(
+            logits_cond, logits_uncond, guidance=guidance, mask_id=mask_id, need_branches=need_branches,
+        )
+
+    base = eckpt.unwrap_compiled_model(model)
+    has_split_head = hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder')
+    with timer.span('decode_backbone_fwd'):
+        with _autocast_ctx(device, use_amp_bf16):
+            if has_split_head:
+                hidden_or_logits = eckpt.backbone_hidden(base, inp, attn, unpadded=True)
+            else:
+                hidden_or_logits = base(input_ids=inp, attention_mask=attn).logits
+
+    with timer.span('decode_lm_head_and_cfg'):
+        with _autocast_ctx(device, use_amp_bf16):
+            selected = _select_hidden_positions(hidden_or_logits, pos_eff)
+            all_logits = base.decoder(base.head(selected)) if has_split_head else selected
+        logits_cond = all_logits[:batch_size] if x_uncond is not None else all_logits
+        logits_uncond = all_logits[batch_size:] if x_uncond is not None else None
+        return _finalize_branch_scores(
+            logits_cond, logits_uncond, guidance=guidance, mask_id=mask_id, need_branches=need_branches,
+        )
 
 
 def _step_guided_logits(
@@ -448,6 +491,7 @@ def _sample_random_step(
     collect_step_stats: bool,
     attn_mask: torch.Tensor | None,
     rand_cursor: int | None,
+    timer: PhaseTimer | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, dict[str, float | int | None] | None]:
     device = x_cond.device
     batch_size, num_slots = still_masked.shape
@@ -461,18 +505,31 @@ def _sample_random_step(
     guided_sub, lp_c_sub, lp_u_sub = _step_branch_log_probs(
         model, x_cond, x_uncond, slot_idx[chosen],
         guidance=guidance, mask_id=mask_id, use_amp_bf16=use_amp_bf16,
-        need_branches=collect_step_stats, attn_mask=attn_mask,
+        need_branches=collect_step_stats, attn_mask=attn_mask, timer=timer,
     )
-    picked, _, probs_sub = _draw_tokens_and_conf(
-        guided_sub,
-        temperature=temperature,
-        row_seeds_t=row_seeds_t,
-        slot_ids=chosen,
-        generator=generator,
-        step_idx=step_idx,
-        need_guided_conf=False,
-        need_drawn_probs=collect_step_stats,
-    )
+    if timer is None:
+        picked, _, probs_sub = _draw_tokens_and_conf(
+            guided_sub,
+            temperature=temperature,
+            row_seeds_t=row_seeds_t,
+            slot_ids=chosen,
+            generator=generator,
+            step_idx=step_idx,
+            need_guided_conf=False,
+            need_drawn_probs=collect_step_stats,
+        )
+    else:
+        with timer.span('decode_vectorized_sampling'):
+            picked, _, probs_sub = _draw_tokens_and_conf(
+                guided_sub,
+                temperature=temperature,
+                row_seeds_t=row_seeds_t,
+                slot_ids=chosen,
+                generator=generator,
+                step_idx=step_idx,
+                need_guided_conf=False,
+                need_drawn_probs=collect_step_stats,
+            )
     pos_in_step = torch.arange(k_eff, dtype=torch.long, device=device).unsqueeze(0)
     valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
     telemetry = None
@@ -487,14 +544,47 @@ def _sample_random_step(
     return chosen, picked, valid_pick, telemetry
 
 
+def _select_confidence_topk(
+    x0: torch.Tensor,
+    conf: torch.Tensor,
+    still_masked_eval: torch.Tensor | None,
+    still_masked: torch.Tensor,
+    rem_per_row: torch.Tensor,
+    eval_local: torch.Tensor | None,
+    masked_local: torch.Tensor | None,
+    *,
+    k_eff: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
+    device = x0.device
+    eff_conf = (
+        torch.where(still_masked_eval, conf, torch.full_like(conf, -math.inf))
+        if still_masked_eval is not None
+        else conf
+    )
+    k_top = min(k_eff, int(eff_conf.shape[1]))
+    chosen_eval = eff_conf.topk(k_top, dim=1).indices
+    picked = x0.gather(1, chosen_eval)
+    chosen = eval_local.gather(1, chosen_eval) if eval_local is not None else chosen_eval
+    pos_in_step = torch.arange(k_top, dtype=torch.long, device=device).unsqueeze(0)
+    valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
+    next_masked_local = (
+        _remove_chosen_from_masked_local(masked_local, chosen_eval) if masked_local is not None else None
+    )
+    return chosen_eval, chosen, picked, valid_pick, next_masked_local, eff_conf
+
+
 def _sample_confidence_step(
     model: torch.nn.Module,
     x_cond: torch.Tensor,
     x_uncond: torch.Tensor | None,
     slot_idx: torch.Tensor,
     all_local_ids: torch.Tensor,
+    current: torch.Tensor,
     still_masked: torch.Tensor,
     rem_per_row: torch.Tensor,
+    commit_rank: torch.Tensor,
+    commit_step: torch.Tensor,
+    committed_per_row: torch.Tensor,
     *,
     max_rem: int,
     masked_local: torch.Tensor | None,
@@ -510,7 +600,8 @@ def _sample_confidence_step(
     sparse_masked_only: bool,
     collect_step_stats: bool,
     attn_mask: torch.Tensor | None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, dict[str, float | int | None] | None]:
+    timer: PhaseTimer | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, dict[str, float | int | None] | None]:
     device = x_cond.device
     batch_size = int(x_cond.shape[0])
     need_branches = collect_step_stats or confidence_source in ('cond', 'uncond')
@@ -534,19 +625,32 @@ def _sample_confidence_step(
     guided, lp_c, lp_u = _step_branch_log_probs(
         model, x_cond, x_uncond, eval_positions,
         guidance=guidance, mask_id=mask_id, use_amp_bf16=use_amp_bf16,
-        need_branches=need_branches, attn_mask=attn_mask,
+        need_branches=need_branches, attn_mask=attn_mask, timer=timer,
     )
     need_guided_conf = confidence_source == 'guided'
-    x0, guided_conf, probs_t1 = _draw_tokens_and_conf(
-        guided,
-        temperature=temperature,
-        row_seeds_t=row_seeds_t,
-        slot_ids=slot_ids_eval,
-        generator=generator,
-        step_idx=step_idx,
-        need_guided_conf=need_guided_conf,
-        need_drawn_probs=(collect_step_stats and not need_guided_conf),
-    )
+    if timer is None:
+        x0, guided_conf, probs_t1 = _draw_tokens_and_conf(
+            guided,
+            temperature=temperature,
+            row_seeds_t=row_seeds_t,
+            slot_ids=slot_ids_eval,
+            generator=generator,
+            step_idx=step_idx,
+            need_guided_conf=need_guided_conf,
+            need_drawn_probs=(collect_step_stats and not need_guided_conf),
+        )
+    else:
+        with timer.span('decode_vectorized_sampling'):
+            x0, guided_conf, probs_t1 = _draw_tokens_and_conf(
+                guided,
+                temperature=temperature,
+                row_seeds_t=row_seeds_t,
+                slot_ids=slot_ids_eval,
+                generator=generator,
+                step_idx=step_idx,
+                need_guided_conf=need_guided_conf,
+                need_drawn_probs=(collect_step_stats and not need_guided_conf),
+            )
     if confidence_source == 'guided':
         assert guided_conf is not None
         conf = guided_conf
@@ -556,18 +660,26 @@ def _sample_confidence_step(
     else:
         assert lp_u is not None
         conf = torch.exp(lp_u.gather(-1, x0.unsqueeze(-1)).squeeze(-1))
-    if still_masked_eval is not None:
-        conf = torch.where(still_masked_eval, conf, torch.full_like(conf, -math.inf))
 
-    k_top = min(k_eff, int(conf.shape[1]))
-    chosen_eval = conf.topk(k_top, dim=1).indices
-    picked = x0.gather(1, chosen_eval)
-    chosen = eval_local.gather(1, chosen_eval) if eval_local is not None else chosen_eval
-    pos_in_step = torch.arange(k_top, dtype=torch.long, device=device).unsqueeze(0)
-    valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
-    next_masked_local = (
-        _remove_chosen_from_masked_local(masked_local, chosen_eval) if masked_local is not None else None
-    )
+    if timer is None:
+        chosen_eval, chosen, picked, valid_pick, next_masked_local, eff_conf = _select_confidence_topk(
+            x0, conf, still_masked_eval, still_masked, rem_per_row, eval_local, masked_local, k_eff=k_eff,
+        )
+        next_cur, next_sm, next_rem, next_comm = _commit_step_tokens(
+            x_cond, x_uncond, slot_idx, current, still_masked, rem_per_row,
+            commit_rank, commit_step, committed_per_row, chosen, picked, valid_pick,
+            step_idx=step_idx,
+        )
+    else:
+        with timer.span('decode_topk_scatter'):
+            chosen_eval, chosen, picked, valid_pick, next_masked_local, eff_conf = _select_confidence_topk(
+                x0, conf, still_masked_eval, still_masked, rem_per_row, eval_local, masked_local, k_eff=k_eff,
+            )
+            next_cur, next_sm, next_rem, next_comm = _commit_step_tokens(
+                x_cond, x_uncond, slot_idx, current, still_masked, rem_per_row,
+                commit_rank, commit_step, committed_per_row, chosen, picked, valid_pick,
+                step_idx=step_idx,
+            )
 
     telemetry = None
     if collect_step_stats:
@@ -582,13 +694,59 @@ def _sample_confidence_step(
         eff_mask_eval = (
             still_masked_eval
             if still_masked_eval is not None
-            else torch.ones((batch_size, int(conf.shape[1])), dtype=torch.bool, device=device)
+            else torch.ones((batch_size, int(eff_conf.shape[1])), dtype=torch.bool, device=device)
         )
         telemetry = _compute_step_telemetry(
             step_idx, float(rem_per_row.float().mean().item()), drawn_conf, valid_pick,
             chosen_eval, picked, lp_c, lp_u, eff_mask_eval,
         )
-    return chosen, picked, valid_pick, next_masked_local, telemetry
+    return next_cur, next_sm, next_rem, next_comm, next_masked_local, telemetry
+
+
+def _commit_step_tokens(
+    x_cond: torch.Tensor,
+    x_uncond: torch.Tensor | None,
+    slot_idx: torch.Tensor,
+    current: torch.Tensor,
+    still_masked: torch.Tensor,
+    rem_per_row: torch.Tensor,
+    commit_rank: torch.Tensor,
+    commit_step: torch.Tensor,
+    committed_per_row: torch.Tensor,
+    chosen: torch.Tensor,
+    picked: torch.Tensor,
+    valid_pick: torch.Tensor,
+    *,
+    step_idx: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    device = x_cond.device
+    batch_size = int(x_cond.shape[0])
+    updated = current.scatter(1, chosen, torch.where(valid_pick, picked, current.gather(1, chosen)))
+    x_cond[:, slot_idx] = updated
+    if x_uncond is not None:
+        x_uncond[:, slot_idx] = updated
+
+    n_picked_step = int(chosen.shape[1])
+    pos_in_step = torch.arange(n_picked_step, dtype=torch.long, device=device).unsqueeze(0)
+    cand_ranks = committed_per_row.unsqueeze(1) + pos_in_step
+    commit_rank.scatter_(1, chosen, torch.where(valid_pick, cand_ranks, commit_rank.gather(1, chosen)))
+    step_fill = torch.full((batch_size, n_picked_step), step_idx, dtype=torch.long, device=device)
+    commit_step.scatter_(1, chosen, torch.where(valid_pick, step_fill, commit_step.gather(1, chosen)))
+    committed_step = valid_pick.sum(dim=1)
+    next_committed = committed_per_row + committed_step
+    next_still_masked = still_masked.scatter(1, chosen, still_masked.gather(1, chosen) & (~valid_pick))
+    next_rem = rem_per_row - committed_step
+    return updated, next_still_masked, next_rem, next_committed
+
+
+def _build_step_plan(max_masked: int, steps: int, max_steps: int | None) -> list[int]:
+    if max_steps is not None and int(max_steps) < 0:
+        raise ValueError(f'max_steps must be >= 0, got {max_steps}')
+    if max_masked == 0:
+        return []
+    n_steps = max(1, min(int(steps), max_masked))
+    plan = memory_bench.schedule(max_masked, n_steps)
+    return plan if max_steps is None else plan[:int(max_steps)]
 
 
 def _init_masked_local(
@@ -620,6 +778,7 @@ def sample_ettin_mdlm(
     guidance: float = DEFAULT_GUIDANCE,
     temperature: float = DEFAULT_TEMPERATURE,
     steps: int = DEFAULT_STEPS,
+    max_steps: int | None = None,
     generator: torch.Generator | None = None,
     row_seeds: Sequence[int] | None = None,
     use_amp_bf16: bool = False,
@@ -627,6 +786,7 @@ def sample_ettin_mdlm(
     confidence_source: str = 'guided',
     sparse_masked_only: bool = True,
     collect_step_stats: bool = False,
+    timer: PhaseTimer | None = None,
 ) -> SampleResult:
     """Table-free MDLM sampler with fixed-width ask-only CFG, selectable decoding order, and commit tracking.
 
@@ -635,6 +795,7 @@ def sample_ettin_mdlm(
     over initially masked slots, projecting only the `k` chosen positions per pass). `confidence_source` may
     additionally select `'guided'`, `'cond'`, `'uncond'`, or `'random'` (equivalent to `decoding_order='random'`).
     When `row_seeds` is supplied, both permutation order and vectorized categorical draws are batch-size-invariant.
+    When `max_steps` is set, runs at most `max_steps` passes of the `steps`-pass schedule without duplicating the loop.
     """
     use_random, _ = _resolve_decoding_mode(decoding_order, confidence_source)
     device = canvas_cond.device
@@ -655,13 +816,12 @@ def sample_ettin_mdlm(
     rem_per_row = still_masked.sum(dim=1)
     rem_cpu = rem_per_row.tolist() if batch_size > 0 and num_slots > 0 else []
     max_masked = max(rem_cpu, default=0)
-    if max_masked == 0:
+    plan = _build_step_plan(max_masked, steps, max_steps)
+    if not plan:
         return SampleResult(
             ids=x_cond, slot_indices=slot_idx, commit_rank=commit_rank, commit_step=commit_step, steps_run=0,
         )
 
-    n_steps = max(1, min(int(steps), max_masked))
-    plan = memory_bench.schedule(max_masked, n_steps)
     committed_per_row = torch.zeros(batch_size, dtype=torch.long, device=device)
     row_seeds_t = (
         torch.tensor([int(s) for s in row_seeds], dtype=torch.int64, device=device).unsqueeze(1)
@@ -706,40 +866,36 @@ def sample_ettin_mdlm(
                 k_eff=k_eff, step_idx=step_idx, guidance=guidance, mask_id=mask_id,
                 temperature=temperature, row_seeds_t=row_seeds_t, generator=generator,
                 use_amp_bf16=use_amp_bf16, collect_step_stats=collect_step_stats,
-                attn_mask=attn_mask, rand_cursor=rand_cursor,
+                attn_mask=attn_mask, rand_cursor=rand_cursor, timer=timer,
             )
             if rand_cursor is not None:
                 rand_cursor += k_eff
+            if timer is None:
+                current, still_masked, rem_per_row, committed_per_row = _commit_step_tokens(
+                    x_cond, x_uncond, slot_idx, current, still_masked, rem_per_row,
+                    commit_rank, commit_step, committed_per_row, chosen, picked, valid_pick,
+                    step_idx=step_idx,
+                )
+            else:
+                with timer.span('decode_topk_scatter'):
+                    current, still_masked, rem_per_row, committed_per_row = _commit_step_tokens(
+                        x_cond, x_uncond, slot_idx, current, still_masked, rem_per_row,
+                        commit_rank, commit_step, committed_per_row, chosen, picked, valid_pick,
+                        step_idx=step_idx,
+                    )
         else:
-            chosen, picked, valid_pick, masked_local, telemetry = _sample_confidence_step(
-                model, x_cond, x_uncond, slot_idx, all_local_ids, still_masked, rem_per_row,
+            current, still_masked, rem_per_row, committed_per_row, masked_local, telemetry = _sample_confidence_step(
+                model, x_cond, x_uncond, slot_idx, all_local_ids, current, still_masked, rem_per_row,
+                commit_rank, commit_step, committed_per_row,
                 max_rem=max_rem, masked_local=masked_local,
                 k_eff=k_eff, step_idx=step_idx, guidance=guidance, mask_id=mask_id,
                 temperature=temperature, row_seeds_t=row_seeds_t, generator=generator,
                 use_amp_bf16=use_amp_bf16, confidence_source=confidence_source,
                 sparse_masked_only=sparse_masked_only, collect_step_stats=collect_step_stats,
-                attn_mask=attn_mask,
+                attn_mask=attn_mask, timer=timer,
             )
         if telemetry is not None:
             step_stats.append(telemetry)
-
-        updated = current.scatter(1, chosen, torch.where(valid_pick, picked, current.gather(1, chosen)))
-        x_cond[:, slot_idx] = updated
-        if x_uncond is not None:
-            x_uncond[:, slot_idx] = updated
-
-        n_picked_step = int(chosen.shape[1])
-        pos_in_step = torch.arange(n_picked_step, dtype=torch.long, device=device).unsqueeze(0)
-        cand_ranks = committed_per_row.unsqueeze(1) + pos_in_step
-        commit_rank.scatter_(1, chosen, torch.where(valid_pick, cand_ranks, commit_rank.gather(1, chosen)))
-        step_fill = torch.full((batch_size, n_picked_step), step_idx, dtype=torch.long, device=device)
-        commit_step.scatter_(1, chosen, torch.where(valid_pick, step_fill, commit_step.gather(1, chosen)))
-        committed_step = valid_pick.sum(dim=1)
-        committed_per_row = committed_per_row + committed_step
-
-        current = updated
-        still_masked = still_masked.scatter(1, chosen, still_masked.gather(1, chosen) & (~valid_pick))
-        rem_per_row = rem_per_row - committed_step
         rem_cpu = [max(0, r - k_eff) for r in rem_cpu]
         if device.type == 'mps' and (step_idx & 3) == 3:
             torch.mps.synchronize()

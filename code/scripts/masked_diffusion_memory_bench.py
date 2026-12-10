@@ -59,6 +59,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 
 from masked_diffusion_sampler import SAMPLERS, SHARED_SAMPLER, SamplerSetting, StepCount, resolve_sampler
@@ -83,12 +84,15 @@ def schedule(masks: int, steps: int) -> list[int]:
     """Tokens committed per step under dLLM's linear schedule (get_num_transfer_tokens with LinearAlphaScheduler),
     zeros dropped. Step j commits remaining * (1 - s / t), t = (steps - j) / steps and s = t - 1 / steps, rounded
     half to even. dLLM takes the ratio s / t in float32 and the product in float64, so an exact half such as
-    18 / 12 lands just under it and rounds down; the same arithmetic is copied here, on the CPU (#236)."""
+    18 / 12 lands just under it and rounds down; the same arithmetic is copied here, on the CPU (#236). NumPy
+    float32 scalars give the same IEEE float32 results as torch tensors without a `.item()` per step, which the
+    profiler would otherwise count as a host-device sync (#649)."""
     counts, remaining = [], masks
+    one = np.float32(1)
     for j in range(steps):
-        t = torch.tensor((steps - j) / steps, dtype=torch.float32)
-        s = torch.tensor((steps - j - 1) / steps, dtype=torch.float32)
-        kept = ((1 - (1 - s)) / (1 - (1 - t))).item()        # dLLM's reverse_mask_prob: (1 - alpha_s) / (1 - alpha_t)
+        t = np.float32((steps - j) / steps)
+        s = np.float32((steps - j - 1) / steps)
+        kept = float((one - (one - s)) / (one - (one - t)))  # dLLM's reverse_mask_prob: (1 - alpha_s) / (1 - alpha_t)
         n = min(round(remaining * (1 - kept)), remaining)    # Python floats are float64; round is half to even
         remaining -= n
         if n:
