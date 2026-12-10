@@ -1378,122 +1378,126 @@ fn execute_move(
         }
     }
 
-    // Special tactical doubles status moves
-    if mv.is_follow_me {
-        state.sides[side_idx].mons[a_idx].volatiles |= V_FOLLOW_ME;
-        return;
-    }
-    if mv.is_rage_powder {
-        state.sides[side_idx].mons[a_idx].volatiles |= V_RAGE_POWDER;
-        return;
-    }
-    if mv.is_helping_hand {
-        let ally = state.sides[side_idx].active[1 - slot];
-        if ally >= 0 && state.sides[side_idx].mons[ally as usize].alive() {
-            state.sides[side_idx].mons[ally as usize].volatiles |= V_HELPING_HAND;
+    // Everything from here to target resolution needs a move with a pre-target effect; a plain
+    // move skips the lot (see `MoveData::has_pre_effect`).
+    if mv.has_pre_effect {
+        // Special tactical doubles status moves
+        if mv.is_follow_me {
+            state.sides[side_idx].mons[a_idx].volatiles |= V_FOLLOW_ME;
+            return;
         }
-        return;
-    }
+        if mv.is_rage_powder {
+            state.sides[side_idx].mons[a_idx].volatiles |= V_RAGE_POWDER;
+            return;
+        }
+        if mv.is_helping_hand {
+            let ally = state.sides[side_idx].active[1 - slot];
+            if ally >= 0 && state.sides[side_idx].mons[ally as usize].alive() {
+                state.sides[side_idx].mons[ally as usize].volatiles |= V_HELPING_HAND;
+            }
+            return;
+        }
 
-    // Field / side condition setters
-    if mv.pseudo_weather == PW_TRICKROOM {
-        state.trick_room = if state.trick_room > 0 { 0 } else { 5 };
-        return;
-    }
-    if mv.pseudo_weather == PW_GRAVITY {
-        state.gravity = 5;
-        return;
-    }
-    if mv.weather != WEATHER_NONE {
-        let item = state.sides[side_idx].mons[a_idx].item;
-        state.weather = mv.weather;
-        state.weather_turns = match (mv.weather, item) {
-            (WEATHER_SUN, Item::HeatRock)
-            | (WEATHER_RAIN, Item::DampRock)
-            | (WEATHER_SAND, Item::SmoothRock)
-            | (WEATHER_SNOW, Item::IcyRock) => 8,
-            _ => 5,
+        // Field / side condition setters
+        if mv.pseudo_weather == PW_TRICKROOM {
+            state.trick_room = if state.trick_room > 0 { 0 } else { 5 };
+            return;
+        }
+        if mv.pseudo_weather == PW_GRAVITY {
+            state.gravity = 5;
+            return;
+        }
+        if mv.weather != WEATHER_NONE {
+            let item = state.sides[side_idx].mons[a_idx].item;
+            state.weather = mv.weather;
+            state.weather_turns = match (mv.weather, item) {
+                (WEATHER_SUN, Item::HeatRock)
+                | (WEATHER_RAIN, Item::DampRock)
+                | (WEATHER_SAND, Item::SmoothRock)
+                | (WEATHER_SNOW, Item::IcyRock) => 8,
+                _ => 5,
+            };
+            if !dex.format.is_champions {
+                check_field_triggers(state);
+            }
+            return;
+        }
+        if mv.terrain != TERRAIN_NONE {
+            let item = state.sides[side_idx].mons[a_idx].item;
+            state.terrain = mv.terrain;
+            state.terrain_turns = if item == Item::TerrainExtender { 8 } else { 5 };
+            if !dex.format.is_champions {
+                check_field_triggers(state);
+            }
+            return;
+        }
+        if mv.side_condition != SC_NONE {
+            let item = state.sides[side_idx].mons[a_idx].item;
+            let foe = 1 - side_idx;
+            let clay = if item == Item::LightClay { 8 } else { 5 };
+            match mv.side_condition {
+                SC_REFLECT => state.sides[side_idx].reflect = clay,
+                SC_LIGHTSCREEN => state.sides[side_idx].light_screen = clay,
+                SC_AURORAVEIL if state.weather == WEATHER_SNOW => state.sides[side_idx].aurora_veil = clay,
+                SC_TAILWIND => state.sides[side_idx].tailwind = 4,
+                SC_SAFEGUARD => state.sides[side_idx].safeguard = 5,
+                SC_MIST => state.sides[side_idx].mist = 5,
+                SC_STEALTHROCK => state.sides[foe].stealth_rock = true,
+                SC_SPIKES => state.sides[foe].spikes = (state.sides[foe].spikes + 1).min(3),
+                SC_TOXICSPIKES => state.sides[foe].toxic_spikes = (state.sides[foe].toxic_spikes + 1).min(2),
+                SC_STICKYWEB => state.sides[foe].sticky_web = true,
+                _ => {}
+            }
+            return;
+        }
+
+        // Substitute
+        if mv.volatile == VOL_SUBSTITUTE && mv.category == Category::Status {
+            let m = &mut state.sides[side_idx].mons[a_idx];
+            let cost = (m.max_hp / 4).max(1);
+            if (m.volatiles & V_SUBSTITUTE) == 0 && m.hp > cost {
+                m.hp -= cost;
+                m.sub_hp = cost;
+                m.volatiles |= V_SUBSTITUTE;
+            }
+            return;
+        }
+
+        // Self-heal moves (Recover, Roost, Synthesis, Moonlight, Protect-like heals)
+        if mv.heal_num > 0 && mv.target == TargetKind::SelfTarget {
+            let m = &mut state.sides[side_idx].mons[a_idx];
+            let heal = ((m.max_hp as u32) * (mv.heal_num as u32) / (mv.heal_den as u32)).max(1) as u16;
+            m.hp = (m.hp + heal).min(m.max_hp);
+            return;
+        }
+
+        // Special charge moves that skip if weather doesn't make them instant (approximate 2-turn delay)
+        let consume_power_herb = |m: &mut Mon| -> bool {
+            if !dex.format.is_champions && m.item == Item::PowerHerb {
+                m.item = Item::Consumed;
+                true
+            } else {
+                false
+            }
         };
-        if !dex.format.is_champions {
-            check_field_triggers(state);
-        }
-        return;
-    }
-    if mv.terrain != TERRAIN_NONE {
-        let item = state.sides[side_idx].mons[a_idx].item;
-        state.terrain = mv.terrain;
-        state.terrain_turns = if item == Item::TerrainExtender { 8 } else { 5 };
-        if !dex.format.is_champions {
-            check_field_triggers(state);
-        }
-        return;
-    }
-    if mv.side_condition != SC_NONE {
-        let item = state.sides[side_idx].mons[a_idx].item;
-        let foe = 1 - side_idx;
-        let clay = if item == Item::LightClay { 8 } else { 5 };
-        match mv.side_condition {
-            SC_REFLECT => state.sides[side_idx].reflect = clay,
-            SC_LIGHTSCREEN => state.sides[side_idx].light_screen = clay,
-            SC_AURORAVEIL if state.weather == WEATHER_SNOW => state.sides[side_idx].aurora_veil = clay,
-            SC_TAILWIND => state.sides[side_idx].tailwind = 4,
-            SC_SAFEGUARD => state.sides[side_idx].safeguard = 5,
-            SC_MIST => state.sides[side_idx].mist = 5,
-            SC_STEALTHROCK => state.sides[foe].stealth_rock = true,
-            SC_SPIKES => state.sides[foe].spikes = (state.sides[foe].spikes + 1).min(3),
-            SC_TOXICSPIKES => state.sides[foe].toxic_spikes = (state.sides[foe].toxic_spikes + 1).min(2),
-            SC_STICKYWEB => state.sides[foe].sticky_web = true,
-            _ => {}
-        }
-        return;
-    }
-
-    // Substitute
-    if mv.volatile == VOL_SUBSTITUTE && mv.category == Category::Status {
-        let m = &mut state.sides[side_idx].mons[a_idx];
-        let cost = (m.max_hp / 4).max(1);
-        if (m.volatiles & V_SUBSTITUTE) == 0 && m.hp > cost {
-            m.hp -= cost;
-            m.sub_hp = cost;
-            m.volatiles |= V_SUBSTITUTE;
-        }
-        return;
-    }
-
-    // Self-heal moves (Recover, Roost, Synthesis, Moonlight, Protect-like heals)
-    if mv.heal_num > 0 && mv.target == TargetKind::SelfTarget {
-        let m = &mut state.sides[side_idx].mons[a_idx];
-        let heal = ((m.max_hp as u32) * (mv.heal_num as u32) / (mv.heal_den as u32)).max(1) as u16;
-        m.hp = (m.hp + heal).min(m.max_hp);
-        return;
-    }
-
-    // Special charge moves that skip if weather doesn't make them instant (approximate 2-turn delay)
-    let consume_power_herb = |m: &mut Mon| -> bool {
-        if !dex.format.is_champions && m.item == Item::PowerHerb {
-            m.item = Item::Consumed;
-            true
-        } else {
-            false
-        }
-    };
-    if (mv.id == "solarbeam" || mv.id == "solarblade")
-        && state.weather != WEATHER_SUN
-        && state.sides[side_idx].mons[a_idx].ability != Ability::MegaSol
-        && !consume_power_herb(&mut state.sides[side_idx].mons[a_idx])
-    {
-        return;
-    }
-    if mv.id == "electroshot" && state.weather != WEATHER_RAIN {
-        apply_boost(&mut state.sides[side_idx].mons[a_idx], 2, 1, true);
-        if !consume_power_herb(&mut state.sides[side_idx].mons[a_idx]) {
+        if (mv.id == "solarbeam" || mv.id == "solarblade")
+            && state.weather != WEATHER_SUN
+            && state.sides[side_idx].mons[a_idx].ability != Ability::MegaSol
+            && !consume_power_herb(&mut state.sides[side_idx].mons[a_idx])
+        {
             return;
         }
-    }
-    if !dex.format.is_champions && mv.id == "meteorbeam" {
-        apply_boost(&mut state.sides[side_idx].mons[a_idx], 2, 1, true);
-        if !consume_power_herb(&mut state.sides[side_idx].mons[a_idx]) {
-            return;
+        if mv.id == "electroshot" && state.weather != WEATHER_RAIN {
+            apply_boost(&mut state.sides[side_idx].mons[a_idx], 2, 1, true);
+            if !consume_power_herb(&mut state.sides[side_idx].mons[a_idx]) {
+                return;
+            }
+        }
+        if !dex.format.is_champions && mv.id == "meteorbeam" {
+            apply_boost(&mut state.sides[side_idx].mons[a_idx], 2, 1, true);
+            if !consume_power_herb(&mut state.sides[side_idx].mons[a_idx]) {
+                return;
+            }
         }
     }
 
