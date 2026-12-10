@@ -1077,7 +1077,7 @@ fn all_preview_90() -> Vec<[u8; 4]> {
     out
 }
 
-fn build_preview_battle(teams: &[[Mon; 6]; 2], dex: &Dex, p1: [u8; 4], p2: [u8; 4]) -> BattleState {
+pub(crate) fn build_preview_battle(teams: &[[Mon; 6]; 2], dex: &Dex, p1: [u8; 4], p2: [u8; 4]) -> BattleState {
     let mut st = BattleState::default();
     let picks = [p1, p2];
     for s in 0..2 {
@@ -1101,6 +1101,44 @@ fn build_preview_battle(teams: &[[Mon; 6]; 2], dex: &Dex, p1: [u8; 4], p2: [u8; 
         run_switch_in(&mut st, dex, s, sl);
     }
     st
+}
+
+/// Post-switch-in Team Preview states for one pair of teams, one per (our lead pair, foe lead
+/// pair), built on first use. Lead switch-in effects read and write only the four active Pokémon
+/// and the field, never the bench (slots 2 and 3), so `get` copies the cached state and writes
+/// each side's bench from `teams`; debug builds check the result against `build_preview_battle`.
+/// Make one per search call.
+pub(crate) struct PreviewBattleCache<'a> {
+    teams: &'a [[Mon; 6]; 2],
+    dex: &'a Dex,
+    /// Index into `states` for each (p1 lead pair, p2 lead pair); a lead pair is `a * 6 + b`.
+    slot: [u16; 36 * 36],
+    states: Vec<BattleState>,
+}
+
+impl<'a> PreviewBattleCache<'a> {
+    pub(crate) fn new(teams: &'a [[Mon; 6]; 2], dex: &'a Dex) -> Self {
+        Self { teams, dex, slot: [u16::MAX; 36 * 36], states: Vec::new() }
+    }
+
+    pub(crate) fn get(&mut self, p1: [u8; 4], p2: [u8; 4]) -> BattleState {
+        debug_assert!(p1[0] < 6 && p1[1] < 6 && p1[0] != p1[1], "bad p1 leads {p1:?}");
+        debug_assert!(p2[0] < 6 && p2[1] < 6 && p2[0] != p2[1], "bad p2 leads {p2:?}");
+        let key = (p1[0] as usize * 6 + p1[1] as usize) * 36 + p2[0] as usize * 6 + p2[1] as usize;
+        if self.slot[key] == u16::MAX {
+            self.slot[key] = self.states.len() as u16;
+            self.states.push(build_preview_battle(self.teams, self.dex, p1, p2));
+        }
+        let mut st = self.states[self.slot[key] as usize];
+        let picks = [p1, p2];
+        for s in 0..2 {
+            for i in 2..4 {
+                st.sides[s].mons[i] = self.teams[s][picks[s][i] as usize];
+            }
+        }
+        debug_assert_eq!(st, build_preview_battle(self.teams, self.dex, p1, p2), "options {p1:?} vs {p2:?}");
+        st
+    }
 }
 
 fn greedy_turn(state: &mut BattleState, dex: &Dex, rng: &mut Rng) {
@@ -1144,6 +1182,7 @@ pub fn run_preview_search(
     let is_flat = matches!(mode, SearchMode::FlatMonteCarlo);
     let is_rollout = matches!(mode, SearchMode::FlatMonteCarlo | SearchMode::UctRollout);
     let use_singles = matches!(mode, SearchMode::FoulPlay | SearchMode::FoulPlayDet);
+    let mut battles = PreviewBattleCache::new(teams, dex);
 
     loop {
         if max_iters > 0 {
@@ -1173,7 +1212,7 @@ pub fn run_preview_search(
                 p[s] = unv.unwrap_or(best);
             }
         }
-        let mut st = build_preview_battle(teams, dex, opts[p[0]], opts[p[1]]);
+        let mut st = battles.get(opts[p[0]], opts[p[1]]);
         let sc = if is_rollout {
             random_playout(&mut st, dex, &mut rng, 45);
             st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles_preview(&st, dex), 0.009))

@@ -1183,4 +1183,99 @@ mod tests {
         assert!(!item_is_functional(&spec_band, &mb, false));
         assert!(!item_is_functional(&phys_specs, &mb, false));
     }
+
+    /// Every one of the 8,100 option pairs, filled through one cache in a shuffled order so lead
+    /// pairs are first built with varied benches.
+    fn assert_preview_cache_matches_builder(teams: &[[Mon; 6]; 2], dex: &Dex) {
+        let opts: Vec<[u8; 4]> = (0u8..6)
+            .flat_map(|a| ((a + 1)..6).map(move |b| (a, b)))
+            .flat_map(|(a, b)| {
+                let rest: Vec<u8> = (0u8..6).filter(|&x| x != a && x != b).collect();
+                (0..4).flat_map(move |c| ((c + 1)..4).map(move |d| (c, d))).map(move |(c, d)| [a, b, rest[c], rest[d]])
+            })
+            .collect();
+        assert_eq!(opts.len(), 90);
+        let mut order: Vec<(usize, usize)> = (0..90).flat_map(|i| (0..90).map(move |j| (i, j))).collect();
+        let mut rng = Rng::new(7);
+        for k in (1..order.len()).rev() {
+            order.swap(k, rng.gen_range(k + 1));
+        }
+        let mut cache = PreviewBattleCache::new(teams, dex);
+        for (i, j) in order {
+            let want = build_preview_battle(teams, dex, opts[i], opts[j]);
+            let got = cache.get(opts[i], opts[j]);
+            assert_eq!(got, want, "options {:?} vs {:?}", opts[i], opts[j]);
+        }
+    }
+
+    #[test]
+    fn preview_battle_cache_matches_fresh_build_for_all_option_pairs() {
+        // Teams that hit every lead switch-in branch: Intimidate into Defiant / Clear Amulet / White
+        // Herb / Contrary, weather and terrain setters, Download, Protosynthesis and Quark Drive with
+        // and without Booster Energy, and speed ties. Defense and Sp. Def differ by slot, so a
+        // Download that summed the foe's bench as well as its leads would pick a different stat.
+        // The Regulation F dex takes the non-Champions field-trigger path and keeps Download,
+        // which the Champions dex turns off. Each dex runs once with every Pokémon healthy and once
+        // with one fainted Pokémon per side.
+        for dex in [load_regmb_dex(), load_regf_dex()] {
+            for fainted in [false, true] {
+                let spec: [[(&str, &str, &str, u16); 6]; 2] = [
+                    [
+                        ("incineroar", "intimidate", "sitrusberry", 60),
+                        ("torkoal", "drought", "heatrock", 40),
+                        ("fluttermane", "protosynthesis", "boosterenergy", 135),
+                        ("ironhands", "quarkdrive", "assaultvest", 50),
+                        ("kingambit", "defiant", "blackglasses", 60),
+                        ("porygon2", "download", "eviolite", 60),
+                    ],
+                    [
+                        ("gyarados", "intimidate", "whiteherb", 101),
+                        ("pelipper", "drizzle", "damprock", 85),
+                        ("rillaboom", "grassysurge", "terrainextender", 105),
+                        ("ironbundle", "quarkdrive", "boosterenergy", 135),
+                        ("malamar", "contrary", "clearamulet", 73),
+                        ("pincurchin", "electricsurge", "electricseed", 15),
+                    ],
+                ];
+                let mut teams = [[Mon::default(); 6]; 2];
+                for s in 0..2 {
+                    for (i, &(sp, ab, it, spe)) in spec[s].iter().enumerate() {
+                        let mut m = make_mon(&dex, sp, &["protect"], "Normal", ab, it);
+                        let k = i as u16;
+                        m.stats = [200, 100 + 7 * k, 80 + 9 * k + s as u16, 110 - 3 * k, 125 - 9 * k, spe];
+                        teams[s][i] = m;
+                    }
+                    if fainted {
+                        let m = &mut teams[s][3 + s];
+                        m.hp = 0;
+                        m.fainted = true;
+                    }
+                }
+                assert_preview_cache_matches_builder(&teams, &dex);
+            }
+        }
+        // Real Team Preview requests: `PREVIEW_REQUESTS=<file.jsonl>` checks each request's teams,
+        // read with the Regulation M-B dex or the dex file named by `PREVIEW_DEX`.
+        if let Ok(path) = std::env::var("PREVIEW_REQUESTS") {
+            let dex = match std::env::var("PREVIEW_DEX") {
+                Ok(dex_path) => Dex::load(&PathBuf::from(dex_path)).expect("load PREVIEW_DEX"),
+                Err(_) => load_regmb_dex(),
+            };
+            let text = std::fs::read_to_string(&path).expect("read PREVIEW_REQUESTS");
+            let mut checked = 0;
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                let req: Request = serde_json::from_str(line).expect("parse request");
+                let Some(raw) = req.teams else { continue };
+                let mut teams = [[Mon::default(); 6]; 2];
+                for s in 0..2 {
+                    for (i, wm) in raw[s].iter().take(6).enumerate() {
+                        teams[s][i] = mon_from_wire(wm, &dex);
+                    }
+                }
+                assert_preview_cache_matches_builder(&teams, &dex);
+                checked += 1;
+            }
+            eprintln!("preview cache matched the fresh build on {checked} request(s) x 8100 option pairs");
+        }
+    }
 }
