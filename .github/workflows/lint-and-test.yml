@@ -43,3 +43,15 @@ jobs:
             echo "::endgroup::"
           done
           exit $status
+
+  engine-replay:
+    # The Rust search engine's answers to 117 recorded turn searches must not move by one byte (#652).
+    # Builds the engine the way battles do (scripts/build_engine.py, profile-guided with llvm-tools).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust llvm-tools, for the profile-guided build
+        run: rustup component add llvm-tools
+      - name: Byte-identical replay, early stop off and on
+        working-directory: code
+        run: python3 scripts/test_engine_replay.py -v
