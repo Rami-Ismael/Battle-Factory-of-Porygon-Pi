@@ -2,6 +2,7 @@ use crate::dex::*;
 use crate::sim::*;
 use crate::state::*;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::time::Instant;
 
 const BOOST_TABLE: [f32; 13] = [
@@ -316,7 +317,6 @@ pub struct OptStat {
 struct SlotNode {
     visits: u32,
     slots: [[Vec<OptStat>; 2]; 2],
-    children: HashMap<(u64, u64), usize>,
 }
 
 impl SlotNode {
@@ -334,7 +334,6 @@ impl SlotNode {
                 [to_stats(s0[0].clone()), to_stats(s0[1].clone())],
                 [to_stats(s1[0].clone()), to_stats(s1[1].clone())],
             ],
-            children: HashMap::new(),
         }
     }
 }
@@ -342,7 +341,7 @@ impl SlotNode {
 fn ucb_pick_slot(list: &[OptStat], parent_visits: u32, taken: Option<SlotAction>, rng: &mut Rng) -> usize {
     let mut best = 0usize;
     let mut best_s = f32::NEG_INFINITY;
-    let mut unvisited = [0usize; 48];
+    let mut unvisited = [0usize; MAX_SLOT_OPTIONS];
     let mut u_len = 0usize;
     let ln_n = (parent_visits.max(1) as f32).ln();
     for (i, o) in list.iter().enumerate() {
@@ -352,7 +351,7 @@ fn ucb_pick_slot(list: &[OptStat], parent_visits: u32, taken: Option<SlotAction>
             }
         }
         if o.n == 0 {
-            if u_len < 48 {
+            if u_len < MAX_SLOT_OPTIONS {
                 unvisited[u_len] = i;
                 u_len += 1;
             }
@@ -372,7 +371,7 @@ fn ucb_pick_slot(list: &[OptStat], parent_visits: u32, taken: Option<SlotAction>
 }
 
 fn random_pick_slot(list: &[OptStat], taken: Option<SlotAction>, rng: &mut Rng) -> usize {
-    let mut ok = [0usize; 48];
+    let mut ok = [0usize; MAX_SLOT_OPTIONS];
     let mut n = 0usize;
     for (i, o) in list.iter().enumerate() {
         if let Some(t) = taken {
@@ -380,7 +379,7 @@ fn random_pick_slot(list: &[OptStat], taken: Option<SlotAction>, rng: &mut Rng) 
                 continue;
             }
         }
-        if n < 48 {
+        if n < MAX_SLOT_OPTIONS {
             ok[n] = i;
             n += 1;
         }
@@ -393,12 +392,13 @@ fn random_playout(state: &mut BattleState, dex: &Dex, rng: &mut Rng, max_turns: 
     while state.terminal().is_none() && state.turn.saturating_sub(start_turn) < max_turns {
         let mut acts = [[SlotAction::Pass; 2]; 2];
         for s in 0..2 {
-            let opts = slot_options(state, dex, s);
+            let fixed = slot_options_fixed(state, dex, s);
+            let opts = [fixed[0].as_slice(), fixed[1].as_slice()];
             let a0 = opts[0][rng.gen_range(opts[0].len())];
-            let mut cands = [SlotAction::Pass; 48];
+            let mut cands = [SlotAction::Pass; MAX_SLOT_OPTIONS];
             let mut cn = 0;
-            for &o in &opts[1] {
-                if SlotAction::compatible(a0, o) && cn < 48 {
+            for &o in opts[1] {
+                if SlotAction::compatible(a0, o) && cn < MAX_SLOT_OPTIONS {
                     cands[cn] = o;
                     cn += 1;
                 }
@@ -460,6 +460,61 @@ pub fn run_search(
     }
 }
 
+/// A slot-MCTS tree node. Each `(start, len)` pair indexes one option list in the shared
+/// `OptStat` arena of `run_slot_mcts`: `slots[side][slot]`.
+#[derive(Copy, Clone)]
+struct FlatNode {
+    visits: u32,
+    slots: [[(u32, u32); 2]; 2],
+}
+
+#[inline]
+fn push_opts(arena: &mut Vec<OptStat>, v: &[SlotAction]) -> (u32, u32) {
+    // A u32 offset would wrap only after ~4.3 billion options (~50 GB); fail loudly, never alias.
+    let start = u32::try_from(arena.len()).expect("search tree option arena overflow");
+    arena.extend(v.iter().map(|&a| OptStat { action: a, n: 0, w: 0.0 }));
+    (start, v.len() as u32)
+}
+
+#[inline]
+fn opt_list(arena: &[OptStat], (start, len): (u32, u32)) -> &[OptStat] {
+    &arena[start as usize..(start + len) as usize]
+}
+
+/// FxHash-style hasher for the child table. Keys are already well-mixed integers
+/// (node index, packed picks, state signature), so SipHash's DoS resistance buys nothing here.
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        // The multiply leaves the low bits (which pick the bucket) weakly mixed; rustc-hash 2 rotates.
+        self.0.rotate_left(26)
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(b as u64);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_u32(&mut self, x: u32) {
+        self.write_u64(x as u64);
+    }
+    #[inline]
+    fn write_usize(&mut self, x: usize) {
+        self.write_u64(x as u64);
+    }
+}
+
+/// Child table of the whole tree: (parent node, packed picks, child state signature) -> node.
+type ChildTable = HashMap<(u32, u64, u64), u32, BuildHasherDefault<FxHasher>>;
+
 fn run_slot_mcts(
     root_state: &BattleState,
     dex: &Dex,
@@ -475,8 +530,20 @@ fn run_slot_mcts(
     } else {
         evaluate_doubles(root_state, dex)
     };
-    let mut nodes = Vec::with_capacity(4096);
-    nodes.push(SlotNode::new(root_state, dex, p1_override));
+    // All option lists live in one arena and all child links in one table, instead of
+    // per-node Vecs and a per-node SipHash HashMap.
+    let mut arena: Vec<OptStat> = Vec::with_capacity(1 << 20);
+    let mut nodes: Vec<FlatNode> = Vec::with_capacity(32768);
+    let mut children: ChildTable = HashMap::with_capacity_and_hasher(65536, Default::default());
+    {
+        let s0 = p1_override.unwrap_or_else(|| slot_options(root_state, dex, 0));
+        let s1 = slot_options_fixed(root_state, dex, 1);
+        let slots = [
+            [push_opts(&mut arena, &s0[0]), push_opts(&mut arena, &s0[1])],
+            [push_opts(&mut arena, s1[0].as_slice()), push_opts(&mut arena, s1[1].as_slice())],
+        ];
+        nodes.push(FlatNode { visits: 0, slots });
+    }
 
     let t0 = Instant::now();
     let mut iterations = 0u32;
@@ -499,12 +566,14 @@ fn run_slot_mcts(
             let mut picks = [[0usize; 2]; 2];
             let mut acts = [[SlotAction::Pass; 2]; 2];
             {
-                let nd = &nodes[node_idx];
+                let nd = nodes[node_idx];
                 for s in 0..2 {
-                    let p0 = ucb_pick_slot(&nd.slots[s][0], nd.visits, None, rng);
-                    let a0 = nd.slots[s][0][p0].action;
-                    let p1 = ucb_pick_slot(&nd.slots[s][1], nd.visits, Some(a0), rng);
-                    let a1 = nd.slots[s][1][p1].action;
+                    let l0 = opt_list(&arena, nd.slots[s][0]);
+                    let l1 = opt_list(&arena, nd.slots[s][1]);
+                    let p0 = ucb_pick_slot(l0, nd.visits, None, rng);
+                    let a0 = l0[p0].action;
+                    let p1 = ucb_pick_slot(l1, nd.visits, Some(a0), rng);
+                    let a1 = l1[p1].action;
                     picks[s] = [p0, p1];
                     acts[s] = [a0, a1];
                 }
@@ -519,13 +588,19 @@ fn run_slot_mcts(
                 | ((picks[0][1] as u64) << 16)
                 | ((picks[1][0] as u64) << 8)
                 | (picks[1][1] as u64);
-            let child_key = (pk_key, st.signature());
-            if let Some(&ch) = nodes[node_idx].children.get(&child_key) {
-                node_idx = ch;
+            let child_key = (node_idx as u32, pk_key, st.signature());
+            if let Some(&ch) = children.get(&child_key) {
+                node_idx = ch as usize;
             } else {
                 let new_idx = nodes.len();
-                nodes.push(SlotNode::new(&st, dex, None));
-                nodes[node_idx].children.insert(child_key, new_idx);
+                let s0 = slot_options_fixed(&st, dex, 0);
+                let s1 = slot_options_fixed(&st, dex, 1);
+                let slots = [
+                    [push_opts(&mut arena, s0[0].as_slice()), push_opts(&mut arena, s0[1].as_slice())],
+                    [push_opts(&mut arena, s1[0].as_slice()), push_opts(&mut arena, s1[1].as_slice())],
+                ];
+                nodes.push(FlatNode { visits: 0, slots });
+                children.insert(child_key, u32::try_from(new_idx).expect("search tree node overflow"));
                 score = Some(match mode {
                     SearchMode::UctRollout => {
                         random_playout(&mut st, dex, rng, 50);
@@ -560,7 +635,7 @@ fn run_slot_mcts(
             for s in 0..2 {
                 let val = if s == 0 { sc } else { 1.0 - sc };
                 for sl in 0..2 {
-                    let o = &mut nd.slots[s][sl][picks[s][sl]];
+                    let o = &mut arena[nd.slots[s][sl].0 as usize + picks[s][sl]];
                     o.n += 1;
                     o.w += val;
                 }
@@ -569,13 +644,14 @@ fn run_slot_mcts(
         iterations += 1;
     }
 
-    let root = &nodes[0];
+    let root = nodes[0];
+    let rl = |sl: usize| opt_list(&arena, root.slots[0][sl]);
     let mut slot_shares: [Vec<(String, f32, u32, f32)>; 2] = [Vec::new(), Vec::new()];
     let mut chosen = [SlotAction::Pass; 2];
     let mut taken = None;
     for sl in 0..2 {
-        let total = root.slots[0][sl].iter().map(|o| o.n).sum::<u32>().max(1) as f32;
-        let entries: Vec<&OptStat> = root.slots[0][sl].iter().collect();
+        let total = rl(sl).iter().map(|o| o.n).sum::<u32>().max(1) as f32;
+        let entries: Vec<&OptStat> = rl(sl).iter().collect();
         for o in &entries {
             slot_shares[sl].push((o.action.to_showdown_string(), o.n as f32 / total, o.n, o.w));
         }
@@ -983,16 +1059,17 @@ fn build_preview_battle(teams: &[[Mon; 6]; 2], dex: &Dex, p1: [u8; 4], p2: [u8; 
 fn greedy_turn(state: &mut BattleState, dex: &Dex, rng: &mut Rng) {
     let mut acts = [[SlotAction::Pass; 2]; 2];
     for s in 0..2 {
-        let slots = slot_options(state, dex, s);
+        let fixed = slot_options_fixed(state, dex, s);
+        let slots = [fixed[0].as_slice(), fixed[1].as_slice()];
         let mut best_a = slots[0][0];
         let mut best_sa = f32::NEG_INFINITY;
-        for &a in &slots[0] {
+        for &a in slots[0] {
             let sc = single_prior(state, dex, s, 0, a) + rng.next_f32() * 0.4;
             if sc > best_sa { best_sa = sc; best_a = a; }
         }
         let mut best_b = slots[1][0];
         let mut best_sb = f32::NEG_INFINITY;
-        for &b in &slots[1] {
+        for &b in slots[1] {
             if !SlotAction::compatible(best_a, b) { continue; }
             let sc = single_prior(state, dex, s, 1, b) + rng.next_f32() * 0.4;
             if sc > best_sb { best_sb = sc; best_b = b; }

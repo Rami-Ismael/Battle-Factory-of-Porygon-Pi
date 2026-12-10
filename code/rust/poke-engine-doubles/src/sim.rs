@@ -150,13 +150,53 @@ pub fn effective_speed(state: &BattleState, side_idx: usize, mon: &Mon) -> u32 {
     spe.max(1.0) as u32
 }
 
+/// Capacity of one slot's option list. A side holds at most 4 Pokémon, so the most a slot can have
+/// is 4 moves x 3 targets (two foes and the ally) x 3 variants (plain, Mega, Tera) plus 2 bench
+/// switches = 38; a force-switch list holds at most 4. The search's fixed scratch arrays use the same
+/// bound.
+pub const MAX_SLOT_OPTIONS: usize = 48;
+const _: () = assert!(4 * 3 * 3 + 4 <= MAX_SLOT_OPTIONS);
+
+/// Fixed-capacity option list, so building a search node's options does not allocate.
+#[derive(Copy, Clone)]
+pub struct ActList {
+    n: u8,
+    a: [SlotAction; MAX_SLOT_OPTIONS],
+}
+
+impl ActList {
+    #[inline]
+    pub fn new() -> Self {
+        Self { n: 0, a: [SlotAction::Pass; MAX_SLOT_OPTIONS] }
+    }
+    #[inline]
+    pub fn push(&mut self, x: SlotAction) {
+        assert!((self.n as usize) < MAX_SLOT_OPTIONS, "slot option list overflow");
+        self.a[self.n as usize] = x;
+        self.n += 1;
+    }
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+    #[inline]
+    pub fn as_slice(&self) -> &[SlotAction] {
+        &self.a[..self.n as usize]
+    }
+}
+
 pub fn slot_options(state: &BattleState, dex: &Dex, side_idx: usize) -> [Vec<SlotAction>; 2] {
+    let f = slot_options_fixed(state, dex, side_idx);
+    [f[0].as_slice().to_vec(), f[1].as_slice().to_vec()]
+}
+
+pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [ActList; 2] {
     let side = &state.sides[side_idx];
     let foe = &state.sides[1 - side_idx];
     let (bench, bench_len) = side.bench_alive();
 
     if state.needs_force_switch(side_idx) {
-        let mut out = [Vec::new(), Vec::new()];
+        let mut out = [ActList::new(), ActList::new()];
         let need_count = (side.force_switch[0] as usize) + (side.force_switch[1] as usize);
         let short = bench_len < need_count;
         for slot in 0..2 {
@@ -176,7 +216,7 @@ pub fn slot_options(state: &BattleState, dex: &Dex, side_idx: usize) -> [Vec<Slo
         return out;
     }
 
-    let mut out = [Vec::with_capacity(14), Vec::with_capacity(14)];
+    let mut out = [ActList::new(), ActList::new()];
     let mut foes = [0i8; 2];
     let mut foe_n = 0usize;
     for fslot in 0..2 {
