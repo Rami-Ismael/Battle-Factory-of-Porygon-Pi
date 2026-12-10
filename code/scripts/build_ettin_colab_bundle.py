@@ -51,6 +51,7 @@ REPO_SCRIPT_FILES: tuple[str, ...] = (
     'ettin_mdlm_data.py',
     'ettin_mdlm_checkpoint.py',
     'ettin_mdlm_objective.py',
+    'ettin_mdlm_precision.py',
     'ettin_mdlm_sample.py',
     'ettin_mdlm_launch.py',
     'ettin_mdlm_train.py',

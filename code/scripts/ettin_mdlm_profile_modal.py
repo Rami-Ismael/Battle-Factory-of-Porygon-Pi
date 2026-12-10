@@ -11,6 +11,7 @@ Usage:
     modal run code/scripts/ettin_mdlm_profile_modal.py
     modal run code/scripts/ettin_mdlm_profile_modal.py --smoke
     modal run code/scripts/ettin_mdlm_profile_modal.py --tag after_621 --train-timing-steps 16
+    modal run code/scripts/ettin_mdlm_profile_modal.py --tag weights_mode_629 --phases none --weights-mode-sweep
 """
 from __future__ import annotations
 
@@ -41,7 +42,8 @@ VOL_SUBDIR = 'ettin_17m_profile_620'
 GPU = 'L4'
 PRICE_PER_HOUR_USD = 0.80
 CPU, MEMORY_MB = 4.0, 24_576
-TIMEOUT_SECONDS = 30 * 60
+# 60 min: `--weights-mode-sweep` recompiles the model for each of its 5 compiled arms.
+TIMEOUT_SECONDS = 60 * 60
 
 SCRIPT_FILES: tuple[str, ...] = (
     'ettin_mdlm_data.py',
@@ -49,6 +51,7 @@ SCRIPT_FILES: tuple[str, ...] = (
     'ettin_mdlm_objective.py',
     'ettin_mdlm_sample.py',
     'ettin_mdlm_launch.py',
+    'ettin_mdlm_precision.py',
     'ettin_mdlm_train.py',
     'ettin_mdlm_profile.py',
     'masked_diffusion_text.py',
@@ -159,6 +162,7 @@ def build_profile_cmd(
     train_batch_sweep: str = '',
     precision_sweep: bool = False,
     opt_sweep: bool = False,
+    weights_mode_sweep: bool = False,
     compile_model: bool = True,
     compile_lm_head_chunk: bool = True,
     ce_chunk_tokens: int = 2048,
@@ -193,6 +197,8 @@ def build_profile_cmd(
         cmd.append('--precision-sweep')
     if opt_sweep:
         cmd.append('--opt-sweep')
+    if weights_mode_sweep:
+        cmd.append('--weights-mode-sweep')
     if smoke:
         cmd.append('--smoke')
     else:
@@ -272,6 +278,7 @@ if modal is not None:
         train_batch_sweep: str = '',
         precision_sweep: bool = False,
         opt_sweep: bool = False,
+        weights_mode_sweep: bool = False,
         compile_model: bool = True,
         compile_lm_head_chunk: bool = True,
         ce_chunk_tokens: int = 2048,
@@ -306,6 +313,7 @@ if modal is not None:
             train_batch_sweep=train_batch_sweep,
             precision_sweep=precision_sweep,
             opt_sweep=opt_sweep,
+            weights_mode_sweep=weights_mode_sweep,
             compile_model=compile_model,
             compile_lm_head_chunk=compile_lm_head_chunk,
             ce_chunk_tokens=ce_chunk_tokens,
@@ -342,6 +350,7 @@ if modal is not None:
         train_batch_sweep: str = '',
         precision_sweep: bool = False,
         opt_sweep: bool = False,
+        weights_mode_sweep: bool = False,
         compile_model: bool = True,
         compile_lm_head_chunk: bool = True,
         ce_chunk_tokens: int = 2048,
@@ -376,6 +385,7 @@ if modal is not None:
             train_batch_sweep=train_batch_sweep,
             precision_sweep=precision_sweep,
             opt_sweep=opt_sweep,
+            weights_mode_sweep=weights_mode_sweep,
             compile_model=compile_model,
             compile_lm_head_chunk=compile_lm_head_chunk,
             ce_chunk_tokens=ce_chunk_tokens,

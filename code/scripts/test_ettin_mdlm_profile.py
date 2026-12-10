@@ -1159,5 +1159,209 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         self.assertEqual(receipt['phases']['unguided_legality']['component_breakdown']['decoding_order'], 'random')
 
 
+class WeightsModeSweepTest(unittest.TestCase):
+    """`#629`: the weights-mode sweep times every weights mode with an optimizer split and a copy-op table."""
+
+    def _cfg(self, out_dir: str, **overrides: Any) -> eprof.ProfileConfig:
+        base = dict(
+            scale='17m', init_mode='random', table_path='synthetic', out_dir=out_dir, device='cpu',
+            global_attn_every_n_layers=None, train_warmup_steps=1, train_timing_steps=1, train_profile_steps=1,
+            ce_chunk_tokens=16, phases=(), auto_batch=False, smoke=True, top_n=5,
+        )
+        return eprof.ProfileConfig(**{**base, **overrides})
+
+    def _capture_variant_steps(self) -> tuple[list[dict[str, Any]], Any]:
+        """Patch `_make_variant_step` to record the model, precision, EMA and objective each arm trains with."""
+        from unittest import mock
+
+        captured: list[dict[str, Any]] = []
+        original = eprof._make_variant_step
+
+        def _spy(model, precision, ema_model, objective, *args, **kwargs):
+            captured.append({'model': model, 'precision': precision, 'ema': ema_model, 'objective': objective})
+            return original(model, precision, ema_model, objective, *args, **kwargs)
+
+        return captured, mock.patch.object(eprof, '_make_variant_step', _spy)
+
+    def test_sweep_yields_one_row_per_arm_with_expected_fields(self) -> None:
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=8, n_val=2)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._cfg(tmp, weights_mode_sweep=True, weights_mode_batch=4, weights_mode_reference_batch=2)
+            receipt = eprof.run_profile(cfg, model=model, tokenizer=tok, dataset=ds)
+            disk = json.loads((Path(tmp) / 'profile_receipt.json').read_text())
+            md = (Path(tmp) / 'profile_summary.md').read_text()
+            traces = sorted(p.name for p in (Path(tmp) / 'traces').glob('weights_mode_*_trace.json'))
+
+        rows = receipt['weights_mode_sweep']
+        self.assertEqual(receipt['train_sweep'], [])
+        self.assertEqual(len(disk['weights_mode_sweep']), 10)
+        order = list(eprof.WEIGHTS_MODE_SWEEP_ORDER)
+        self.assertEqual(order, ['fp32', eprof.UNSAFE_BF16_REFERENCE_MODE, 'bf16_master', 'bf16_sr', 'fp32'])
+        self.assertEqual([r['weights_mode'] for r in rows], order * 2)
+        self.assertEqual([r['global_batch'] for r in rows], [4] * 5 + [2] * 5)
+        self.assertEqual([r['chunked_ce'] for r in rows], [True] * 5 + [False] * 5)
+        self.assertEqual([r['repeat'] for r in rows], [False, False, False, False, True] * 2)
+        self.assertEqual(len(traces), 10)
+        for row in rows:
+            self.assertFalse(row['oom'], row.get('error'))
+            self.assertNotIn('error', row)
+            for key in ('ms_per_step', 'projected_epoch_seconds', 'teams_per_sec', 'speedup_vs_first_baseline',
+                        'optimizer_ms_per_step', 'synchronized_split_ms_per_step', 'copy_ops', 'torch_profiler'):
+                self.assertIn(key, row)
+            self.assertGreater(row['optimizer_ms_per_step'], 0.0)
+            self.assertEqual(set(row['synchronized_split_ms_per_step']), {'batch_assembly', 'forward_backward', 'optimizer'})
+            copy_ops = row['copy_ops']
+            self.assertGreater(copy_ops['aten_copy_calls_per_step'], 0.0)
+            self.assertIsNone(copy_ops['aten_copy_cuda_ms_per_step'])  # CPU: no CUDA time
+            self.assertIn('bfloat16_copy_kernel_calls_per_step', copy_ops)
+            self.assertTrue(all(eprof._is_copy_op(r['name']) for r in row['torch_profiler']['watched_ops']))
+        self.assertEqual(rows[0]['speedup_vs_first_baseline'], 1.0)
+        self.assertEqual(rows[5]['speedup_vs_first_baseline'], 1.0)
+        self.assertEqual(rows[0]['label'], 'float32 weights (baseline)')  # CPU runs the baseline without autocast
+        self.assertEqual(rows[4]['label'], 'float32 weights (baseline, repeated last)')
+        self.assertIn('## Weight precision sweep (`#629`)', md)
+        self.assertIn('| Arm | Batch size, model setup | ms per step |', md)
+        self.assertIn('`aten::copy_` calls per step', md)
+        for label in ('bf16 weights + float32 master weights', 'bf16 weights + stochastic rounding',
+                      'bf16 weights, bf16 AdamW state, round to nearest (unsafe reference)'):
+            self.assertEqual(md.count(f'| {label} |'), 2)
+        self.assertIn('eager model (torch.compile skipped) + chunked LM-head cross-entropy', md)
+        self.assertNotIn('micro-batch', md)
+
+    def test_bf16_arms_keep_float32_ema_and_bf16_params_without_autocast(self) -> None:
+        import torch
+
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=4, n_val=2)
+        batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        captured, patch = self._capture_variant_steps()
+        modes = ('fp32', eprof.UNSAFE_BF16_REFERENCE_MODE, 'bf16_master', 'bf16_sr')
+        with tempfile.TemporaryDirectory() as tmp, patch:
+            cfg = self._cfg(tmp)
+            rows = [
+                eprof._benchmark_one_weights_mode_arm(
+                    model, batcher, ds['train_x'], ds['train_w'], cfg, device=torch.device('cpu'),
+                    weights_mode=mode, batch_size=2, production_stack=False, baseline_amp=True,
+                    repeat=False, out_dir=Path(tmp), full_train_rows=4,
+                )
+                for mode in modes
+            ]
+        self.assertTrue(all(not r['oom'] and 'error' not in r for r in rows), rows)
+        by_mode = dict(zip(modes, captured, strict=True))
+        for mode in ('bf16_master', 'bf16_sr'):
+            seen = by_mode[mode]
+            self.assertEqual(seen['precision'].mode, mode)
+            self.assertFalse(seen['objective'].use_amp_bf16)
+            self.assertTrue(all(p.dtype == torch.bfloat16 for p in seen['model'].parameters()))
+            self.assertTrue(all(p.dtype == torch.float32 for p in seen['ema'].parameters()))
+        unsafe = by_mode[eprof.UNSAFE_BF16_REFERENCE_MODE]
+        self.assertFalse(unsafe['objective'].use_amp_bf16)
+        self.assertTrue(all(p.dtype == torch.bfloat16 for p in unsafe['ema'].parameters()))
+        moments = [s['exp_avg'] for s in unsafe['precision'].optimizer.state.values()]
+        self.assertTrue(moments and all(m.dtype == torch.bfloat16 for m in moments))
+        baseline = by_mode['fp32']
+        self.assertTrue(baseline['objective'].use_amp_bf16)
+        self.assertTrue(all(p.dtype == torch.float32 for p in baseline['model'].parameters()))
+        self.assertEqual([r['amp_bf16'] for r in rows], [True, False, False, False])
+        self.assertEqual([r['weights_dtype'] for r in rows], ['float32', 'bfloat16', 'bfloat16', 'bfloat16'])
+
+    def test_float32_arm_trains_exactly_like_the_pre_629_loop(self) -> None:
+        import copy
+        import torch
+        import ettin_mdlm_objective as eobj
+
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=4, n_val=2)
+        batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
+        torch.manual_seed(5)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        cfg = self._cfg('.', train_warmup_steps=2, train_timing_steps=2)
+        captured, patch = self._capture_variant_steps()
+        with patch:
+            row = eprof._benchmark_one_opt_variant(
+                model, batcher, ds['train_x'], ds['train_w'], cfg, device=torch.device('cpu'),
+                label='Baseline', batch_size=2, weights_dtype='float32', use_amp_bf16=False,
+                use_chunked_ce=True, use_compile=False, full_train_rows=4,
+            )
+        self.assertFalse(row['oom'], row.get('error'))
+        self.assertEqual(row['weights_mode'], 'fp32')
+
+        # The loop `_run_train_variant_benchmark` ran before `#629`, written out by hand.
+        ref = copy.deepcopy(model).train()
+        ref_ema = copy.deepcopy(ref).eval()
+        ref_params, ref_ema_params = tuple(ref.parameters()), tuple(ref_ema.parameters())
+        optimizer = etrain.build_optimizer(ref, lr=edata.ETTIN_SCALES['17m'].peak_lr, weight_decay=0.01, beta2=0.98)
+        objective = eobj.EttinMdlmObjective(
+            batcher, device=torch.device('cpu'), mask_mix=cfg.mask_mix, loss_weighting=cfg.loss_weighting,
+            use_amp_bf16=False, ce_chunk_tokens=cfg.ce_chunk_tokens,
+        )
+        rng = np.random.default_rng(cfg.seed + 60_001)
+        mask_gen = torch.Generator().manual_seed(cfg.seed + 60_002)
+        for step in range(1, 5):  # 2 warmup + 2 timed
+            sx, sw = etrain.tile_rows(ds['train_x'], ds['train_w'], 2)
+            batch, _, _ = batcher.assemble(
+                sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
+                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT, rng=rng, pin_memory=False,
+            )
+            optimizer.zero_grad(set_to_none=True)
+            objective.accumulate_step(ref, batch, micro_batch=2, generator=mask_gen, backward=True,
+                                      track_strata=False, materialize_metrics=False)
+            torch.nn.utils.clip_grad_norm_(ref_params, 1.0)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            etrain.update_ema(ref_ema, ref, step=step, decay=0.999, ema_params=ref_ema_params, model_params=ref_params)
+
+        (seen,) = captured
+        for got, want in zip(seen['model'].parameters(), ref_params, strict=True):
+            self.assertTrue(torch.equal(got, want))
+        for got, want in zip(seen['ema'].parameters(), ref_ema_params, strict=True):
+            self.assertTrue(torch.equal(got, want))
+
+    def test_markdown_table_marks_oom_errors_and_missing_cuda_times(self) -> None:
+        base = {
+            'stack': 'compiled model + chunked LM-head cross-entropy', 'global_batch': 256, 'micro_batch': 256,
+            'chunked_ce': True, 'compiled': True,
+        }
+        rows = [
+            {**base, 'label': 'float32 weights + bf16 autocast (baseline)', 'oom': False, 'ms_per_step': 900.0,
+             'projected_epoch_seconds': 753.5, 'teams_per_sec': 284.4, 'speedup_vs_first_baseline': 1.0,
+             'optimizer_ms_per_step': 3.2,
+             'copy_ops': {'aten_copy_cuda_ms_per_step': 41.25, 'aten_copy_calls_per_step': 612.0}},
+            {**base, 'label': 'bf16 weights + stochastic rounding', 'oom': False, 'ms_per_step': 840.0,
+             'projected_epoch_seconds': 703.1, 'teams_per_sec': 304.8, 'speedup_vs_first_baseline': 1.071,
+             'optimizer_ms_per_step': 5.0, 'copy_ops': {'aten_copy_cuda_ms_per_step': None,
+                                                         'aten_copy_calls_per_step': 300.0}},
+            {**base, 'label': 'bf16 weights + float32 master weights', 'oom': True},
+            {**base, 'label': 'bf16 weights, bf16 AdamW state, round to nearest (unsafe reference)', 'oom': False,
+             'error': 'RuntimeError: boom | `x`'},
+        ]
+        md = '\n'.join(eprof._format_weights_mode_sweep_markdown(rows))
+        self.assertIn(
+            '| float32 weights + bf16 autocast (baseline) | 256, compiled model + chunked LM-head cross-entropy '
+            '| 900.0 | 753.5 | 284.4 | 1.000× | 3.2 | 41.25 | 612.0 |', md,
+        )
+        self.assertIn('| 1.071× | 5.0 | n/a | 300.0 |', md)
+        self.assertIn('| bf16 weights + float32 master weights | 256, compiled model + chunked LM-head cross-entropy | OOM |', md)
+        self.assertIn("Error: `RuntimeError: boom / 'x'`", md)
+        self.assertEqual(eprof._format_weights_mode_sweep_markdown([]), [])
+
+    def test_cli_and_modal_command_pass_the_weights_mode_sweep(self) -> None:
+        args = eprof.build_arg_parser().parse_args(['--weights-mode-sweep', '--weights-mode-reference-batch', '0'])
+        cfg = eprof.config_from_args(args)
+        self.assertTrue(cfg.weights_mode_sweep)
+        self.assertEqual((cfg.weights_mode_batch, cfg.weights_mode_reference_batch), (256, 0))
+        self.assertFalse(eprof.config_from_args(eprof.build_arg_parser().parse_args([])).weights_mode_sweep)
+        with self.assertRaises(ValueError):
+            eprof.config_from_args(eprof.build_arg_parser().parse_args(['--weights-mode-batch', '-1']))
+        cmd = eprof_modal.build_profile_cmd(out_dir='/vol/test', phases='none', weights_mode_sweep=True)
+        self.assertIn('--weights-mode-sweep', cmd)
+        self.assertEqual(cmd[cmd.index('--phases') + 1], 'none')
+        self.assertNotIn('--weights-mode-sweep', eprof_modal.build_profile_cmd(out_dir='/vol/test'))
+        self.assertIn('ettin_mdlm_precision.py', eprof_modal.SCRIPT_FILES)
+
+
 if __name__ == '__main__':
     unittest.main()

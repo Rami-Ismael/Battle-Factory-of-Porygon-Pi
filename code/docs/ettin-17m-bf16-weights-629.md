@@ -1,0 +1,215 @@
+# Pretrained Ettin 17M on bfloat16 weights: does a low learning-rate cooldown survive, and does the speed gain survive the safe optimizer?
+
+Pre-registered 2026-12-10, before any run. Confirmatory for the adopt-or-skip verdict; the gradient-norm comparison is descriptive. One seed.
+
+Ticket: [Evaluate pure bfloat16 weights with stochastic rounding or optimizer-resident float32 master weights on Pretrained Ettin 17M](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/629) (`#629`). Wayfinder map: [Preventing guided mode collapse and raising unguided legality in 17M BPE masked text diffusion](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/610) (`#610`).
+
+## Question
+
+Today's trainer keeps float32 weights and runs the forward and backward pass under bfloat16 autocast. Plain bfloat16 weights trained faster in the profiler. But a bfloat16 weight has 8 significant bits, so an update smaller than half its spacing rounds away. Can Pretrained Ettin 17M train on bfloat16 weights through a low learning-rate cooldown without losing validation loss or legality? And does the speed gain survive once the optimizer is made safe?
+
+## Contract
+
+| Row | Value |
+| --- | --- |
+| Claim | A bfloat16-weight mode with a safe update (a float32 master copy, or stochastic rounding) matches today's float32-weight training on final validation loss and unguided legality after a compressed cooldown to learning rate 0. It also keeps at least half of the unsafe bfloat16 speedup. A mode is refuted if its final `val_loss` or its 2,048-team illegal share falls outside the margins below, or if it keeps less than half the speedup. If the claim holds, the mode becomes the CUDA training default for `#610` runs. If not, training stays on float32 weights with autocast. The claim covers this model, this data and this schedule only. No battles run. |
+| Fields | Unchanged from the cooldown run (`code/docs/ettin-17m-644-wsd-cooldown.md:60`). The model generates all 84 team values in the 644-token JSON canvas (324 maskable slot tokens). Nothing is copied. The 320 scaffold tokens and the ask header are fixed. |
+| Vocabulary | Ettin's 50,280-token Byte-Pair Encoding vocabulary, table-free. `inplace_prompt_grid.judge` and Showdown's validator `validator-913da36` judge legality (`ettin-17m-644-wsd-cooldown.md:61`). |
+| Training teams | The first 85,760 rows of `results/lossdata84_foul_play_ridge_214k.npz` (`sha256 91908441…`), which is 40.1% of the 214,055 training rows, selected with `--max-train-rows` (`_slice_dataset` in `ettin_mdlm_train.py` keeps the first N rows). Every arm gets the same rows in the same order. Validation keeps the 3,344 clean rows, with the 1,024 `nats_check` teams excluded (`ettin-17m-644-wsd-cooldown.md:62`). |
+| Scorer | No battles. After every pass: deterministic 8-stratum validation loss of the float32 EMA (fixed mask seed `20261130`), and unguided 324-pass random-order legality on 64 teams (seed `12345`). At the end: unguided 324-pass random-order legality on 2,048 teams per arm from `ettin_mdlm_eval.py stage2`. Its seed, `20261202`, is fixed in `ettin_mdlm_eval.py:66`, so every arm decodes the same 2,048 seeds. |
+| Search region | Blank canvas, all 324 slot tokens masked, `ask = n/a`, guidance 1.0, no tables, no repair, no rejection. |
+| Settings | Scientific: weights mode (`--weights-mode`). Nuisance: CUDA run-to-run nondeterminism, which the repeat run measures. Fixed: everything under "Shared settings". |
+| Plan | Two axes: training seconds per step and final `val_loss`. The 2,048-team illegal share is a second quality check. The decision is a non-inferiority test on quality plus a speed bar, set out under "Decision rule". This repo has no earlier frontier for bfloat16 weights: `code/docs/` holds only the float32-weights-with-autocast recipe (`ettin-encoder-diffusion.md:27`). Budget, noise floor and stopping rule follow below. |
+
+## Arms
+
+Every arm runs the forward and backward pass in bfloat16 and keeps a float32 EMA. The control gets bfloat16 through autocast; the other arms hold their weights in bfloat16. Names follow `.claude/skills/name-experiments/SKILL.md` and take the form "<how an update is handled>, <weight type> weights".
+
+| Reader name | Code ID (run names) | `--weights-mode` | What it does |
+| --- | --- | --- | --- |
+| No rounding, float32 weights | `fp32_autocast` (`enc_mdlm_full_17m_bf16w_fp32_r1`, `enc_mdlm_full_17m_bf16w_fp32_r2`) | `fp32` with `--amp-bf16` | Control. Today's recipe, run twice with the same seed. CUDA training here is not bit-reproducible, so the two runs measure run-to-run noise. |
+| Master copy, bfloat16 weights | `bf16_master` (`enc_mdlm_full_17m_bf16w_master`) | `bf16_master` | The optimizer keeps float32 weights and float32 AdamW moments. After each step, the masters round to nearest into the bfloat16 model. |
+| Stochastic rounding, bfloat16 weights | `bf16_sr` (`enc_mdlm_full_17m_bf16w_sr`) | `bf16_sr` | AdamW runs in float32 on flat buffers, and the result is stochastically rounded into the bfloat16 weights. Updates smaller than one spacing still move the weights in expectation. |
+| Nearest rounding, bfloat16 weights | `bf16_nearest` (`enc_mdlm_full_17m_bf16w_nearest`) | `bf16_nearest` | Positive control. The same path as stochastic rounding, but it rounds to nearest, so updates below half a spacing are lost. It should stall late in the cooldown. |
+
+The mode definitions come from the module docstring of `code/scripts/ettin_mdlm_precision.py:1-18`. In the two rounding modes, the EMA averages the float32 weights before rounding (see the `_StochasticRoundingWeights` docstring in the same file).
+
+## Starting checkpoint
+
+`~/vgc-data/ettin_17m_644_wsd/enc_mdlm_full_17m_allglobal_wsd/enc_mdlm_full_17m_allglobal_wsd.pt` is the best EMA checkpoint of the 644-token constant-learning-rate trunk. On 2026-12-10 I checked it on disk against the run JSON beside it (`enc_mdlm_full_17m_allglobal_wsd.json`):
+
+- `best_epoch` 75
+- `best_metric_value` 0.4375 (unguided illegal share on 64 teams)
+- `best_val_loss_at_best_epoch` 0.346857
+- sha256 `e387fae3470f0118df310c439d3ace244f7bcba2fa036891fead632cb2f1714f`
+
+The cooldown doc does not hold these results yet; its results section still says they will be filled in (`ettin-17m-644-wsd-cooldown.md:130`). The trunk trained at batch size 128 (`ettin-17m-644-wsd-cooldown.md:41`). This test runs at 256.
+
+## Shared settings
+
+- Schedule: `--lr-schedule wsd_sqrt --peak-lr 3e-4 --min-lr 0 --warmup-steps 0 --adam-beta2 0.99 --patience 0 --epochs 5`, with a fresh AdamW in every arm. The production cooldown ran the same way (config block of `enc_mdlm_full_17m_allglobal_wsd_cooldown.json`).
+- Batch size 256 in one pass, with no gradient accumulation (owner decision 2026-12-08, `#610` body). 85,760 rows give exactly `85,760 / 256 = 335` full steps per pass (the step count in `_build_run_context`, `ettin_mdlm_train.py`). That makes 1,675 steps in total.
+- The learning rate at step `s` is `3e-4 * (1 - sqrt(s / 1675))` (`code/src/lr_schedule84.py:46-57`). Of the 1,675 steps, 318 run below `3e-5` and 33 below `3e-6`. Pass 5 runs from `3.2e-5` down to `9e-8`.
+- EMA decay 0.998. At batch size 256 this keeps the EMA half-life at 0.41 epochs (`ettin-17m-batch256-scaling.md:16,145`). Weight decay 0.01, gradient clipping 1.0, seed 0.
+- Loss and data match the trunk (cooldown JSON config): all-global attention (`--global-attn-every-n-layers 1`), `--mask-mix 0,0,1`, `--loss-weighting inv_t`, shuffled slots and moves, validation slot shuffling, `±1/48` label noise and 15% ask dropout.
+- `torch.compile` on, chunked cross-entropy at 2,048 tokens on, TF32 on, guided legality off (`--guided-legality-mode off`), and unguided random-order decoding.
+- Every arm evaluates the same way: the float32 EMA is scored under bfloat16 autocast, as today. The epoch-0 entry, logged before the first step, must give the same `val_loss` in all five runs. A mismatch means the evaluation path changed with the weights mode, and the run stops.
+- GPU memory: batch size 256 in one pass peaked at 49.3% of the L4's memory reserved (`ettin-17m-batch256-scaling.md:91`). `AGENTS.md` exempts a run whose per-pass batch size equals the global batch size from the 80% target. Validation and legality batch sizes still auto-tune to `--target-vram-frac 0.85` with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`.
+
+## Measured
+
+After every pass, the trainer writes these to the run JSON and logs them to Weights & Biases (`rule_shares/<rule>` plus the other fields that `code/src/wandb_tracking.py` logs):
+
+- deterministic `val_loss` of the float32 EMA;
+- unguided 324-pass `illegal_share`, `unreadable_share`, `errors_per_team`, `effective_species` and all 17 `rule_shares`, on 64 teams;
+- `grad_norm_mean` and `grad_norm_max` over the pass. These fields are new; before `#629` the JSON kept only the last step's `grad_norm`;
+- `train_seconds` and `epoch_seconds`.
+
+At the end of each arm, `stage2` scores 2,048-team unguided legality on `<run>_final.pt`, the EMA at the end of pass 5. It does not use the lowest-illegal-share checkpoint, so all arms compare at the same step count. `stage2` also reports the 1,024-team `nats_check` held-out loss.
+
+Throughput comes from a separate run, not the parity runs. The `ettin_mdlm_profile.py` weights-mode sweep runs on one L4 at batch size 256, compiled, with chunked cross-entropy. In one process it times `fp32` with autocast first and last, and between them the unsafe pure-bfloat16 reference (bfloat16 AdamW state and a bfloat16 EMA, the arm `#620` measured), `bf16_master` and `bf16_sr`. It repeats the five timings on the eager model at batch size 64 with full cross-entropy, the `#620` setup, so the receipt can be read against the issue's figures. Each timing uses 30 steps (`--train-timing-steps 30`).
+
+The issue's figures of `959.3 s/epoch` and `849.4 s/epoch` came from an eager run at batch size 64 without chunked cross-entropy ([`#620` comment 7531013941](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/620#issuecomment-7531013941), the two "batch=64 (no accum)" rows). On the compiled stack at batch size 256, the same comparison gave `753.5 s` with autocast against `700.7 s` with pure bfloat16, a gain of 52.8 s or 7.0% ([`#620` comment 7534510947](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/620#issuecomment-7534510947)). The sweep measures that gap again in one process instead of trusting either receipt.
+
+## Why underflow should show here
+
+Over the tensors of rank 2 or more, the checkpoint's median absolute weight is 0.0289 (read from `model_state_dict` on 2026-12-10). A bfloat16 number near 0.029 has a spacing of `2^-13 = 1.22e-4`, so nearest rounding drops any update smaller than `6.1e-5`. An AdamW step moves each element by at most about one learning rate. Once the learning rate falls below `6.1e-5`, nearest rounding starts dropping full-size steps on a median weight. That covers step 1,063 onward, or 612 of the 1,675 steps. Decoupled weight decay (`lr × 0.01 × w`, at most `8.7e-8` here) is lost on every step.
+
+Zamirai et al. ([Revisiting BFloat16 Training](https://arxiv.org/abs/2010.06192), 2020) found that nearest rounding of weight updates causes this failure. They fixed it with stochastic rounding or with Kahan summation.
+
+## Decision rule
+
+1. Noise floor: `δ = |val_loss(r1) − val_loss(r2)|` at the end of pass 5. Baseline: `b = (val_loss(r1) + val_loss(r2)) / 2`.
+2. Validation loss check. A bfloat16 arm passes if its final `val_loss ≤ b + max(δ, 0.0005)`. For scale, the full 15-epoch cooldown lowered `val_loss` from 0.346857 to 0.342098, a drop of 0.00476 (`enc_mdlm_full_17m_allglobal_wsd_cooldown.json`, epochs 0 and 15). The margin is about a tenth of what a full cooldown gains.
+3. Legality check. The pooled baseline illegal share is the mean of the two baseline runs. A bfloat16 arm passes if the 95% Newcombe hybrid-score interval for (arm illegal share − pooled baseline illegal share) excludes +5 percentage points. Both baseline runs decode the same 2,048 seeds, so the interval counts the pooled baseline as n = 2,048, not 4,096.
+4. Validity. The test can see underflow only if the nearest-rounding control fails check 2, fails check 3, or stalls. It stalls if its pass-5 drop in `val_loss` is less than half the baselines' mean pass-5 drop, while that mean drop exceeds `δ`. If the control passes both checks and does not stall, the result reads "underflow not visible on this schedule". In that case stochastic rounding is not adopted on this evidence. The master copy may still be adopted, because it updates float32 weights and float32 moments with the same fused AdamW as the baseline. Its gradients are still summed in bfloat16 (see Known limits).
+5. Speed. Let `g_unsafe = t(fp32) − t(bf16_unsafe_reference)` and `g_mode = t(fp32) − t(mode)`, where `t` is the profiler's training seconds per step and `t(fp32)` is the mean of its two timings. A mode keeps its speed if `g_mode ≥ g_unsafe / 2`. If `g_unsafe` is no larger than twice the gap between the two `fp32` timings, there is no speedup to keep, and every mode is skipped.
+6. Adopt a mode only if it passes checks 2, 3 and 5 and check 4 holds. Otherwise skip it and name the condition that failed. If both safe modes pass, prefer the faster one. If their training times fall within 1% of each other, prefer the master copy, which is deterministic and saves checkpoints that load as today's do.
+
+How much the legality check can resolve: near the cooled checkpoint's 41.0% illegal share (`stage2_enc_mdlm_full_17m_allglobal_wsd_cooldown.json`, `unguided_256`, 105 of 256 illegal), one arm's standard error at 2,048 teams is 1.09 points. The difference between two such arms has a standard error of 1.54 points and a 95% half-width of 3.01 points. So a mode with no true effect passes the +5-point bound when its observed difference is below +1.99 points. Under the independent-samples approximation, that happens about 90% of the time. The shared seeds make the real variance smaller, so 90% is a floor. At 1,024 teams the same figure was 63%, which is why the check uses 2,048.
+
+## Noise floor and budget
+
+- Validation loss: the deterministic validator adds no mask-sampling noise (`ettin-17m-644-wsd-cooldown.md:86`). The repeat run measures the noise CUDA nondeterminism adds. One pair gives only one sample of that noise, which is why check 2 has a floor of 0.0005. A single training seed cannot measure seed-to-seed variance. Every arm shares seed 0 and the data order, so the arms differ only in weights mode.
+- Per-pass legality at 64 teams moves in steps of 1.56 points, with a standard error near 6 points. It shows a trajectory and is not a test.
+- Time per arm, estimated: a batch-size-256 epoch of 214,055 rows trained in about 452 s on an L4. That is a 480 s full epoch minus about 28 s of validation and legality (`ettin-17m-batch256-scaling.md:11,85`). At that rate 85,760 rows take about 181 s, and a pass with validation and 64-team legality takes about 210 s. Five passes, the epoch-0 evaluation and about 130 s of compile warm-up (`ettin-17m-batch256-scaling.md:83`) add up to about 20 minutes. The 2,048-team evaluation adds about 11 minutes: 256 unguided teams took 82.1 s (`legality_seconds` in `stage2_enc_mdlm_full_17m_allglobal_wsd_cooldown.json`).
+- Total, estimated: 5 runs × 20 min + 5 evaluations × 11 min + 10 min of setup + 25 min of profiling ≈ 190 minutes of L4 time. At about 2.8 compute units per L4 hour (`ettin-17m-644-wsd-cooldown.md:88`), that costs about 9 compute units. `ettin-17m-learning-rate.md:45` implies 2.0 to 2.5 units per hour, which would bring it down to about 6 to 8. The balance is 1,031.66 compute units, with no active session (`~/vgc-data/whats_running.py`, 2026-12-10). Modal is not used: $41.24 is metered this cycle (same output).
+- Stopping rule: each run stops at the end of pass 5 (`--patience 0`), with no early stop and no extension. The cooldown has a fixed length by design, as in production.
+
+## Known limits
+
+- One seed.
+- 1,675 steps, against 25,095 in the production cooldown (15 epochs × 1,673 steps at batch size 128). Production spends 4,768 steps below `3e-5` and 499 below `3e-6`, against 318 and 33 here, so slow drift over a full cooldown goes untested.
+- The trunk trained at batch size 128, and this test runs at 256. It also keeps the `3e-4` peak, not the `4.24e-4` locked for batch-size-256 trunks (`ettin-17m-batch256-scaling.md:143`). The lower rate makes underflow more likely, which suits this test.
+- In the bfloat16 modes, gradients add up in bfloat16 before the optimizer upcasts them. Chunked cross-entropy runs one backward pass per 2,048 masked tokens, about 20 per step at batch size 256, so the LM head and the tied embedding sum about 20 chunk gradients in bfloat16. The control sums them in float32. A synthetic 20-chunk check during code review put the relative error at 0.55%, against 0.17% for one final rounding. This is a difference between the control and every bfloat16 arm, the master copy included, and gradient accumulation would add to it.
+- The first 85,760 rows form one fixed subset. If the table's row order is not random, the subset is not a uniform sample. Every arm uses the same subset.
+- In the production cooldown, `val_loss` rose from 0.346857 to 0.348221 in the first epoch before it fell (cooldown JSON, epochs 0 and 1). Expect the same bump in pass 1 here.
+
+## Launch
+
+First check the queue with `python3 ~/vgc-data/whats_running.py`, and wait behind anything running. The run root is `~/vgc-data/ettin_17m_bf16_weights_629/`, new and never reused. The Weights & Biases group is `ettin-17m-bf16-weights-629`. Arms run one at a time on one L4 session, in the order `r1`, `bf16_master`, `bf16_sr`, `bf16_nearest`, `r2`, so the two control runs bracket the others.
+
+The supervisor template below takes one call per arm. The supervisor uploads the local `--init-from-checkpoint` file to the VM, checks its SHA-256, and always passes `--amp-bf16`; the trainer applies autocast to training only in `fp32` mode and to evaluation in every mode.
+
+```bash
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+ROOT=~/vgc-data/ettin_17m_bf16_weights_629
+python3 code/scripts/colab_ettin_supervisor.py \
+  --session ettin17m_bf16w_629 --gpu L4 --max-active-sessions 1 \
+  --bundle "$ROOT/ettin_17m_colab_bundle.tar.gz" --runs-root "$ROOT" \
+  --scale 17m --init-mode pretrained \
+  --arm enc_mdlm_full_17m_bf16w_<id> --reader-name "<reader name>" \
+  --init-from-checkpoint ~/vgc-data/ettin_17m_644_wsd/enc_mdlm_full_17m_allglobal_wsd/enc_mdlm_full_17m_allglobal_wsd.pt \
+  --epochs 5 --cooldown-epochs 0 --global-batch 256 --max-train-rows 85760 \
+  --lr-schedule wsd_sqrt --peak-lr 3e-4 --min-lr 0 --warmup-steps 0 \
+  --adam-beta2 0.99 --ema-decay 0.998 --weight-decay 0.01 --grad-clip 1.0 --patience 0 \
+  --best-metric unguided_illegal_share --stop-metric val_loss \
+  --global-attn-every-n-layers 1 --mask-mix 0,0,1 --loss-weighting inv_t \
+  --shuffle-moves --val-shuffle-slots --seed 0 \
+  --compile --ce-chunk-tokens 2048 --tf32 --target-vram-frac 0.85 \
+  --guided-legality-mode off --unguided-decoding-order random \
+  --legality-steps 324 --unguided-legality-teams 64 \
+  --weights-mode <fp32|bf16_master|bf16_sr|bf16_nearest> \
+  --wandb-group ettin-17m-bf16-weights-629 \
+  --skip-stage2 \
+  --confirm-eye-read <12-char sha from preflight>
+# --skip-stage2: the supervisor's own Stage 2 is not used; the 2,048-team check below replaces it.
+```
+
+The equivalent bare trainer command runs on the VM. Every flag appears in `ettin_mdlm_train.py --help` (checked 2026-12-10).
+
+```bash
+PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python code/scripts/ettin_mdlm_train.py \
+  --scale 17m --init-mode pretrained --device cuda --amp-bf16 \
+  --table results/lossdata84_foul_play_ridge_214k.npz \
+  --out-dir /content/outputs/ettin_17m_bf16_weights_629 \
+  --run-name enc_mdlm_full_17m_bf16w_fp32_r1 \
+  --reader-name "No rounding, float32 weights (run 1)" \
+  --init-from-checkpoint /content/outputs/enc_mdlm_full_17m_allglobal_wsd.pt \
+  --epochs 5 --cooldown-epochs 0 --global-batch 256 --micro-batch 256 --max-train-rows 85760 \
+  --lr-schedule wsd_sqrt --peak-lr 3e-4 --min-lr 0 --warmup-steps 0 \
+  --adam-beta2 0.99 --ema-decay 0.998 --weight-decay 0.01 --grad-clip 1.0 --patience 0 \
+  --best-metric unguided_illegal_share --stop-metric val_loss \
+  --global-attn-every-n-layers 1 --mask-mix 0,0,1 --loss-weighting inv_t \
+  --shuffle-moves --val-shuffle-slots --seed 0 \
+  --compile --ce-chunk-tokens 2048 --tf32 --auto-batch --target-vram-frac 0.85 \
+  --guided-legality-mode off --unguided-decoding-order random \
+  --legality-steps 324 --unguided-legality-teams 64 \
+  --wandb-group ettin-17m-bf16-weights-629
+# bf16 arms: add --weights-mode bf16_master|bf16_sr|bf16_nearest and keep --amp-bf16 (evaluation uses it).
+```
+
+The final 2,048-team legality check takes one call per arm. With `ask = n/a`, guidance 1.0 and random order on both streams, `stage2` reuses the guided draw as the unguided one (`ettin_mdlm_eval.py:494-500`), so it decodes the 2,048 teams only once. `--n-teams` takes any integer (`ettin_mdlm_eval.py:1839`), so 2,048 works.
+
+```bash
+python code/scripts/ettin_mdlm_eval.py stage2 \
+  --checkpoint /content/outputs/ettin_17m_bf16_weights_629/<run>_final.pt \
+  --table results/lossdata84_foul_play_ridge_214k.npz \
+  --out /content/outputs/ettin_17m_bf16_weights_629/stage2_<run>_2048.json \
+  --device cuda --amp-bf16 --n-teams 2048 --ask n/a --guidance 1.0 --steps 324 \
+  --guided-decoding-order random --unguided-decoding-order random \
+  --auto-batch --target-vram-frac 0.85
+```
+
+Throughput receipt, through the supervisor's `--profile-args` path (no preflight, trainer or Stage 2):
+
+```bash
+python3 code/scripts/colab_ettin_supervisor.py \
+  --session ettin17m_bf16w_629_profile --gpu L4 --max-active-sessions 1 \
+  --bundle "$ROOT/ettin_17m_colab_bundle.tar.gz" --runs-root "$ROOT/profile" \
+  --scale 17m --arm weights_mode_sweep_l4 \
+  --profile-args "--phases none --weights-mode-sweep --train-timing-steps 30 --global-attn-every-n-layers 1"
+```
+
+## Reporting
+
+Post each arm's result on `#629` as a comment as soon as it finishes. Open with figures made with `storyboard-figures`, in light and dark versions, checked with `verify-figure-pages`. The numbers follow the figures. Planned figures:
+
+- `val_loss` per pass for all five runs, with the noise band.
+- A matrix of arms against the three checks (validation loss, legality, speed), each cell colored pass or fail.
+- Training seconds per step against final `val_loss`, one point per arm, with intervals on both axes.
+
+Every report shows the rule-breaking shares over the five passes. When all arms are in, post the Wayfinder resolution comment, close `#629`, and add one line to Decisions so far in `#610`.
+
+## Preflight
+
+Fill this in before launch, and save each result under `preflight` in the run JSON.
+
+| Probe | Result |
+| --- | --- |
+| Ceiling | Skipped: no decoding or legality fix is under test, so the control sets the ceiling. |
+| Round trip | |
+| Coverage | |
+| Read teams | |
+| Training smoke | |
+| Controls | Skipped: no battles. The nearest-rounding arm is this test's control. |
+| Invariance | |
+| Repeat | Covered by the control's second run. |
+| Separation | |
+| Condition | Skipped: unguided only, no ask. |
+| Copies | Logged as `copied_share` every pass. |
+| Epoch-0 match | All five runs log the same epoch-0 `val_loss`. |
+
+## Deviations
+
+None yet. Record every change of plan here, with its date and whether it came before or after any result.

@@ -255,6 +255,23 @@ class TestEttinMdlmModal(unittest.TestCase):
             self.assertEqual(cfg.guided_legality_mode, 'off')
             self.assertIsNone(cfg.guided_legality_every)
 
+    def test_weights_mode_is_forwarded_only_when_not_fp32_and_parses_in_the_trainer(self) -> None:
+        import ettin_mdlm_launch as elaunch
+        import ettin_mdlm_train as etrain
+
+        self.assertIn('ettin_mdlm_precision.py', mod.SCRIPT_FILES)
+        default_cmd = mod.build_train_cmd(mod.ModalRunSpec(run_name='arm_fp32'), out_dir='/vol/test/fp32')
+        self.assertNotIn('--weights-mode', default_cmd)
+        self.assertIn('--amp-bf16', default_cmd)
+        for mode in ('bf16_sr', 'bf16_master', 'bf16_nearest'):
+            spec = mod.spec_from_mapping({'run_name': f'arm_{mode}', 'weights_mode': mode})
+            cmd = mod.build_train_cmd(spec, out_dir=f'/vol/test/{mode}')
+            self.assertEqual(cmd[cmd.index('--weights-mode') + 1], mode)
+            self.assertIn('--amp-bf16', cmd)
+            cfg = elaunch.TrainConfig.from_args(etrain.build_arg_parser().parse_args(cmd[3:]), device_type='cuda')
+            self.assertEqual(cfg.weights_mode, mode)
+            self.assertTrue(cfg.amp_bf16)
+
 
 if __name__ == '__main__':
     unittest.main()

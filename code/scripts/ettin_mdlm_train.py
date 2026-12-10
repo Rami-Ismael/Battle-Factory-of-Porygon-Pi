@@ -5,6 +5,11 @@ Composes the deep Ettin modules directly:
   - `ettin_mdlm_checkpoint`: ModernBERT construction, invariant checks, EMA/resume persistence, & JSON IO
   - `ettin_mdlm_objective`: global-step mixed-granularity MDLM step accumulation, validation, & probes
   - `ettin_mdlm_data` / `ettin_mdlm_sample`: vectorized batching & table-free CFG legality sampling
+  - `ettin_mdlm_precision`: flag-selected weight precision (`--weights-mode`, `#629`): optimizer, clipping, EMA
+
+Autocast split: `--amp-bf16` always governs evaluation of the float32 EMA model (validation, legality decoding,
+constraint probes). With `--weights-mode fp32` it also governs the training forward; bf16 weight modes train
+without autocast on native bfloat16 weights.
 """
 from __future__ import annotations
 
@@ -38,6 +43,7 @@ import cuda_vram_autotune as vram_tune
 import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
 import ettin_mdlm_objective as eobj
+import ettin_mdlm_precision as eprec
 import ettin_mdlm_sample as esample
 import lr_schedule84 as lr_sched
 import team_codec
@@ -483,9 +489,16 @@ def make_cuda_vram_knobs(
     optimizer: torch.optim.Optimizer | None = None,
     include_ema_overhead: bool = False,
     include_optim_overhead: bool = True,
+    train_objective: eobj.EttinMdlmObjective | None = None,
+    eval_model: torch.nn.Module | None = None,
 ) -> list[vram_tune.BatchKnob]:
-    """Build non-mutating Ettin `BatchKnob` specs for `cuda_vram_autotune.autotune_cuda_batches`."""
+    """Build non-mutating Ettin `BatchKnob` specs for `cuda_vram_autotune.autotune_cuda_batches`.
+
+    `train_objective` (default `objective`) runs the training workload on `model`; `eval_model` (default `model`)
+    runs the validation and legality workloads, so a bf16-weights run probes evaluation on its float32 EMA model.
+    """
     tune_set = set(tune_fields)
+    eval_net = model if eval_model is None else eval_model
     if 'micro_batch' in tune_set and (train_x is None or train_w is None):
         raise ValueError('train_x and train_w are required when tuning micro_batch')
     eval_overhead = vram_tune.estimate_unallocated_overhead_bytes(
@@ -500,18 +513,20 @@ def make_cuda_vram_knobs(
     leg_cap = max(1, int(legality_teams))
 
     micro_workload = (
-        _make_train_vram_workload(model, batcher, train_x, train_w, objective=objective, global_batch=global_batch)
+        _make_train_vram_workload(
+            model, batcher, train_x, train_w, objective=train_objective or objective, global_batch=global_batch,
+        )
         if ('micro_batch' in tune_set and train_x is not None and train_w is not None)
         else None
     )
     val_workload = (
-        _make_val_vram_workload(model, batcher, val_x, val_w, objective=objective, max_val_t=float(max(val_strata_t)))
+        _make_val_vram_workload(eval_net, batcher, val_x, val_w, objective=objective, max_val_t=float(max(val_strata_t)))
         if 'val_batch' in tune_set
         else None
     )
     leg_workload = (
         _make_legality_vram_workload(
-            model,
+            eval_net,
             batcher,
             device=objective.device,
             use_amp_bf16=objective.use_amp_bf16,
@@ -562,6 +577,7 @@ class _RunContext:
     use_amp: bool
     batcher: edata.EttinFastBatcher
     objective: eobj.EttinMdlmObjective
+    train_objective: eobj.EttinMdlmObjective
     data: dict[str, Any]
     train_x: np.ndarray
     train_w: np.ndarray
@@ -574,7 +590,7 @@ class _RunContext:
     ema_net: torch.nn.Module
     net_params: tuple[torch.nn.Parameter, ...]
     ema_params: tuple[torch.nn.Parameter, ...]
-    optimizer: torch.optim.Optimizer
+    precision: eprec.WeightPrecision
     accelerator: dict[str, Any]
     selection: TrainingSelection
     control_guard: ControlCurveGuard
@@ -586,6 +602,35 @@ class _RunContext:
     t_start: float
     vram_autotune: dict[str, Any] | None = None
 
+    @property
+    def optimizer(self) -> torch.optim.Optimizer | None:
+        """The underlying AdamW (`None` in the flat-buffer bf16 modes); step through `precision` instead."""
+        return self.precision.optimizer
+
+
+@dataclass
+class _GradNormTracker:
+    """Device-resident pre-clip gradient-norm sum and max over an epoch (no per-step host sync)."""
+
+    last: torch.Tensor | None = None
+    total: torch.Tensor | None = None
+    peak: torch.Tensor | None = None
+    count: int = 0
+
+    def observe(self, norm: torch.Tensor) -> None:
+        value = norm.detach().float()
+        self.last = value
+        self.total = value.clone() if self.total is None else self.total + value
+        self.peak = value.clone() if self.peak is None else torch.maximum(self.peak, value)
+        self.count += 1
+
+    def summary(self) -> dict[str, float]:
+        """`grad_norm` (last step), `grad_norm_mean`, `grad_norm_max`; zeros for an epoch with no step."""
+        if self.last is None or self.total is None or self.peak is None:
+            return {'grad_norm': 0.0, 'grad_norm_mean': 0.0, 'grad_norm_max': 0.0}
+        last, total, peak = torch.stack((self.last, self.total, self.peak)).tolist()
+        return {'grad_norm': float(last), 'grad_norm_mean': float(total) / self.count, 'grad_norm_max': float(peak)}
+
 
 def _train_one_epoch(
     ctx: _RunContext,
@@ -593,14 +638,19 @@ def _train_one_epoch(
     step: int,
     epoch_rng: np.random.Generator,
     mask_gen: torch.Generator,
-) -> tuple[dict[str, Any], int, float, float]:
-    """Run one epoch with device-resident loss/stratum accumulation, pinned async H2D, fused AdamW, and foreach EMA."""
+) -> tuple[dict[str, Any], int, float, dict[str, float]]:
+    """Run one epoch with device-resident loss/stratum accumulation, pinned async H2D, and the weights mode's step.
+
+    Returns `(train_metrics, step, last_lr, grad_norm_stats)`; `grad_norm_stats` holds the pre-clip gradient norm
+    of the last step (`grad_norm`) and the epoch mean and max (`grad_norm_mean`, `grad_norm_max`).
+    """
     ctx.net.train()
+    precision = ctx.precision
     n_train = len(ctx.train_x)
     perm = epoch_rng.permutation(n_train)
     acc = eobj.LossAccumulator()
     last_lr = float(ctx.lr_at(step))
-    last_grad_norm_t: torch.Tensor | None = None
+    grad_norms = _GradNormTracker()
     step_starts = list(range(0, n_train, ctx.cfg.global_batch))
     use_pin = bool(ctx.accelerator.get('pinned_memory', False))
 
@@ -623,8 +673,8 @@ def _train_one_epoch(
         len(step_starts), _assemble_step, device=ctx.device, prefetch_batches=ctx.cfg.prefetch_batches
     ) as batches:
         for step_batch in batches:
-            ctx.optimizer.zero_grad(set_to_none=True)
-            step_res = ctx.objective.accumulate_step(
+            precision.zero_grad(set_to_none=True)
+            step_res = ctx.train_objective.accumulate_step(
                 ctx.net,
                 step_batch,
                 micro_batch=ctx.cfg.micro_batch,
@@ -635,27 +685,20 @@ def _train_one_epoch(
                 materialize_metrics=False,
             )
             if not step_res.finite:
-                ctx.optimizer.zero_grad(set_to_none=True)
-                return step_res.metrics, step, last_lr, float('nan')
+                precision.zero_grad(set_to_none=True)
+                nan = float('nan')
+                return step_res.metrics, step, last_lr, {'grad_norm': nan, 'grad_norm_mean': nan, 'grad_norm_max': nan}
 
             last_lr = float(ctx.lr_at(step))
-            for group in ctx.optimizer.param_groups:
+            for group in precision.param_groups:
                 group['lr'] = last_lr
-            last_grad_norm_t = torch.nn.utils.clip_grad_norm_(ctx.net_params, ctx.cfg.grad_clip)
-            ctx.optimizer.step()
-            ctx.optimizer.zero_grad(set_to_none=True)
+            grad_norms.observe(precision.clip_grad_norm(ctx.cfg.grad_clip))
+            precision.step()
+            precision.zero_grad(set_to_none=True)
             step += 1
-            update_ema(
-                ctx.ema_net,
-                ctx.net,
-                step=step,
-                decay=ctx.cfg.ema_decay,
-                ema_params=ctx.ema_params,
-                model_params=ctx.net_params,
-            )
+            precision.update_ema(ctx.ema_net, step=step, decay=ctx.cfg.ema_decay, ema_params=ctx.ema_params)
 
-    last_grad_norm = float(last_grad_norm_t.item()) if last_grad_norm_t is not None else 0.0
-    return acc.finalize(), step, last_lr, last_grad_norm
+    return acc.finalize(), step, last_lr, grad_norms.summary()
 
 
 def _attach_probe_fields(entry: dict[str, Any], val_metrics: dict[str, Any], probe: dict[str, Any] | None) -> None:
@@ -707,6 +750,7 @@ def _flatten_epoch_entry(
     grad_norm: float | None = None,
     cfg: TrainConfig | None = None,
     vram_stats: dict[str, Any] | None = None,
+    grad_norm_stats: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         'epoch': int(epoch),
@@ -742,6 +786,9 @@ def _flatten_epoch_entry(
         entry['learning_rate'] = float(lr)
     if grad_norm is not None:
         entry['grad_norm'] = float(grad_norm)
+    for key in ('grad_norm_mean', 'grad_norm_max'):
+        if grad_norm_stats is not None and key in grad_norm_stats:
+            entry[key] = float(grad_norm_stats[key])
     if legality:
         entry.update(legality)
     return entry
@@ -845,6 +892,7 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
         'shuffle_slots': bool(cfg.shuffle_slots),
         'shuffle_moves': bool(cfg.shuffle_moves),
         'val_shuffle_slots': bool(cfg.val_shuffle_slots),
+        'weights_mode': str(cfg.weights_mode),
     }
     if cfg.init_from_checkpoint:
         init_path = Path(cfg.init_from_checkpoint)
@@ -1015,6 +1063,7 @@ def _build_run_record(
         'val_nats_1024_excluded': int(ctx.nats_excluded),
         'device': ctx.device.type,
         'amp_dtype': 'bfloat16' if ctx.use_amp else 'float32',
+        'weights_mode': ctx.precision.mode,
         'accelerator': dict(ctx.accelerator),
         'guided_legality_mode': cfg.guided_legality_mode,
         'guided_legality_every': cfg.guided_legality_every,
@@ -1373,7 +1422,7 @@ def _abort_non_finite_epoch(
         )
     # Note: resume.pt records checkpoint_seconds prior to its own write; normal resumes reconcile from {run_name}.json.
     eckpt.save_resume_state(
-        ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.selection,
+        ctx.resume_path, ctx.net, ctx.ema_net, ctx.precision, ctx.selection,
         epoch=epoch, step=step, curves=curves, provenance=ctx.provenance,
         wandb_run_id=ctx.wandb_run_id, control_guard=ctx.control_guard,
         terminal_stop_reason='non_finite_loss',
@@ -1396,10 +1445,11 @@ def _step_epoch(
         torch.cuda.reset_peak_memory_stats(ctx.device)
     ep_rng = np.random.default_rng(ctx.cfg.seed * 100_003 + epoch)
     mask_gen = torch.Generator(device=ctx.device).manual_seed(ctx.cfg.seed * 1_000_003 + epoch)
-    (train_m, step, last_lr, last_gn), train_sec = _timed_phase(
+    (train_m, step, last_lr, grad_norm_stats), train_sec = _timed_phase(
         ctx.device,
         lambda: _train_one_epoch(ctx, step=step, epoch_rng=ep_rng, mask_gen=mask_gen),
     )
+    last_gn = grad_norm_stats['grad_norm']
     if train_m.get('non_finite') or not math.isfinite(float(train_m['loss'])):
         entry = {
             'epoch': int(epoch), 'step': int(step), 'train_loss': None, 'val_loss': None,
@@ -1417,7 +1467,7 @@ def _step_epoch(
         epoch_seconds=time.perf_counter() - t_ep,
         phase_timings={'train_seconds': train_sec, **eval_timings, 'checkpoint_seconds': 0.0},
         lr=last_lr, step=step, grad_norm=last_gn,
-        cfg=ctx.cfg, vram_stats=vram_tune.cuda_epoch_vram_stats(ctx.device),
+        cfg=ctx.cfg, vram_stats=vram_tune.cuda_epoch_vram_stats(ctx.device), grad_norm_stats=grad_norm_stats,
     )
     decision = ctx.selection.observe_entry(epoch, entry, step=step, train_loss=float(train_m['loss']))
     if decision.non_finite:
@@ -1439,7 +1489,7 @@ def _step_epoch(
     entry['epoch_seconds'] = round(time.perf_counter() - t_ep, 3)
     # Note: resume.pt records checkpoint_seconds prior to its own write; normal resumes reconcile from {run_name}.json.
     eckpt.save_resume_state(
-        ctx.resume_path, ctx.net, ctx.ema_net, ctx.optimizer, ctx.selection,
+        ctx.resume_path, ctx.net, ctx.ema_net, ctx.precision, ctx.selection,
         epoch=epoch, step=step, curves=curves, provenance=ctx.provenance,
         wandb_run_id=ctx.wandb_run_id, control_guard=ctx.control_guard,
         terminal_stop_reason=early_reason,
@@ -1475,13 +1525,18 @@ def _build_run_context(
     out_dir.mkdir(parents=True, exist_ok=True)
     device = eckpt.resolve_device(cfg.device)
     use_amp = eckpt.resolve_amp_bf16(cfg.amp_bf16, device)
+    weights_mode = eprec.resolve_weights_mode(cfg.weights_mode, device)
+    train_use_amp = bool(use_amp and weights_mode == 'fp32')
     tf32_flags = eckpt.configure_cuda_accelerator(device, enable_tf32=cfg.tf32)
     tok = eckpt.load_tokenizer(cfg.scale) if tokenizer is None else tokenizer
     batcher = edata.EttinFastBatcher(tok)
     data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
     train_x, train_w, val_x, val_w = _slice_dataset(data, cfg)
     net, cfg = _build_or_load_model(cfg, model, device=device)
-    ema_net = copy.deepcopy(net).eval()
+    precision = eprec.build_weight_precision(
+        net, mode=weights_mode, lr=cfg.peak_lr, weight_decay=cfg.weight_decay, beta2=cfg.adam_beta2, seed=cfg.seed,
+    )
+    ema_net = precision.build_ema_model()
     net_params = tuple(net.parameters())
     ema_params = tuple(ema_net.parameters())
     objective = eobj.EttinMdlmObjective(
@@ -1492,15 +1547,24 @@ def _build_run_context(
         use_amp_bf16=use_amp,
         ce_chunk_tokens=cfg.ce_chunk_tokens,
     )
-    optimizer = build_optimizer(net, lr=cfg.peak_lr, weight_decay=cfg.weight_decay, beta2=cfg.adam_beta2)
+    train_objective = objective if train_use_amp == use_amp else eobj.EttinMdlmObjective(
+        batcher,
+        device=device,
+        mask_mix=cfg.mask_mix,
+        loss_weighting=cfg.loss_weighting,
+        use_amp_bf16=train_use_amp,
+        ce_chunk_tokens=cfg.ce_chunk_tokens,
+    )
     use_pin = bool(device.type == 'cuda' and cfg.pin_memory and torch.cuda.is_available())
     want_compile, compile_reason = eckpt.resolve_torch_compile(cfg.compile_model, device)
     accelerator: dict[str, Any] = {
         'device': device.type,
         'amp_bf16': bool(use_amp),
+        'train_amp_bf16': train_use_amp,
+        'weights_mode': precision.mode,
         'tf32_matmul': bool(tf32_flags['tf32_matmul']),
         'tf32_cudnn': bool(tf32_flags['tf32_cudnn']),
-        'fused_adamw': optimizer_uses_fused(optimizer),
+        'fused_adamw': precision.uses_fused,
         'foreach_ema': ema_uses_foreach(device),
         'pinned_memory': use_pin,
         'non_blocking_h2d': use_pin,
@@ -1555,6 +1619,7 @@ def _build_run_context(
         use_amp=use_amp,
         batcher=batcher,
         objective=objective,
+        train_objective=train_objective,
         data=data,
         train_x=train_x,
         train_w=train_w,
@@ -1567,7 +1632,7 @@ def _build_run_context(
         ema_net=ema_net,
         net_params=net_params,
         ema_params=ema_params,
-        optimizer=optimizer,
+        precision=precision,
         accelerator=accelerator,
         selection=selection,
         control_guard=control_guard,
@@ -1655,9 +1720,11 @@ def _maybe_autotune_cuda_batches(ctx: _RunContext) -> tuple[TrainConfig, dict[st
         legality_ask=cfg.legality_ask if cfg.guided_legality_enabled else None,
         legality_guidance=cfg.legality_guidance if cfg.guided_legality_enabled else 1.0,
         tune_fields=cfg.auto_batch_fields,
-        optimizer=ctx.optimizer,
+        optimizer=ctx.precision.optimizer,
         include_ema_overhead=False,
         include_optim_overhead=True,
+        train_objective=ctx.train_objective,
+        eval_model=None if ctx.precision.mode == 'fp32' else ctx.ema_net,
     )
     report = vram_tune.autotune_cuda_batches(
         knobs,
@@ -1825,6 +1892,15 @@ def _cooldown_summary_payload(
     }
 
 
+def _float32_model_copy(model: torch.nn.Module) -> torch.nn.Module:
+    """Deep copy with float32 parameters, so a bf16-weights run hands the cooldown a model it can cast again."""
+    clone = copy.deepcopy(model)
+    for param in clone.parameters():
+        if param.dtype != torch.float32:
+            param.data = param.data.float()
+    return clone
+
+
 def _maybe_run_auto_wsd_cooldown(
     ctx: _RunContext,
     trunk_record: dict[str, Any],
@@ -1858,7 +1934,7 @@ def _maybe_run_auto_wsd_cooldown(
         f'from trunk best ep {trunk_record.get("best_epoch")} ({trunk_best_ckpt.name}).',
         flush=True,
     )
-    cd_model_shell = copy.deepcopy(ctx.net) if injected_model is not None else None
+    cd_model_shell = _float32_model_copy(ctx.net) if injected_model is not None else None
     cd_tok = ctx.batcher.tokenizer if tokenizer is None else tokenizer
     if ctx.tracker is not None and cooldown_tracker_factory is not None:
         ctx.tracker.finish()
@@ -1940,7 +2016,7 @@ def train_ettin_mdlm(
             ctx.resume_path,
             ctx.net,
             ctx.ema_net,
-            ctx.optimizer,
+            ctx.precision,
             ctx.selection,
             device=ctx.device,
             expected_provenance=ctx.provenance,

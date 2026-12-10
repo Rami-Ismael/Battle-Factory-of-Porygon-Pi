@@ -34,6 +34,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 import cuda_vram_autotune as vram_tune
 import ettin_mdlm_data as edata
 import ettin_mdlm_objective as eobj
+import ettin_mdlm_precision as eprec
 import ettin_mdlm_sample as esample
 import lr_schedule84 as lr_sched
 import wandb_tracking as wandb_track
@@ -310,9 +311,10 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         choices=eobj.LOSS_WEIGHTINGS, default='inv_t', render_policy='if_non_default',
     ),
     _KnobSpec(
-        field='init_from_checkpoint', flag='--init-from-checkpoint', scopes=frozenset({'train'}),
+        field='init_from_checkpoint', flag='--init-from-checkpoint', scopes=frozenset({'train', 'supervisor'}),
         default=None, render_policy='if_set',
-        help='Initialize weights from an EMA checkpoint (for WSD cooldown)',
+        help='Initialize weights from an EMA checkpoint (WSD cooldown, or a branch from a trunk checkpoint); '
+             'the Colab supervisor uploads a local path to the VM first',
     ),
     _KnobSpec(
         field='cooldown_epochs', flag='--cooldown-epochs', scopes=frozenset({'train', 'supervisor'}),
@@ -377,7 +379,16 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
     _KnobSpec(
         field='amp_bf16', flag='--amp-bf16', scopes=frozenset({'train'}),
         kind='store_true', default=False, render_policy='never',
-        help='Enable CUDA amp_bf16 (forbidden on MPS)',
+        help='Enable CUDA amp_bf16 (forbidden on MPS). With --weights-mode fp32 it covers training and evaluation; '
+             'with a bf16 weights mode it covers only evaluation of the float32 EMA model',
+    ),
+    _KnobSpec(
+        field='weights_mode', flag='--weights-mode', scopes=frozenset({'train', 'supervisor'}),
+        choices=eprec.WEIGHTS_MODES, default='fp32', render_policy='if_non_default',
+        help='Weight precision for training (#629): fp32 (float32 weights, default), bf16_sr (bfloat16 weights, '
+             'float32 AdamW moments, stochastic rounding), bf16_master (bfloat16 weights, float32 master weights), '
+             'or bf16_nearest (diagnostic control: bf16_sr with round-to-nearest). bf16 modes train without '
+             'autocast; the EMA model stays float32. CUDA or CPU only',
     ),
     _KnobSpec(
         field='tf32', flag='--tf32', scopes=frozenset({'train', 'supervisor'}),
@@ -471,8 +482,9 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         help='Decoding order for unguided per-epoch legality sampling and checkpoint selection (default: random)',
     ),
     _KnobSpec(
-        field='max_train_rows', flag='--max-train-rows', scopes=frozenset({'train'}),
-        arg_type=_positive_int, default=None, render_policy='never',
+        field='max_train_rows', flag='--max-train-rows', scopes=frozenset({'train', 'supervisor'}),
+        arg_type=_positive_int, default=None, render_policy='if_set',
+        help='Train on the first N training rows only (validation rows are unchanged)',
     ),
     _KnobSpec(
         field='max_val_rows', flag='--max-val-rows', scopes=frozenset({'train'}),
@@ -572,6 +584,8 @@ def _validate_optimizer_params(cfg: TrainConfig) -> None:
         raise ValueError(f'grad_clip must be finite and > 0, got {cfg.grad_clip}')
     if not math.isfinite(float(cfg.ema_decay)) or not (0.0 <= float(cfg.ema_decay) <= 1.0):
         raise ValueError(f'ema_decay must be in [0, 1], got {cfg.ema_decay}')
+    if cfg.weights_mode not in eprec.WEIGHTS_MODES:
+        raise ValueError(f'weights_mode must be one of {eprec.WEIGHTS_MODES}, got {cfg.weights_mode!r}')
 
 
 def _validate_guided_legality_cadence(cfg: TrainConfig) -> None:
@@ -761,6 +775,7 @@ class TrainConfig:
     seed: int = 0
     device: str = 'auto'
     amp_bf16: bool = False
+    weights_mode: str = 'fp32'
     tf32: bool = True
     pin_memory: bool = True
     prefetch_batches: int = 2
@@ -1213,6 +1228,10 @@ class EttinLaunch:
     @property
     def arm_out_dir(self) -> str:
         return f'{self.out_root}/{self.arm}'
+
+    def remote_init_checkpoint_path(self, local_path: str | Path) -> str:
+        """VM path where the Colab supervisor uploads a local `--init-from-checkpoint` file (name kept for provenance)."""
+        return f'{self.out_root}/init_checkpoints/{Path(local_path).name}'
 
     def log_path(self, stem: str | None = None) -> str:
         return f'{self.out_root}/logs/{stem or self.arm}.log'

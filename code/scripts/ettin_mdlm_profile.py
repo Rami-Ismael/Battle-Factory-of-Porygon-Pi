@@ -11,6 +11,10 @@ training or sampling semantics. Produces:
   - `traces/<phase>_trace.json`: Chrome / TensorBoard PyTorch Profiler traces.
   - `cprofile/<phase>_cprofile.txt`: sorted `pstats` host hotspot tables.
   - `memory/<phase>_memory_summary.txt` (plus CUDA allocator history snapshot when supported).
+
+`--weights-mode-sweep` (`#629`) times the `ettin_mdlm_precision` weights modes against the float32 + bf16 autocast
+baseline and `#620`'s unsafe bf16 arm, with an optimizer-time split and a copy-op table per arm
+(`weights_mode_sweep` in the receipt, `traces/weights_mode_<arm>_trace.json`).
 """
 from __future__ import annotations
 
@@ -43,6 +47,7 @@ import cuda_vram_autotune as vram_tune
 import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
 import ettin_mdlm_objective as eobj
+import ettin_mdlm_precision as eprec
 import ettin_mdlm_sample as esample
 import ettin_mdlm_train as etrain
 import masked_diffusion_text as diffusion_text
@@ -118,6 +123,9 @@ class ProfileConfig:
     train_batch_sweep: tuple[tuple[int, int], ...] = ()
     precision_sweep: bool = False
     opt_sweep: bool = False
+    weights_mode_sweep: bool = False
+    weights_mode_batch: int = 256
+    weights_mode_reference_batch: int = 64
     ce_chunk_tokens: int = 2048
     showdown_dir: str | None = None
     with_stack: bool = False
@@ -342,7 +350,9 @@ def _summarize_torch_profiler(
     trace_path: Path,
     top_n: int,
     is_cuda: bool,
+    watch: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
+    """Op tables for one profiled block; `watch` also lists every op whose name it accepts (`watched_ops`)."""
     all_rows = [_op_row(e) for e in prof.key_averages()]
     scopes = [r for r in all_rows if r['name'].startswith('ettin::')]
     rows = [r for r in all_rows if not r['name'].startswith('ettin::')]
@@ -355,7 +365,9 @@ def _summarize_torch_profiler(
     sync_calls = _count_sync_calls(sync_rows)
     total_self_cuda_ms = sum(r['self_cuda_ms'] for r in rows) if is_cuda else 0.0
     trace_gpu = analyze_chrome_trace_gpu_busy(trace_path) if is_cuda else None
+    watched = {'watched_ops': [r for r in rows if watch(r['name'])]} if watch is not None else {}
     return {
+        **watched,
         'profiled_wall_ms': round(wall_ms, 3),
         'trace_path': str(trace_path),
         'total_self_cuda_ms': round(total_self_cuda_ms, 3) if is_cuda else None,
@@ -380,6 +392,7 @@ def _run_torch_profiler(
     trace_path: Path,
     top_n: int = 20,
     with_stack: bool = False,
+    watch: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     activities = [torch.profiler.ProfilerActivity.CPU]
     is_cuda = device.type == 'cuda'
@@ -398,7 +411,9 @@ def _run_torch_profiler(
     sync_device(device)
     wall_ms = (time.perf_counter() - t0) * 1000.0
     prof.export_chrome_trace(str(trace_path))
-    return _summarize_torch_profiler(prof, wall_ms=wall_ms, trace_path=trace_path, top_n=top_n, is_cuda=is_cuda)
+    return _summarize_torch_profiler(
+        prof, wall_ms=wall_ms, trace_path=trace_path, top_n=top_n, is_cuda=is_cuda, watch=watch,
+    )
 
 
 def _extract_cprofile_hotspots(
@@ -1152,6 +1167,199 @@ def _sweep_failure_row(base: dict[str, Any], exc: BaseException) -> dict[str, An
     return {**base, 'oom': False, 'error': f'{type(exc).__name__}: {exc}'}
 
 
+UNSAFE_BF16_REFERENCE_MODE = 'bf16_unsafe_reference'
+_COPY_OP_NAMES: frozenset[str] = frozenset({'aten::copy_', 'aten::to', 'aten::_to_copy'})
+
+
+@dataclass
+class UnsafeBf16Reference:
+    """`#620`'s "pure BF16 weights" arm, unchanged: bf16 weights, bf16 AdamW state, round to nearest (unsafe reference).
+
+    `model.to(bfloat16)` casts parameters and floating buffers, `build_optimizer` keeps bf16 AdamW moments, the EMA
+    is a bf16 `deepcopy`, and every update rounds to nearest. Kept only as the number the `#629` weights modes are
+    timed against; not safe to train with. Same call surface as `ettin_mdlm_precision.WeightPrecision`.
+    """
+
+    model: torch.nn.Module
+    optimizer: torch.optim.Optimizer
+    params: tuple[torch.nn.Parameter, ...]
+    mode: str = UNSAFE_BF16_REFERENCE_MODE
+
+    @classmethod
+    def build(cls, model: torch.nn.Module, *, lr: float, weight_decay: float, beta2: float) -> UnsafeBf16Reference:
+        """Cast `model` to bf16 in place and build the bf16 AdamW over it."""
+        model.to(dtype=torch.bfloat16)
+        optimizer = etrain.build_optimizer(model, lr=lr, weight_decay=weight_decay, beta2=beta2)
+        return cls(model=model, optimizer=optimizer, params=tuple(model.parameters()))
+
+    @property
+    def param_groups(self) -> list[dict[str, Any]]:
+        return self.optimizer.param_groups
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        self.optimizer.zero_grad(set_to_none=set_to_none)
+
+    def clip_grad_norm(self, max_norm: float) -> torch.Tensor:
+        return torch.nn.utils.clip_grad_norm_(self.params, max_norm)
+
+    def step(self) -> None:
+        self.optimizer.step()
+
+    def update_ema(
+        self,
+        ema_model: torch.nn.Module,
+        *,
+        step: int,
+        decay: float,
+        ema_params: Sequence[torch.Tensor] | None = None,
+    ) -> None:
+        etrain.update_ema(
+            ema_model, self.model, step=step, decay=decay, ema_params=ema_params, model_params=self.params,
+        )
+
+    def build_ema_model(self) -> torch.nn.Module:
+        return copy.deepcopy(self.model).eval()
+
+
+def _build_variant_precision(
+    model: torch.nn.Module,
+    *,
+    weights_mode: str,
+    device: torch.device,
+    lr: float,
+    seed: int,
+) -> eprec.WeightPrecision | UnsafeBf16Reference:
+    """Optimizer, clipping and EMA for one timed arm; the bf16 modes cast `model` (uncompiled, on device) in place."""
+    if weights_mode == UNSAFE_BF16_REFERENCE_MODE:
+        return UnsafeBf16Reference.build(model, lr=lr, weight_decay=0.01, beta2=0.98)
+    mode = eprec.resolve_weights_mode(weights_mode, device)
+    return eprec.build_weight_precision(model, mode=mode, lr=lr, weight_decay=0.01, beta2=0.98, seed=seed)
+
+
+def _weights_mode_for_dtype(weights_dtype: str) -> str:
+    """The `#620` sweeps declare arms by weights dtype: float32 is mode `fp32`, bfloat16 the unsafe reference."""
+    if weights_dtype == 'float32':
+        return 'fp32'
+    if weights_dtype == 'bfloat16':
+        return UNSAFE_BF16_REFERENCE_MODE
+    raise ValueError(f'weights_dtype must be float32 or bfloat16, got {weights_dtype!r}')
+
+
+def _no_span(_name: str) -> contextlib.AbstractContextManager[None]:
+    return contextlib.nullcontext()
+
+
+def _make_variant_step(
+    model: torch.nn.Module,
+    precision: eprec.WeightPrecision | UnsafeBf16Reference,
+    ema_model: torch.nn.Module,
+    objective: eobj.EttinMdlmObjective,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    cfg: ProfileConfig,
+    *,
+    global_batch: int,
+    micro_batch: int,
+    track_strata: bool,
+    seed: int,
+    label: str,
+) -> Callable[..., None]:
+    """One training step as `_train_one_epoch` runs it; pass a `DevicePhaseTimer` to split it into timed spans."""
+    device = objective.device
+    use_pin = device.type == 'cuda' and torch.cuda.is_available()
+    rng = np.random.default_rng(seed)
+    mask_gen = torch.Generator(device=device).manual_seed(seed + 1)
+    ema_params = tuple(ema_model.parameters())
+    step_num = [0]
+
+    def _one_step(timer: DevicePhaseTimer | None = None) -> None:
+        span = timer.span if timer is not None else _no_span
+        with span('batch_assembly'):
+            sx, sw = etrain.tile_rows(train_x, train_w, global_batch)
+            step_batch, _, _ = batcher.assemble(
+                sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
+                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT,
+                rng=rng, pin_memory=use_pin,
+            )
+        with span('forward_backward'):
+            precision.zero_grad(set_to_none=True)
+            res = objective.accumulate_step(
+                model, step_batch, micro_batch=micro_batch, generator=mask_gen,
+                backward=True, track_strata=track_strata, materialize_metrics=False,
+            )
+        if not res.finite:
+            raise RuntimeError(f'Non-finite loss in variant {label}')
+        with span('optimizer'):
+            precision.clip_grad_norm(1.0)
+            precision.step()
+            precision.zero_grad(set_to_none=True)
+            step_num[0] += 1
+            precision.update_ema(ema_model, step=step_num[0], decay=0.999, ema_params=ema_params)
+
+    return _one_step
+
+
+def _is_copy_op(name: str) -> bool:
+    """`aten::copy_`, `aten::to`, `aten::_to_copy`, and CUDA kernels such as `bfloat16_copy_kernel_cuda`."""
+    return name in _COPY_OP_NAMES or 'copy_kernel' in name
+
+
+def _copy_op_summary(torch_prof: dict[str, Any], *, n_steps: int) -> dict[str, Any]:
+    """Per-step CUDA time and call counts of the copy ops in `torch_prof['watched_ops']`.
+
+    `aten::*` rows use CUDA time including child kernels (`aten::to` contains `aten::_to_copy`, which contains
+    `aten::copy_`, so the three overlap); kernel rows use their own CUDA time. CUDA times are None off CUDA.
+    """
+    is_cuda = torch_prof.get('total_self_cuda_ms') is not None
+    rows = torch_prof.get('watched_ops') or []
+    groups: dict[str, tuple[Callable[[str], bool], str]] = {
+        'aten_copy': (lambda n: n == 'aten::copy_', 'cuda_total_ms'),
+        'aten_to': (lambda n: n == 'aten::to', 'cuda_total_ms'),
+        'aten_to_copy': (lambda n: n == 'aten::_to_copy', 'cuda_total_ms'),
+        'copy_kernel': (lambda n: 'copy_kernel' in n and not n.startswith('aten::'), 'self_cuda_ms'),
+        'bfloat16_copy_kernel': (lambda n: 'bfloat16_copy_kernel' in n, 'self_cuda_ms'),
+    }
+    summary: dict[str, Any] = {
+        'total_cuda_ms_per_step': round(float(torch_prof['total_self_cuda_ms']) / n_steps, 3) if is_cuda else None,
+    }
+    for key, (matches, time_key) in groups.items():
+        picked = [r for r in rows if matches(r['name'])]
+        cuda_ms = sum(float(r[time_key]) for r in picked) / n_steps
+        summary[f'{key}_cuda_ms_per_step'] = round(cuda_ms, 3) if is_cuda else None
+        summary[f'{key}_calls_per_step'] = round(sum(int(r['count']) for r in picked) / n_steps, 2)
+    return summary
+
+
+def _measure_variant_detail(
+    one_step: Callable[..., None],
+    cfg: ProfileConfig,
+    *,
+    device: torch.device,
+    trace_path: Path,
+) -> dict[str, Any]:
+    """Synchronized forward/backward vs optimizer split, then a `torch.profiler` copy-op table, on separate steps."""
+    n_steps = max(1, int(cfg.train_profile_steps))
+    timer = DevicePhaseTimer(device)
+    for _ in range(n_steps):
+        one_step(timer)
+    torch_prof = _run_torch_profiler(
+        device, lambda: [one_step() for _ in range(n_steps)], trace_path=trace_path,
+        top_n=cfg.top_n, with_stack=cfg.with_stack, watch=_is_copy_op,
+    )
+    split = {
+        name: round(timer.totals_ms.get(name, 0.0) / n_steps, 3)
+        for name in ('batch_assembly', 'forward_backward', 'optimizer')
+    }
+    return {
+        'detail_steps': n_steps,
+        'synchronized_split_ms_per_step': split,
+        'optimizer_ms_per_step': split['optimizer'],
+        'copy_ops': _copy_op_summary(torch_prof, n_steps=n_steps),
+        'torch_profiler': torch_prof,
+    }
+
+
 def _run_train_variant_benchmark(
     base_model: torch.nn.Module,
     batcher: edata.EttinFastBatcher,
@@ -1163,7 +1371,7 @@ def _run_train_variant_benchmark(
     meta: dict[str, Any],
     global_batch: int,
     micro_batch: int,
-    weights_dtype: str,
+    weights_mode: str,
     use_amp_bf16: bool,
     ce_chunk_tokens: int,
     compile_model: bool,
@@ -1172,24 +1380,30 @@ def _run_train_variant_benchmark(
     allow_tf32: bool | None,
     seed_offset: int,
     full_train_rows: int,
+    detail_trace_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Time one training variant through `EttinMdlmObjective.accumulate_step` and `eckpt.compile_model`."""
+    """Time one training variant through `EttinMdlmObjective.accumulate_step` and `eckpt.compile_model`.
+
+    Optimizer, clipping and EMA come from `_build_variant_precision(weights_mode)`. With `detail_trace_path`,
+    `_measure_variant_detail` adds the optimizer split and copy-op table from steps after the timed ones.
+    """
     prev_mm = torch.backends.cuda.matmul.allow_tf32 if device.type == 'cuda' else False
     prev_cn = torch.backends.cudnn.allow_tf32 if device.type == 'cuda' else False
+    meta['weights_mode'] = weights_mode
     model: torch.nn.Module | None = None
     ema_model: torch.nn.Module | None = None
-    optimizer: torch.optim.Optimizer | None = None
+    precision: eprec.WeightPrecision | UnsafeBf16Reference | None = None
     did_compile = False
     try:
         if device.type == 'cuda' and allow_tf32 is not None:
             torch.backends.cuda.matmul.allow_tf32 = bool(allow_tf32)
             torch.backends.cudnn.allow_tf32 = bool(allow_tf32)
-        model = copy.deepcopy(base_model).to(device=device, dtype=getattr(torch, weights_dtype)).train()
-        ema_model = copy.deepcopy(model).eval()
-        net_params = tuple(model.parameters())
-        ema_params = tuple(ema_model.parameters())
+        model = copy.deepcopy(base_model).to(device=device).train()
         spec = edata.ETTIN_SCALES[cfg.scale]
-        optimizer = etrain.build_optimizer(model, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
+        precision = _build_variant_precision(
+            model, weights_mode=weights_mode, device=device, lr=spec.peak_lr, seed=cfg.seed + seed_offset + 2,
+        )
+        ema_model = precision.build_ema_model()
         objective = eobj.EttinMdlmObjective(
             batcher,
             device=device,
@@ -1198,7 +1412,6 @@ def _run_train_variant_benchmark(
             use_amp_bf16=use_amp_bf16,
             ce_chunk_tokens=ce_chunk_tokens,
         )
-        use_pin = device.type == 'cuda' and torch.cuda.is_available()
         compile_info = eckpt.compile_model(
             model,
             device=device,
@@ -1207,41 +1420,22 @@ def _run_train_variant_benchmark(
         )
         did_compile = bool(compile_info['compiled'])
         meta['compiled'] = did_compile
-        rng = np.random.default_rng(cfg.seed + seed_offset)
-        mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + seed_offset + 1)
-        step_num = [0]
-
-        def _one_step() -> None:
-            sx, sw = etrain.tile_rows(train_x, train_w, global_batch)
-            step_batch, _, _ = batcher.assemble(
-                sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
-                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT,
-                rng=rng, pin_memory=use_pin,
-            )
-            optimizer.zero_grad(set_to_none=True)
-            res = objective.accumulate_step(
-                model, step_batch, micro_batch=micro_batch, generator=mask_gen,
-                backward=True, track_strata=track_strata, materialize_metrics=False,
-            )
-            if not res.finite:
-                raise RuntimeError(f"Non-finite loss in variant {meta['label']}")
-            _ = torch.nn.utils.clip_grad_norm_(net_params, 1.0)
-            optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
-            step_num[0] += 1
-            etrain.update_ema(ema_model, model, step=step_num[0], decay=0.999, ema_params=ema_params, model_params=net_params)
-
+        one_step = _make_variant_step(
+            model, precision, ema_model, objective, batcher, train_x, train_w, cfg,
+            global_batch=global_batch, micro_batch=micro_batch, track_strata=track_strata,
+            seed=cfg.seed + seed_offset, label=str(meta['label']),
+        )
         warmup = max(3 if did_compile else 1, int(cfg.train_warmup_steps))
         for _ in range(warmup):
-            _one_step()
+            one_step()
         mem_base = _reset_memory_stats(device)
         n_steps = max(1, int(cfg.train_timing_steps))
-        _, wall_ms, _ = _timed_block(device, lambda: [_one_step() for _ in range(n_steps)])
+        _, wall_ms, _ = _timed_block(device, lambda: [one_step() for _ in range(n_steps)])
         mem = _capture_memory_stats(device, baseline_counts=mem_base)
         ms_per_step = wall_ms / float(n_steps)
         full_steps = max(1, math.ceil(int(full_train_rows) / int(global_batch)))
         proj_sec = (ms_per_step * full_steps) / 1000.0
-        return {
+        row = {
             **meta,
             'oom': False,
             'ms_per_step': round(ms_per_step, 2),
@@ -1252,12 +1446,15 @@ def _run_train_variant_benchmark(
             'peak_reserved_mib': mem.get('peak_reserved_mib'),
             'peak_reserved_pct': mem.get('peak_reserved_pct'),
         }
+        if detail_trace_path is not None:
+            row.update(_measure_variant_detail(one_step, cfg, device=device, trace_path=detail_trace_path))
+        return row
     except Exception as exc:
         return _sweep_failure_row(meta, exc)
     finally:
         if model is not None:
             eckpt.uncompile_model(model)
-        model = ema_model = optimizer = None
+        model = ema_model = precision = None
         if device.type == 'cuda' and allow_tf32 is not None:
             torch.backends.cuda.matmul.allow_tf32 = prev_mm
             torch.backends.cudnn.allow_tf32 = prev_cn
@@ -1294,7 +1491,7 @@ def _benchmark_one_opt_variant(
     return _run_train_variant_benchmark(
         base_model, batcher, train_x, train_w, cfg,
         device=device, meta=meta, global_batch=batch_size, micro_batch=batch_size,
-        weights_dtype=weights_dtype, use_amp_bf16=use_amp_bf16,
+        weights_mode=_weights_mode_for_dtype(weights_dtype), use_amp_bf16=use_amp_bf16,
         ce_chunk_tokens=(cfg.ce_chunk_tokens if use_chunked_ce else 0),
         compile_model=use_compile, compile_lm_head_chunk=(cfg.compile_lm_head_chunk and use_chunked_ce),
         track_strata=False, allow_tf32=None, seed_offset=60_001, full_train_rows=full_train_rows,
@@ -1339,8 +1536,8 @@ def _run_opt_sweep(
             (f'Chunked LM-head cross-entropy ({chunk_tok}) + torch.compile ({amp_tag})', 64, 'float32', use_amp, True, True),
             (f'Chunked LM-head cross-entropy ({chunk_tok}) + torch.compile ({amp_tag})', 128, 'float32', use_amp, True, True),
             (f'Chunked LM-head cross-entropy ({chunk_tok}) + torch.compile ({amp_tag})', 256, 'float32', use_amp, True, True),
-            (f'Chunked LM-head cross-entropy ({chunk_tok}) + torch.compile (pure BF16 weights)', 128, 'bfloat16', False, True, True),
-            (f'Chunked LM-head cross-entropy ({chunk_tok}) + torch.compile (pure BF16 weights)', 256, 'bfloat16', False, True, True),
+            (f'Chunked LM-head cross-entropy ({chunk_tok}) + torch.compile (bf16 weights, bf16 AdamW state, round to nearest: unsafe reference)', 128, 'bfloat16', False, True, True),
+            (f'Chunked LM-head cross-entropy ({chunk_tok}) + torch.compile (bf16 weights, bf16 AdamW state, round to nearest: unsafe reference)', 256, 'bfloat16', False, True, True),
         ]
     rows: list[dict[str, Any]] = []
     for lbl, bsz, wdt, amp, chunk, comp in variants:
@@ -1387,7 +1584,7 @@ def _benchmark_one_train_variant(
     return _run_train_variant_benchmark(
         base_model, batcher, train_x, train_w, cfg,
         device=device, meta=meta, global_batch=global_batch, micro_batch=micro_batch,
-        weights_dtype=weights_dtype, use_amp_bf16=use_amp_bf16,
+        weights_mode=_weights_mode_for_dtype(weights_dtype), use_amp_bf16=use_amp_bf16,
         ce_chunk_tokens=cfg.ce_chunk_tokens, compile_model=cfg.compile_model,
         compile_lm_head_chunk=cfg.compile_lm_head_chunk, track_strata=True,
         allow_tf32=allow_tf32, seed_offset=50_001, full_train_rows=full_train_rows,
@@ -1418,8 +1615,8 @@ def _run_train_sweeps(
     if cfg.precision_sweep and device.type == 'cuda':
         specs.extend((
             ('Batch size 64 (no gradient accumulation), FP32 weights + BF16 mixed precision + TF32', 64, 64, 'float32', True, True),
-            ('Batch size 64 (no gradient accumulation), pure BF16 weights', 64, 64, 'bfloat16', False, False),
-            ('Batch size 128 (no gradient accumulation), pure BF16 weights', 128, 128, 'bfloat16', False, False),
+            ('Batch size 64 (no gradient accumulation), bf16 weights, bf16 AdamW state, round to nearest (unsafe reference)', 64, 64, 'bfloat16', False, False),
+            ('Batch size 128 (no gradient accumulation), bf16 weights, bf16 AdamW state, round to nearest (unsafe reference)', 128, 128, 'bfloat16', False, False),
             ('Batch size 64 (no gradient accumulation), FP32 weights + TF32', 64, 64, 'float32', False, True),
             ('Batch size 64 (no gradient accumulation), pure FP32 weights', 64, 64, 'float32', False, False),
         ))
@@ -1434,6 +1631,114 @@ def _run_train_sweeps(
         _log_sweep_progress(row)
         if on_row is not None:
             on_row(row)
+    return rows
+
+
+WEIGHTS_MODE_ARM_LABELS: dict[str, str] = {
+    'fp32': 'float32 weights + bf16 autocast (baseline)',
+    UNSAFE_BF16_REFERENCE_MODE: 'bf16 weights, bf16 AdamW state, round to nearest (unsafe reference)',
+    'bf16_master': 'bf16 weights + float32 master weights',
+    'bf16_sr': 'bf16 weights + stochastic rounding',
+}
+# The baseline runs first and last in each group so drift within the process is visible.
+WEIGHTS_MODE_SWEEP_ORDER: tuple[str, ...] = ('fp32', UNSAFE_BF16_REFERENCE_MODE, 'bf16_master', 'bf16_sr', 'fp32')
+_PRODUCTION_STACK = 'compiled model + chunked LM-head cross-entropy'
+_REFERENCE_STACK = 'eager model + full LM-head cross-entropy (#620 setup)'
+
+
+def _weights_mode_arm_label(weights_mode: str, *, baseline_amp: bool, repeat: bool) -> str:
+    if weights_mode != 'fp32':
+        return WEIGHTS_MODE_ARM_LABELS[weights_mode]
+    weights = 'float32 weights + bf16 autocast' if baseline_amp else 'float32 weights'
+    return f"{weights} (baseline{', repeated last' if repeat else ''})"
+
+
+def _benchmark_one_weights_mode_arm(
+    base_model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    cfg: ProfileConfig,
+    *,
+    device: torch.device,
+    weights_mode: str,
+    batch_size: int,
+    production_stack: bool,
+    baseline_amp: bool,
+    repeat: bool,
+    out_dir: Path,
+    full_train_rows: int,
+) -> dict[str, Any]:
+    """Time one `#629` arm at `batch_size` (no gradient accumulation); only the float32 baseline uses autocast."""
+    use_amp = bool(baseline_amp and weights_mode == 'fp32')
+    stack_slug = 'compiled_chunked_ce' if production_stack else 'eager_full_ce'
+    slug = f"b{batch_size}_{stack_slug}_{weights_mode}{'_repeat' if repeat else ''}"
+    meta: dict[str, Any] = {
+        'label': _weights_mode_arm_label(weights_mode, baseline_amp=baseline_amp, repeat=repeat),
+        'stack': _PRODUCTION_STACK if production_stack else _REFERENCE_STACK,
+        'global_batch': int(batch_size),
+        'micro_batch': int(batch_size),
+        'grad_accum_steps': 1,
+        'weights_dtype': 'float32' if weights_mode == 'fp32' else 'bfloat16',
+        'amp_bf16': use_amp,
+        'chunked_ce': bool(production_stack),
+        'compiled': False,
+        'repeat': bool(repeat),
+    }
+    return _run_train_variant_benchmark(
+        base_model, batcher, train_x, train_w, cfg,
+        device=device, meta=meta, global_batch=batch_size, micro_batch=batch_size,
+        weights_mode=weights_mode, use_amp_bf16=use_amp,
+        ce_chunk_tokens=(cfg.ce_chunk_tokens if production_stack else 0),
+        compile_model=bool(production_stack and cfg.compile_model),
+        compile_lm_head_chunk=bool(production_stack and cfg.compile_lm_head_chunk),
+        track_strata=False, allow_tf32=None, seed_offset=70_001, full_train_rows=full_train_rows,
+        detail_trace_path=out_dir / 'traces' / f'weights_mode_{slug}_trace.json',
+    )
+
+
+def _run_weights_mode_sweep(
+    base_model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    cfg: ProfileConfig,
+    *,
+    device: torch.device,
+    out_dir: Path,
+    on_row: Callable[[dict[str, Any]], None] | None = None,
+) -> list[dict[str, Any]]:
+    """`#629`: time every weights mode in `WEIGHTS_MODE_SWEEP_ORDER` at the production and `#620` batch sizes.
+
+    Every arm draws the same batches and masks (one seed offset). Speedup is the first baseline row's ms per
+    step over the arm's, within the same batch size and model setup.
+    """
+    full_tr = max(len(train_x), DEFAULT_FULL_TRAIN_ROWS) if not cfg.smoke else len(train_x)
+    baseline_amp = bool(device.type == 'cuda' and torch.cuda.is_bf16_supported())
+    groups = [
+        (int(batch), production)
+        for batch, production in ((cfg.weights_mode_batch, True), (cfg.weights_mode_reference_batch, False))
+        if int(batch) > 0
+    ]
+    rows: list[dict[str, Any]] = []
+    for batch_size, production in groups:
+        first_baseline_ms: float | None = None
+        for position, weights_mode in enumerate(WEIGHTS_MODE_SWEEP_ORDER):
+            row = _benchmark_one_weights_mode_arm(
+                base_model, batcher, train_x, train_w, cfg, device=device, weights_mode=weights_mode,
+                batch_size=batch_size, production_stack=production, baseline_amp=baseline_amp,
+                repeat=(weights_mode == 'fp32' and position > 0), out_dir=out_dir, full_train_rows=full_tr,
+            )
+            ms = row.get('ms_per_step')
+            if position == 0:
+                first_baseline_ms = ms
+            row['speedup_vs_first_baseline'] = (
+                round(float(first_baseline_ms) / float(ms), 3) if first_baseline_ms and ms else None
+            )
+            rows.append(row)
+            _log_sweep_progress(row)
+            if on_row is not None:
+                on_row(row)
     return rows
 
 
@@ -1521,6 +1826,48 @@ def _format_train_sweep_markdown(sweep_rows: Sequence[dict[str, Any]]) -> list[s
     return out
 
 
+def _fmt_cell(value: float | None, spec: str, *, suffix: str = '') -> str:
+    return 'n/a' if value is None else f'{value:{spec}}{suffix}'
+
+
+def _format_weights_mode_sweep_markdown(sweep_rows: Sequence[dict[str, Any]]) -> list[str]:
+    if not sweep_rows:
+        return []
+    out = [
+        '',
+        '## Weight precision sweep (`#629`)',
+        '',
+        'All arms train on the same batches in one process on one GPU, with no gradient accumulation. The baseline '
+        'runs first and last at each batch size, so drift within the process shows. Speedup compares against the '
+        'first baseline row at the same batch size and model setup. Optimizer time covers gradient clipping, the '
+        'AdamW step and the EMA update, timed with device synchronization on separate steps; the `aten::copy_` '
+        'columns come from `torch.profiler` on further separate steps, and neither adds time to ms per step.',
+        '',
+        '| Arm | Batch size, model setup | ms per step | Projected train epoch (s) | Teams per second '
+        '| Speedup vs first baseline | Optimizer ms per step | `aten::copy_` CUDA ms per step '
+        '| `aten::copy_` calls per step |',
+        '|---|---|---:|---:|---:|---:|---:|---:|---:|',
+    ]
+    for r in sweep_rows:
+        stack = str(r['stack'])
+        if r.get('chunked_ce') and not r.get('compiled') and not (r.get('oom') or r.get('error')):
+            stack = stack.replace('compiled model', 'eager model (torch.compile skipped)')
+        setup = f"{r['global_batch']}, {stack}"
+        if r.get('oom') or r.get('error'):
+            status = 'OOM' if r.get('oom') else f"Error: `{_sanitize_markdown_cell(str(r['error']))}`"
+            out.append(f"| {r['label']} | {setup} | {status} | — | — | — | — | — | — |")
+            continue
+        copy_ops = r.get('copy_ops') or {}
+        out.append(
+            f"| {r['label']} | {setup} | {r['ms_per_step']:.1f} | {r['projected_epoch_seconds']:.1f} | "
+            f"{r['teams_per_sec']:.1f} | {_fmt_cell(r.get('speedup_vs_first_baseline'), '.3f', suffix='×')} | "
+            f"{_fmt_cell(r.get('optimizer_ms_per_step'), '.1f')} | "
+            f"{_fmt_cell(copy_ops.get('aten_copy_cuda_ms_per_step'), '.2f')} | "
+            f"{_fmt_cell(copy_ops.get('aten_copy_calls_per_step'), '.1f')} |"
+        )
+    return out
+
+
 def format_profile_markdown(receipt: dict[str, Any]) -> str:
     """Render a skim-ready Markdown bottleneck report from a `profile_receipt.json` dict."""
     summary = receipt['summary']
@@ -1576,6 +1923,7 @@ def format_profile_markdown(receipt: dict[str, Any]) -> str:
                 f"{row['est_full_epoch_seconds']:.1f} | {row['est_epoch_share_pct']:.1f}% |"
             )
     lines.extend(_format_train_sweep_markdown(receipt.get('train_sweep') or ()))
+    lines.extend(_format_weights_mode_sweep_markdown(receipt.get('weights_mode_sweep') or ()))
     return '\n'.join(lines) + '\n'
 
 
@@ -1843,6 +2191,7 @@ def _write_profile_receipt(
     train_sweep: list[dict[str, Any]],
     bf16_parity: dict[str, Any] | None = None,
     chunked_ce_parity: dict[str, Any] | None = None,
+    weights_mode_sweep: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     receipt: dict[str, Any] = {
         'passed': True,
@@ -1872,6 +2221,7 @@ def _write_profile_receipt(
         'config': asdict(cfg),
         'phases': phases_out,
         'train_sweep': train_sweep,
+        'weights_mode_sweep': list(weights_mode_sweep or ()),
         'summary': _build_ranked_bottlenecks(phases_out),
     }
     eckpt.atomic_write_json(out_dir / 'profile_receipt.json', receipt)
@@ -2015,6 +2365,7 @@ def run_profile(
         'compile_lm_head_chunk': bool(compile_info['compile_lm_head_chunk']),
     }
     train_sweep: list[dict[str, Any]] = []
+    weights_mode_sweep: list[dict[str, Any]] = []
 
     def _save_receipt() -> dict[str, Any]:
         return _write_profile_receipt(
@@ -2023,27 +2374,57 @@ def run_profile(
             n_val=len(val_x), vram_autotune=vram_autotune, t_start=t_start,
             phases_out=phases_out, train_sweep=train_sweep,
             bf16_parity=bf16_parity, chunked_ce_parity=chunked_ce_parity,
+            weights_mode_sweep=weights_mode_sweep,
         )
 
     if phases_out:
         _save_receipt()
 
-    if cfg.train_batch_sweep or cfg.precision_sweep or cfg.opt_sweep:
+    if cfg.train_batch_sweep or cfg.precision_sweep or cfg.opt_sweep or cfg.weights_mode_sweep:
         base_cpu = copy.deepcopy(net).to('cpu') if model is not None else net.to('cpu')
         base_cpu.load_state_dict(init_state)
         del net, ema_net, optimizer
         _cleanup_sweep_state(device)
-
-        def _on_sweep_row(row: dict[str, Any]) -> None:
-            train_sweep.append(row)
-            _save_receipt()
-
-        if cfg.train_batch_sweep or cfg.precision_sweep:
-            _run_train_sweeps(base_cpu, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp, on_row=_on_sweep_row)
-        if cfg.opt_sweep:
-            _run_opt_sweep(base_cpu, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp, on_row=_on_sweep_row)
+        _run_all_sweeps(
+            base_cpu, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp, out_dir=out_dir,
+            train_sweep=train_sweep, weights_mode_sweep=weights_mode_sweep, save=_save_receipt,
+        )
 
     return _save_receipt()
+
+
+def _run_all_sweeps(
+    base_model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    cfg: ProfileConfig,
+    *,
+    device: torch.device,
+    use_amp: bool,
+    out_dir: Path,
+    train_sweep: list[dict[str, Any]],
+    weights_mode_sweep: list[dict[str, Any]],
+    save: Callable[[], Any],
+) -> None:
+    """Run the requested sweeps in order, appending each row and rewriting the receipt as it lands."""
+
+    def _on_train_row(row: dict[str, Any]) -> None:
+        train_sweep.append(row)
+        save()
+
+    def _on_weights_mode_row(row: dict[str, Any]) -> None:
+        weights_mode_sweep.append(row)
+        save()
+
+    if cfg.train_batch_sweep or cfg.precision_sweep:
+        _run_train_sweeps(base_model, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp, on_row=_on_train_row)
+    if cfg.opt_sweep:
+        _run_opt_sweep(base_model, batcher, train_x, train_w, cfg, device=device, use_amp=use_amp, on_row=_on_train_row)
+    if cfg.weights_mode_sweep:
+        _run_weights_mode_sweep(
+            base_model, batcher, train_x, train_w, cfg, device=device, out_dir=out_dir, on_row=_on_weights_mode_row,
+        )
 
 
 def _parse_phases(raw: str) -> tuple[str, ...]:
@@ -2127,9 +2508,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--train-batch-sweep', type=_parse_batch_sweep, default=(),
                    help='Comma-separated batch sizes (e.g. 32,64,96,128 or 128:64 for global:per-pass) to time')
     p.add_argument('--precision-sweep', action='store_true',
-                   help='Also time BF16 mixed precision + TF32, pure BF16 weights, FP32 + TF32, and pure FP32 on CUDA')
+                   help='Also time BF16 mixed precision + TF32, bf16 weights with bf16 AdamW state (unsafe reference), '
+                   'FP32 + TF32, and pure FP32 on CUDA')
     p.add_argument('--opt-sweep', action='store_true',
                    help='Benchmark chunked 50k-vocab LM-head cross-entropy and CUDA torch.compile across batch sizes 64..512')
+    p.add_argument('--weights-mode-sweep', action='store_true',
+                   help='#629: time float32 + bf16 autocast (first and last), the unsafe bf16 reference, bf16_master and '
+                   'bf16_sr, each with an optimizer-time split and a torch.profiler copy-op table')
+    p.add_argument('--weights-mode-batch', type=int, default=256,
+                   help='Batch size for the --weights-mode-sweep arms on the compiled model with chunked cross-entropy '
+                   '(0 skips them)')
+    p.add_argument('--weights-mode-reference-batch', type=int, default=64,
+                   help='Batch size for the --weights-mode-sweep arms on the eager model with full cross-entropy, '
+                   "matching #620's precision sweep (0 skips them)")
     p.add_argument('--ce-chunk-tokens', type=int, default=2048)
     p.add_argument('--showdown-dir', default=None)
     p.add_argument('--with-stack', action='store_true')
@@ -2152,6 +2543,8 @@ def _validate_positive_batch_args(args: argparse.Namespace) -> None:
         raise ValueError('--val-batch and --legality-batch must be >= 0')
     if int(args.ce_chunk_tokens) < 1:
         raise ValueError(f'--ce-chunk-tokens must be >= 1, got {args.ce_chunk_tokens}')
+    if min(int(args.weights_mode_batch), int(args.weights_mode_reference_batch)) < 0:
+        raise ValueError('--weights-mode-batch and --weights-mode-reference-batch must be >= 0')
 
 
 def config_from_args(args: argparse.Namespace) -> ProfileConfig:
@@ -2194,6 +2587,9 @@ def config_from_args(args: argparse.Namespace) -> ProfileConfig:
         train_batch_sweep=tuple(args.train_batch_sweep),
         precision_sweep=bool(args.precision_sweep),
         opt_sweep=bool(args.opt_sweep),
+        weights_mode_sweep=bool(args.weights_mode_sweep),
+        weights_mode_batch=int(args.weights_mode_batch),
+        weights_mode_reference_batch=int(args.weights_mode_reference_batch),
         ce_chunk_tokens=int(args.ce_chunk_tokens),
         showdown_dir=args.showdown_dir,
         with_stack=bool(args.with_stack),

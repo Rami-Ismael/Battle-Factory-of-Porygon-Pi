@@ -44,6 +44,7 @@ import colab_transport
 import cuda_vram_autotune as vram_tune
 import ettin_mdlm_data as edata
 import ettin_mdlm_objective as eobj
+import ettin_mdlm_precision as eprec
 import ettin_mdlm_sample as esample
 import ettin_mdlm_train as etrain
 import inplace_prompt_grid as ipg
@@ -3273,6 +3274,281 @@ class _RecordingWandbTracker:
 
     def log_summary(self, info, **kw):
         self.logged_summary.update(wandb_track.summary_metrics(info, **kw))
+
+
+class _ConfigRecordingTracker(_RecordingWandbTracker):
+    """`_RecordingWandbTracker` that also keeps the W&B config passed to `start`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.config: dict[str, Any] = {}
+
+    def start(self, **kw):
+        self.config.update(kw.get('config') or {})
+        return self
+
+
+class WeightsMode629Test(unittest.TestCase):
+    """CPU trainer tests for `--weights-mode` (#629): step order, autocast split, resume and grad-norm logging."""
+
+    BF16_MODES = ('bf16_sr', 'bf16_master', 'bf16_nearest')
+
+    @staticmethod
+    def _tiny_dataset() -> tuple[FakeEttinTokenizer, dict[str, Any]]:
+        tok = FakeEttinTokenizer()
+        vocab = edata.load_regmb_vocab(VOCAB_PATH)
+        rows = np.stack([_synthetic_row(vocab, offset=i) for i in range(10)], axis=0)
+        ws = np.linspace(0.2, 0.7, 10, dtype=np.float32)
+        return tok, {
+            'sha256': 'weights_mode_629_sha',
+            'train_x': rows[:8], 'train_w': ws[:8],
+            'val_x': rows[8:], 'val_w': ws[8:],
+            'n_val_nats_excluded': 0,
+        }
+
+    @staticmethod
+    def _cfg(out_dir: str, mode: str, **overrides: Any) -> etrain.TrainConfig:
+        base: dict[str, Any] = dict(
+            scale='17m', init_mode='random', table_path='in_memory', out_dir=out_dir, run_name='wm629',
+            epochs=2, global_batch=4, micro_batch=4, val_batch=2, peak_lr=1e-3, min_lr=1e-4, warmup_steps=1,
+            patience=0, seed=3, device='cpu', legality_teams=2, legality_steps=4, legality_batch=2,
+            val_strata_t=(0.5,), matched_epochs=(1,), constraint_probe_teams=0, weights_mode=mode,
+        )
+        base.update(overrides)
+        return etrain.TrainConfig(**base)
+
+    @staticmethod
+    def _model(tok: FakeEttinTokenizer) -> TinyModernBertForMaskedLM:
+        torch.manual_seed(6290)
+        return TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
+
+    def _train(self, cfg: etrain.TrainConfig, tok: FakeEttinTokenizer, dataset: dict[str, Any], **kw: Any):
+        model = self._model(tok)
+        with contextlib.redirect_stdout(io.StringIO()):
+            record = etrain.train_ettin_mdlm(
+                cfg, model=model, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None, **kw,
+            )
+        return record, model
+
+    def test_default_fp32_epoch_matches_pre_629_step_sequence_bit_for_bit(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._cfg(tmp, 'fp32')
+            self.assertEqual(etrain.TrainConfig().weights_mode, 'fp32')
+
+            def build() -> Any:
+                return etrain._build_run_context(
+                    cfg, model=self._model(tok), tokenizer=tok, dataset=dataset, tracker=None, t_start=0.0,
+                )
+
+            new_ctx, legacy_ctx = build(), build()
+            self.assertIs(new_ctx.train_objective, new_ctx.objective)
+            self.assertFalse(new_ctx.accelerator['train_amp_bf16'])
+            self.assertIsInstance(new_ctx.optimizer, torch.optim.AdamW)
+            metrics, step, _lr, norms = etrain._train_one_epoch(
+                new_ctx, step=0, epoch_rng=np.random.default_rng(11), mask_gen=torch.Generator().manual_seed(12),
+            )
+
+            # The pre-#629 `_train_one_epoch` body, run on an identical context with its own AdamW.
+            ctx = legacy_ctx
+            optimizer = etrain.build_optimizer(ctx.net, lr=cfg.peak_lr, weight_decay=cfg.weight_decay, beta2=cfg.adam_beta2)
+            epoch_rng, mask_gen = np.random.default_rng(11), torch.Generator().manual_seed(12)
+            ctx.net.train()
+            perm = epoch_rng.permutation(len(ctx.train_x))
+            acc = eobj.LossAccumulator()
+            legacy_step, last_norm = 0, None
+            for start in range(0, len(ctx.train_x), cfg.global_batch):
+                idx = perm[start:start + cfg.global_batch]
+                batch, _, _ = ctx.batcher.assemble(
+                    ctx.train_x[idx], ctx.train_w[idx], shuffle_slots=cfg.shuffle_slots,
+                    shuffle_moves=cfg.shuffle_moves, label_noise=cfg.label_noise, ask_dropout=cfg.ask_dropout,
+                    rng=epoch_rng, pin_memory=False,
+                )
+                optimizer.zero_grad(set_to_none=True)
+                ctx.objective.accumulate_step(
+                    ctx.net, batch, micro_batch=cfg.micro_batch, generator=mask_gen, acc=acc, backward=True,
+                    track_strata=True, materialize_metrics=False,
+                )
+                for group in optimizer.param_groups:
+                    group['lr'] = float(ctx.lr_at(legacy_step))
+                last_norm = torch.nn.utils.clip_grad_norm_(ctx.net_params, cfg.grad_clip)
+                optimizer.step()
+                optimizer.zero_grad(set_to_none=True)
+                legacy_step += 1
+                etrain.update_ema(
+                    ctx.ema_net, ctx.net, step=legacy_step, decay=cfg.ema_decay,
+                    ema_params=ctx.ema_params, model_params=ctx.net_params,
+                )
+            legacy_metrics = acc.finalize()
+
+            self.assertEqual(step, legacy_step)
+            self.assertEqual(metrics['loss'], legacy_metrics['loss'])
+            self.assertEqual(norms['grad_norm'], float(last_norm))
+            for name, value in new_ctx.net.state_dict().items():
+                self.assertTrue(torch.equal(value, legacy_ctx.net.state_dict()[name]), name)
+            for name, value in new_ctx.ema_net.state_dict().items():
+                self.assertTrue(torch.equal(value, legacy_ctx.ema_net.state_dict()[name]), name)
+
+    def test_bf16_modes_keep_bf16_params_float32_ema_and_log_weights_mode_and_grad_norm_stats(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        for mode in ('fp32', *self.BF16_MODES):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                tracker = _ConfigRecordingTracker()
+                record, model = self._train(self._cfg(tmp, mode), tok, dataset, tracker=tracker)
+                want = torch.float32 if mode == 'fp32' else torch.bfloat16
+                self.assertTrue(all(p.dtype == want for p in model.parameters()))
+                for name in ('wm629.pt', 'wm629_final.pt'):
+                    ema = ckpt_io.load_checkpoint(Path(tmp) / name, trusted_objects=True, map_location='cpu')
+                    self.assertTrue(all(v.dtype == torch.float32 for v in ema['model_state_dict'].values()))
+                resume = ckpt_io.load_checkpoint(Path(tmp) / 'wm629_resume.pt', trusted_objects=True, map_location='cpu')
+                self.assertTrue(all(v.dtype == torch.float32 for v in resume['model_state_dict'].values()))
+                self.assertTrue(all(v.dtype == torch.float32 for v in resume['ema_state_dict'].values()))
+                self.assertEqual(resume['provenance']['weights_mode'], mode)
+                if mode == 'fp32':
+                    self.assertNotIn('precision_state', resume)
+                    self.assertEqual(set(resume['optimizer_state_dict']), {'state', 'param_groups'})
+                else:
+                    self.assertNotIn('optimizer_state_dict', resume)
+                    self.assertEqual(resume['precision_state']['weights_mode'], mode)
+                self.assertEqual(record['weights_mode'], mode)
+                self.assertEqual(record['config']['weights_mode'], mode)
+                self.assertEqual(record['accelerator']['weights_mode'], mode)
+                self.assertEqual(tracker.config['accel_weights_mode'], mode)
+                trained = [c for c in record['curves'] if c['epoch'] > 0]
+                self.assertEqual(len(trained), 2)
+                for row in trained:
+                    self.assertTrue(math.isfinite(row['train_loss']))
+                    self.assertTrue(0.0 < row['grad_norm_mean'] <= row['grad_norm_max'])
+                    self.assertLessEqual(row['grad_norm'], row['grad_norm_max'])
+                logged = [m for m in tracker.logged_metrics if m.get('optimizer_step', 0) > 0]
+                self.assertTrue(logged and all('grad_norm_mean' in m and 'grad_norm_max' in m for m in logged))
+
+    def test_grad_norm_tracker_mean_and_max_match_the_observed_norms(self) -> None:
+        tracker = etrain._GradNormTracker()
+        self.assertEqual(tracker.summary(), {'grad_norm': 0.0, 'grad_norm_mean': 0.0, 'grad_norm_max': 0.0})
+        for value in (3.0, 7.0, 2.0):
+            tracker.observe(torch.tensor(value))
+        self.assertEqual(tracker.summary(), {'grad_norm': 2.0, 'grad_norm_mean': 4.0, 'grad_norm_max': 7.0})
+
+    def test_training_forward_drops_autocast_in_bf16_modes_while_evaluation_keeps_it(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        real_amp_context = eobj._amp_context
+        real_legality = esample.evaluate_epoch_legality
+        for mode in ('fp32', 'bf16_master', 'bf16_sr'):
+            calls: list[tuple[bool, bool]] = []
+            legality_amp: list[bool] = []
+
+            def amp_spy(device: torch.device, use_amp_bf16: bool, _calls: list = calls) -> Any:
+                _calls.append((torch.is_grad_enabled(), bool(use_amp_bf16)))
+                return real_amp_context(device, use_amp_bf16)
+
+            def legality_spy(*args: Any, _seen: list = legality_amp, **kw: Any) -> Any:
+                _seen.append(bool(kw['use_amp_bf16']))
+                return real_legality(*args, **kw)
+
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(etrain.eckpt, 'resolve_amp_bf16', return_value=True), \
+                    mock.patch.object(eobj, '_amp_context', amp_spy), \
+                    mock.patch.object(esample, 'evaluate_epoch_legality', legality_spy):
+                record, _ = self._train(self._cfg(tmp, mode, constraint_probe_teams=4), tok, dataset)
+                train_flags = {flag for grad, flag in calls if grad}
+                eval_flags = {flag for grad, flag in calls if not grad}
+                self.assertEqual(train_flags, {mode == 'fp32'})
+                self.assertEqual(eval_flags, {True})
+                self.assertEqual(set(legality_amp), {True})
+                self.assertEqual(record['amp_dtype'], 'bfloat16')
+                self.assertEqual(record['accelerator']['train_amp_bf16'], mode == 'fp32')
+
+    def test_resume_continues_exactly_like_an_uninterrupted_run_in_every_mode(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        for mode in ('fp32', *self.BF16_MODES):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                full_dir, split_dir = Path(tmp) / 'full', Path(tmp) / 'split'
+                full, full_model = self._train(self._cfg(str(full_dir), mode), tok, dataset)
+                self._train(self._cfg(str(split_dir), mode, stop_after_epoch=1), tok, dataset)
+                resumed, resumed_model = self._train(self._cfg(str(split_dir), mode, resume=True), tok, dataset)
+                self.assertEqual([c['epoch'] for c in resumed['curves']], [0, 1, 2])
+                for key in ('train_loss', 'val_loss', 'grad_norm', 'grad_norm_mean', 'grad_norm_max'):
+                    self.assertEqual(resumed['curves'][-1][key], full['curves'][-1][key], key)
+                for name, value in full_model.state_dict().items():
+                    self.assertTrue(torch.equal(value, resumed_model.state_dict()[name]), name)
+                for stem in ('wm629_final.pt', 'wm629_resume.pt'):
+                    a = ckpt_io.load_checkpoint(full_dir / stem, trusted_objects=True, map_location='cpu')
+                    b = ckpt_io.load_checkpoint(split_dir / stem, trusted_objects=True, map_location='cpu')
+                    for name, value in a['model_state_dict'].items():
+                        self.assertTrue(torch.equal(value, b['model_state_dict'][name]), f'{stem}:{name}')
+
+    def test_cross_mode_resume_raises_and_pre_629_fp32_resume_file_still_loads(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        with tempfile.TemporaryDirectory() as tmp:
+            sr_dir, fp32_dir = Path(tmp) / 'sr', Path(tmp) / 'fp32'
+            self._train(self._cfg(str(sr_dir), 'bf16_sr', stop_after_epoch=1), tok, dataset)
+            for other in ('fp32', 'bf16_master', 'bf16_nearest'):
+                with self.subTest(saved='bf16_sr', target=other), self.assertRaisesRegex(ValueError, 'weights_mode'):
+                    self._train(self._cfg(str(sr_dir), other, resume=True), tok, dataset)
+
+            self._train(self._cfg(str(fp32_dir), 'fp32', stop_after_epoch=1), tok, dataset)
+            resume_path = fp32_dir / 'wm629_resume.pt'
+            legacy = ckpt_io.load_checkpoint(resume_path, trusted_objects=True, map_location='cpu')
+            legacy.pop('weights_mode')
+            legacy['provenance'].pop('weights_mode')
+            torch.save(legacy, resume_path)
+            with self.assertRaisesRegex(ValueError, 'weights_mode'):
+                self._train(self._cfg(str(fp32_dir), 'bf16_master', resume=True), tok, dataset)
+            resumed, _ = self._train(self._cfg(str(fp32_dir), 'fp32', resume=True), tok, dataset)
+            self.assertEqual([c['epoch'] for c in resumed['curves']], [0, 1, 2])
+
+    def test_vram_autotune_probes_training_on_bf16_net_and_evaluation_on_float32_ema(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        batcher = edata.EttinFastBatcher(tok)
+        model = self._model(tok).train()
+        precision = eprec.build_weight_precision(model, mode='bf16_master', lr=1e-3, weight_decay=0.01)
+        ema = precision.build_ema_model()
+        eval_objective = eobj.EttinMdlmObjective(batcher, device='cpu', use_amp_bf16=True)
+        train_objective = eobj.EttinMdlmObjective(batcher, device='cpu', use_amp_bf16=False)
+        knobs = etrain.make_cuda_vram_knobs(
+            model, batcher, dataset['train_x'], dataset['train_w'], dataset['val_x'], dataset['val_w'],
+            objective=eval_objective, global_batch=4, base_micro_batch=2, base_val_batch=2,
+            base_legality_batch=2, legality_teams=2, val_strata_t=(0.5,),
+            optimizer=precision.optimizer, train_objective=train_objective, eval_model=ema,
+        )
+        seen: list[tuple[str, torch.dtype, bool]] = []
+        real_loss, real_sample = eobj._compute_mdlm_loss_device, esample.sample_ettin_mdlm
+
+        def loss_spy(net: Any, *args: Any, **kw: Any) -> Any:
+            seen.append(('loss', next(net.parameters()).dtype, bool(kw.get('use_amp_bf16'))))
+            return real_loss(net, *args, **kw)
+
+        def sample_spy(net: Any, *args: Any, **kw: Any) -> Any:
+            seen.append(('sample', next(net.parameters()).dtype, bool(kw.get('use_amp_bf16'))))
+            return real_sample(net, *args, **kw)
+
+        with mock.patch.object(eobj, '_compute_mdlm_loss_device', loss_spy), \
+                mock.patch.object(esample, 'sample_ettin_mdlm', sample_spy):
+            for knob in knobs:
+                knob.workload(knob.base)
+        self.assertEqual(seen[0], ('loss', torch.bfloat16, False))  # training workload: bf16 net, no autocast
+        self.assertEqual(set(seen[1:]), {('loss', torch.float32, True), ('sample', torch.float32, True)})
+        self.assertTrue(all(p.grad is None for p in model.parameters()))
+
+    def test_bf16_modes_refuse_mps(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        with tempfile.TemporaryDirectory() as tmp:
+            for mode in self.BF16_MODES:
+                with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'MPS'):
+                    self._train(self._cfg(tmp, mode, device='mps'), tok, dataset)
+
+    def test_cooldown_from_bf16_trunk_inherits_mode_and_starts_from_float32_weights(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._cfg(
+                tmp, 'bf16_master', lr_schedule='wsd_constant', min_lr=1e-3, cooldown_epochs=1, epochs=1,
+            )
+            record, _ = self._train(cfg, tok, dataset)
+            self.assertEqual(record['cooldown']['stop_reason'], 'epoch_cap')
+            cooldown = json.loads((Path(tmp) / 'wm629_cooldown.json').read_text())
+            self.assertEqual(cooldown['weights_mode'], 'bf16_master')
+            self.assertEqual(cooldown['config']['init_from_checkpoint'], str(Path(tmp) / 'wm629.pt'))
 
 
 class GuidedLegalityCadence623Test(unittest.TestCase):

@@ -9,21 +9,30 @@ Google Colab GPU memory utilization contract and the mandatory eye-read confirma
     until launched with `--confirm-eye-read <12-char-preview-sha>`.
   - Passes preflight-tuned batches + `--vram-receipt` when the live GPU matches, or live
     `--auto-batch --target-vram-frac 0.85` if reconnected to a different GPU.
+  - Uploads a local `--init-from-checkpoint` file to the VM (SHA-256 verified, re-uploaded after a VM recycle)
+    and points the trainer at the uploaded copy, so one command can branch arms from a trunk checkpoint.
   - Uses a 3-state heartbeat (`running` / `stopped` / `unknown`) plus remote `ALREADY_RUNNING`
     guard, syncs every completed epoch's JSON, logs, best `.pt`, periodic `_resume.pt`,
     matched-epoch `.pt`, and offline `.wandb` files locally, uploads `_resume.pt` on VM recycle,
     waits for the trainer to exit before Stage 2, verifies every terminal artifact locally before
     stopping the VM, and never loops on a failed preflight.
+  - With `--profile-args`, skips preflight, the eye-read gate, training and Stage 2, and instead runs
+    `ettin_mdlm_profile.py` on the VM (CUDA, bf16 autocast), downloads its receipt, summary and log, and
+    stops the VM whether the profiler succeeds or fails.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
+import hashlib
 import json
+import re
+import shlex
 import sys
 import time
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
@@ -55,6 +64,10 @@ FATAL_TRAINER_MARKERS: tuple[str, ...] = (
     'filenotfounderror',
 )
 _REMOTE_CODE_DIR = '/content/ettin_work/repo/code'
+PROFILE_EXIT_MARKER = 'PROFILE_EXIT_CODE='
+PROFILE_OUTPUT_FILES: tuple[str, ...] = ('profile_receipt.json', 'profile_summary.md')
+PROFILE_RESERVED_FLAGS: tuple[str, ...] = ('--device', '--table', '--out-dir')
+PROFILE_TIMEOUT_SEC = 6 * 3600.0
 
 
 class FatalSupervisorError(RuntimeError):
@@ -174,6 +187,54 @@ else:
         _upload_arm_resume_files(vm, arm, cd_stem, local_arm_dir)
     log(f'[{arm}] Uploaded local resume state.')
     return True
+
+
+def _remote_sha256(vm: ColabSession, remote_path: str) -> str | None:
+    code = (
+        "import hashlib\nfrom pathlib import Path\n"
+        f"p = Path({remote_path!r})\n"
+        "print('SHA256', hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else 'NONE', flush=True)\n"
+    )
+    line = vm.exec_python(code, remote_timeout=120, timeout=180, check=True).last_line()
+    digest = line.split()[-1] if line.startswith('SHA256 ') else 'NONE'
+    return None if digest == 'NONE' else digest
+
+
+INIT_CHECKPOINT_UPLOAD_ATTEMPTS = 2
+
+
+def ensure_remote_init_checkpoint(vm: ColabSession, local_path: Path, remote_path: str) -> bool:
+    """Upload the local `--init-from-checkpoint` file unless the VM already holds an identical copy."""
+    local_sha = hashlib.sha256(local_path.read_bytes()).hexdigest()
+    if _remote_sha256(vm, remote_path) == local_sha:
+        return False
+    log(f'Uploading init checkpoint {local_path.name} to {remote_path}...')
+    vm.exec_python(mkdir_script(str(PurePosixPath(remote_path).parent), clean=False), remote_timeout=30, timeout=60, check=True)
+    remote_sha: str | None = None
+    for _attempt in range(INIT_CHECKPOINT_UPLOAD_ATTEMPTS):
+        vm.upload(local_path, remote_path)
+        remote_sha = _remote_sha256(vm, remote_path)
+        if remote_sha == local_sha:
+            return True
+    # Fatal, not retried by the main loop: each retry would re-upload the file on a billed GPU session.
+    raise FatalSupervisorError(
+        f'init checkpoint upload mismatch for {remote_path} after {INIT_CHECKPOINT_UPLOAD_ATTEMPTS} attempts: '
+        f'{remote_sha} != {local_sha}'
+    )
+
+
+def resolve_init_checkpoint(launch: EttinLaunch) -> tuple[EttinLaunch, Path | None]:
+    """Point `launch` at the VM copy of a local `--init-from-checkpoint` file; return the local file to upload."""
+    init_path = launch.config.init_from_checkpoint
+    if not init_path:
+        return launch, None
+    local_path = Path(init_path).expanduser().resolve()
+    if not local_path.is_file() and str(init_path).startswith('/content/'):
+        return launch, None  # already a VM path: pass it to the trainer unchanged, as before
+    if not local_path.is_file():
+        raise FatalSupervisorError(f'--init-from-checkpoint {init_path!r} is not a local file to upload')
+    remote_cfg = dataclasses.replace(launch.config, init_from_checkpoint=launch.remote_init_checkpoint_path(local_path))
+    return dataclasses.replace(launch, config=remote_cfg), local_path
 
 
 def _local_stop_reason(json_local: Path) -> str:
@@ -535,7 +596,146 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--max-active-sessions', type=int, default=2)
     p.add_argument('--heartbeat-sec', type=float, default=240.0)
     p.add_argument('--skip-stage2', action='store_true')
+    p.add_argument(
+        '--profile-args', default=None,
+        help='Run ettin_mdlm_profile.py with these flags (one quoted string, e.g. "--phases none '
+        '--weights-mode-sweep"; use --profile-args=--flag for a single flag) instead of preflight, '
+        'training and Stage 2. The supervisor sets --device, --table and --out-dir, downloads the '
+        'receipt, summary and log into <runs-root>/<arm>/, and stops the VM.',
+    )
     return p
+
+
+def parse_profile_args(raw: str) -> list[str]:
+    """Split `--profile-args` into profiler flags, refusing the flags the supervisor sets itself."""
+    tokens = shlex.split(raw)
+    reserved = [tok for tok in tokens if tok.split('=', 1)[0] in PROFILE_RESERVED_FLAGS]
+    if reserved:
+        raise FatalSupervisorError(f'--profile-args must not set {reserved}; the supervisor sets {PROFILE_RESERVED_FLAGS}')
+    return tokens
+
+
+def profile_cmd(launch: EttinLaunch, profile_tokens: Sequence[str]) -> list[str]:
+    """Render the remote `ettin_mdlm_profile.py` command writing into this arm's VM output directory."""
+    cmd = [
+        launch.python_bin, '-u', f'{launch.repo_code_dir}/scripts/ettin_mdlm_profile.py',
+        '--device', launch.device,
+    ]
+    if launch.amp_bf16:
+        cmd.append('--amp-bf16')
+    cmd.extend(['--table', launch.table_path, '--out-dir', launch.arm_out_dir, *profile_tokens])
+    return cmd
+
+
+def profile_shell_cmd(cmd: Sequence[str]) -> list[str]:
+    """Wrap `cmd` in bash so its exit code lands in the log as `PROFILE_EXIT_CODE=<n>`."""
+    return ['bash', '-c', f'{shlex.join(cmd)}; echo "{PROFILE_EXIT_MARKER}$?"']
+
+
+def profile_guard_pattern(launch: EttinLaunch) -> str:
+    return f'ettin_mdlm_profile.*{re.escape(launch.arm_out_dir)}'
+
+
+def parse_profile_exit_code(log_tail: str) -> int | None:
+    """Return the last `PROFILE_EXIT_CODE=<n>` in `log_tail`, or `None` when the wrapper never finished."""
+    codes = re.findall(rf'{PROFILE_EXIT_MARKER}(\d+)', log_tail)
+    return int(codes[-1]) if codes else None
+
+
+def _profile_prepare_script(launch: EttinLaunch) -> str:
+    """Remote snippet: report a running profiler, a finished one, or wipe the output directory for a fresh launch."""
+    out_dir, log_remote = launch.arm_out_dir, launch.log_path()
+    exit_code_regex = PROFILE_EXIT_MARKER + r'(\d+)'
+    return (
+        'import re, shutil, subprocess\n'
+        'from pathlib import Path\n'
+        "ps = subprocess.check_output(['ps', '-eo', 'pid=,args='], text=True)\n"
+        f'matches = [ln.strip() for ln in ps.splitlines() if re.search({profile_guard_pattern(launch)!r}, ln)]\n'
+        f'out, lp = Path({out_dir!r}), Path({log_remote!r})\n'
+        "tail = lp.read_text(errors='ignore')[-4000:] if lp.exists() else ''\n"
+        f'codes = re.findall({exit_code_regex!r}, tail)\n'
+        'if matches:\n'
+        "    print('PROFILE_RUNNING', matches[0].split()[0], flush=True)\n"
+        f"elif codes and codes[-1] == '0' and (out / {PROFILE_OUTPUT_FILES[0]!r}).exists():\n"
+        "    print('PROFILE_FINISHED', flush=True)\n"
+        'else:\n'
+        '    shutil.rmtree(out, ignore_errors=True)\n'
+        '    out.mkdir(parents=True, exist_ok=True)\n'
+        "    print('PROFILE_CLEAN', flush=True)\n"
+    )
+
+
+def _remote_log_tail(vm: ColabSession, log_remote: str, *, chars: int = 4000) -> str:
+    res = vm.exec_python(
+        (
+            f"from pathlib import Path\n"
+            f"p = Path({log_remote!r})\n"
+            f"print(p.read_text(errors='ignore')[-{int(chars)}:] if p.exists() else '', end='', flush=True)\n"
+        ),
+        remote_timeout=30,
+        timeout=60,
+        check=False,
+    )
+    return res.stdout
+
+
+def run_remote_profile(
+    vm: ColabSession,
+    launch: EttinLaunch,
+    profile_tokens: Sequence[str],
+    runs_root: Path,
+    *,
+    gpu_name: str,
+) -> Path:
+    """Run `ettin_mdlm_profile.py` on a set-up VM, download its outputs, mark done, and stop the VM.
+
+    Re-attaches to a profiler that is still running and skips the relaunch when a finished run's receipt
+    is still on the VM, so a retry after a download error does not repeat the run.
+    """
+    arm = launch.arm
+    local_arm_dir = runs_root / arm
+    log_remote = launch.log_path()
+    state_line = vm.exec_python(_profile_prepare_script(launch), remote_timeout=60, timeout=120, check=True).last_line()
+    if state_line.startswith('PROFILE_RUNNING'):
+        pid: str | None = state_line.split()[1]
+        log(f'[{arm}] re-attaching to running profiler pid={pid}.')
+    elif state_line.startswith('PROFILE_FINISHED'):
+        pid = None
+        log(f'[{arm}] profiler already finished on the VM; downloading outputs.')
+    elif state_line.startswith('PROFILE_CLEAN'):
+        cmd = profile_cmd(launch, profile_tokens)
+        log(f'[{arm}] launching profiler on {gpu_name}: {shlex.join(cmd)}')
+        launched = vm.launch_detached(
+            profile_shell_cmd(cmd), log_path=log_remote, cwd=_REMOTE_CODE_DIR,
+            env=launch.cuda_env(wandb_mode='offline'),
+            guard_pattern=profile_guard_pattern(launch), append=False,
+        )
+        pid = launched.pid or (launched.already_running or '').split()[0]
+    else:
+        raise RuntimeError(f'[{arm}] unexpected profiler state probe output: {state_line!r}')
+    if pid is not None:
+        try:
+            vm.wait_pid(pid, log_path=log_remote, label=f'profile:{arm}', timeout_sec=PROFILE_TIMEOUT_SEC)
+        except TimeoutError as exc:
+            vm.stop()
+            raise FatalSupervisorError(f'[{arm}] profiler timed out ({exc}); stopped Colab VM {vm.name!r}.') from exc
+    tail = _remote_log_tail(vm, log_remote)
+    vm.download(log_remote, runs_root / f'{arm}.log', required=False, timeout=120)
+    exit_code = parse_profile_exit_code(tail)
+    if exit_code != 0:
+        vm.stop()
+        raise FatalSupervisorError(
+            f'[{arm}] profiler exited with code {exit_code}; stopped Colab VM {vm.name!r}. Log tail:\n{tail[-2000:]}'
+        )
+    for name in PROFILE_OUTPUT_FILES:
+        vm.download(f'{launch.arm_out_dir}/{name}', local_arm_dir / name, required=True, timeout=180)
+    receipt = json.loads((local_arm_dir / PROFILE_OUTPUT_FILES[0]).read_text())
+    vm.stop()
+    (local_arm_dir / 'SUPERVISOR_DONE').write_text(
+        f'profile exit=0 gpu={gpu_name} weights_mode_rows={len(receipt.get("weights_mode_sweep") or ())}\n'
+    )
+    log(f'[{arm}] PROFILE COMPLETE ({local_arm_dir}) and Colab VM stopped.')
+    return local_arm_dir
 
 
 def _finish_terminal_run(
@@ -661,7 +861,9 @@ def _monitor_training_loop(
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
+    profile_tokens = parse_profile_args(args.profile_args) if args.profile_args is not None else None
     launch = EttinLaunch.for_colab_vm(TrainConfig.from_args(args), wandb_group=args.wandb_group)
+    launch, local_init_checkpoint = resolve_init_checkpoint(launch)
     arm = launch.arm
     runs_root = Path(args.runs_root)
     local_arm_dir = runs_root / arm
@@ -683,10 +885,15 @@ def main(argv: Sequence[str] | None = None) -> None:
                 max_active=args.max_active_sessions,
                 expected_bundle_sha256=bundle_sha256,
             )
+            if profile_tokens is not None:
+                run_remote_profile(vm, launch, profile_tokens, runs_root, gpu_name=gpu_name)
+                return
             receipt, remote_receipt = _ensure_preflight(
                 vm, launch, runs_root, gpu_name=gpu_name, bundle_sha256=bundle_sha256,
             )
             _enforce_eye_read_gate(vm, launch, receipt, args.confirm_eye_read)
+            if local_init_checkpoint is not None:
+                ensure_remote_init_checkpoint(vm, local_init_checkpoint, str(launch.config.init_from_checkpoint))
             ensure_remote_resume_state(
                 vm, arm, local_arm_dir,
                 cooldown_epochs=launch.config.cooldown_epochs,
