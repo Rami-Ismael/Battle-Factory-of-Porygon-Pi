@@ -273,6 +273,19 @@ class MatchBudgetFlags(unittest.TestCase):
         self.assertEqual(y["agent"], {"iterations": 30000, "previewIterations": 30000})
         self.assertEqual((x["record"]["iterations"], x["record"]["preview_iterations"]), (10000, 30000))
 
+    def test_lazy_expand_is_sent_and_recorded_for_its_side_only(self):
+        x, y = self.budgets("--iterations", "30000", "--x-lazy-expand")
+        self.assertEqual(x["agent"], {"iterations": 30000, "previewIterations": 30000, "lazyExpand": True})
+        self.assertTrue(x["record"]["lazy_expand"])
+        self.assertEqual(y["agent"], {"iterations": 30000, "previewIterations": 30000})
+        self.assertNotIn("lazy_expand", y["record"])
+        sys.path.insert(0, str(SRC))
+        import foul_play_doubles_battles as B
+        args = B.make_parser().parse_args(["match", "rust_foulplay_joint", "foulplay", "--out", "u", "--x-lazy-expand"])
+        with self.assertRaises(SystemExit) as caught:
+            B.side_budget(args, "x")
+        self.assertIn("--x-lazy-expand needs one of rust_foulplay", str(caught.exception.code))
+
     def test_leads_first_sends_and_records_its_stage_budgets(self):
         x, y = self.budgets("--iterations", "30000", "--y-preview-leads-first", "--y-preview-back-iters", "800")
         self.assertEqual(x["agent"], {"iterations": 30000, "previewIterations": 30000})

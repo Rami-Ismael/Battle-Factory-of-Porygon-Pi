@@ -1325,6 +1325,7 @@ class Agent {
   // (engine run_slot_mcts). Needs fixed iterations; ignored on Team Preview, by rust_foulplay,
   // rust_foulplay_joint, rust_montecarlo and the JS policies.
   constructor({side, paste, policy = 'foulplay', samples = 4, ms = 250, previewMs = 1000, iterations = 0,
+    lazyExpand = false,
     previewIterations = null, previewLeadsFirst = false, previewLeadIters = 0, previewBackIters = 0,
     earlyStop = false, seed = 1, spreads = null, format = FORMAT, dex = null}) {
     this.format = format || FORMAT;
@@ -1337,6 +1338,10 @@ class Agent {
     this.previewLeadIters = previewLeadIters; this.previewBackIters = previewBackIters;
     this.earlyStop = Boolean(earlyStop);
     this.rng = mulberry(seed);
+    // lazyExpand: Rust turn searches build a node's option lists on its first revisit instead of at
+    // creation (engine run_slot_mcts). Faster, but it changes choices. Ignored on Team Preview, by
+    // rust_foulplay_joint, rust_montecarlo and the JS policies.
+    this.lazyExpand = Boolean(lazyExpand);
     this.spreads = new Spreads(spreads, this.format);
     this.affinities = null;
     this.stats = {decisions: 0, iterations: 0, fallbacks: 0, failedSamples: 0, ms: 0};
@@ -1460,6 +1465,7 @@ class Agent {
         // One fixed-budget sample: stop once no remaining iteration can change the pick (PR #651, same choices).
         earlyStop: this.iterations > 0 && this.samples === 1,
         seed,
+        ...(this.lazyExpand ? {lazyExpand: true} : {}),
         state: serializeBattle(b),
         myOptions: myOptStrings,
         ...(this.earlyStop ? {earlyStop: true} : {}),
