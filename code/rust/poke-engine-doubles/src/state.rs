@@ -232,6 +232,18 @@ impl Side {
     }
 
     #[inline]
+    pub fn any_alive(&self) -> bool {
+        // The active Pokémon are the likeliest to be alive: check them first.
+        for slot in 0..2 {
+            let idx = self.active[slot];
+            if idx >= 0 && (idx as usize) < self.mon_count as usize && self.mons[idx as usize].alive() {
+                return true;
+            }
+        }
+        self.mons[..(self.mon_count as usize).min(4)].iter().any(|m| m.alive())
+    }
+
+    #[inline]
     pub fn is_active_idx(&self, idx: usize) -> bool {
         self.active[0] == idx as i8 || self.active[1] == idx as i8
     }
@@ -265,16 +277,18 @@ impl BattleState {
     /// Returns None if ongoing, Some(1.0) if p1 won, Some(0.0) if p2 won, Some(0.5) if tie.
     #[inline]
     pub fn terminal(&self) -> Option<f32> {
-        let a0 = self.sides[0].alive_count();
-        let a1 = self.sides[1].alive_count();
-        if a0 == 0 && a1 == 0 {
-            Some(0.5)
-        } else if a1 == 0 {
+        // Only "does a side have anyone left" matters, so stop at the first living Pokémon instead
+        // of counting all of them on both sides.
+        let a0 = self.sides[0].any_alive();
+        let a1 = self.sides[1].any_alive();
+        if a0 && a1 {
+            None
+        } else if a0 {
             Some(1.0)
-        } else if a0 == 0 {
+        } else if a1 {
             Some(0.0)
         } else {
-            None
+            Some(0.5)
         }
     }
 
