@@ -6,14 +6,16 @@ iterations, Reg M-B dex) byte for byte as recorded in turn_search_117.expected.j
 recorded (early stop off) and once with "earlyStop": true added to every request. A speed-up must
 not move one output byte; if one does, this fails and names the requests whose answer changed.
 
-A change meant to alter the search's output records new expectations in the same commit
-(`--record`), so the change shows in review. The engine is built first by scripts/build_engine.py
+Expectations are kept per platform (see platform_key). A change meant to alter the search's output
+records new expectations in the same commit (`--record`, on each platform), so the change shows in
+review. The engine is built first by scripts/build_engine.py
 (profile-guided when llvm-tools is installed), so this checks the binary battles run.
 ENGINE_REPLAY_BIN=<path> checks another binary instead (for example a plain build of main).
 """
 import hashlib
 import json
 import os
+import platform
 import subprocess
 import sys
 import unittest
@@ -50,6 +52,13 @@ def digest(out):
             "lines": [hashlib.sha256(line).hexdigest()[:16] for line in out.split(b"\n")]}
 
 
+def platform_key():
+    """Expectations are per platform: the engine calls the platform's libm (`ln` in the UCB score,
+    for one), which need not round every value the same way on every system, and a few answers
+    differ between macOS arm64 and Linux x86_64. Within one platform the output must not move."""
+    return f"{platform.system().lower()}-{platform.machine().lower()}"
+
+
 def engine():
     return Path(os.environ["ENGINE_REPLAY_BIN"]) if os.environ.get("ENGINE_REPLAY_BIN") else build_engine.build()
 
@@ -58,10 +67,15 @@ class EngineReplay(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.binary = engine()
-        cls.expected = json.loads(EXPECTED.read_text())
+        cls.expected = json.loads(EXPECTED.read_text())["platforms"].get(platform_key())
 
     def check(self, mode):
-        got, want = digest(replay(self.binary, mode)), self.expected[mode]
+        got = digest(replay(self.binary, mode))
+        if self.expected is None:
+            self.fail(f"no expectations for {platform_key()} in {EXPECTED.name} (this platform's {mode} "
+                      f"output sha256 is {got['sha256']}). Record them with --record from a build of main, "
+                      f"never from the change under test.")
+        want = self.expected[mode]
         if got["sha256"] == want["sha256"]:
             return
         changed = [k for k, (a, b) in enumerate(zip(got["lines"], want["lines"])) if a != b]
@@ -78,11 +92,14 @@ class EngineReplay(unittest.TestCase):
 
 
 def record():
+    """Write this platform's expectations, keeping the other platforms'."""
     binary = engine()
-    data = {"requests": REQUESTS.name, "dex": str(build_engine.DEX.relative_to(CODE)),
-            **{mode: digest(replay(binary, mode)) for mode in MODES}}
+    data = json.loads(EXPECTED.read_text()) if EXPECTED.is_file() else {}
+    data.update(requests=REQUESTS.name, dex=str(build_engine.DEX.relative_to(CODE)))
+    data.setdefault("platforms", {})[platform_key()] = {mode: digest(replay(binary, mode)) for mode in MODES}
+    data["platforms"] = dict(sorted(data["platforms"].items()))
     EXPECTED.write_text(json.dumps(data, indent=1) + "\n")
-    print(f"recorded {EXPECTED} from {binary}")
+    print(f"recorded {platform_key()} in {EXPECTED} from {binary}")
 
 
 if __name__ == "__main__":
