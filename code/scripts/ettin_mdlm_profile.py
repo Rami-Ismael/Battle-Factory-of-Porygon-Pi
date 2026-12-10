@@ -1007,9 +1007,11 @@ def _profile_legality_phase(
     cprof = _run_cprofile(
         device, _short_decode, out_txt=out_dir / f'cprofile/{phase_name}_cprofile.txt', top_n=cfg.top_n,
     )
+    # Time every pass of the schedule, not the first `prof_steps`: in confidence order each pass scores
+    # every still-masked slot, so early passes cost more than the run's average and would skew the split.
     comp = _measure_decode_component_breakdown(
         ema_model, batcher, validate_fn, device=device, use_amp_bf16=use_amp, ask=ask, guidance=guidance,
-        batch_size=prof_bsz, steps=int(cfg.legality_steps), max_steps=prof_steps,
+        batch_size=prof_bsz, steps=int(cfg.legality_steps), max_steps=None,
         seed=esample.DEFAULT_LEGALITY_SEED, full_steps=esample.DEFAULT_STEPS, decoding_order=decoding_order,
     )
     measured_sec = wall_ms / 1000.0
@@ -2114,7 +2116,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--val-profile-strata', type=int, default=None)
     p.add_argument('--legality-teams', type=int, default=None)
     p.add_argument('--legality-steps', type=int, default=None)
-    p.add_argument('--profile-decode-steps', type=int, default=None)
+    p.add_argument(
+        '--profile-decode-steps', type=int, default=None,
+        help='Decode passes captured in the torch.profiler and cProfile traces. The component breakdown '
+        'always times the full --legality-steps schedule.',
+    )
     p.add_argument('--profile-decode-batch', type=int, default=0)
     p.add_argument('--constraint-probe-teams', type=int, default=None)
     p.add_argument('--phases', type=_parse_phases, default=ALL_PHASES)

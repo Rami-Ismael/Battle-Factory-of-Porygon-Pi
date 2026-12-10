@@ -273,6 +273,10 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
                 self.assertIn('host_device_sync', tp)
                 cp = p_rec['cprofile']
                 self.assertTrue(Path(cp['report_path']).is_file())
+                if profiled_phase.endswith('_legality'):
+                    # The breakdown times the whole 4-pass schedule, not the 2 traced passes.
+                    self.assertEqual(p_rec['profile_decode_steps'], 2)
+                    self.assertEqual(p_rec['component_breakdown']['steps'], 4)
                 self.assertGreater(len(cp['top_cumtime']), 0)
                 self.assertGreater(len(cp['top_tottime']), 0)
                 comp = p_rec['component_breakdown']['components']
