@@ -190,33 +190,58 @@ pub fn slot_options(state: &BattleState, dex: &Dex, side_idx: usize) -> [Vec<Slo
     [f[0].as_slice().to_vec(), f[1].as_slice().to_vec()]
 }
 
+/// Receives one side's options as `slot_options_emit` produces them: all of slot 0's, then all of
+/// slot 1's.
+pub trait OptSink {
+    fn push(&mut self, slot: usize, a: SlotAction);
+    fn is_empty(&self, slot: usize) -> bool;
+}
+
+impl OptSink for [ActList; 2] {
+    #[inline]
+    fn push(&mut self, slot: usize, a: SlotAction) {
+        self[slot].push(a);
+    }
+    #[inline]
+    fn is_empty(&self, slot: usize) -> bool {
+        self[slot].is_empty()
+    }
+}
+
 pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [ActList; 2] {
+    let mut out = [ActList::new(), ActList::new()];
+    slot_options_emit(state, dex, side_idx, &mut out);
+    out
+}
+
+/// Generate one side's options straight into `out`, so the search can write them into its option
+/// arena without building (and copying) two fixed 48-entry lists first.
+#[inline]
+pub fn slot_options_emit<S: OptSink>(state: &BattleState, dex: &Dex, side_idx: usize, out: &mut S) {
     let side = &state.sides[side_idx];
     let foe = &state.sides[1 - side_idx];
     let (bench, bench_len) = side.bench_alive();
 
     if state.needs_force_switch(side_idx) {
-        let mut out = [ActList::new(), ActList::new()];
         let need_count = (side.force_switch[0] as usize) + (side.force_switch[1] as usize);
         let short = bench_len < need_count;
         for slot in 0..2 {
             if !side.force_switch[slot] {
-                out[slot].push(SlotAction::Pass);
+                out.push(slot, SlotAction::Pass);
             } else if bench_len == 0 {
-                out[slot].push(SlotAction::Pass);
+                out.push(slot, SlotAction::Pass);
             } else {
                 for b in 0..bench_len {
-                    out[slot].push(SlotAction::Switch(bench[b]));
+                    out.push(slot, SlotAction::Switch(bench[b]));
                 }
                 if short {
-                    out[slot].push(SlotAction::Pass);
+                    out.push(slot, SlotAction::Pass);
                 }
             }
         }
-        return out;
+        return;
     }
 
-    let mut out = [ActList::new(), ActList::new()];
     let mut foes = [0i8; 2];
     let mut foe_n = 0usize;
     for fslot in 0..2 {
@@ -230,7 +255,7 @@ pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [A
     for slot in 0..2 {
         let mi = side.active[slot];
         if mi < 0 || !side.mons[mi as usize].alive() {
-            out[slot].push(SlotAction::Pass);
+            out.push(slot, SlotAction::Pass);
             continue;
         }
         let me = &side.mons[mi as usize];
@@ -299,14 +324,14 @@ pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [A
                 }
             }
             for k in 0..tn {
-                out[slot].push(SlotAction::Move {
+                out.push(slot, SlotAction::Move {
                     move_idx: i as u8,
                     target: targets[k],
                     mega: false,
                     terastallize: false,
                 });
                 if can_mega {
-                    out[slot].push(SlotAction::Move {
+                    out.push(slot, SlotAction::Move {
                         move_idx: i as u8,
                         target: targets[k],
                         mega: true,
@@ -314,7 +339,7 @@ pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [A
                     });
                 }
                 if can_tera {
-                    out[slot].push(SlotAction::Move {
+                    out.push(slot, SlotAction::Move {
                         move_idx: i as u8,
                         target: targets[k],
                         mega: false,
@@ -325,11 +350,11 @@ pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [A
         }
         if !me.is_trapped {
             for b in 0..bench_len {
-                out[slot].push(SlotAction::Switch(bench[b]));
+                out.push(slot, SlotAction::Switch(bench[b]));
             }
         }
-        if out[slot].is_empty() {
-            out[slot].push(SlotAction::Move {
+        if out.is_empty(slot) {
+            out.push(slot, SlotAction::Move {
                 move_idx: 0,
                 target: if foe_n > 0 { foes[0] } else { 1 },
                 mega: false,
@@ -337,7 +362,6 @@ pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [A
             });
         }
     }
-    out
 }
 
 fn apply_boost(mon: &mut Mon, stat: usize, mut delta: i8, is_self: bool) {

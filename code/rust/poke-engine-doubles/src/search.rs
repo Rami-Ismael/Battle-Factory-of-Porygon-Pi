@@ -510,6 +510,39 @@ fn push_opts(arena: &mut Vec<OptStat>, v: &[SlotAction]) -> (u32, u32) {
     (start, v.len() as u32)
 }
 
+/// Writes one side's options for `state` into the arena as they are generated (slot 0's, then
+/// slot 1's: the same arena order as two `push_opts` calls) and returns the two `(start, len)` pairs.
+struct ArenaSink<'a> {
+    arena: &'a mut Vec<OptStat>,
+    spans: [(u32, u32); 2],
+}
+
+impl OptSink for ArenaSink<'_> {
+    #[inline]
+    fn push(&mut self, slot: usize, a: SlotAction) {
+        if self.spans[slot].1 == 0 {
+            // A u32 offset would wrap only after ~4.3 billion options; fail loudly, never alias.
+            self.spans[slot].0 = u32::try_from(self.arena.len()).expect("search tree option arena overflow");
+        }
+        assert!((self.spans[slot].1 as usize) < MAX_SLOT_OPTIONS, "slot option list overflow");
+        self.arena.push(OptStat { action: a, n: 0, w: 0.0 });
+        self.spans[slot].1 += 1;
+    }
+    #[inline]
+    fn is_empty(&self, slot: usize) -> bool {
+        self.spans[slot].1 == 0
+    }
+}
+
+#[inline]
+fn emit_opts(arena: &mut Vec<OptStat>, state: &BattleState, dex: &Dex, side_idx: usize) -> [(u32, u32); 2] {
+    arena.reserve(2 * MAX_SLOT_OPTIONS);
+    let end = arena.len() as u32;
+    let mut sink = ArenaSink { arena, spans: [(end, 0); 2] };
+    slot_options_emit(state, dex, side_idx, &mut sink);
+    sink.spans
+}
+
 #[inline]
 fn opt_list(arena: &[OptStat], (start, len): (u32, u32)) -> &[OptStat] {
     &arena[start as usize..(start + len) as usize]
@@ -640,12 +673,7 @@ fn run_slot_mcts(
                 node_idx = ch as usize;
             } else {
                 let new_idx = nodes.len();
-                let s0 = slot_options_fixed(&st, dex, 0);
-                let s1 = slot_options_fixed(&st, dex, 1);
-                let slots = [
-                    [push_opts(&mut arena, s0[0].as_slice()), push_opts(&mut arena, s0[1].as_slice())],
-                    [push_opts(&mut arena, s1[0].as_slice()), push_opts(&mut arena, s1[1].as_slice())],
-                ];
+                let slots = [emit_opts(&mut arena, &st, dex, 0), emit_opts(&mut arena, &st, dex, 1)];
                 nodes.push(FlatNode { visits: 0, slots });
                 children.insert(child_key, u32::try_from(new_idx).expect("search tree node overflow"));
                 score = Some(match mode {
