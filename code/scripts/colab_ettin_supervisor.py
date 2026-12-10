@@ -731,8 +731,15 @@ def run_remote_profile(
             vm.stop()
             raise FatalSupervisorError(f'[{arm}] profiler timed out ({exc}); stopped Colab VM {vm.name!r}.') from exc
     tail = _remote_log_tail(vm, log_remote)
-    vm.download(log_remote, runs_root / f'{arm}.log', required=False, timeout=120)
+    local_log = runs_root / f'{arm}.log'
+    vm.download(log_remote, local_log, required=False, timeout=120)
     exit_code = parse_profile_exit_code(tail)
+    if exit_code is None and local_log.is_file():
+        # The tail call's output can be a Colab CLI notice instead of the log; the downloaded log is authoritative.
+        local_text = local_log.read_text(errors='replace')
+        exit_code = parse_profile_exit_code(local_text)
+        if exit_code is not None:
+            tail = local_text
     if exit_code != 0:
         vm.stop()
         raise FatalSupervisorError(

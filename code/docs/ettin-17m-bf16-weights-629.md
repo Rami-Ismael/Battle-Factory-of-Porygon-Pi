@@ -212,4 +212,22 @@ Fill this in before launch, and save each result under `preflight` in the run JS
 
 ## Deviations
 
-None yet. Record every change of plan here, with its date and whether it came before or after any result.
+Record every change of plan here, with its date and whether it came before or after any result.
+
+- 2026-12-10, before any result: the queue script was renamed from `.zsh` to `.sh` and restarted during VM provisioning, because the waiting Foul Play battle queue for `#645` counts any `*.zsh` process as busy. The restart left one unused L4 session alive from 13:07 to about 13:21; it was released by hand.
+- 2026-12-10, after the throughput sweep finished: the sweep's `profile_receipt.json` was not downloaded. The supervisor read a Colab CLI update notice where it expected the log tail, found no exit code, and stopped the VM. The full log was downloaded, with exit code 0 and the complete result table, so the throughput numbers come from `weights_mode_sweep_l4.log` (table copied to `weights_mode_sweep_l4/profile_summary_from_log.md`). The per-arm operator tables beyond the `aten::copy_` columns are lost. The supervisor now reads the exit code from the downloaded log when the tail has none. The sweep was not rerun.
+
+## Throughput result (2026-12-10, NVIDIA L4, one process)
+
+Compiled model with chunked cross-entropy at batch size 256, 30 timed steps per arm. Source: `~/vgc-data/ettin_17m_bf16_weights_629/weights_mode_sweep_l4.log`.
+
+| Arm | ms per step | Projected epoch (s) | Gain over control mean (ms) | Share of unsafe gain kept | Optimizer ms per step | `aten::copy_` ms and calls per step |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| No rounding, float32 weights (control, first) | 573.8 | 480.2 | | | 4.5 | 2.26, 27 |
+| No rounding, float32 weights (control, last) | 578.3 | 484.0 | | | 4.6 | 2.26, 27 |
+| Unsafe reference: nearest rounding, bfloat16 AdamW state and EMA | 505.5 | 423.1 | 70.5 | 100% | 3.2 | 1.71, 15 |
+| Master copy, bfloat16 weights | 506.5 | 423.9 | 69.6 | 99% | 5.3 | 1.71, 15 |
+| Stochastic rounding, bfloat16 weights | 513.4 | 429.7 | 62.6 | 89% | 12.9 | 1.71, 15 |
+
+The control mean is 576.0 ms per step and its two timings differ by 4.6 ms, so the unsafe gain of 70.5 ms is well above twice that gap. Both safe modes pass check 5. The master copy trains 12.1% faster than the control mean and stochastic rounding 10.9% faster. On the eager model at batch size 64 (the `#620` setup) the control took 963.5 and 963.8 s per epoch against 959.3 in `#620`, the unsafe reference 869.1, the master copy 870.2 and stochastic rounding 894.8.
+
