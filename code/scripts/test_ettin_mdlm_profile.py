@@ -1042,7 +1042,7 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         ema_ref = copy.deepcopy(m_live)
         with torch.no_grad():
             for p in m_live.parameters():
-                p.add_(torch.randn_like(p, generator=torch.Generator().manual_seed(5)) * 0.1)
+                p.add_(torch.randn(p.shape, generator=torch.Generator().manual_seed(5), dtype=p.dtype).to(p.device) * 0.1)
         for step in (1, 2, 10):
             etrain.update_ema(ema_vec, m_live, step=step, decay=0.999)
             d = min(0.999, (1.0 + float(step)) / (10.0 + float(step)))

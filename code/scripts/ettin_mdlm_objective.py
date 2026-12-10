@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
+import torch.utils.checkpoint
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 _SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
