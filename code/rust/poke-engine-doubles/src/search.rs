@@ -1077,7 +1077,7 @@ fn all_preview_90() -> Vec<[u8; 4]> {
     out
 }
 
-fn build_preview_battle(teams: &[[Mon; 6]; 2], dex: &Dex, p1: [u8; 4], p2: [u8; 4]) -> BattleState {
+pub(crate) fn build_preview_battle(teams: &[[Mon; 6]; 2], dex: &Dex, p1: [u8; 4], p2: [u8; 4]) -> BattleState {
     let mut st = BattleState::default();
     let picks = [p1, p2];
     for s in 0..2 {
@@ -1101,6 +1101,44 @@ fn build_preview_battle(teams: &[[Mon; 6]; 2], dex: &Dex, p1: [u8; 4], p2: [u8; 
         run_switch_in(&mut st, dex, s, sl);
     }
     st
+}
+
+/// Post-switch-in Team Preview states for one pair of teams, one per (our lead pair, foe lead
+/// pair), built on first use. Lead switch-in effects read and write only the four active Pokémon
+/// and the field, never the bench (slots 2 and 3), so `get` copies the cached state and writes
+/// each side's bench from `teams`; debug builds check the result against `build_preview_battle`.
+/// Make one per search call.
+pub(crate) struct PreviewBattleCache<'a> {
+    teams: &'a [[Mon; 6]; 2],
+    dex: &'a Dex,
+    /// Index into `states` for each (p1 lead pair, p2 lead pair); a lead pair is `a * 6 + b`.
+    slot: [u16; 36 * 36],
+    states: Vec<BattleState>,
+}
+
+impl<'a> PreviewBattleCache<'a> {
+    pub(crate) fn new(teams: &'a [[Mon; 6]; 2], dex: &'a Dex) -> Self {
+        Self { teams, dex, slot: [u16::MAX; 36 * 36], states: Vec::new() }
+    }
+
+    pub(crate) fn get(&mut self, p1: [u8; 4], p2: [u8; 4]) -> BattleState {
+        debug_assert!(p1[0] < 6 && p1[1] < 6 && p1[0] != p1[1], "bad p1 leads {p1:?}");
+        debug_assert!(p2[0] < 6 && p2[1] < 6 && p2[0] != p2[1], "bad p2 leads {p2:?}");
+        let key = (p1[0] as usize * 6 + p1[1] as usize) * 36 + p2[0] as usize * 6 + p2[1] as usize;
+        if self.slot[key] == u16::MAX {
+            self.slot[key] = self.states.len() as u16;
+            self.states.push(build_preview_battle(self.teams, self.dex, p1, p2));
+        }
+        let mut st = self.states[self.slot[key] as usize];
+        let picks = [p1, p2];
+        for s in 0..2 {
+            for i in 2..4 {
+                st.sides[s].mons[i] = self.teams[s][picks[s][i] as usize];
+            }
+        }
+        debug_assert_eq!(st, build_preview_battle(self.teams, self.dex, p1, p2), "options {p1:?} vs {p2:?}");
+        st
+    }
 }
 
 fn greedy_turn(state: &mut BattleState, dex: &Dex, rng: &mut Rng) {
@@ -1144,6 +1182,7 @@ pub fn run_preview_search(
     let is_flat = matches!(mode, SearchMode::FlatMonteCarlo);
     let is_rollout = matches!(mode, SearchMode::FlatMonteCarlo | SearchMode::UctRollout);
     let use_singles = matches!(mode, SearchMode::FoulPlay | SearchMode::FoulPlayDet);
+    let mut battles = PreviewBattleCache::new(teams, dex);
 
     loop {
         if max_iters > 0 {
@@ -1173,7 +1212,7 @@ pub fn run_preview_search(
                 p[s] = unv.unwrap_or(best);
             }
         }
-        let mut st = build_preview_battle(teams, dex, opts[p[0]], opts[p[1]]);
+        let mut st = battles.get(opts[p[0]], opts[p[1]]);
         let sc = if is_rollout {
             random_playout(&mut st, dex, &mut rng, 45);
             st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles_preview(&st, dex), 0.009))
@@ -1246,6 +1285,224 @@ pub fn run_preview_search(
     PreviewResult {
         choice,
         iterations: visits,
+        options,
+        foe_affinities: foe_aff,
+    }
+}
+
+// ---------------------------------------------------------------- leads-first Team Preview search
+// Two stages instead of one UCB over 90 bring-4 options per side:
+//   1. each side runs UCB over its 15 lead pairs; each iteration draws each side's back pair uniformly;
+//   2. each side's most-visited lead pair is fixed and each side runs UCB over its 6 back pairs.
+// The two lead pairs explain most of the preview score, so 15 options reach a stable pick at far fewer
+// iterations than 90 do. Uses the same 3-greedy-turn scorer as run_preview_search.
+
+/// Stage 1 budget of the leads-first preview search (iterations over lead pairs).
+pub const PREVIEW_LEAD_ITERS: u32 = 2_500;
+/// Stage 2 budget of the leads-first preview search (iterations over back pairs of the top lead pair).
+pub const PREVIEW_BACK_ITERS: u32 = 500;
+/// Largest accepted budget per stage (about 2 s of search on this laptop).
+pub const PREVIEW_STAGE_ITERS_MAX: u32 = 1_000_000;
+
+/// UCB pick with the same rule as run_preview_search: first unvisited option, else highest
+/// mean + 1.414 * sqrt(ln(visits) / n), first index on ties.
+fn ucb_pick(n: &[u32], w: &[f32], visits: u32) -> usize {
+    let ln_n = (visits.max(1) as f32).ln();
+    let mut best = 0usize;
+    let mut best_s = f32::NEG_INFINITY;
+    for k in 0..n.len() {
+        if n[k] == 0 {
+            return k;
+        }
+        let sc = (w[k] / n[k] as f32) + (1.414 * (ln_n / n[k] as f32).sqrt());
+        if sc > best_s { best_s = sc; best = k; }
+    }
+    best
+}
+
+/// Most-visited index; ties go to the higher mean score, then the lower index.
+fn most_visited(n: &[u32], w: &[f32]) -> usize {
+    let mean = |k: usize| if n[k] > 0 { w[k] / n[k] as f32 } else { 0.0 };
+    let mut best = 0usize;
+    for k in 1..n.len() {
+        if n[k] > n[best] || (n[k] == n[best] && mean(k) > mean(best)) {
+            best = k;
+        }
+    }
+    best
+}
+
+/// Visit counts and summed scores of one leads-first search, per side (0 = us, 1 = foe; each side's
+/// scores are from its own perspective). Option k of all_preview_90 has lead pair k / 6, back pair k % 6.
+pub(crate) struct LeadsFirstStats {
+    pub lead_iters: u32,
+    pub back_iters: u32,
+    pub lead_n: [[u32; 15]; 2],
+    pub lead_w: [[f32; 15]; 2],
+    /// stage 2: back pairs of the top lead pair
+    pub back_n: [[u32; 6]; 2],
+    pub back_w: [[f32; 6]; 2],
+    /// stage 1: how often each back pair index was drawn, over all lead pairs
+    pub stage1_back_n: [[u32; 6]; 2],
+    /// every simulation of each bring-4 option, both stages
+    pub opt_n: [[u32; 90]; 2],
+    pub opt_w: [[f32; 90]; 2],
+    pub top_lead: [usize; 2],
+}
+
+impl LeadsFirstStats {
+    /// Estimated probability that side `s` brings option k: lead pair's stage 1 visit share times the
+    /// back pair's share given that lead (stage 2 visit share for the top lead pair; 1/6 for other lead
+    /// pairs, whose back pairs were only drawn at random). Sums to 1 over the 90 options.
+    pub fn share(&self, s: usize, k: usize) -> f32 {
+        let (l, b) = (k / 6, k % 6);
+        let back_share =
+            if l == self.top_lead[s] { self.back_n[s][b] as f32 / self.back_iters as f32 } else { 1.0 / 6.0 };
+        self.lead_n[s][l] as f32 / self.lead_iters as f32 * back_share
+    }
+}
+
+/// The two-stage search itself. `lead_iters` must be at least 15 and `back_iters` at least 6.
+pub(crate) fn leads_first_stats(
+    teams: &[[Mon; 6]; 2],
+    dex: &Dex,
+    use_singles: bool,
+    lead_iters: u32,
+    back_iters: u32,
+    rng: &mut Rng,
+) -> LeadsFirstStats {
+    let opts = all_preview_90();
+    let mut cache = PreviewBattleCache::new(teams, dex);
+    let mut st = LeadsFirstStats {
+        lead_iters,
+        back_iters,
+        lead_n: [[0; 15]; 2],
+        lead_w: [[0.0; 15]; 2],
+        back_n: [[0; 6]; 2],
+        back_w: [[0.0; 6]; 2],
+        stage1_back_n: [[0; 6]; 2],
+        opt_n: [[0; 90]; 2],
+        opt_w: [[0.0; 90]; 2],
+        top_lead: [0; 2],
+    };
+    for it in 0..lead_iters.saturating_add(back_iters) {
+        let stage1 = it < lead_iters;
+        if it == lead_iters {
+            for s in 0..2 {
+                st.top_lead[s] = most_visited(&st.lead_n[s], &st.lead_w[s]);
+            }
+        }
+        let mut lead = [0usize; 2];
+        let mut back = [0usize; 2];
+        for s in 0..2 {
+            if stage1 {
+                lead[s] = ucb_pick(&st.lead_n[s], &st.lead_w[s], it);
+                back[s] = rng.gen_range(6);
+            } else {
+                lead[s] = st.top_lead[s];
+                back[s] = ucb_pick(&st.back_n[s], &st.back_w[s], it - lead_iters);
+            }
+        }
+        let p = [lead[0] * 6 + back[0], lead[1] * 6 + back[1]];
+        let mut battle = cache.get(opts[p[0]], opts[p[1]]);
+        for _ in 0..3 {
+            if battle.terminal().is_some() { break; }
+            greedy_turn(&mut battle, dex, rng);
+        }
+        let sc = battle.terminal().unwrap_or_else(|| {
+            if use_singles {
+                sigmoid(evaluate_singles_preview(&battle, dex), 0.0125)
+            } else {
+                sigmoid(evaluate_doubles_preview(&battle, dex), 0.009)
+            }
+        });
+        for s in 0..2 {
+            let v = if s == 0 { sc } else { 1.0 - sc };
+            if stage1 {
+                st.lead_n[s][lead[s]] += 1;
+                st.lead_w[s][lead[s]] += v;
+                st.stage1_back_n[s][back[s]] += 1;
+            } else {
+                st.back_n[s][back[s]] += 1;
+                st.back_w[s][back[s]] += v;
+            }
+            st.opt_n[s][p[s]] += 1;
+            st.opt_w[s][p[s]] += v;
+        }
+    }
+    st
+}
+
+/// Leads-first Team Preview search for the modes that score with 3 greedy turns (every mode except
+/// FlatMonteCarlo and UctRollout). `lead_iters` / `back_iters` of 0 use PREVIEW_LEAD_ITERS /
+/// PREVIEW_BACK_ITERS; other values are clamped to 15..=PREVIEW_STAGE_ITERS_MAX / 6..=that cap so every
+/// option is tried once.
+///
+/// Output, in the same shape as run_preview_search:
+/// - options: only the 6 options of our top lead pair, the only back pairs stage 2 searched, so no pick
+///   (engine or JS, with any number of samples) can name a back pair no search looked at. share =
+///   LeadsFirstStats::share (lead share x back share), so the 6 shares sum to the top lead pair's share
+///   and compare across samples. n / w count every simulation of that bring-4 in either stage. Sorted by
+///   share, then mean score.
+/// - foe_affinities: per foe Pokémon, the sum of the foe side's shares over all 90 options that bring
+///   it. Sums to 4; each value is in (0, 1].
+/// - choice: options[0]; for FoulPlay, a share-weighted draw among options with at least 75% of the
+///   top share, as run_preview_search does with visit counts.
+pub fn run_preview_leads_first(
+    teams: &[[Mon; 6]; 2],
+    dex: &Dex,
+    mode: SearchMode,
+    lead_iters: u32,
+    back_iters: u32,
+    seed: u64,
+) -> PreviewResult {
+    let budget = |v: u32, default: u32, min: u32| if v == 0 { default } else { v.clamp(min, PREVIEW_STAGE_ITERS_MAX) };
+    let lead_iters = budget(lead_iters, PREVIEW_LEAD_ITERS, 15);
+    let back_iters = budget(back_iters, PREVIEW_BACK_ITERS, 6);
+    let opts = all_preview_90();
+    let use_singles = matches!(mode, SearchMode::FoulPlay | SearchMode::FoulPlayDet);
+    let mut rng = Rng::new(seed);
+    let st = leads_first_stats(teams, dex, use_singles, lead_iters, back_iters, &mut rng);
+
+    let mut foe_aff = [0.0f32; 6];
+    for k in 0..90 {
+        let sh = st.share(1, k);
+        for &idx in &opts[k] {
+            foe_aff[idx as usize] += sh;
+        }
+    }
+    let mut options: Vec<(String, f32, u32, f32)> = (st.top_lead[0] * 6..st.top_lead[0] * 6 + 6)
+        .map(|k| {
+            let o = opts[k];
+            let ch = format!("team {}{}{}{}", o[0] + 1, o[1] + 1, o[2] + 1, o[3] + 1);
+            (ch, st.share(0, k), st.opt_n[0][k], st.opt_w[0][k])
+        })
+        .collect();
+    options.sort_by(|a, b| {
+        b.1.total_cmp(&a.1).then_with(|| {
+            let ma = if a.2 > 0 { a.3 / a.2 as f32 } else { 0.0 };
+            let mb = if b.2 > 0 { b.3 / b.2 as f32 } else { 0.0 };
+            mb.total_cmp(&ma)
+        })
+    });
+    let choice = if matches!(mode, SearchMode::FoulPlay) {
+        let top = options[0].1;
+        let near: Vec<&(String, f32, u32, f32)> = options.iter().filter(|o| o.1 >= top * 0.75).collect();
+        let sum: f32 = near.iter().map(|o| o.1).sum();
+        let mut r = rng.next_f32() * sum;
+        let mut sel = &near[0].0;
+        for o in &near {
+            r -= o.1;
+            if r <= 0.0 { sel = &o.0; break; }
+        }
+        sel.clone()
+    } else {
+        options[0].0.clone()
+    };
+
+    PreviewResult {
+        choice,
+        iterations: lead_iters.saturating_add(back_iters),
         options,
         foe_affinities: foe_aff,
     }

@@ -1316,13 +1316,22 @@ class Agent {
   //         'uct_rollout' | 'montecarlo' | 'random' |
   //         'rust_foulplay' | 'rust_foulplay_det' | 'rust_foulplay_doubles' | 'rust_foulplay_joint' |
   //         'rust_foulplay_hybrid' | 'rust_uct_rollout' | 'rust_montecarlo'
+  // previewIterations: Team Preview search iterations per sample (unset: same as iterations).
+  // previewLeadsFirst: Rust Team Preview searches lead pairs first, then back pairs (engine
+  // run_preview_leads_first) on a fixed budget of previewLeadIters + previewBackIters iterations per
+  // sample (0: the engine's 2,500 + 500); previewMs and previewIterations do not apply to it.
+  // Ignored by rust_montecarlo / rust_uct_rollout and by the JS policies.
   constructor({side, paste, policy = 'foulplay', samples = 4, ms = 250, previewMs = 1000, iterations = 0,
+    previewIterations = null, previewLeadsFirst = false, previewLeadIters = 0, previewBackIters = 0,
     seed = 1, spreads = null, format = FORMAT, dex = null}) {
     this.format = format || FORMAT;
     this.dex = dex || null;
     this.view = new View(side, paste, this.format);
     this.policy = policy;
     this.samples = samples; this.ms = ms; this.previewMs = previewMs; this.iterations = iterations;
+    this.previewIterations = previewIterations == null ? iterations : previewIterations;
+    this.previewLeadsFirst = Boolean(previewLeadsFirst);
+    this.previewLeadIters = previewLeadIters; this.previewBackIters = previewBackIters;
     this.rng = mulberry(seed);
     this.spreads = new Spreads(spreads, this.format);
     this.affinities = null;
@@ -1380,9 +1389,12 @@ class Agent {
         cmd: 'preview',
         policy: subPolicy,
         ms: this.previewMs,
-        iterations: this.iterations,
+        iterations: this.previewIterations,
         seed,
         teams: [wire.sides[0].mons, wire.sides[1].mons],
+        ...(this.previewLeadsFirst ? {
+          previewLeadsFirst: true, previewLeadIters: this.previewLeadIters, previewBackIters: this.previewBackIters,
+        } : {}),
       });
       this.stats.iterations += res.iterations || 0;
       results.push(res);
@@ -1515,7 +1527,7 @@ class Agent {
         initNode(only, b, req);
         if (only.slots[0] && only.slots[0].every(list => list.length === 1)) return choiceString(only, 0, only.slots[0].map(() => 0));
       }
-      const budget = {ms, iterations: this.iterations};
+      const budget = {ms, iterations: req.teamPreview ? this.previewIterations : this.iterations};
       let r;
       if (this.policy === 'montecarlo') r = flatMonteCarlo(b, budget, this.rng, req);
       else if (this.policy === 'uct_rollout') r = mcts(b, budget, this.rng, req, 12, {leafMode: 'rollout'});

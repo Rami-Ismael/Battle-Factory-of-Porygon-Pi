@@ -127,6 +127,16 @@ struct Request {
     /// Off by default: the choice stays the same, but reported visits and iterations shrink.
     #[serde(default, rename = "earlyStop")]
     early_stop: bool,
+    /// Team Preview: search lead pairs first, then back pairs (run_preview_leads_first). Applies to the
+    /// modes scored by 3 greedy turns; FlatMonteCarlo and UctRollout keep run_preview_search.
+    #[serde(default, rename = "previewLeadsFirst")]
+    preview_leads_first: bool,
+    /// Leads-first stage budgets; 0 uses PREVIEW_LEAD_ITERS / PREVIEW_BACK_ITERS, other values are clamped to
+    /// at least 15 / 6 and at most PREVIEW_STAGE_ITERS_MAX. `ms` and `iterations` do not apply to leads-first.
+    #[serde(default, rename = "previewLeadIters")]
+    preview_lead_iters: u32,
+    #[serde(default, rename = "previewBackIters")]
+    preview_back_iters: u32,
 }
 
 fn default_seed() -> u64 {
@@ -378,7 +388,12 @@ fn main() {
                 }
             }
             let mode = SearchMode::from_str(&req.policy);
-            let res = run_preview_search(&teams, &dex, mode, req.ms.max(1), req.iterations, req.seed);
+            let greedy_scored = !matches!(mode, SearchMode::FlatMonteCarlo | SearchMode::UctRollout);
+            let res = if req.preview_leads_first && greedy_scored {
+                run_preview_leads_first(&teams, &dex, mode, req.preview_lead_iters, req.preview_back_iters, req.seed)
+            } else {
+                run_preview_search(&teams, &dex, mode, req.ms.max(1), req.iterations, req.seed)
+            };
             let out = PreviewOut {
                 choice: res.choice,
                 iterations: res.iterations,
@@ -1188,5 +1203,260 @@ mod tests {
         let phys_specs = make_mon(&mb, "garchomp", &["earthquake", "dragonclaw"], "Dragon", "other", "choicespecs");
         assert!(!item_is_functional(&spec_band, &mb, false));
         assert!(!item_is_functional(&phys_specs, &mb, false));
+    }
+
+    /// Every one of the 8,100 option pairs, filled through one cache in a shuffled order so lead
+    /// pairs are first built with varied benches.
+    fn assert_preview_cache_matches_builder(teams: &[[Mon; 6]; 2], dex: &Dex) {
+        let opts: Vec<[u8; 4]> = (0u8..6)
+            .flat_map(|a| ((a + 1)..6).map(move |b| (a, b)))
+            .flat_map(|(a, b)| {
+                let rest: Vec<u8> = (0u8..6).filter(|&x| x != a && x != b).collect();
+                (0..4).flat_map(move |c| ((c + 1)..4).map(move |d| (c, d))).map(move |(c, d)| [a, b, rest[c], rest[d]])
+            })
+            .collect();
+        assert_eq!(opts.len(), 90);
+        let mut order: Vec<(usize, usize)> = (0..90).flat_map(|i| (0..90).map(move |j| (i, j))).collect();
+        let mut rng = Rng::new(7);
+        for k in (1..order.len()).rev() {
+            order.swap(k, rng.gen_range(k + 1));
+        }
+        let mut cache = PreviewBattleCache::new(teams, dex);
+        for (i, j) in order {
+            let want = build_preview_battle(teams, dex, opts[i], opts[j]);
+            let got = cache.get(opts[i], opts[j]);
+            assert_eq!(got, want, "options {:?} vs {:?}", opts[i], opts[j]);
+        }
+    }
+
+    #[test]
+    fn preview_battle_cache_matches_fresh_build_for_all_option_pairs() {
+        // Teams that hit every lead switch-in branch: Intimidate into Defiant / Clear Amulet / White
+        // Herb / Contrary, weather and terrain setters, Download, Protosynthesis and Quark Drive with
+        // and without Booster Energy, and speed ties. Defense and Sp. Def differ by slot, so a
+        // Download that summed the foe's bench as well as its leads would pick a different stat.
+        // The Regulation F dex takes the non-Champions field-trigger path and keeps Download,
+        // which the Champions dex turns off. Each dex runs once with every Pokémon healthy and once
+        // with one fainted Pokémon per side.
+        for dex in [load_regmb_dex(), load_regf_dex()] {
+            for fainted in [false, true] {
+                let spec: [[(&str, &str, &str, u16); 6]; 2] = [
+                    [
+                        ("incineroar", "intimidate", "sitrusberry", 60),
+                        ("torkoal", "drought", "heatrock", 40),
+                        ("fluttermane", "protosynthesis", "boosterenergy", 135),
+                        ("ironhands", "quarkdrive", "assaultvest", 50),
+                        ("kingambit", "defiant", "blackglasses", 60),
+                        ("porygon2", "download", "eviolite", 60),
+                    ],
+                    [
+                        ("gyarados", "intimidate", "whiteherb", 101),
+                        ("pelipper", "drizzle", "damprock", 85),
+                        ("rillaboom", "grassysurge", "terrainextender", 105),
+                        ("ironbundle", "quarkdrive", "boosterenergy", 135),
+                        ("malamar", "contrary", "clearamulet", 73),
+                        ("pincurchin", "electricsurge", "electricseed", 15),
+                    ],
+                ];
+                let mut teams = [[Mon::default(); 6]; 2];
+                for s in 0..2 {
+                    for (i, &(sp, ab, it, spe)) in spec[s].iter().enumerate() {
+                        let mut m = make_mon(&dex, sp, &["protect"], "Normal", ab, it);
+                        let k = i as u16;
+                        m.stats = [200, 100 + 7 * k, 80 + 9 * k + s as u16, 110 - 3 * k, 125 - 9 * k, spe];
+                        teams[s][i] = m;
+                    }
+                    if fainted {
+                        let m = &mut teams[s][3 + s];
+                        m.hp = 0;
+                        m.fainted = true;
+                    }
+                }
+                assert_preview_cache_matches_builder(&teams, &dex);
+            }
+        }
+        // Real Team Preview requests: `PREVIEW_REQUESTS=<file.jsonl>` checks each request's teams,
+        // read with the Regulation M-B dex or the dex file named by `PREVIEW_DEX`.
+        if let Ok(path) = std::env::var("PREVIEW_REQUESTS") {
+            let dex = match std::env::var("PREVIEW_DEX") {
+                Ok(dex_path) => Dex::load(&PathBuf::from(dex_path)).expect("load PREVIEW_DEX"),
+                Err(_) => load_regmb_dex(),
+            };
+            let text = std::fs::read_to_string(&path).expect("read PREVIEW_REQUESTS");
+            let mut checked = 0;
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                let req: Request = serde_json::from_str(line).expect("parse request");
+                let Some(raw) = req.teams else { continue };
+                let mut teams = [[Mon::default(); 6]; 2];
+                for s in 0..2 {
+                    for (i, wm) in raw[s].iter().take(6).enumerate() {
+                        teams[s][i] = mon_from_wire(wm, &dex);
+                    }
+                }
+                assert_preview_cache_matches_builder(&teams, &dex);
+                checked += 1;
+            }
+            eprintln!("preview cache matched the fresh build on {checked} request(s) x 8100 option pairs");
+        }
+    }
+
+    /// Two teams whose leads trigger every kind of lead switch-in effect (Intimidate, weather, Defiant /
+    /// Competitive reactions, Download), with speed ties inside and across sides.
+    fn preview_switch_in_teams(dex: &Dex) -> [[Mon; 6]; 2] {
+        let spec: [[(&str, &str, u16); 6]; 2] = [
+            [("incineroar", "intimidate", 60), ("torkoal", "drought", 20), ("pelipper", "drizzle", 85),
+             ("kingambit", "defiant", 50), ("whimsicott", "prankster", 116), ("garchomp", "roughskin", 102)],
+            [("tyranitar", "sandstream", 61), ("ninetalesalola", "snowwarning", 109), ("gyarados", "intimidate", 81),
+             ("milotic", "competitive", 81), ("porygon2", "download", 60), ("abomasnow", "snowwarning", 60)],
+        ];
+        let mut teams = [[Mon::default(); 6]; 2];
+        for s in 0..2 {
+            for (i, &(sp, ab, spe)) in spec[s].iter().enumerate() {
+                let mut m = make_mon(dex, sp, &["protect", "tackle"], "", ab, "");
+                m.stats[5] = spe;
+                m.stats[2] = 100 + 10 * i as u16;
+                teams[s][i] = m;
+            }
+        }
+        teams
+    }
+
+    fn preview_90() -> Vec<[u8; 4]> {
+        let mut out = Vec::new();
+        for a in 0u8..6 {
+            for b in (a + 1)..6 {
+                let rest: Vec<u8> = (0u8..6).filter(|&x| x != a && x != b).collect();
+                for c in 0..4 {
+                    for d in (c + 1)..4 {
+                        out.push([a, b, rest[c], rest[d]]);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Index into all_preview_90 order of a "team abcd" choice.
+    fn preview_option_index(choice: &str) -> usize {
+        let digits: Vec<u8> = choice.trim_start_matches("team ").bytes().map(|c| c - b'1').collect();
+        preview_90().iter().position(|o| o[..] == digits[..]).expect("choice is one of the 90 options")
+    }
+
+    #[test]
+    fn leads_first_preview_output_is_a_distribution_with_valid_affinities() {
+        let mb = load_regmb_dex();
+        let teams = preview_switch_in_teams(&mb);
+        for mode in [SearchMode::FoulPlayDet, SearchMode::FoulPlay, SearchMode::FoulPlayDoubles] {
+            let res = run_preview_leads_first(&teams, &mb, mode, 150, 30, 7);
+            assert_eq!(res.iterations, 180);
+            let st = leads_first_stats(
+                &teams,
+                &mb,
+                matches!(mode, SearchMode::FoulPlay | SearchMode::FoulPlayDet),
+                150,
+                30,
+                &mut Rng::new(7),
+            );
+            let top = st.top_lead[0];
+            assert_eq!(res.options.len(), 6);
+            let total: f32 = res.options.iter().map(|o| o.1).sum();
+            let lead_share = st.lead_n[0][top] as f32 / 150.0;
+            assert!((total - lead_share).abs() < 1e-5, "shares sum to {total}, lead share {lead_share}");
+            // every option's n is its stage 1 draws plus its stage 2 visits
+            let n_sum: u32 = res.options.iter().map(|o| o.2).sum();
+            assert_eq!(n_sum, st.lead_n[0][top] + 30);
+            let all_shares: f32 = (0..90).map(|k| st.share(0, k)).sum();
+            assert!((all_shares - 1.0).abs() < 1e-4, "shares over all 90 options sum to {all_shares}");
+            let aff_sum: f32 = res.foe_affinities.iter().sum();
+            assert!((aff_sum - 4.0).abs() < 1e-4, "affinities sum to {aff_sum}");
+            assert!(res.foe_affinities.iter().all(|&a| a > 0.0 && a <= 1.0 + 1e-6), "{:?}", res.foe_affinities);
+            if !matches!(mode, SearchMode::FoulPlay) {
+                assert_eq!(res.choice, res.options[0].0);
+            }
+        }
+        // tiny budgets are raised so every lead pair and back pair is tried once; huge ones are capped
+        assert_eq!(run_preview_leads_first(&teams, &mb, SearchMode::FoulPlayDet, 1, 1, 3).iterations, 21);
+        assert_eq!(run_preview_leads_first(&teams, &mb, SearchMode::FoulPlayDet, 0, 0, 3).iterations, 3000);
+        let big = leads_first_stats(&teams, &mb, true, 15, 6, &mut Rng::new(3));
+        assert_eq!(big.lead_n[0].iter().sum::<u32>(), 15);
+        assert_eq!(PREVIEW_STAGE_ITERS_MAX.saturating_add(PREVIEW_STAGE_ITERS_MAX), 2 * PREVIEW_STAGE_ITERS_MAX);
+    }
+
+    /// Stage 2 searched only the top lead pair's 6 back pairs, so no pick may name another lead pair:
+    /// the FoulPlay draw among options within 75% of the top share once chose a non-top lead pair's
+    /// back pair, whose share was only a 1/6 split of its lead share.
+    #[test]
+    fn leads_first_preview_picks_only_back_pairs_that_stage_2_searched() {
+        let mb = load_regmb_dex();
+        let teams = preview_switch_in_teams(&mb);
+        for mode in [SearchMode::FoulPlay, SearchMode::FoulPlayDet, SearchMode::FoulPlayDoubles] {
+            for seed in 1..=24u64 {
+                let res = run_preview_leads_first(&teams, &mb, mode, 300, 60, seed);
+                let use_singles = matches!(mode, SearchMode::FoulPlay | SearchMode::FoulPlayDet);
+                let st = leads_first_stats(&teams, &mb, use_singles, 300, 60, &mut Rng::new(seed));
+                for choice in std::iter::once(&res.choice).chain(res.options.iter().map(|o| &o.0)) {
+                    let k = preview_option_index(choice);
+                    assert_eq!(k / 6, st.top_lead[0], "{mode:?} seed {seed}: {choice} is not of the top lead pair");
+                    assert!(st.back_n[0][k % 6] > 0, "{mode:?} seed {seed}: {choice} was not searched in stage 2");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn leads_first_stage_1_draws_back_pairs_uniformly() {
+        let mb = load_regmb_dex();
+        let teams = preview_switch_in_teams(&mb);
+        let st = leads_first_stats(&teams, &mb, true, 2400, 6, &mut Rng::new(11));
+        for s in 0..2 {
+            // 400 expected per back pair; the binomial sd is about 18
+            assert!(st.stage1_back_n[s].iter().all(|&n| (320..=480).contains(&n)), "side {s}: {:?}", st.stage1_back_n[s]);
+            assert_eq!(st.stage1_back_n[s].iter().sum::<u32>(), 2400);
+            // every lead pair UCB tried more than a few times was simulated with more than one back pair
+            for l in 0..15 {
+                let tried = (0..6).filter(|&b| st.opt_n[s][l * 6 + b] > 0).count();
+                if st.lead_n[s][l] >= 20 {
+                    assert!(tried >= 3, "side {s} lead pair {l}: {} visits, {tried} back pairs", st.lead_n[s][l]);
+                }
+            }
+        }
+    }
+
+    /// Five ordinary Pokémon and one that faints to any hit: index 5 on our side, index 2 on the foe's.
+    /// The foe also has one Pokémon (index 4) far stronger than the rest.
+    fn preview_weak_and_strong_teams(dex: &Dex) -> [[Mon; 6]; 2] {
+        let mut teams = [[Mon::default(); 6]; 2];
+        for s in 0..2 {
+            for i in 0..6 {
+                teams[s][i] = make_mon(dex, "snorlax", &["tackle", "protect"], "", "", "");
+            }
+        }
+        for (s, i) in [(0, 5), (1, 2)] {
+            let m = &mut teams[s][i];
+            m.hp = 1;
+            m.stats = [m.max_hp, 1, 1, 1, 1, 1];
+        }
+        let strong = &mut teams[1][4];
+        strong.stats = [strong.max_hp, 600, 600, 600, 600, 200];
+        teams
+    }
+
+    /// Each side scores from its own perspective, and foe affinities come from the foe's own shares.
+    #[test]
+    fn leads_first_foe_affinities_follow_the_foe_s_own_interest() {
+        let mb = load_regmb_dex();
+        let teams = preview_weak_and_strong_teams(&mb);
+        for mode in [SearchMode::FoulPlayDet, SearchMode::FoulPlayDoubles] {
+            for seed in [1u64, 2, 3] {
+                let res = run_preview_leads_first(&teams, &mb, mode, 0, 0, seed);
+                let aff = res.foe_affinities;
+                // Back pairs of lead pairs other than the top one count as uniform, so even a Pokémon the
+                // foe never leads with keeps about 0.5; the four ordinary ones sit near 0.65.
+                let (lo, hi) = (aff.iter().cloned().fold(f32::MAX, f32::min), aff.iter().cloned().fold(0.0, f32::max));
+                assert!(aff[2] == lo && aff[2] < 0.6, "{mode:?} seed {seed}: foe brings its fainting Pokémon, affinity {aff:?}");
+                assert!(aff[4] == hi && aff[4] > 0.8, "{mode:?} seed {seed}: foe leaves its strongest Pokémon, affinity {aff:?}");
+                assert!(!res.choice.contains('6'), "{mode:?} seed {seed}: we bring our fainting Pokémon: {}", res.choice);
+            }
+        }
     }
 }

@@ -70,7 +70,7 @@ impl Rng {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Mon {
     pub species_id: u16,
     pub mega_target: u16,
@@ -197,7 +197,7 @@ impl Mon {
     }
 }
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Side {
     pub mons: [Mon; 4],
     pub mon_count: u8,
@@ -249,7 +249,7 @@ impl Side {
     }
 }
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct BattleState {
     pub sides: [Side; 2],
     pub weather: u8,
