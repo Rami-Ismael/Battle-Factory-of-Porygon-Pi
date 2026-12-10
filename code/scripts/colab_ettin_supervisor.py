@@ -289,10 +289,13 @@ def _download_epoch_artifacts(
     if ep in matched_epochs:
         ep_name = f'{arm}_ep{ep:02d}.pt'
         (local_arm_dir / arm).mkdir(parents=True, exist_ok=True)
-        vm.download(
-            f'/content/outputs/{arm}/{arm}/{ep_name}', local_arm_dir / arm / ep_name,
-            required=require_terminal, timeout=300,
-        )
+        matched_local = local_arm_dir / arm / ep_name
+        # A VM recycled after the last epoch never rewrites matched-epoch files; keep the copy already synced.
+        if not (matched_local.is_file() and matched_local.stat().st_size > 0):
+            vm.download(
+                f'/content/outputs/{arm}/{arm}/{ep_name}', matched_local,
+                required=require_terminal, timeout=300,
+            )
     if require_terminal:
         _sync_terminal_matched_checkpoints(vm, arm, local_arm_dir, ep, matched_epochs)
 
