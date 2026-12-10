@@ -3,7 +3,7 @@
 One live tracer batch for the Rust search labeler (issue #418): 4 VGCPastes teams x 4 top-50 meta
 teams x 2 games = 32 battles of Foul Play deterministic argmax (30,000 iterations, 1 sample) on a
 temporary database that holds copies of those teams. The real matchup_regmb.sqlite is only read.
-Needs the built engine (cargo build --release in rust/poke-engine-doubles), the Showdown runtime,
+Needs the built engine (python3 scripts/build_engine.py), the Showdown runtime,
 the pinned validator and the VGCPastes pool under /tmp/vgc-pilot. Battle evidence stays under
 ~/vgc-data/rust-matchup/."""
 import sqlite3
