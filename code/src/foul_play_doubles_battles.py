@@ -353,9 +353,12 @@ LEADS_FIRST_POLICIES = ("rust_foulplay", "rust_foulplay_det", "rust_foulplay_dou
                         "rust_foulplay_hybrid")
 PREVIEW_LEAD_ITERS, PREVIEW_BACK_ITERS = 2500, 500   # the engine's defaults (search.rs)
 PREVIEW_STAGE_ITERS_MAX = 1_000_000                  # the engine's per-stage cap
+# Policies whose turn search honours earlyStop (search.rs run_slot_mcts): not rust_foulplay (it draws among
+# near-best options by visits), rust_foulplay_joint or rust_montecarlo (other search loops).
+EARLY_STOP_POLICIES = ("rust_foulplay_det", "rust_foulplay_doubles", "rust_foulplay_hybrid", "rust_uct_rollout")
 
 
-def side_budget(args, side):
+def side_budget(args, side):  # noqa: C901
     """One side's search budget from the match flags: the Agent options it is given and what config.json records."""
     name, policy = side.upper(), getattr(args, side)
     turn = getattr(args, f"{side}_iterations")
@@ -363,6 +366,7 @@ def side_budget(args, side):
     preview = getattr(args, f"{side}_preview_iterations")
     leads_first = getattr(args, f"{side}_preview_leads_first")
     lead, back = getattr(args, f"{side}_preview_lead_iters"), getattr(args, f"{side}_preview_back_iters")
+    early_stop = getattr(args, f"{side}_early_stop")
     if leads_first and preview is not None:
         sys.exit(f"--{side}-preview-iterations and --{side}-preview-leads-first both set: leads-first Team Preview "
                  f"runs a fixed --{side}-preview-lead-iters + --{side}-preview-back-iters budget and ignores "
@@ -371,11 +375,21 @@ def side_budget(args, side):
         sys.exit(f"--{side}-preview-lead-iters / --{side}-preview-back-iters need --{side}-preview-leads-first")
     if leads_first and policy not in LEADS_FIRST_POLICIES:
         sys.exit(f"--{side}-preview-leads-first needs one of {', '.join(LEADS_FIRST_POLICIES)}; {name} is {policy}")
+    if early_stop and policy not in EARLY_STOP_POLICIES:
+        sys.exit(f"--{side}-early-stop needs one of {', '.join(EARLY_STOP_POLICIES)}; {name} is {policy}")
+    if early_stop and turn <= 0:
+        sys.exit(f"--{side}-early-stop needs fixed turn iterations (--iterations or --{side}-iterations above 0); "
+                 f"the engine ignores it on a time budget")
+    if early_stop and args.samples != 1:
+        sys.exit(f"--{side}-early-stop needs --samples 1: the agent sums shares across samples, so stopping "
+                 f"early could change its pick; got --samples {args.samples}")
     for flag, v in ((f"--{side}-preview-lead-iters", lead), (f"--{side}-preview-back-iters", back)):
         if v is not None and not 0 < v <= PREVIEW_STAGE_ITERS_MAX:
             sys.exit(f"{flag} must be in 1..{PREVIEW_STAGE_ITERS_MAX}, got {v}")
     agent = {"iterations": turn}
-    record = {"policy": policy, "iterations": turn, "preview_leads_first": leads_first}
+    record = {"policy": policy, "iterations": turn, "preview_leads_first": leads_first, "early_stop": early_stop}
+    if early_stop:
+        agent["earlyStop"] = True
     if leads_first:
         lead = PREVIEW_LEAD_ITERS if lead is None else lead
         back = PREVIEW_BACK_ITERS if back is None else back
@@ -532,6 +546,10 @@ def make_parser():
                        help=f"stage 1 budget (lead pairs) of {name}'s leads-first Team Preview (default 2,500)")
         m.add_argument(f"--{side}-preview-back-iters", type=int, default=None,
                        help=f"stage 2 budget (back pairs) of {name}'s leads-first Team Preview (default 500)")
+        m.add_argument(f"--{side}-early-stop", action="store_true",
+                       help=f"{name}'s Rust turn searches stop once no remaining iteration can change either "
+                            f"slot's pick (same choices, fewer iterations). Needs fixed turn iterations, "
+                            f"--samples 1 and one of {', '.join(EARLY_STOP_POLICIES)}; Team Preview ignores it")
     m.add_argument("--timeout", type=int, default=1800)
     m.add_argument("--out", type=Path, required=True)
     n = sub.add_parser("noise", help="self-play battle noise measurement on fixed top-50 team pairs")

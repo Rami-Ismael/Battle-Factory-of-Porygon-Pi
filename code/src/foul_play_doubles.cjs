@@ -1321,9 +1321,12 @@ class Agent {
   // run_preview_leads_first) on a fixed budget of previewLeadIters + previewBackIters iterations per
   // sample (0: the engine's 2,500 + 500); previewMs and previewIterations do not apply to it.
   // Ignored by rust_montecarlo / rust_uct_rollout and by the JS policies.
+  // earlyStop: Rust turn searches stop once no remaining iteration can change either slot's pick
+  // (engine run_slot_mcts). Needs fixed iterations; ignored on Team Preview, by rust_foulplay,
+  // rust_foulplay_joint, rust_montecarlo and the JS policies.
   constructor({side, paste, policy = 'foulplay', samples = 4, ms = 250, previewMs = 1000, iterations = 0,
     previewIterations = null, previewLeadsFirst = false, previewLeadIters = 0, previewBackIters = 0,
-    seed = 1, spreads = null, format = FORMAT, dex = null}) {
+    earlyStop = false, seed = 1, spreads = null, format = FORMAT, dex = null}) {
     this.format = format || FORMAT;
     this.dex = dex || null;
     this.view = new View(side, paste, this.format);
@@ -1332,6 +1335,7 @@ class Agent {
     this.previewIterations = previewIterations == null ? iterations : previewIterations;
     this.previewLeadsFirst = Boolean(previewLeadsFirst);
     this.previewLeadIters = previewLeadIters; this.previewBackIters = previewBackIters;
+    this.earlyStop = Boolean(earlyStop);
     this.rng = mulberry(seed);
     this.spreads = new Spreads(spreads, this.format);
     this.affinities = null;
@@ -1456,6 +1460,7 @@ class Agent {
         seed,
         state: serializeBattle(b),
         myOptions: myOptStrings,
+        ...(this.earlyStop ? {earlyStop: true} : {}),
       });
       this.stats.iterations += res.iterations || 0;
       results.push({res, myOpts});
