@@ -312,6 +312,10 @@ pub struct OptStat {
     pub action: SlotAction,
     pub n: u32,
     pub w: f32,
+    /// `w / n` as of the last update, so `ucb_pick_slot` does not divide again (the same division
+    /// of the same values gives the same bits). Kept current by `run_slot_mcts`, the only caller of
+    /// `ucb_pick_slot`; other searches leave it at 0 and never read it. Unused while `n == 0`.
+    pub q: f32,
 }
 
 struct SlotNode {
@@ -325,7 +329,7 @@ impl SlotNode {
         let s1 = slot_options(state, dex, 1);
         let to_stats = |v: Vec<SlotAction>| {
             v.into_iter()
-                .map(|a| OptStat { action: a, n: 0, w: 0.0 })
+                .map(|a| OptStat { action: a, n: 0, w: 0.0, q: 0.0 })
                 .collect()
         };
         Self {
@@ -376,7 +380,7 @@ fn ucb_pick_slot(list: &[OptStat], ln_n: f32, taken: Option<SlotAction>, rng: &m
             }
             continue;
         }
-        let s = (o.w / o.n as f32) + (two_ln / o.n as f32).sqrt();
+        let s = o.q + (two_ln / o.n as f32).sqrt();
         // Selects instead of a branch: which option leads is close to random, so a branch here
         // mispredicts often.
         let better = s > best_s;
@@ -526,7 +530,7 @@ struct FlatNode {
 fn push_opts(arena: &mut Vec<OptStat>, v: &[SlotAction]) -> (u32, u32) {
     // A u32 offset would wrap only after ~4.3 billion options (~50 GB); fail loudly, never alias.
     let start = u32::try_from(arena.len()).expect("search tree option arena overflow");
-    arena.extend(v.iter().map(|&a| OptStat { action: a, n: 0, w: 0.0 }));
+    arena.extend(v.iter().map(|&a| OptStat { action: a, n: 0, w: 0.0, q: 0.0 }));
     (start, v.len() as u32)
 }
 
@@ -545,7 +549,7 @@ impl OptSink for ArenaSink<'_> {
             self.spans[slot].0 = u32::try_from(self.arena.len()).expect("search tree option arena overflow");
         }
         assert!((self.spans[slot].1 as usize) < MAX_SLOT_OPTIONS, "slot option list overflow");
-        self.arena.push(OptStat { action: a, n: 0, w: 0.0 });
+        self.arena.push(OptStat { action: a, n: 0, w: 0.0, q: 0.0 });
         self.spans[slot].1 += 1;
     }
     #[inline]
@@ -734,6 +738,7 @@ fn run_slot_mcts(
                     let o = &mut arena[nd.slots[s][sl].0 as usize + picks[s][sl]];
                     o.n += 1;
                     o.w += val;
+                    o.q = o.w / o.n as f32;
                 }
             }
         }
@@ -1562,7 +1567,7 @@ mod tests {
     use super::*;
 
     fn opt(action: SlotAction, n: u32) -> OptStat {
-        OptStat { action, n, w: 0.0 }
+        OptStat { action, n, w: 0.0, q: 0.0 }
     }
     fn mv(i: u8) -> SlotAction {
         SlotAction::Move { move_idx: i, target: 1, mega: false, terastallize: false }
