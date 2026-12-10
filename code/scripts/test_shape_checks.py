@@ -1,3 +1,4 @@
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -8,8 +9,9 @@ for m in ('corpus','encode'):   # another test may have imported the /tmp/vgc-pi
 import numpy as np
 from beartype import beartype
 from jaxtyping import Int64, TypeCheckError, jaxtyped
-from corpus import load_corpus
-from encode import Vocab, NF
+
+# corpus reads /tmp/vgc-pilot/data/*.json at import, so it and encode load inside the one test that needs them.
+TEAMS=Path('/tmp/vgc-pilot/vgc-bench/teams/reg_mb')
 
 
 @jaxtyped(typechecker=beartype)
@@ -28,7 +30,10 @@ class ShapeCheckTests(unittest.TestCase):
     def test_wrong_rank_raises(self):
         with self.assertRaises(TypeCheckError):ids(np.zeros((6,8),dtype=np.int64))
 
+    @unittest.skipUnless(os.path.isdir(TEAMS), f'team corpus not on this machine ({TEAMS})')
     def test_real_encoder_on_corpus_team(self):
+        from corpus import load_corpus
+        from encode import Vocab, NF
         teams,_=load_corpus()
         x=Vocab(teams).encode(teams[0])
         self.assertEqual((x.dtype,x.shape),(np.int64,(6*NF,)))

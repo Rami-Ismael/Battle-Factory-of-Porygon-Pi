@@ -88,3 +88,4 @@ test_infinigram_trace_520.py
 test_olmo_sweep_521.py
 test_phema.py
 test_net84_bpe.py
+test_shape_checks.py
