@@ -31,9 +31,13 @@ jobs:
         run: |
           uv venv --python 3.11 code/.venv
           uv pip install -p code/.venv --torch-backend cpu -r code/requirements.txt
+      - name: ty static type check (fails only on errors missing from ty-baseline.json)
+        run: code/.venv/bin/ty check --python code/.venv --output-format github --exit-zero-on-warning
       - name: Repository tests (tests/)
+        if: success() || failure()  # still run when only the ty step failed
         run: code/.venv/bin/python -m unittest discover -s tests
       - name: Code tests listed in code/scripts/ci_tests.txt
+        if: success() || failure()
         working-directory: code
         run: |
           status=0
