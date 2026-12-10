@@ -30,9 +30,15 @@ class CudaMemoryAdapter(Protocol):
     def release_cache(self) -> None: ...
 
 
-def _is_cuda_oom(exc: BaseException) -> bool:
-    oom_cls = getattr(torch.cuda, 'OutOfMemoryError', ())
-    return bool((oom_cls and isinstance(exc, oom_cls)) or 'out of memory' in str(exc).lower())
+def is_cuda_oom(exc: BaseException) -> bool:
+    """Return True when `exc` represents a PyTorch/CUDA out-of-memory error."""
+    torch_oom = getattr(torch, 'OutOfMemoryError', ())
+    cuda_oom = getattr(torch.cuda, 'OutOfMemoryError', ())
+    return bool(
+        (torch_oom and isinstance(exc, torch_oom))
+        or (cuda_oom and isinstance(exc, cuda_oom))
+        or 'out of memory' in str(exc).lower()
+    )
 
 
 class TorchCudaMemoryAdapter:
@@ -60,7 +66,7 @@ class TorchCudaMemoryAdapter:
                 int(torch.cuda.max_memory_reserved(self.device)),
             )
         except RuntimeError as exc:
-            if not _is_cuda_oom(exc):
+            if not is_cuda_oom(exc):
                 raise
             return None
         finally:

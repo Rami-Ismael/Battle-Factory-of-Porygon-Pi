@@ -32,7 +32,6 @@ from typing import Any
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 _SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
@@ -46,8 +45,8 @@ import ettin_mdlm_data as edata
 import ettin_mdlm_objective as eobj
 import ettin_mdlm_sample as esample
 import ettin_mdlm_train as etrain
-import masked_diffusion_memory_bench as memory_bench
 import masked_diffusion_text as diffusion_text
+from phase_timer import DevicePhaseTimer, TotalsPhaseTimer, sync_device
 
 ALL_PHASES: tuple[str, ...] = (
     'train',
@@ -127,16 +126,9 @@ class ProfileConfig:
     seed: int = 0
 
 
-def _sync_device(device: torch.device) -> None:
-    if device.type == 'cuda':
-        torch.cuda.synchronize(device)
-    elif device.type == 'mps':
-        torch.mps.synchronize()
-
-
 def _timed_block(device: torch.device, fn: Callable[[], Any]) -> tuple[Any, float, float | None]:
     """Run `fn()` returning `(result, wall_ms, cuda_event_ms_or_none)`."""
-    _sync_device(device)
+    sync_device(device)
     if device.type == 'cuda':
         start_ev = torch.cuda.Event(enable_timing=True)
         end_ev = torch.cuda.Event(enable_timing=True)
@@ -149,7 +141,7 @@ def _timed_block(device: torch.device, fn: Callable[[], Any]) -> tuple[Any, floa
         return out, wall_ms, float(start_ev.elapsed_time(end_ev))
     t0 = time.perf_counter()
     out = fn()
-    _sync_device(device)
+    sync_device(device)
     return out, (time.perf_counter() - t0) * 1000.0, None
 
 
@@ -394,7 +386,7 @@ def _run_torch_profiler(
     if is_cuda:
         activities.append(torch.profiler.ProfilerActivity.CUDA)
     trace_path.parent.mkdir(parents=True, exist_ok=True)
-    _sync_device(device)
+    sync_device(device)
     t0 = time.perf_counter()
     with torch.profiler.profile(
         activities=activities,
@@ -403,7 +395,7 @@ def _run_torch_profiler(
         with_stack=with_stack,
     ) as prof:
         fn()
-    _sync_device(device)
+    sync_device(device)
     wall_ms = (time.perf_counter() - t0) * 1000.0
     prof.export_chrome_trace(str(trace_path))
     return _summarize_torch_profiler(prof, wall_ms=wall_ms, trace_path=trace_path, top_n=top_n, is_cuda=is_cuda)
@@ -443,14 +435,14 @@ def _run_cprofile(
 ) -> dict[str, Any]:
     out_txt.parent.mkdir(parents=True, exist_ok=True)
     pr = cProfile.Profile()
-    _sync_device(device)
+    sync_device(device)
     t0 = time.perf_counter()
     pr.enable()
     try:
         fn()
     finally:
         pr.disable()
-    _sync_device(device)
+    sync_device(device)
     wall_ms = (time.perf_counter() - t0) * 1000.0
     buf = io.StringIO()
     buf.write('=== Sorted by cumtime ===\n')
@@ -491,165 +483,32 @@ def _snapshot_dynamo_counters() -> dict[str, int]:
         return {'frames_total': 0, 'frames_ok': 0, 'unique_graphs': 0, 'graph_breaks': 0}
 
 
-def _dissect_chunked_head_ce(
-    base: torch.nn.Module,
-    h_masked: torch.Tensor,
-    labels_m: torch.Tensor,
-    token_w: torch.Tensor,
-    denom: torch.Tensor,
-    *,
-    device: torch.device,
-    use_amp_bf16: bool,
-    chunk_tokens: int,
-    scale_w: float,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    n_m = int(h_masked.shape[0])
-    if n_m == 0:
-        return h_masked.sum().float() * 0.0, torch.empty((0,), device=device, dtype=torch.float32), None
-    step = max(1, int(chunk_tokens))
-    compiled_fn = eckpt.get_compiled_chunk_head_ce(base)
-    loss_sum = torch.zeros((), device=device, dtype=torch.float32)
-    ce_chunks: list[torch.Tensor] = []
-    grad_chunks: list[torch.Tensor] = []
-    for start in range(0, n_m, step):
-        end = min(start + step, n_m)
-        h_c = h_masked[start:end].detach().requires_grad_(True)
-        use_comp = compiled_fn is not None and (end - start) == step
-        ce_c, loss_c = eobj._chunk_lm_head_ce_step(
-            base, compiled_fn, h_c, labels_m[start:end], token_w[start:end], denom,
-            device=device, use_amp_bf16=use_amp_bf16, use_compiled=use_comp,
-        )
-        loss_sum = loss_sum + loss_c.detach()
-        (loss_c * scale_w).backward()
-        assert h_c.grad is not None
-        grad_chunks.append(h_c.grad)
-        ce_chunks.append(ce_c.detach())
-    return loss_sum, torch.cat(ce_chunks, dim=0), torch.cat(grad_chunks, dim=0)
+_TRAIN_COMPONENT_KEYS: tuple[str, ...] = (
+    'cpu_batch_assembly',
+    'h2d_transfer',
+    'noise_and_mask_prep',
+    'modernbert_backbone_fwd',
+    'lm_head_and_ce_fwd',
+    'loss_sync_and_stratum_bucketing',
+    'backward',
+    'grad_clip_and_adamw',
+    'ema_update',
+)
+_VAL_COMPONENT_KEYS: tuple[str, ...] = (
+    'val_cache_lookup',
+    'val_h2d_transfer',
+    'val_model_fwd_and_ce',
+)
+_DECODE_COMPONENT_KEYS: tuple[str, ...] = (
+    'decode_backbone_fwd',
+    'decode_lm_head_and_cfg',
+    'decode_vectorized_sampling',
+    'decode_topk_scatter',
+    'decode_d2h_and_showdown_judge',
+)
 
 
-def _dissect_backbone_backward(h_masked: torch.Tensor | None, grad_h: torch.Tensor | None) -> None:
-    assert h_masked is not None
-    if grad_h is not None and h_masked.requires_grad:
-        h_masked.backward(grad_h)
-    elif h_masked.requires_grad:
-        (h_masked.sum().float() * 0.0).backward()
-
-
-def _dissect_train_microbatch(
-    model: torch.nn.Module,
-    objective: eobj.EttinMdlmObjective,
-    chunk: edata.EttinBatch,
-    chunk_draw: Any,
-    *,
-    step_rows: float,
-    totals: dict[str, float],
-    step_acc: eobj.LossAccumulator,
-) -> torch.Tensor:
-    device = objective.device
-    nb = device.type == 'cuda' and chunk.is_pinned
-    chunk_dev, dt_h2d, _ = _timed_block(device, lambda: chunk.to(device, non_blocking=nb))
-    totals['h2d_transfer'] += dt_h2d
-
-    def _prep_mask():
-        maskable = chunk_dev.labels != -100
-        masked = (chunk_draw.u < chunk_draw.t.unsqueeze(1).expand_as(maskable)) & maskable
-        noised = torch.where(masked, torch.full_like(chunk_dev.input_ids, objective.batcher.mask_id), chunk_dev.input_ids)
-        eligible_t = maskable.sum(dtype=torch.int64)
-        masked_t = masked.sum(dtype=torch.int64)
-        row_idx, col_idx = torch.nonzero(masked, as_tuple=True)
-        return noised, eligible_t, masked_t, row_idx, col_idx
-
-    (noised_ids, eligible_t, masked_t, row_idx, col_idx), dt_mask, _ = _timed_block(device, _prep_mask)
-    totals['noise_and_mask_prep'] += dt_mask
-
-    base = eckpt.unwrap_compiled_model(model)
-    has_split_head = hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder')
-
-    def _backbone_fwd():
-        with eobj._amp_context(device, objective.use_amp_bf16):
-            if has_split_head:
-                return eckpt.backbone_hidden(
-                    model, noised_ids, chunk_dev.attention_mask, unpadded=chunk_dev.all_unpadded,
-                )
-            return model(input_ids=noised_ids, attention_mask=chunk_dev.attention_mask).logits
-
-    hidden_or_logits, dt_bb, _ = _timed_block(device, _backbone_fwd)
-    totals['modernbert_backbone_fwd'] += dt_bb
-
-    labels_m = chunk_dev.labels[row_idx, col_idx]
-    token_w = eobj._row_loss_weights(chunk_draw.t, objective.loss_weighting)[row_idx]
-    denom = eligible_t.to(dtype=torch.float32).clamp_min(1.0)
-    scale_w = float(chunk_dev.input_ids.shape[0]) / step_rows
-    use_chunked = eobj._can_chunk_lm_head(model, objective.ce_chunk_tokens)
-    h_masked: torch.Tensor | None = None
-    grad_h: torch.Tensor | None = None
-
-    if use_chunked:
-        h_masked = hidden_or_logits[row_idx, col_idx]
-        (loss, token_ce, grad_h), dt_head, _ = _timed_block(
-            device,
-            lambda: _dissect_chunked_head_ce(
-                base, h_masked, labels_m, token_w, denom,
-                device=device, use_amp_bf16=objective.use_amp_bf16,
-                chunk_tokens=objective.ce_chunk_tokens, scale_w=scale_w,
-            ),
-        )
-        totals['lm_head_and_ce_fwd'] += dt_head
-        weighted_nll = token_ce * token_w
-    else:
-        def _head_and_ce():
-            with eobj._amp_context(device, objective.use_amp_bf16):
-                logits_m = (
-                    base.decoder(base.head(hidden_or_logits[row_idx, col_idx]))
-                    if has_split_head
-                    else hidden_or_logits[row_idx, col_idx]
-                )
-            ce_m = F.cross_entropy(logits_m.float(), labels_m, reduction='none')
-            wnll_m = ce_m * token_w
-            return ce_m, wnll_m, wnll_m.sum() / denom
-
-        (token_ce, weighted_nll, loss), dt_head, _ = _timed_block(device, _head_and_ce)
-        totals['lm_head_and_ce_fwd'] += dt_head
-
-    def _device_stats_and_strata():
-        is_pad = chunk_dev.slot_pad_mask[row_idx, col_idx]
-        is_val = ~is_pad
-        acc_dtype = eobj._acc_float_dtype(device)
-        ce_acc = token_ce.detach().to(dtype=acc_dtype)
-        wnll_acc = weighted_nll.detach().to(dtype=acc_dtype)
-        zero_acc = ce_acc.new_zeros(())
-        float_sums = torch.stack((
-            wnll_acc.sum(),
-            ce_acc.sum(),
-            torch.where(is_val, ce_acc, zero_acc).sum(),
-            torch.where(is_val, wnll_acc, zero_acc).sum(),
-            torch.where(is_pad, ce_acc, zero_acc).sum(),
-            torch.where(is_pad, wnll_acc, zero_acc).sum(),
-        ))
-        int_counts = torch.stack((eligible_t, masked_t, is_val.sum(dtype=torch.int64), is_pad.sum(dtype=torch.int64)))
-        s_ce, s_cnt = eobj._bucket_stratum_tensors(row_idx, chunk_draw.t, ce_acc, is_pad)
-        step_acc.add_device(
-            eobj._DeviceLossOutput(
-                loss=loss, float_sums=float_sums, int_counts=int_counts,
-                stratum_ce=s_ce, stratum_counts=s_cnt, strata_t=edata.VAL_STRATA_T,
-            )
-        )
-        return torch.isfinite(loss.detach())
-
-    chunk_finite, dt_sync, _ = _timed_block(device, _device_stats_and_strata)
-    totals['loss_sync_and_stratum_bucketing'] += dt_sync
-
-    bwd_fn = (
-        (lambda: _dissect_backbone_backward(h_masked, grad_h))
-        if use_chunked
-        else (lambda: (loss * scale_w).backward())
-    )
-    _, dt_bwd, _ = _timed_block(device, bwd_fn)
-    totals['backward'] += dt_bwd
-    return chunk_finite
-
-
-def _dissect_train_steps(
+def _measure_train_component_breakdown(
     model: torch.nn.Module,
     ema_model: torch.nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -661,84 +520,49 @@ def _dissect_train_steps(
     *,
     n_steps: int,
 ) -> dict[str, Any]:
-    """Measure synchronized per-component wall time across `n_steps` global training steps."""
+    """Measure synchronized per-component wall time across `n_steps` training steps via `objective.accumulate_step`."""
     device = objective.device
     model.train()
     net_params = tuple(model.parameters())
     ema_params = tuple(ema_model.parameters())
     use_pin = device.type == 'cuda' and torch.cuda.is_available()
-    totals: dict[str, float] = {
-        'cpu_batch_assembly': 0.0,
-        'h2d_transfer': 0.0,
-        'noise_and_mask_prep': 0.0,
-        'modernbert_backbone_fwd': 0.0,
-        'lm_head_and_ce_fwd': 0.0,
-        'loss_sync_and_stratum_bucketing': 0.0,
-        'backward': 0.0,
-        'grad_clip_and_adamw': 0.0,
-        'ema_update': 0.0,
-    }
+    phase_timer = DevicePhaseTimer(device, initial_keys=_TRAIN_COMPONENT_KEYS)
     rng = np.random.default_rng(cfg.seed + 91_001)
     mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 91_002)
     step_count = max(1, int(n_steps))
     epoch_acc = eobj.LossAccumulator()
     for s_idx in range(step_count):
-        sx, sw = etrain._tile_rows(train_x, train_w, cfg.global_batch)
-        (step_batch, _, _), dt_asm, _ = _timed_block(
-            device,
-            lambda: batcher.assemble(
+        sx, sw = etrain.tile_rows(train_x, train_w, cfg.global_batch)
+        with phase_timer.span('cpu_batch_assembly'):
+            step_batch, _, _ = batcher.assemble(
                 sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
                 label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT,
                 rng=rng, pin_memory=use_pin,
-            ),
-        )
-        totals['cpu_batch_assembly'] += dt_asm
-        optimizer.zero_grad(set_to_none=True)
-        step_n, seq_len = int(step_batch.input_ids.shape[0]), int(step_batch.input_ids.shape[1])
-        draw, dt_draw, _ = _timed_block(
-            device,
-            lambda: objective._draw_step_noise(step_n, seq_len, generator=mask_gen, fixed_t=None),
-        )
-        totals['noise_and_mask_prep'] += dt_draw
-        step_acc = eobj.LossAccumulator()
-        step_finite: torch.Tensor | None = None
-        for m_start in range(0, step_n, cfg.micro_batch):
-            m_end = min(m_start + cfg.micro_batch, step_n)
-            cf = _dissect_train_microbatch(
-                model,
-                objective,
-                step_batch.slice(m_start, m_end),
-                draw.slice(m_start, m_end),
-                step_rows=float(step_n),
-                totals=totals,
-                step_acc=step_acc,
             )
-            step_finite = cf if step_finite is None else (step_finite & cf)
-
-        def _step_boundary_check():
-            if step_finite is not None and not bool(step_finite.item()):
-                raise RuntimeError('Non-finite loss encountered during training dissection')
-            epoch_acc.add_accumulator(step_acc)
-
-        _, dt_chk, _ = _timed_block(device, _step_boundary_check)
-        totals['loss_sync_and_stratum_bucketing'] += dt_chk
-
-        def _optim_step():
+        optimizer.zero_grad(set_to_none=True)
+        res = objective.accumulate_step(
+            model,
+            step_batch,
+            micro_batch=cfg.micro_batch,
+            generator=mask_gen,
+            acc=epoch_acc,
+            backward=True,
+            track_strata=True,
+            materialize_metrics=False,
+            timer=phase_timer,
+        )
+        if not res.finite:
+            raise RuntimeError('Non-finite loss encountered during training dissection')
+        with phase_timer.span('grad_clip_and_adamw'):
             _ = torch.nn.utils.clip_grad_norm_(net_params, 1.0)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
-
-        _, dt_opt, _ = _timed_block(device, _optim_step)
-        totals['grad_clip_and_adamw'] += dt_opt
-        _, dt_ema, _ = _timed_block(
-            device,
-            lambda: etrain.update_ema(
-                ema_model, model, step=s_idx + 1, decay=0.999, ema_params=ema_params, model_params=net_params
-            ),
-        )
-        totals['ema_update'] += dt_ema
+        with phase_timer.span('ema_update'):
+            etrain.update_ema(
+                ema_model, model, step=s_idx + 1, decay=0.999, ema_params=ema_params, model_params=net_params,
+            )
     _ = epoch_acc.finalize()
-    return {'steps': step_count, 'components': _component_shares(totals)}
+    return {'steps': step_count, 'components': _component_shares(phase_timer.totals_ms)}
 
 
 def _cleanup_sweep_state(device: torch.device, *, reset_dynamo: bool = False) -> None:
@@ -777,7 +601,7 @@ def _profile_train_phase(
         last_gn_t: torch.Tensor | None = None
 
         def _make_batch(_idx: int) -> edata.EttinBatch:
-            sx, sw = etrain._tile_rows(train_x, train_w, cfg.global_batch)
+            sx, sw = etrain.tile_rows(train_x, train_w, cfg.global_batch)
             with torch.profiler.record_function('ettin::train_batch_assembly'):
                 step_batch, _, _ = batcher.assemble(
                     sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
@@ -830,7 +654,7 @@ def _profile_train_phase(
 
     with _maybe_cuda_memory_snapshot(device, out_dir / 'memory/train_cuda_memory_snapshot.pickle'):
         _run_steps(1)
-        _sync_device(device)
+        sync_device(device)
 
     n_prof = max(1, int(cfg.train_profile_steps))
     torch_prof = _run_torch_profiler(
@@ -848,7 +672,7 @@ def _profile_train_phase(
     )
     cprof['main_thread_only'] = True
     cprof['note'] = 'cProfile captures the main thread only; prefetched batch assembly runs on the worker thread.'
-    comp = _dissect_train_steps(
+    comp = _measure_train_component_breakdown(
         model, ema_model, optimizer, batcher, objective, train_x, train_w, cfg, n_steps=n_prof,
     )
     ms_per_step = wall_ms / float(n_timing)
@@ -875,9 +699,8 @@ def _profile_train_phase(
 
 
 @torch.no_grad()
-def _dissect_val_phase(
+def _measure_val_component_breakdown(
     model: torch.nn.Module,
-    batcher: edata.EttinFastBatcher,
     objective: eobj.EttinMdlmObjective,
     val_x: np.ndarray,
     val_w: np.ndarray,
@@ -887,84 +710,34 @@ def _dissect_val_phase(
     val_slots: bool,
     val_moves: bool,
     full_strata: int | None = None,
+    timer: TotalsPhaseTimer | None = None,
 ) -> dict[str, Any]:
-    device = objective.device
-    model.eval()
-    totals: dict[str, float] = {
-        'val_cache_lookup': 0.0,
-        'val_h2d_transfer': 0.0,
-        'val_model_fwd_and_ce': 0.0,
-    }
+    """Measure cached validation phase breakdown via `objective.evaluate_val` and project to `full_strata`."""
     # Ensure static validation cache is warm, then time the steady-state lookup + H2D + forward/CE path.
     objective.prepare_val_cache(val_x, val_w, strata_t=strata_t, shuffle_slots=val_slots, shuffle_moves=val_moves)
-    cache, dt_lookup, _ = _timed_block(
-        device,
-        lambda: objective.prepare_val_cache(
-            val_x, val_w, strata_t=strata_t, shuffle_slots=val_slots, shuffle_moves=val_moves,
-        ),
+    phase_timer: TotalsPhaseTimer = (
+        DevicePhaseTimer(objective.device, initial_keys=_VAL_COMPONENT_KEYS)
+        if timer is None
+        else timer
     )
-    totals['val_cache_lookup'] += dt_lookup
-    n_rows = int(cache.input_ids.shape[0])
-    can_chunk = eobj._can_chunk_lm_head(model, objective.ce_chunk_tokens)
-    nb = cache.pinned
-    attn_cache: dict[int, torch.Tensor] = {}
-    for stratum in cache.strata:
-        w_scalar = eobj._row_loss_weights(
-            torch.tensor([stratum.t_val], device=device, dtype=torch.float32), 'inv_t',
-        )
-        for start in range(0, n_rows, int(batch_size)):
-            end = min(start + int(batch_size), n_rows)
-            c0 = int(stratum.row_offsets[start])
-            c1 = int(stratum.row_offsets[end])
-            n_masked = c1 - c0
-            if n_masked == 0:
-                continue
-            bsz = end - start
-            attn_mask = attn_cache.get(bsz)
-            if attn_mask is None:
-                attn_mask = torch.ones((bsz, batcher.seq_len), device=device, dtype=torch.long)
-                attn_cache[bsz] = attn_mask
-
-            def _h2d() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-                inp_d = cache.input_ids[start:end].to(device=device, non_blocking=nb)
-                msk_d = stratum.masked_mask[start:end].to(device=device, non_blocking=nb)
-                noised = torch.where(msk_d, torch.full_like(inp_d, int(batcher.mask_id)), inp_d)
-                r_d = stratum.row_idx[c0:c1].to(device=device, non_blocking=nb).to(dtype=torch.long) - start
-                c_d = stratum.col_idx[c0:c1].to(device=device, non_blocking=nb).to(dtype=torch.long)
-                lbl_d = stratum.labels_m[c0:c1].to(device=device, non_blocking=nb).to(dtype=torch.long)
-                return noised, r_d, c_d, lbl_d
-
-            (noised_ids, row_idx_d, col_idx_d, labels_m), dt_h2d, _ = _timed_block(device, _h2d)
-            totals['val_h2d_transfer'] += dt_h2d
-
-            token_w = w_scalar.expand(n_masked)
-            denom = torch.tensor(float(max(1, int(cache.eligible_offsets[end] - cache.eligible_offsets[start]))), device=device, dtype=torch.float32)
-
-            def _fwd_ce() -> torch.Tensor:
-                if can_chunk:
-                    with eobj._amp_context(device, objective.use_amp_bf16):
-                        hidden = eckpt.backbone_hidden(model, noised_ids, attn_mask, unpadded=True)
-                    h_masked = hidden[row_idx_d, col_idx_d]
-                    _, ce = eobj._chunked_lm_head_ce(
-                        model, h_masked, labels_m, token_w, denom,
-                        device=device, use_amp_bf16=objective.use_amp_bf16,
-                        chunk_tokens=objective.ce_chunk_tokens, backward_scale=None,
-                    )
-                    return ce
-                with eobj._amp_context(device, objective.use_amp_bf16):
-                    logits = eckpt.sparse_slot_logits(model, noised_ids, attn_mask, (row_idx_d, col_idx_d), unpadded=True)
-                return torch.nn.functional.cross_entropy(logits.float(), labels_m, reduction='none')
-
-            _, dt_fwd, _ = _timed_block(device, _fwd_ce)
-            totals['val_model_fwd_and_ce'] += dt_fwd
-
+    objective.evaluate_val(
+        model,
+        val_x,
+        val_w,
+        batch_size=int(batch_size),
+        strata_t=strata_t,
+        shuffle_slots=val_slots,
+        shuffle_moves=val_moves,
+        timer=phase_timer,
+    )
+    totals = dict(phase_timer.totals_ms)
     n_strata = max(1, len(strata_t))
     target_strata = max(n_strata, int(full_strata) if full_strata is not None else n_strata)
     stratum_scale = float(target_strata) / float(n_strata)
     for key in ('val_h2d_transfer', 'val_model_fwd_and_ce'):
-        totals[key] *= stratum_scale
+        totals[key] = totals.get(key, 0.0) * stratum_scale
     return {
-        'rows': n_rows,
+        'rows': len(val_x),
         'strata': len(strata_t),
         'scaled_to_strata': target_strata,
         'components': _component_shares(totals),
@@ -973,7 +746,6 @@ def _dissect_val_phase(
 
 def _profile_val_phase(
     ema_model: torch.nn.Module,
-    batcher: edata.EttinFastBatcher,
     objective: eobj.EttinMdlmObjective,
     val_x: np.ndarray,
     val_w: np.ndarray,
@@ -1034,8 +806,8 @@ def _profile_val_phase(
     )
     cprof = _run_cprofile(device, _prof_val, out_txt=out_dir / 'cprofile/val_cprofile.txt', top_n=cfg.top_n)
     full_strata_n = len(edata.VAL_STRATA_T)
-    comp = _dissect_val_phase(
-        ema_model, batcher, objective, px, pw, batch_size=cfg.val_batch, strata_t=prof_strata,
+    comp = _measure_val_component_breakdown(
+        ema_model, objective, px, pw, batch_size=cfg.val_batch, strata_t=prof_strata,
         val_slots=val_slots, val_moves=val_moves, full_strata=full_strata_n,
     )
     measured_sec = wall_ms / 1000.0
@@ -1057,221 +829,8 @@ def _profile_val_phase(
     }
 
 
-def _dissect_head_and_cfg(
-    model: torch.nn.Module,
-    hidden_or_logits: torch.Tensor,
-    positions: torch.Tensor,
-    *,
-    batch_size: int,
-    has_uncond: bool,
-    mask_id: int,
-    guidance: float,
-    device: torch.device,
-    use_amp_bf16: bool,
-) -> torch.Tensor:
-    row_idx = torch.arange(batch_size, device=device).unsqueeze(1)
-    base = eckpt.unwrap_compiled_model(model)
-    with esample._autocast_ctx(device, use_amp_bf16):
-        sel = hidden_or_logits[:batch_size][row_idx, positions]
-        if has_uncond:
-            sel = torch.cat([sel, hidden_or_logits[batch_size:][row_idx, positions]], dim=0)
-        if hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder'):
-            all_logits = base.decoder(base.head(sel))
-        else:
-            all_logits = sel
-    lc = all_logits[:batch_size]
-    lu = all_logits[batch_size:] if has_uncond else None
-    if lu is not None and float(guidance) != 1.0:
-        return esample.apply_cfg_and_forbid_mask(lc, lu, guidance=guidance, mask_id=mask_id)
-    return esample._forbid_mask_raw_scores(lc, mask_id=mask_id)
-
-
-def _dissect_scatter_commit(
-    x_cond: torch.Tensor,
-    x_uncond: torch.Tensor | None,
-    slot_idx: torch.Tensor,
-    current: torch.Tensor,
-    still_masked: torch.Tensor,
-    rem_per_row: torch.Tensor,
-    chosen: torch.Tensor,
-    picked: torch.Tensor,
-    *,
-    device: torch.device,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    pos_in_step = torch.arange(int(chosen.shape[1]), dtype=torch.long, device=device).unsqueeze(0)
-    valid_pick = (pos_in_step < rem_per_row.unsqueeze(1)) & still_masked.gather(1, chosen)
-    updated = current.scatter(1, chosen, torch.where(valid_pick, picked, current.gather(1, chosen)))
-    x_cond[:, slot_idx] = updated
-    if x_uncond is not None:
-        x_uncond[:, slot_idx] = updated
-    next_sm = still_masked.scatter(1, chosen, still_masked.gather(1, chosen) & (~valid_pick))
-    next_rem = rem_per_row - valid_pick.sum(dim=1)
-    return updated, next_sm, next_rem
-
-
-def _dissect_decode_step_random(
-    model: torch.nn.Module,
-    hidden_or_logits: torch.Tensor,
-    *,
-    x_cond: torch.Tensor,
-    x_uncond: torch.Tensor | None,
-    slot_idx: torch.Tensor,
-    chosen: torch.Tensor,
-    current: torch.Tensor,
-    still_masked: torch.Tensor,
-    rem_per_row: torch.Tensor,
-    mask_id: int,
-    guidance: float,
-    row_seeds_t: torch.Tensor,
-    step_idx: int,
-    device: torch.device,
-    use_amp_bf16: bool,
-    totals: dict[str, float],
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    batch_size = int(x_cond.shape[0])
-    chosen_pos = slot_idx[chosen]
-    guided, dt_hcfg, _ = _timed_block(
-        device,
-        lambda: _dissect_head_and_cfg(
-            model, hidden_or_logits, chosen_pos, batch_size=batch_size, has_uncond=(x_uncond is not None),
-            mask_id=mask_id, guidance=guidance, device=device, use_amp_bf16=use_amp_bf16,
-        ),
-    )
-    totals['decode_lm_head_and_cfg'] += dt_hcfg
-    (picked, _, _), dt_sample, _ = _timed_block(
-        device,
-        lambda: esample._draw_tokens_and_conf(
-            guided, temperature=1.0, row_seeds_t=row_seeds_t, slot_ids=chosen,
-            generator=None, step_idx=step_idx, need_guided_conf=False,
-        ),
-    )
-    totals['decode_vectorized_sampling'] += dt_sample
-    (updated, next_sm, next_rem), dt_sc, _ = _timed_block(
-        device,
-        lambda: _dissect_scatter_commit(
-            x_cond, x_uncond, slot_idx, current, still_masked, rem_per_row, chosen, picked, device=device,
-        ),
-    )
-    totals['decode_topk_scatter'] += dt_sc
-    return updated, next_sm, next_rem
-
-
-def _dissect_decode_step_confidence(
-    model: torch.nn.Module,
-    hidden_or_logits: torch.Tensor,
-    *,
-    x_cond: torch.Tensor,
-    x_uncond: torch.Tensor | None,
-    slot_idx: torch.Tensor,
-    masked_local: torch.Tensor | None,
-    max_rem: int,
-    current: torch.Tensor,
-    still_masked: torch.Tensor,
-    rem_per_row: torch.Tensor,
-    mask_id: int,
-    guidance: float,
-    row_seeds_t: torch.Tensor,
-    step_idx: int,
-    k_commit: int,
-    device: torch.device,
-    use_amp_bf16: bool,
-    totals: dict[str, float],
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    batch_size = int(x_cond.shape[0])
-    if masked_local is not None:
-        eval_local = masked_local
-        still_masked_eval: torch.Tensor | None = None
-    else:
-        eval_local = (~still_masked).to(dtype=torch.uint8).argsort(dim=1, stable=True)[:, :max_rem]
-        still_masked_eval = torch.arange(max_rem, dtype=torch.long, device=device).unsqueeze(0) < rem_per_row.unsqueeze(1)
-    eval_positions = slot_idx[eval_local]
-    guided, dt_hcfg, _ = _timed_block(
-        device,
-        lambda: _dissect_head_and_cfg(
-            model, hidden_or_logits, eval_positions, batch_size=batch_size, has_uncond=(x_uncond is not None),
-            mask_id=mask_id, guidance=guidance, device=device, use_amp_bf16=use_amp_bf16,
-        ),
-    )
-    totals['decode_lm_head_and_cfg'] += dt_hcfg
-    (x0, conf, _), dt_sample, _ = _timed_block(
-        device,
-        lambda: esample._draw_tokens_and_conf(
-            guided, temperature=1.0, row_seeds_t=row_seeds_t, slot_ids=eval_local,
-            generator=None, step_idx=step_idx, need_guided_conf=True,
-        ),
-    )
-    totals['decode_vectorized_sampling'] += dt_sample
-
-    def _conf_scatter():
-        assert conf is not None
-        eff_conf = conf if still_masked_eval is None else torch.where(still_masked_eval, conf, torch.full_like(conf, -math.inf))
-        k_top = min(int(k_commit), int(eff_conf.shape[1]))
-        chosen_eval = eff_conf.topk(k_top, dim=1).indices
-        picked = x0.gather(1, chosen_eval)
-        chosen = eval_local.gather(1, chosen_eval)
-        updated, next_sm, next_rem = _dissect_scatter_commit(
-            x_cond, x_uncond, slot_idx, current, still_masked, rem_per_row, chosen, picked, device=device,
-        )
-        next_ml = esample._remove_chosen_from_masked_local(masked_local, chosen_eval) if masked_local is not None else None
-        return updated, next_sm, next_rem, next_ml
-
-    (updated, next_sm, next_rem, next_ml), dt_sc, _ = _timed_block(device, _conf_scatter)
-    totals['decode_topk_scatter'] += dt_sc
-    return updated, next_sm, next_rem, next_ml
-
-
-def _run_decode_dissection_step(
-    model: torch.nn.Module,
-    *,
-    x_cond: torch.Tensor,
-    x_uncond: torch.Tensor | None,
-    slot_idx: torch.Tensor,
-    attn: torch.Tensor,
-    current: torch.Tensor,
-    still_masked: torch.Tensor,
-    rem_per_row: torch.Tensor,
-    masked_local: torch.Tensor | None,
-    max_rem: int,
-    mask_id: int,
-    guidance: float,
-    use_amp_bf16: bool,
-    row_seeds_t: torch.Tensor,
-    step_idx: int,
-    k_commit: int,
-    order_slice: torch.Tensor | None,
-    totals: dict[str, float],
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    device = x_cond.device
-
-    def _bb_fwd():
-        inp = torch.cat([x_cond, x_uncond], dim=0) if x_uncond is not None else x_cond
-        base = eckpt.unwrap_compiled_model(model)
-        with esample._autocast_ctx(device, use_amp_bf16):
-            if hasattr(base, 'model') and hasattr(base, 'head') and hasattr(base, 'decoder'):
-                return eckpt.backbone_hidden(model, inp, attn, unpadded=True)
-            return model(input_ids=inp, attention_mask=attn).logits
-
-    hidden_or_logits, dt_bb, _ = _timed_block(device, _bb_fwd)
-    totals['decode_backbone_fwd'] += dt_bb
-
-    if order_slice is not None:
-        updated, next_sm, next_rem = _dissect_decode_step_random(
-            model, hidden_or_logits, x_cond=x_cond, x_uncond=x_uncond, slot_idx=slot_idx,
-            chosen=order_slice, current=current, still_masked=still_masked, rem_per_row=rem_per_row,
-            mask_id=mask_id, guidance=guidance, row_seeds_t=row_seeds_t, step_idx=step_idx,
-            device=device, use_amp_bf16=use_amp_bf16, totals=totals,
-        )
-        return updated, next_sm, next_rem, masked_local
-    return _dissect_decode_step_confidence(
-        model, hidden_or_logits, x_cond=x_cond, x_uncond=x_uncond, slot_idx=slot_idx,
-        masked_local=masked_local, max_rem=max_rem, current=current, still_masked=still_masked,
-        rem_per_row=rem_per_row, mask_id=mask_id, guidance=guidance, row_seeds_t=row_seeds_t,
-        step_idx=step_idx, k_commit=k_commit, device=device, use_amp_bf16=use_amp_bf16, totals=totals,
-    )
-
-
 @torch.no_grad()
-def _dissect_decode_passes(
+def _measure_decode_component_breakdown(
     model: torch.nn.Module,
     batcher: edata.EttinFastBatcher,
     validate_fn: Callable[[str], str | None],
@@ -1282,81 +841,78 @@ def _dissect_decode_passes(
     guidance: float,
     batch_size: int,
     steps: int,
+    max_steps: int | None,
     seed: int,
     full_steps: int | None = None,
     decoding_order: str = 'confidence',
+    timer: TotalsPhaseTimer | None = None,
 ) -> dict[str, Any]:
+    """Measure decode phase breakdown via `esample.sample_ettin_mdlm` and project to `full_steps`."""
     esample.validate_decoding_order(decoding_order)
+    was_training = model.training
     model.eval()
-    totals: dict[str, float] = {
-        'decode_backbone_fwd': 0.0,
-        'decode_lm_head_and_cfg': 0.0,
-        'decode_vectorized_sampling': 0.0,
-        'decode_topk_scatter': 0.0,
-        'decode_d2h_and_showdown_judge': 0.0,
-    }
+    phase_timer: TotalsPhaseTimer = (
+        DevicePhaseTimer(device, initial_keys=_DECODE_COMPONENT_KEYS)
+        if timer is None
+        else timer
+    )
     cond_row = torch.from_numpy(batcher.blank_canvas_ids(ask)).to(device)
     use_cfg = ask is not None and float(guidance) != 1.0
-    x_cond = cond_row.unsqueeze(0).expand(batch_size, -1).clone().long()
-    x_uncond = (
-        torch.from_numpy(batcher.blank_canvas_ids(None)).to(device).unsqueeze(0).expand(batch_size, -1).clone().long()
-        if use_cfg
-        else None
-    )
-    slot_idx = torch.as_tensor(batcher.slot_indices, dtype=torch.long, device=device)
-    num_slots = int(slot_idx.numel())
-    current = x_cond.index_select(1, slot_idx)
-    still_masked = current == batcher.mask_id
-    rem_per_row = still_masked.sum(dim=1)
-    rem_cpu = rem_per_row.tolist() if batch_size > 0 and num_slots > 0 else []
-    max_masked = max(rem_cpu, default=0)
-    n_steps = max(1, min(int(steps), max(max_masked, 1)))
-    plan = memory_bench.schedule(max_masked, n_steps) if max_masked > 0 else []
-    row_seeds = [int(seed) + i for i in range(batch_size)]
-    row_seeds_t = torch.tensor(row_seeds, dtype=torch.int64, device=device).unsqueeze(1)
-    order_perms = (
-        esample._deterministic_order_permutations(
-            num_slots, batch_size, row_seeds=row_seeds, generator=None, device=device,
+    uncond_row = torch.from_numpy(batcher.blank_canvas_ids(None)).to(device) if use_cfg else None
+    row_seeds = [int(seed) + i for i in range(int(batch_size))]
+    cond_batch = cond_row.unsqueeze(0).expand(int(batch_size), -1)
+    uncond_batch = None if uncond_row is None else uncond_row.unsqueeze(0).expand(int(batch_size), -1)
+    try:
+        res = esample.sample_ettin_mdlm(
+            model,
+            cond_batch,
+            batcher.slot_indices,
+            mask_id=batcher.mask_id,
+            canvas_uncond=uncond_batch,
+            guidance=guidance,
+            temperature=1.0,
+            steps=int(steps),
+            max_steps=max_steps,
+            row_seeds=row_seeds,
+            use_amp_bf16=use_amp_bf16,
+            decoding_order=decoding_order,
+            timer=phase_timer,
         )
-        if decoding_order == 'random'
-        else None
-    )
-    masked_local: torch.Tensor | None = (
-        torch.arange(num_slots, dtype=torch.long, device=device).unsqueeze(0).expand(batch_size, -1)
-        if (decoding_order == 'confidence' and max_masked == num_slots)
-        else None
-    )
-    attn = torch.ones(((2 * batch_size) if use_cfg else batch_size, int(x_cond.shape[1])), dtype=torch.long, device=device)
-
-    steps_run = 0
-    order_cursor = 0
-    for step_idx, k_commit in enumerate(plan):
-        max_rem = max(rem_cpu, default=0)
-        if max_rem == 0:
-            break
-        k_eff = min(int(k_commit), max_rem)
-        order_slice: torch.Tensor | None = None
-        if order_perms is not None and order_cursor < num_slots:
-            order_slice = order_perms[:, order_cursor:order_cursor + k_eff]
-            order_cursor += k_eff
-        current, still_masked, rem_per_row, masked_local = _run_decode_dissection_step(
-            model, x_cond=x_cond, x_uncond=x_uncond, slot_idx=slot_idx, attn=attn,
-            current=current, still_masked=still_masked, rem_per_row=rem_per_row,
-            masked_local=masked_local, max_rem=max_rem, mask_id=batcher.mask_id, guidance=guidance,
-            use_amp_bf16=use_amp_bf16, row_seeds_t=row_seeds_t, step_idx=step_idx,
-            k_commit=k_eff, order_slice=order_slice, totals=totals,
-        )
-        rem_cpu = [max(0, r - k_eff) for r in rem_cpu]
-        steps_run += 1
+        judge_ids = res.ids
+        slot_idx = torch.as_tensor(batcher.slot_indices, dtype=torch.long, device=device)
+        if bool((judge_ids.index_select(1, slot_idx) == batcher.mask_id).any().item()):
+            uncond_fill = None
+            if uncond_batch is not None:
+                uncond_fill = uncond_batch.clone()
+                uncond_fill[:, slot_idx] = judge_ids.index_select(1, slot_idx)
+            judge_ids = esample.sample_ettin_mdlm(
+                model,
+                judge_ids,
+                batcher.slot_indices,
+                mask_id=batcher.mask_id,
+                canvas_uncond=uncond_fill,
+                guidance=guidance,
+                temperature=1.0,
+                steps=1,
+                row_seeds=row_seeds,
+                use_amp_bf16=use_amp_bf16,
+                decoding_order=decoding_order,
+                timer=None,
+            ).ids
+    finally:
+        if was_training:
+            model.train()
 
     blank_task = edata.make_blank_all6_task()
-    built = diffusion_text.in_place_text(blank_task, ask, batcher.tokenizer, edata.TEXT_LIMIT, null_ask=batcher.null_ask)
-    _, dt_judge, _ = _timed_block(
-        device,
-        lambda: esample.decode_and_judge_samples(x_cond.cpu().numpy(), built, blank_task, batcher.tokenizer, validate_fn),
+    built = diffusion_text.in_place_text(
+        blank_task, ask, batcher.tokenizer, edata.TEXT_LIMIT, null_ask=batcher.null_ask,
     )
-    totals['decode_d2h_and_showdown_judge'] += dt_judge
+    with phase_timer.span('decode_d2h_and_showdown_judge'):
+        esample.decode_and_judge_samples(judge_ids.cpu().numpy(), built, blank_task, batcher.tokenizer, validate_fn)
 
+    totals = dict(phase_timer.totals_ms)
+    dt_judge = totals.get('decode_d2h_and_showdown_judge', 0.0)
+    steps_run = int(res.steps_run)
     target_steps = max(steps_run, int(full_steps) if full_steps is not None else int(steps))
     pass_scale = float(target_steps) / float(max(steps_run, 1))
     for key in (
@@ -1365,13 +921,13 @@ def _dissect_decode_passes(
         'decode_vectorized_sampling',
         'decode_topk_scatter',
     ):
-        totals[key] *= pass_scale
+        totals[key] = totals.get(key, 0.0) * pass_scale
     return {
         'batch_size': int(batch_size),
-        'steps': int(steps_run),
+        'steps': steps_run,
         'scaled_to_steps': int(target_steps),
         'decoding_order': decoding_order,
-        'judge_ms_per_team': round(dt_judge / float(max(batch_size, 1)), 3),
+        'judge_ms_per_team': round(dt_judge / float(max(int(batch_size), 1)), 3),
         'components': _component_shares(totals),
     }
 
@@ -1437,7 +993,8 @@ def _profile_legality_phase(
             canvas_uncond=None if uncond_row is None else uncond_row.unsqueeze(0).expand(prof_bsz, -1),
             guidance=guidance,
             temperature=1.0,
-            steps=prof_steps,
+            steps=int(cfg.legality_steps),
+            max_steps=prof_steps,
             row_seeds=row_seeds,
             use_amp_bf16=use_amp,
             decoding_order=decoding_order,
@@ -1450,10 +1007,10 @@ def _profile_legality_phase(
     cprof = _run_cprofile(
         device, _short_decode, out_txt=out_dir / f'cprofile/{phase_name}_cprofile.txt', top_n=cfg.top_n,
     )
-    comp = _dissect_decode_passes(
+    comp = _measure_decode_component_breakdown(
         ema_model, batcher, validate_fn, device=device, use_amp_bf16=use_amp, ask=ask, guidance=guidance,
-        batch_size=prof_bsz, steps=prof_steps, seed=esample.DEFAULT_LEGALITY_SEED,
-        full_steps=esample.DEFAULT_STEPS, decoding_order=decoding_order,
+        batch_size=prof_bsz, steps=int(cfg.legality_steps), max_steps=prof_steps,
+        seed=esample.DEFAULT_LEGALITY_SEED, full_steps=esample.DEFAULT_STEPS, decoding_order=decoding_order,
     )
     measured_sec = wall_ms / 1000.0
     judge_est_sec = min(measured_sec, (float(comp.get('judge_ms_per_team', 0.0)) * float(n_teams)) / 1000.0)
@@ -1587,66 +1144,122 @@ def _profile_checkpoint_phase(
     }
 
 
-def chunked_lm_head_ce_backward(
-    model: torch.nn.Module,
-    batch: edata.EttinBatch,
-    *,
-    mask_id: int,
-    t_values: torch.Tensor,
-    u_mask: torch.Tensor,
-    use_amp_bf16: bool,
-    loss_weighting: str,
-    chunk_tokens: int = 2048,
-    backbone_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
-) -> float:
-    """Zero-recomputation chunked LM-head + float32 CE backward preserving exact tied-weight gradients."""
-    device = batch.input_ids.device
-    batch_size, seq_len = batch.input_ids.shape
-    t_values = t_values.to(device=device, dtype=torch.float32)
-    u_mask = u_mask.to(device=device, dtype=torch.float32)
-    maskable = batch.labels != -100
-    masked_mask = (u_mask < t_values.unsqueeze(1).expand(batch_size, seq_len)) & maskable
-    noised_ids = torch.where(masked_mask, torch.full_like(batch.input_ids, int(mask_id)), batch.input_ids)
-    eligible_count = float(max(int(maskable.sum().item()), 1))
-    with eobj._amp_context(device, use_amp_bf16):
-        hidden = (
-            backbone_fn(noised_ids, batch.attention_mask)
-            if backbone_fn is not None
-            else model.model(input_ids=noised_ids, attention_mask=batch.attention_mask).last_hidden_state
-        )
-    h_masked = hidden[masked_mask]
-    n_masked = int(h_masked.shape[0])
-    if n_masked == 0:
-        return 0.0
-    labels_m = batch.labels[masked_mask]
-    weights_m = eobj._loss_weights_grid(t_values, batch_size, seq_len, loss_weighting)[masked_mask]
-    step = max(1, int(chunk_tokens))
-    grad_chunks: list[torch.Tensor] = []
-    total_loss = torch.zeros((), device=device, dtype=torch.float32)
-    for start in range(0, n_masked, step):
-        end = min(start + step, n_masked)
-        h_c = h_masked[start:end].detach().requires_grad_(True)
-        with eobj._amp_context(device, use_amp_bf16):
-            logits_c = model.decoder(model.head(h_c))
-        ce_c = F.cross_entropy(logits_c.float(), labels_m[start:end], reduction='none')
-        loss_c = (ce_c * weights_m[start:end]).sum() / eligible_count
-        loss_c.backward()
-        total_loss = total_loss + loss_c.detach().float()
-        assert h_c.grad is not None
-        grad_chunks.append(h_c.grad)
-    h_masked.backward(torch.cat(grad_chunks, dim=0))
-    return float(total_loss.item())
-
-
-def _is_oom_error(exc: BaseException) -> bool:
-    oom_cls = getattr(torch, 'OutOfMemoryError', ())
-    return (bool(oom_cls) and isinstance(exc, oom_cls)) or vram_tune._is_cuda_oom(exc)
-
-
 def _sweep_failure_row(base: dict[str, Any], exc: BaseException) -> dict[str, Any]:
-    if _is_oom_error(exc):
+    if vram_tune.is_cuda_oom(exc):
         return {**base, 'oom': True}
     return {**base, 'oom': False, 'error': f'{type(exc).__name__}: {exc}'}
+
+
+def _run_train_variant_benchmark(
+    base_model: torch.nn.Module,
+    batcher: edata.EttinFastBatcher,
+    train_x: np.ndarray,
+    train_w: np.ndarray,
+    cfg: ProfileConfig,
+    *,
+    device: torch.device,
+    meta: dict[str, Any],
+    global_batch: int,
+    micro_batch: int,
+    weights_dtype: str,
+    use_amp_bf16: bool,
+    ce_chunk_tokens: int,
+    compile_model: bool,
+    compile_lm_head_chunk: bool,
+    track_strata: bool,
+    allow_tf32: bool | None,
+    seed_offset: int,
+    full_train_rows: int,
+) -> dict[str, Any]:
+    """Time one training variant through `EttinMdlmObjective.accumulate_step` and `eckpt.compile_model`."""
+    prev_mm = torch.backends.cuda.matmul.allow_tf32 if device.type == 'cuda' else False
+    prev_cn = torch.backends.cudnn.allow_tf32 if device.type == 'cuda' else False
+    model: torch.nn.Module | None = None
+    ema_model: torch.nn.Module | None = None
+    optimizer: torch.optim.Optimizer | None = None
+    did_compile = False
+    try:
+        if device.type == 'cuda' and allow_tf32 is not None:
+            torch.backends.cuda.matmul.allow_tf32 = bool(allow_tf32)
+            torch.backends.cudnn.allow_tf32 = bool(allow_tf32)
+        model = copy.deepcopy(base_model).to(device=device, dtype=getattr(torch, weights_dtype)).train()
+        ema_model = copy.deepcopy(model).eval()
+        net_params = tuple(model.parameters())
+        ema_params = tuple(ema_model.parameters())
+        spec = edata.ETTIN_SCALES[cfg.scale]
+        optimizer = etrain.build_optimizer(model, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
+        objective = eobj.EttinMdlmObjective(
+            batcher,
+            device=device,
+            mask_mix=cfg.mask_mix,
+            loss_weighting=cfg.loss_weighting,
+            use_amp_bf16=use_amp_bf16,
+            ce_chunk_tokens=ce_chunk_tokens,
+        )
+        use_pin = device.type == 'cuda' and torch.cuda.is_available()
+        compile_info = eckpt.compile_model(
+            model,
+            device=device,
+            enabled=compile_model,
+            compile_lm_head_chunk=(compile_lm_head_chunk and ce_chunk_tokens > 0),
+        )
+        did_compile = bool(compile_info['compiled'])
+        meta['compiled'] = did_compile
+        rng = np.random.default_rng(cfg.seed + seed_offset)
+        mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + seed_offset + 1)
+        step_num = [0]
+
+        def _one_step() -> None:
+            sx, sw = etrain.tile_rows(train_x, train_w, global_batch)
+            step_batch, _, _ = batcher.assemble(
+                sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
+                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT,
+                rng=rng, pin_memory=use_pin,
+            )
+            optimizer.zero_grad(set_to_none=True)
+            res = objective.accumulate_step(
+                model, step_batch, micro_batch=micro_batch, generator=mask_gen,
+                backward=True, track_strata=track_strata, materialize_metrics=False,
+            )
+            if not res.finite:
+                raise RuntimeError(f"Non-finite loss in variant {meta['label']}")
+            _ = torch.nn.utils.clip_grad_norm_(net_params, 1.0)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            step_num[0] += 1
+            etrain.update_ema(ema_model, model, step=step_num[0], decay=0.999, ema_params=ema_params, model_params=net_params)
+
+        warmup = max(3 if did_compile else 1, int(cfg.train_warmup_steps))
+        for _ in range(warmup):
+            _one_step()
+        mem_base = _reset_memory_stats(device)
+        n_steps = max(1, int(cfg.train_timing_steps))
+        _, wall_ms, _ = _timed_block(device, lambda: [_one_step() for _ in range(n_steps)])
+        mem = _capture_memory_stats(device, baseline_counts=mem_base)
+        ms_per_step = wall_ms / float(n_steps)
+        full_steps = max(1, math.ceil(int(full_train_rows) / int(global_batch)))
+        proj_sec = (ms_per_step * full_steps) / 1000.0
+        return {
+            **meta,
+            'oom': False,
+            'ms_per_step': round(ms_per_step, 2),
+            'teams_per_sec': round(float(global_batch) * 1000.0 / max(ms_per_step, 1e-6), 1),
+            'full_epoch_steps': int(full_steps),
+            'projected_epoch_seconds': round(proj_sec, 1),
+            'peak_alloc_mib': mem.get('peak_alloc_mib'),
+            'peak_reserved_mib': mem.get('peak_reserved_mib'),
+            'peak_reserved_pct': mem.get('peak_reserved_pct'),
+        }
+    except Exception as exc:
+        return _sweep_failure_row(meta, exc)
+    finally:
+        if model is not None:
+            eckpt.uncompile_model(model)
+        model = ema_model = optimizer = None
+        if device.type == 'cuda' and allow_tf32 is not None:
+            torch.backends.cuda.matmul.allow_tf32 = prev_mm
+            torch.backends.cudnn.allow_tf32 = prev_cn
+        _cleanup_sweep_state(device, reset_dynamo=did_compile)
 
 
 def _benchmark_one_opt_variant(
@@ -1666,7 +1279,7 @@ def _benchmark_one_opt_variant(
     full_train_rows: int,
 ) -> dict[str, Any]:
     """Benchmark chunked LM-head CE and/or `torch.compile` at single-pass `batch_size` (no gradient accumulation)."""
-    meta = {
+    meta: dict[str, Any] = {
         'label': label,
         'global_batch': int(batch_size),
         'micro_batch': int(batch_size),
@@ -1674,93 +1287,16 @@ def _benchmark_one_opt_variant(
         'weights_dtype': weights_dtype,
         'amp_bf16': bool(use_amp_bf16),
         'chunked_ce': bool(use_chunked_ce),
-        'compiled': bool(use_compile),
+        'compiled': False,
     }
-    model: torch.nn.Module | None = None
-    ema_model: torch.nn.Module | None = None
-    optimizer: torch.optim.Optimizer | None = None
-    compiled_backbone: Any = None
-    try:
-        model = copy.deepcopy(base_model).to(device=device, dtype=getattr(torch, weights_dtype)).train()
-        ema_model = copy.deepcopy(model).eval()
-        spec = edata.ETTIN_SCALES[cfg.scale]
-        optimizer = etrain.build_optimizer(model, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
-        objective = eobj.EttinMdlmObjective(
-            batcher,
-            device=device,
-            mask_mix=cfg.mask_mix,
-            loss_weighting=cfg.loss_weighting,
-            use_amp_bf16=use_amp_bf16,
-            ce_chunk_tokens=0,
-        )
-        if use_compile and not use_chunked_ce:
-            raise ValueError('use_compile=True requires use_chunked_ce=True in _benchmark_one_opt_variant')
-        compiled_backbone = (
-            torch.compile(lambda x, m: model.model(input_ids=x, attention_mask=m).last_hidden_state)
-            if use_compile
-            else None
-        )
-        rng = np.random.default_rng(cfg.seed + 60_001)
-        mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 60_002)
-        step_num = [0]
-
-        def _one_step() -> None:
-            sx, sw = etrain._tile_rows(train_x, train_w, batch_size)
-            step_batch, _, _ = batcher.assemble(
-                sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
-                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT, rng=rng,
-            )
-            optimizer.zero_grad(set_to_none=True)
-            if use_chunked_ce:
-                draw = objective._draw_step_noise(
-                    batch_size, int(step_batch.input_ids.shape[1]), generator=mask_gen, fixed_t=None,
-                )
-                loss_val = chunked_lm_head_ce_backward(
-                    model, step_batch.to(device), mask_id=batcher.mask_id, t_values=draw.t, u_mask=draw.u,
-                    use_amp_bf16=use_amp_bf16, loss_weighting=cfg.loss_weighting,
-                    chunk_tokens=cfg.ce_chunk_tokens, backbone_fn=compiled_backbone,
-                )
-                if not math.isfinite(loss_val):
-                    raise RuntimeError(f'Non-finite loss in variant {label}')
-            else:
-                res = objective.accumulate_step(
-                    model, step_batch, micro_batch=batch_size, generator=mask_gen,
-                    backward=True, track_strata=False,
-                )
-                if not res.finite:
-                    raise RuntimeError(f'Non-finite loss in variant {label}')
-            _ = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item())
-            optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
-            step_num[0] += 1
-            etrain.update_ema(ema_model, model, step=step_num[0], decay=0.999)
-
-        warmup = max(3 if use_compile else 1, int(cfg.train_warmup_steps))
-        for _ in range(warmup):
-            _one_step()
-        mem_base = _reset_memory_stats(device)
-        n_steps = max(1, int(cfg.train_timing_steps))
-        _, wall_ms, _ = _timed_block(device, lambda: [_one_step() for _ in range(n_steps)])
-        mem = _capture_memory_stats(device, baseline_counts=mem_base)
-        ms_per_step = wall_ms / float(n_steps)
-        full_steps = max(1, math.ceil(int(full_train_rows) / int(batch_size)))
-        proj_sec = (ms_per_step * full_steps) / 1000.0
-        return {
-            **meta,
-            'oom': False,
-            'ms_per_step': round(ms_per_step, 2),
-            'teams_per_sec': round(float(batch_size) * 1000.0 / max(ms_per_step, 1e-6), 1),
-            'full_epoch_steps': int(full_steps),
-            'projected_epoch_seconds': round(proj_sec, 1),
-            'peak_alloc_mib': mem.get('peak_alloc_mib'),
-            'peak_reserved_mib': mem.get('peak_reserved_mib'),
-            'peak_reserved_pct': mem.get('peak_reserved_pct'),
-        }
-    except Exception as exc:
-        return _sweep_failure_row(meta, exc)
-    finally:
-        model = ema_model = optimizer = compiled_backbone = None
-        _cleanup_sweep_state(device, reset_dynamo=use_compile)
+    return _run_train_variant_benchmark(
+        base_model, batcher, train_x, train_w, cfg,
+        device=device, meta=meta, global_batch=batch_size, micro_batch=batch_size,
+        weights_dtype=weights_dtype, use_amp_bf16=use_amp_bf16,
+        ce_chunk_tokens=(cfg.ce_chunk_tokens if use_chunked_ce else 0),
+        compile_model=use_compile, compile_lm_head_chunk=(cfg.compile_lm_head_chunk and use_chunked_ce),
+        track_strata=False, allow_tf32=None, seed_offset=60_001, full_train_rows=full_train_rows,
+    )
 
 
 def _log_sweep_progress(row: dict[str, Any]) -> None:
@@ -1835,8 +1371,6 @@ def _benchmark_one_train_variant(
     full_train_rows: int,
 ) -> dict[str, Any]:
     """Time one `(global_batch, micro_batch, precision)` training configuration cleanly with OOM/error guard."""
-    prev_mm = torch.backends.cuda.matmul.allow_tf32 if device.type == 'cuda' else False
-    prev_cn = torch.backends.cudnn.allow_tf32 if device.type == 'cuda' else False
     meta: dict[str, Any] = {
         'label': label,
         'global_batch': int(global_batch),
@@ -1848,92 +1382,14 @@ def _benchmark_one_train_variant(
         'compiled': False,
         'ce_chunk_tokens': int(cfg.ce_chunk_tokens),
     }
-    model: torch.nn.Module | None = None
-    ema_model: torch.nn.Module | None = None
-    optimizer: torch.optim.Optimizer | None = None
-    did_compile = False
-    try:
-        if device.type == 'cuda':
-            torch.backends.cuda.matmul.allow_tf32 = bool(allow_tf32)
-            torch.backends.cudnn.allow_tf32 = bool(allow_tf32)
-        model = copy.deepcopy(base_model).to(device=device, dtype=getattr(torch, weights_dtype)).train()
-        ema_model = copy.deepcopy(model).eval()
-        net_params = tuple(model.parameters())
-        ema_params = tuple(ema_model.parameters())
-        spec = edata.ETTIN_SCALES[cfg.scale]
-        optimizer = etrain.build_optimizer(model, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
-        objective = eobj.EttinMdlmObjective(
-            batcher,
-            device=device,
-            mask_mix=cfg.mask_mix,
-            loss_weighting=cfg.loss_weighting,
-            use_amp_bf16=use_amp_bf16,
-            ce_chunk_tokens=cfg.ce_chunk_tokens,
-        )
-        use_pin = device.type == 'cuda' and torch.cuda.is_available()
-        compile_info = eckpt.compile_model(
-            model,
-            device=device,
-            enabled=cfg.compile_model,
-            compile_lm_head_chunk=(cfg.compile_lm_head_chunk and cfg.ce_chunk_tokens > 0),
-        )
-        did_compile = bool(compile_info['compiled'])
-        meta['compiled'] = did_compile
-        rng = np.random.default_rng(cfg.seed + 50_001)
-        mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 50_002)
-        step_num = [0]
-
-        def _one_step() -> None:
-            sx, sw = etrain._tile_rows(train_x, train_w, global_batch)
-            step_batch, _, _ = batcher.assemble(
-                sx, sw, shuffle_slots=cfg.shuffle_slots, shuffle_moves=cfg.shuffle_moves,
-                label_noise=edata.LABEL_NOISE_DEFAULT, ask_dropout=edata.ASK_DROPOUT_DEFAULT,
-                rng=rng, pin_memory=use_pin,
-            )
-            optimizer.zero_grad(set_to_none=True)
-            res = objective.accumulate_step(
-                model, step_batch, micro_batch=micro_batch, generator=mask_gen,
-                backward=True, track_strata=True, materialize_metrics=False,
-            )
-            if not res.finite:
-                raise RuntimeError(f'Non-finite loss in variant {label}')
-            _ = torch.nn.utils.clip_grad_norm_(net_params, 1.0)
-            optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
-            step_num[0] += 1
-            etrain.update_ema(ema_model, model, step=step_num[0], decay=0.999, ema_params=ema_params, model_params=net_params)
-
-        warmup = max(3 if did_compile else 1, int(cfg.train_warmup_steps))
-        for _ in range(warmup):
-            _one_step()
-        mem_base = _reset_memory_stats(device)
-        n_steps = max(1, int(cfg.train_timing_steps))
-        _, wall_ms, _ = _timed_block(device, lambda: [_one_step() for _ in range(n_steps)])
-        mem = _capture_memory_stats(device, baseline_counts=mem_base)
-        ms_per_step = wall_ms / float(n_steps)
-        full_steps = max(1, math.ceil(int(full_train_rows) / int(global_batch)))
-        proj_sec = (ms_per_step * full_steps) / 1000.0
-        return {
-            **meta,
-            'oom': False,
-            'ms_per_step': round(ms_per_step, 2),
-            'teams_per_sec': round(float(global_batch) * 1000.0 / max(ms_per_step, 1e-6), 1),
-            'full_epoch_steps': int(full_steps),
-            'projected_epoch_seconds': round(proj_sec, 1),
-            'peak_alloc_mib': mem.get('peak_alloc_mib'),
-            'peak_reserved_mib': mem.get('peak_reserved_mib'),
-            'peak_reserved_pct': mem.get('peak_reserved_pct'),
-        }
-    except Exception as exc:
-        return _sweep_failure_row(meta, exc)
-    finally:
-        if model is not None:
-            eckpt.uncompile_model(model)
-        model = ema_model = optimizer = None
-        if device.type == 'cuda':
-            torch.backends.cuda.matmul.allow_tf32 = prev_mm
-            torch.backends.cudnn.allow_tf32 = prev_cn
-        _cleanup_sweep_state(device, reset_dynamo=did_compile)
+    return _run_train_variant_benchmark(
+        base_model, batcher, train_x, train_w, cfg,
+        device=device, meta=meta, global_batch=global_batch, micro_batch=micro_batch,
+        weights_dtype=weights_dtype, use_amp_bf16=use_amp_bf16,
+        ce_chunk_tokens=cfg.ce_chunk_tokens, compile_model=cfg.compile_model,
+        compile_lm_head_chunk=cfg.compile_lm_head_chunk, track_strata=True,
+        allow_tf32=allow_tf32, seed_offset=50_001, full_train_rows=full_train_rows,
+    )
 
 
 def _run_train_sweeps(
@@ -2343,7 +1799,7 @@ def _run_selected_phases(
         ema_model.load_state_dict(init_state)
     if 'val' in cfg.phases:
         phases_out['val'] = _profile_val_phase(
-            ema_model, batcher, objective, val_x, val_w, cfg, out_dir, full_val_rows=full_va,
+            ema_model, objective, val_x, val_w, cfg, out_dir, full_val_rows=full_va,
         )
         _log_phase_done('val', phases_out['val'])
     if 'guided_legality' in cfg.phases:
@@ -2433,7 +1889,7 @@ def _run_cuda_parity_checks(
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     if not (device.type == 'cuda' and use_amp):
         return None, None
-    parity_x, parity_w = etrain._tile_rows(train_x, train_w, 8)
+    parity_x, parity_w = etrain.tile_rows(train_x, train_w, 8)
     parity_batch, _, _ = batcher.assemble(parity_x, parity_w)
     bf16_parity = eckpt.verify_cuda_bf16_parity(
         net, parity_batch.to(device), mask_id=batcher.mask_id, max_diff_limit=0.5,

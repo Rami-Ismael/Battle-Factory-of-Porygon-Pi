@@ -5,10 +5,12 @@ Uses zero pretrained weights, zero network access, zero GPU, and zero vault file
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +62,29 @@ class _RecordingTracker:
 
     def log_summary(self, info, *, stop_reason=None, checkpoint_name=None):
         del info, stop_reason, checkpoint_name
+
+
+class _RecordingPhaseTimer:
+    """Deterministic zero-sync in-memory `PhaseTimer` for CPU/MPS interface tests."""
+
+    def __init__(
+        self,
+        *,
+        initial_keys: Sequence[str] = (),
+        step_ms: float = 1.0,
+        durations_ms: Mapping[str, float] | None = None,
+    ) -> None:
+        self.step_ms = float(step_ms)
+        self._durations_ms = {str(k): float(v) for k, v in (durations_ms or {}).items()}
+        self.totals_ms: dict[str, float] = {str(k): 0.0 for k in initial_keys}
+        self.counts: dict[str, int] = {str(k): 0 for k in initial_keys}
+
+    @contextlib.contextmanager
+    def span(self, name: str) -> Iterator[None]:
+        yield
+        dt = self._durations_ms.get(name, self.step_ms)
+        self.totals_ms[name] = self.totals_ms.get(name, 0.0) + dt
+        self.counts[name] = self.counts.get(name, 0) + 1
 
 
 class PerPhaseEpochTimingTest(unittest.TestCase):
@@ -332,69 +357,186 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         self.assertNotIn('Ranked phase breakdown', md)
 
 
-    def test_chunked_lm_head_ce_backward_matches_full_loss_and_tied_gradients(self) -> None:
+    def test_zero_private_cross_module_leaks_and_shadow_functions_removed(self) -> None:
+        import ast
+
+        profile_path = Path(__file__).resolve().parent / 'ettin_mdlm_profile.py'
+        tree = ast.parse(profile_path.read_text())
+        scripts_dir = Path(__file__).resolve().parent
+        src_dir = scripts_dir.parent / 'src'
+        project_modules = {p.stem for p in scripts_dir.glob('*.py')} | {p.stem for p in src_dir.glob('*.py')}
+
+        def _root_name(node: ast.AST) -> str | None:
+            cur = node
+            while isinstance(cur, ast.Attribute):
+                cur = cur.value
+            return cur.id if isinstance(cur, ast.Name) else None
+
+        from_leaks = [
+            f'L{node.lineno}: from {node.module} import {alias.name}'
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.split('.')[0] in project_modules
+            for alias in node.names
+            if alias.name.startswith('_')
+        ]
+        non_torch_private_attrs = [
+            f'L{node.lineno}: {ast.unparse(node)}'
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and node.attr.startswith('_')
+            and not node.attr.startswith('__')
+            and _root_name(node.value) != 'torch'
+        ]
+
+        self.assertEqual(from_leaks, [], f'Private cross-module imports leaked: {from_leaks}')
+        self.assertEqual(
+            non_torch_private_attrs, [], f'Private cross-module attribute accesses leaked: {non_torch_private_attrs}',
+        )
+
+        removed_shadows = (
+            'chunked_lm_head_ce_backward',
+            '_dissect_chunked_head_ce',
+            '_dissect_backbone_backward',
+            '_dissect_train_microbatch',
+            '_dissect_train_steps',
+            '_dissect_val_phase',
+            '_dissect_head_and_cfg',
+            '_dissect_scatter_commit',
+            '_dissect_decode_step_random',
+            '_dissect_decode_step_confidence',
+            '_run_decode_dissection_step',
+            '_dissect_decode_passes',
+        )
+        for name in removed_shadows:
+            self.assertFalse(hasattr(eprof, name), f'Deleted shadow function {name!r} still present')
+
+    def test_objective_accumulate_step_numerical_gradient_and_bucket_parity_under_timer(self) -> None:
         import copy
+        import torch
+        import ettin_mdlm_objective as eobj
+        from phase_timer import DevicePhaseTimer
+
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=4, n_val=2)
+        batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
+        step_batch, _, _ = batcher.assemble(ds['train_x'][:4], ds['train_w'][:4])
+
+        for ce_chunk_tokens in (0, 17):
+            for timer_kind in ('recording', 'device'):
+                torch.manual_seed(101 + ce_chunk_tokens)
+                m_plain = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+                m_timed = copy.deepcopy(m_plain)
+                obj = eobj.EttinMdlmObjective(
+                    batcher, device=torch.device('cpu'), use_amp_bf16=False,
+                    loss_weighting='inv_t', ce_chunk_tokens=ce_chunk_tokens,
+                )
+                acc_plain = eobj.LossAccumulator()
+                acc_timed = eobj.LossAccumulator()
+                timer = (
+                    _RecordingPhaseTimer()
+                    if timer_kind == 'recording'
+                    else DevicePhaseTimer(torch.device('cpu'))
+                )
+
+                res_plain = obj.accumulate_step(
+                    m_plain, step_batch, micro_batch=2,
+                    generator=torch.Generator().manual_seed(77),
+                    acc=acc_plain, backward=True, track_strata=True, timer=None,
+                )
+                res_timed = obj.accumulate_step(
+                    m_timed, step_batch, micro_batch=2,
+                    generator=torch.Generator().manual_seed(77),
+                    acc=acc_timed, backward=True, track_strata=True, timer=timer,
+                )
+                self.assertEqual(res_plain.finite, res_timed.finite)
+                self.assertEqual(res_plain.loss, res_timed.loss)
+                self.assertEqual(res_plain.unweighted_ce, res_timed.unweighted_ce)
+                self.assertEqual(res_plain.value_ce, res_timed.value_ce)
+                self.assertEqual(res_plain.pad_ce, res_timed.pad_ce)
+                self.assertEqual(res_plain.masked_count, res_timed.masked_count)
+                self.assertEqual(res_plain.eligible_count, res_timed.eligible_count)
+                self.assertEqual(res_plain.metrics, res_timed.metrics)
+                self.assertEqual(acc_plain.finalize(), acc_timed.finalize())
+                for (name, p_plain), (_, p_timed) in zip(
+                    m_plain.named_parameters(), m_timed.named_parameters(), strict=True
+                ):
+                    assert p_plain.grad is not None and p_timed.grad is not None, f'missing grad on {name}'
+                    self.assertTrue(
+                        torch.equal(p_plain.grad, p_timed.grad),
+                        f'grad drift with {timer_kind} timer on {name} (ce_chunk_tokens={ce_chunk_tokens})',
+                    )
+                for expected_span in (
+                    'noise_and_mask_prep',
+                    'h2d_transfer',
+                    'modernbert_backbone_fwd',
+                    'lm_head_and_ce_fwd',
+                    'backward',
+                    'loss_sync_and_stratum_bucketing',
+                ):
+                    self.assertGreater(
+                        timer.counts.get(expected_span, 0), 0,
+                        f'missing span {expected_span!r} for ce_chunk_tokens={ce_chunk_tokens}',
+                    )
+
+        # Zero-masked micro-batch (fixed_t=0.0) under chunked CE with timer attached stays finite with zero grads.
+        m_zero = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        obj_zero = eobj.EttinMdlmObjective(
+            batcher, device=torch.device('cpu'), use_amp_bf16=False, loss_weighting='uniform', ce_chunk_tokens=8,
+        )
+        zero_timer = _RecordingPhaseTimer()
+        res_zero = obj_zero.accumulate_step(
+            m_zero, step_batch.slice(0, 2), micro_batch=2, backward=True, fixed_t=0.0, timer=zero_timer,
+        )
+        self.assertTrue(res_zero.finite)
+        self.assertEqual(res_zero.loss, 0.0)
+        self.assertEqual(res_zero.masked_count, 0)
+        self.assertGreater(zero_timer.counts.get('lm_head_and_ce_fwd', 0), 0)
+        self.assertGreater(zero_timer.counts.get('backward', 0), 0)
+        for name, param in m_zero.named_parameters():
+            assert param.grad is not None, f'expected zero grad on {name}'
+            self.assertEqual(float(param.grad.abs().max().item()), 0.0)
+
+    def test_opt_sweep_routes_chunked_and_baseline_variants_through_objective_accumulate_step(self) -> None:
+        from unittest import mock
         import torch
         import ettin_mdlm_objective as eobj
 
         tok = FakeEttinTokenizer()
         ds = _make_dataset(n_train=4, n_val=2)
         batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
-        batch, _, _ = batcher.assemble(ds['train_x'][:4], ds['train_w'][:4])
-        m_full = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
-        m_chunk = copy.deepcopy(m_full)
-        t_vals = torch.tensor([0.25, 0.50, 0.75, 0.90], dtype=torch.float32)
-        u_mask = torch.Generator().manual_seed(7)
-        u = torch.rand(batch.input_ids.shape, generator=u_mask, dtype=torch.float32)
-
-        out = eobj.compute_mdlm_loss(
-            m_full, batch, mask_id=batcher.mask_id, t_values=t_vals, u_mask=u, loss_weighting='inv_t',
-        )
-        out.loss.backward()
-        chunk_loss = eprof.chunked_lm_head_ce_backward(
-            m_chunk, batch, mask_id=batcher.mask_id, t_values=t_vals, u_mask=u,
-            use_amp_bf16=False, loss_weighting='inv_t', chunk_tokens=17,
-        )
-        self.assertAlmostEqual(float(out.loss.item()), chunk_loss, places=5)
-        for (name, p_full), (_, p_chunk) in zip(m_full.named_parameters(), m_chunk.named_parameters(), strict=True):
-            assert p_full.grad is not None and p_chunk.grad is not None, f'missing grad for {name}'
-            self.assertTrue(
-                torch.allclose(p_full.grad, p_chunk.grad, rtol=1e-4, atol=1e-4),
-                f'grad mismatch on {name}: max_diff={float((p_full.grad - p_chunk.grad).abs().max().item())}',
-            )
-
-    def test_chunked_lm_head_ce_backward_handles_zero_masked_and_backbone_fn(self) -> None:
-        import torch
-
-        tok = FakeEttinTokenizer()
-        ds = _make_dataset(n_train=2, n_val=2)
-        batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
-        batch, _, _ = batcher.assemble(ds['train_x'][:2], ds['train_w'][:2])
         model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
-
-        # u_mask=1.0 with t=0.0 produces zero masked tokens.
-        loss_zero = eprof.chunked_lm_head_ce_backward(
-            model, batch, mask_id=batcher.mask_id,
-            t_values=torch.zeros(2, dtype=torch.float32),
-            u_mask=torch.ones(batch.input_ids.shape, dtype=torch.float32),
-            use_amp_bf16=False, loss_weighting='uniform', chunk_tokens=8,
+        cfg = eprof.ProfileConfig(
+            scale='17m', init_mode='random', table_path='synthetic', out_dir='.', device='cpu',
+            global_attn_every_n_layers=None, train_warmup_steps=1, train_timing_steps=1,
+            ce_chunk_tokens=16, smoke=True,
         )
-        self.assertEqual(loss_zero, 0.0)
 
-        called = [0]
+        seen_chunks: list[int] = []
+        orig_accumulate = eobj.EttinMdlmObjective.accumulate_step
 
-        def _backbone(ids, mask):
-            called[0] += 1
-            return model.model(input_ids=ids, attention_mask=mask).last_hidden_state
+        def _spy_accumulate(self_obj, *args, **kwargs):
+            seen_chunks.append(int(self_obj.ce_chunk_tokens))
+            return orig_accumulate(self_obj, *args, **kwargs)
 
-        loss_uni = eprof.chunked_lm_head_ce_backward(
-            model, batch, mask_id=batcher.mask_id,
-            t_values=torch.full((2,), 0.5, dtype=torch.float32),
-            u_mask=torch.zeros(batch.input_ids.shape, dtype=torch.float32),
-            use_amp_bf16=False, loss_weighting='uniform', chunk_tokens=16, backbone_fn=_backbone,
-        )
-        self.assertEqual(called[0], 1)
-        self.assertGreater(loss_uni, 0.0)
+        with mock.patch.object(eobj.EttinMdlmObjective, 'accumulate_step', _spy_accumulate):
+            row_full = eprof._benchmark_one_opt_variant(
+                model, batcher, ds['train_x'], ds['train_w'], cfg,
+                device=torch.device('cpu'), label='Baseline full LM-head cross-entropy',
+                batch_size=2, weights_dtype='float32', use_amp_bf16=False,
+                use_chunked_ce=False, use_compile=False, full_train_rows=4,
+            )
+            row_chunk = eprof._benchmark_one_opt_variant(
+                model, batcher, ds['train_x'], ds['train_w'], cfg,
+                device=torch.device('cpu'), label='Chunked LM-head cross-entropy',
+                batch_size=2, weights_dtype='float32', use_amp_bf16=False,
+                use_chunked_ce=True, use_compile=False, full_train_rows=4,
+            )
+        self.assertFalse(row_full['oom'])
+        self.assertFalse(row_chunk['oom'])
+        self.assertFalse(row_full['chunked_ce'])
+        self.assertTrue(row_chunk['chunked_ce'])
+        self.assertIn(0, seen_chunks)
+        self.assertIn(16, seen_chunks)
 
     def test_train_timing_runs_outside_cuda_memory_snapshot(self) -> None:
         import contextlib
@@ -433,25 +575,111 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         self.assertTrue(timed_inside_snapshot)
         self.assertFalse(any(timed_inside_snapshot))
 
-    def test_dissect_decode_passes_scales_per_step_cost_and_unmasks_all_slots(self) -> None:
+    def test_sampler_max_steps_decode_parity_and_subset_projection(self) -> None:
         import torch
+        import ettin_mdlm_sample as esample
 
         tok = FakeEttinTokenizer()
         batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
-        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id).eval()
+
+        cond = torch.from_numpy(batcher.blank_canvas_ids(0.53)).unsqueeze(0).expand(2, -1)
+        uncond = torch.from_numpy(batcher.blank_canvas_ids(None)).unsqueeze(0).expand(2, -1)
+        row_seeds = [101, 102]
+
+        # 1. Bit-for-bit decode parity under _RecordingPhaseTimer for both confidence-order (CFG) and random-order.
+        for order, use_uncond, guidance in (('confidence', True, 2.0), ('random', False, 1.0)):
+            for steps, max_steps in ((4, None), (324, 3)):
+                timer = _RecordingPhaseTimer()
+                res_plain = esample.sample_ettin_mdlm(
+                    model, cond, batcher.slot_indices, mask_id=batcher.mask_id,
+                    canvas_uncond=(uncond if use_uncond else None), guidance=guidance,
+                    temperature=1.0, steps=steps, max_steps=max_steps, row_seeds=row_seeds,
+                    decoding_order=order, timer=None,
+                )
+                res_timed = esample.sample_ettin_mdlm(
+                    model, cond, batcher.slot_indices, mask_id=batcher.mask_id,
+                    canvas_uncond=(uncond if use_uncond else None), guidance=guidance,
+                    temperature=1.0, steps=steps, max_steps=max_steps, row_seeds=row_seeds,
+                    decoding_order=order, timer=timer,
+                )
+                expected_steps = steps if max_steps is None else max_steps
+                self.assertEqual(res_plain.steps_run, expected_steps)
+                self.assertEqual(res_timed.steps_run, expected_steps)
+                self.assertTrue(torch.equal(res_plain.ids, res_timed.ids), f'ids mismatch ({order}, {steps}, {max_steps})')
+                self.assertTrue(torch.equal(res_plain.commit_rank, res_timed.commit_rank))
+                self.assertTrue(torch.equal(res_plain.commit_step, res_timed.commit_step))
+                for bucket in (
+                    'decode_backbone_fwd',
+                    'decode_lm_head_and_cfg',
+                    'decode_vectorized_sampling',
+                    'decode_topk_scatter',
+                ):
+                    self.assertEqual(
+                        timer.counts.get(bucket, 0), expected_steps,
+                        f'expected exactly 1 span per step for {bucket!r} (order={order})',
+                    )
+
+        # 2. Prefix exactness: max_steps=2 on 324-pass schedule matches the first 2 commits of max_steps=4.
+        prefix2 = esample.sample_ettin_mdlm(
+            model, cond, batcher.slot_indices, mask_id=batcher.mask_id,
+            canvas_uncond=uncond, guidance=2.0, steps=324, max_steps=2,
+            row_seeds=row_seeds, decoding_order='confidence',
+        )
+        prefix4 = esample.sample_ettin_mdlm(
+            model, cond, batcher.slot_indices, mask_id=batcher.mask_id,
+            canvas_uncond=uncond, guidance=2.0, steps=324, max_steps=4,
+            row_seeds=row_seeds, decoding_order='confidence',
+        )
+        committed_in_2 = prefix2.commit_step >= 0
+        self.assertTrue(torch.equal(committed_in_2.sum(dim=1), torch.tensor([2, 2])))
+        self.assertTrue(torch.equal(prefix2.commit_rank[committed_in_2], prefix4.commit_rank[committed_in_2]))
+        slot_idx = torch.as_tensor(batcher.slot_indices, dtype=torch.long)
+        self.assertTrue(
+            torch.equal(prefix2.ids.index_select(1, slot_idx)[committed_in_2], prefix4.ids.index_select(1, slot_idx)[committed_in_2])
+        )
+
+        # 3. max_steps=0 no-op and negative max_steps validation.
+        zero_res = esample.sample_ettin_mdlm(
+            model, cond, batcher.slot_indices, mask_id=batcher.mask_id, steps=324, max_steps=0, row_seeds=row_seeds,
+        )
+        self.assertEqual(zero_res.steps_run, 0)
+        self.assertTrue(torch.equal(zero_res.ids, cond))
+        with self.assertRaises(ValueError):
+            esample.sample_ettin_mdlm(
+                model, cond, batcher.slot_indices, mask_id=batcher.mask_id, steps=324, max_steps=-1,
+            )
+
+        # 4. Subset-then-scale decode projection scales per-step buckets to 324 passes, unmasks all slots before judging,
+        # and leaves decode_d2h_and_showdown_judge unscaled.
         seen_pastes: list[str] = []
 
         def _record_validate(paste: str) -> str | None:
             seen_pastes.append(paste)
             return None
 
-        comp = eprof._dissect_decode_passes(
+        fixed_timer = _RecordingPhaseTimer(
+            initial_keys=eprof._DECODE_COMPONENT_KEYS,
+            durations_ms={
+                'decode_backbone_fwd': 5.0,
+                'decode_lm_head_and_cfg': 2.0,
+                'decode_vectorized_sampling': 1.0,
+                'decode_topk_scatter': 1.0,
+                'decode_d2h_and_showdown_judge': 12.0,
+            },
+        )
+        comp = eprof._measure_decode_component_breakdown(
             model, batcher, _record_validate, device=torch.device('cpu'), use_amp_bf16=False,
-            ask=None, guidance=1.0, batch_size=2, steps=4, seed=0, full_steps=40,
+            ask=None, guidance=1.0, batch_size=2, steps=324, max_steps=4, seed=0,
+            full_steps=324, decoding_order='random', timer=fixed_timer,
         )
         self.assertEqual(comp['steps'], 4)
-        self.assertEqual(comp['scaled_to_steps'], 40)
-        self.assertIn('judge_ms_per_team', comp)
+        self.assertEqual(comp['scaled_to_steps'], 324)
+        self.assertEqual(comp['decoding_order'], 'random')
+        self.assertEqual(fixed_timer.counts['decode_backbone_fwd'], 4)
+        self.assertAlmostEqual(comp['judge_ms_per_team'], 6.0, places=3)
+        self.assertAlmostEqual(comp['components']['decode_d2h_and_showdown_judge']['ms'], 12.0, places=3)
+        self.assertAlmostEqual(comp['components']['decode_backbone_fwd']['ms'], 5.0 * 4 * (324.0 / 4.0), places=3)
         self.assertAlmostEqual(sum(v['share_pct'] for v in comp['components'].values()), 100.0, delta=0.2)
         for paste in seen_pastes:
             self.assertNotIn('[MASK]', paste)
@@ -595,22 +823,182 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         self.assertGreater(len(populated_opt.state), 0)
         self.assertEqual(len(opt.state), 0)
 
-    def test_dissect_val_phase_scales_strata_without_scaling_shuffle(self) -> None:
+    def test_val_timing_seam_parity_and_subset_stratum_scaling(self) -> None:
         import torch
         import ettin_mdlm_objective as eobj
 
         tok = FakeEttinTokenizer()
         ds = _make_dataset(n_train=4, n_val=4)
         batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
-        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id).eval()
+
+        # 1. Exact validation parity under _RecordingPhaseTimer for both cached & uncached, chunked & unchunked.
+        for use_cache in (True, False):
+            for ce_chunk_tokens in (0, 17):
+                obj = eobj.EttinMdlmObjective(
+                    batcher, device=torch.device('cpu'), use_amp_bf16=False, ce_chunk_tokens=ce_chunk_tokens,
+                )
+                timer = _RecordingPhaseTimer()
+                val_plain = obj.evaluate_val(
+                    model, ds['val_x'], ds['val_w'], batch_size=2, strata_t=(0.25, 0.75),
+                    shuffle_slots=False, use_cache=use_cache, timer=None,
+                )
+                val_timed = obj.evaluate_val(
+                    model, ds['val_x'], ds['val_w'], batch_size=2, strata_t=(0.25, 0.75),
+                    shuffle_slots=False, use_cache=use_cache, timer=timer,
+                )
+                self.assertEqual(val_plain, val_timed)
+                self.assertGreater(timer.counts.get('val_h2d_transfer', 0), 0)
+                self.assertGreater(timer.counts.get('val_model_fwd_and_ce', 0), 0)
+                if use_cache:
+                    self.assertEqual(timer.counts.get('val_cache_lookup', 0), 1)
+                self.assertNotIn('lm_head_and_ce_fwd', timer.counts)
+
+        # 2. Subset-then-scale validation projection scales H2D + forward/CE by 8x while leaving cache lookup unscaled.
         obj = eobj.EttinMdlmObjective(batcher, device=torch.device('cpu'), use_amp_bf16=False)
-        comp = eprof._dissect_val_phase(
-            model, batcher, obj, ds['val_x'], ds['val_w'], batch_size=2,
+        fixed_timer = _RecordingPhaseTimer(
+            initial_keys=eprof._VAL_COMPONENT_KEYS,
+            durations_ms={'val_cache_lookup': 10.0, 'val_h2d_transfer': 2.0, 'val_model_fwd_and_ce': 8.0},
+        )
+        comp = eprof._measure_val_component_breakdown(
+            model, obj, ds['val_x'], ds['val_w'], batch_size=2,
             strata_t=(0.25,), val_slots=False, val_moves=False, full_strata=8,
+            timer=fixed_timer,
         )
         self.assertEqual(comp['strata'], 1)
         self.assertEqual(comp['scaled_to_strata'], 8)
+        self.assertAlmostEqual(comp['components']['val_cache_lookup']['ms'], 10.0, places=3)
+        self.assertAlmostEqual(comp['components']['val_h2d_transfer']['ms'], 2.0 * 2 * 8.0, places=3)
+        self.assertAlmostEqual(comp['components']['val_model_fwd_and_ce']['ms'], 8.0 * 2 * 8.0, places=3)
         self.assertAlmostEqual(sum(v['share_pct'] for v in comp['components'].values()), 100.0, delta=0.2)
+
+    def test_timer_none_zero_overhead_sync_safety_and_public_helpers(self) -> None:
+        from unittest import mock
+        import torch
+        import cuda_vram_autotune as vram_tune
+        import ettin_mdlm_objective as eobj
+        import ettin_mdlm_sample as esample
+        import phase_timer
+
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=4, n_val=2)
+        batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
+        model = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
+        obj = eobj.EttinMdlmObjective(batcher, device=torch.device('cpu'), use_amp_bf16=False, ce_chunk_tokens=16)
+        step_batch, _, _ = batcher.assemble(ds['train_x'][:4], ds['train_w'][:4])
+        cond = torch.from_numpy(batcher.blank_canvas_ids(None)).unsqueeze(0).expand(2, -1)
+        obj.prepare_val_cache(ds['val_x'], ds['val_w'], strata_t=(0.25,))
+
+        def _sync_call_count(prof: torch.profiler.profile) -> int:
+            rows = [
+                {'name': str(ev.key), 'count': int(ev.count)}
+                for ev in prof.key_averages()
+                if eprof._is_sync_op(str(ev.key))
+            ]
+            return eprof._count_sync_calls(rows)
+
+        with (
+            mock.patch.object(
+                phase_timer.DevicePhaseTimer, 'span', side_effect=AssertionError('unexpected timer span'),
+            ) as span_spy,
+            mock.patch.object(
+                phase_timer, 'sync_device', side_effect=AssertionError('unexpected sync_device'),
+            ) as sync_spy,
+        ):
+            with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof_train:
+                res = obj.accumulate_step(
+                    model, step_batch, micro_batch=2, generator=torch.Generator().manual_seed(5),
+                    backward=True, track_strata=True, materialize_metrics=False, timer=None,
+                )
+            self.assertTrue(res.finite)
+            with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof_val:
+                _ = obj.evaluate_val(model, ds['val_x'], ds['val_w'], batch_size=2, strata_t=(0.25,), timer=None)
+            with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof_sample_none:
+                _ = esample.sample_ettin_mdlm(
+                    model, cond, batcher.slot_indices, mask_id=batcher.mask_id,
+                    steps=2, row_seeds=[1, 2], decoding_order='random', timer=None,
+                )
+            span_spy.assert_not_called()
+            sync_spy.assert_not_called()
+
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as prof_sample_rec:
+            _ = esample.sample_ettin_mdlm(
+                model, cond, batcher.slot_indices, mask_id=batcher.mask_id,
+                steps=2, row_seeds=[1, 2], decoding_order='random', timer=_RecordingPhaseTimer(),
+            )
+
+        self.assertLessEqual(_sync_call_count(prof_train), 3)
+        self.assertEqual(_sync_call_count(prof_val), 0)
+        self.assertEqual(_sync_call_count(prof_sample_none), _sync_call_count(prof_sample_rec))
+
+        # Public utility helpers promoted out of private module internals.
+        sliced_x, sliced_w = etrain.tile_rows(ds['train_x'], ds['train_w'], 2)
+        self.assertEqual((len(sliced_x), len(sliced_w)), (2, 2))
+        tiled_x, tiled_w = etrain.tile_rows(ds['train_x'][:2], ds['train_w'][:2], 5)
+        self.assertEqual((len(tiled_x), len(tiled_w)), (5, 5))
+        self.assertTrue(np.array_equal(tiled_x[0], tiled_x[2]))
+        self.assertTrue(vram_tune.is_cuda_oom(torch.OutOfMemoryError('CUDA out of memory')))
+        self.assertTrue(vram_tune.is_cuda_oom(RuntimeError('CUDA out of memory while allocating')))
+        self.assertFalse(vram_tune.is_cuda_oom(RuntimeError('unrelated inductor failure')))
+
+    def test_cuda_device_phase_timer_parity_for_objective_val_and_sampler(self) -> None:
+        import copy
+        import torch
+        import ettin_mdlm_objective as eobj
+        import ettin_mdlm_sample as esample
+        from phase_timer import DevicePhaseTimer
+
+        if not torch.cuda.is_available():
+            self.skipTest('requires CUDA')
+
+        dev = torch.device('cuda')
+        tok = FakeEttinTokenizer()
+        ds = _make_dataset(n_train=4, n_val=2)
+        batcher = edata.EttinFastBatcher(tok, edata.load_regmb_vocab(VOCAB_PATH))
+        step_batch, _, _ = batcher.assemble(ds['train_x'][:4], ds['train_w'][:4])
+
+        torch.manual_seed(2026)
+        m_plain = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id).to(dev)
+        m_timed = copy.deepcopy(m_plain)
+        obj = eobj.EttinMdlmObjective(batcher, device=dev, use_amp_bf16=False, ce_chunk_tokens=16)
+
+        train_timer = DevicePhaseTimer(dev)
+        r_plain = obj.accumulate_step(
+            m_plain, step_batch, micro_batch=2, generator=torch.Generator(device=dev).manual_seed(7),
+            backward=True, track_strata=True, timer=None,
+        )
+        r_timed = obj.accumulate_step(
+            m_timed, step_batch, micro_batch=2, generator=torch.Generator(device=dev).manual_seed(7),
+            backward=True, track_strata=True, timer=train_timer,
+        )
+        self.assertEqual(r_plain.loss, r_timed.loss)
+        for (_, p1), (_, p2) in zip(m_plain.named_parameters(), m_timed.named_parameters(), strict=True):
+            assert p1.grad is not None and p2.grad is not None
+            self.assertTrue(torch.equal(p1.grad, p2.grad))
+        self.assertGreater(train_timer.totals_ms['modernbert_backbone_fwd'], 0.0)
+
+        val_timer = DevicePhaseTimer(dev)
+        v_plain = obj.evaluate_val(m_plain, ds['val_x'], ds['val_w'], batch_size=2, strata_t=(0.25,), timer=None)
+        v_timed = obj.evaluate_val(m_plain, ds['val_x'], ds['val_w'], batch_size=2, strata_t=(0.25,), timer=val_timer)
+        self.assertEqual(v_plain, v_timed)
+        self.assertGreater(val_timer.totals_ms['val_model_fwd_and_ce'], 0.0)
+
+        cond = torch.from_numpy(batcher.blank_canvas_ids(0.53)).to(dev).unsqueeze(0).expand(2, -1)
+        uncond = torch.from_numpy(batcher.blank_canvas_ids(None)).to(dev).unsqueeze(0).expand(2, -1)
+        for order, use_u, g in (('confidence', True, 2.0), ('random', False, 1.0)):
+            dec_timer = DevicePhaseTimer(dev)
+            s_plain = esample.sample_ettin_mdlm(
+                m_plain.eval(), cond, batcher.slot_indices, mask_id=batcher.mask_id,
+                canvas_uncond=(uncond if use_u else None), guidance=g, steps=324, max_steps=2,
+                row_seeds=[11, 12], decoding_order=order, timer=None,
+            )
+            s_timed = esample.sample_ettin_mdlm(
+                m_plain.eval(), cond, batcher.slot_indices, mask_id=batcher.mask_id,
+                canvas_uncond=(uncond if use_u else None), guidance=g, steps=324, max_steps=2,
+                row_seeds=[11, 12], decoding_order=order, timer=dec_timer,
+            )
+            self.assertTrue(torch.equal(s_plain.ids, s_timed.ids))
+            self.assertEqual(dec_timer.counts['decode_topk_scatter'], 2)
 
     def test_format_markdown_sanitizes_multiline_errors_and_init_mode(self) -> None:
         fake_receipt = {
