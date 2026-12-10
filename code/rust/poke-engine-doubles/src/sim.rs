@@ -833,7 +833,7 @@ fn effective_move_type(dex: &Dex, state: &BattleState, atk: &Mon, mv: &MoveData)
             return TYPE_ROCK;
         }
     }
-    if mv.id == "weatherball" && state.weather != WEATHER_NONE {
+    if mv.tag == MoveTag::WeatherBall && state.weather != WEATHER_NONE {
         return match state.weather {
             WEATHER_SUN => TYPE_FIRE,
             WEATHER_RAIN => TYPE_WATER,
@@ -884,21 +884,21 @@ pub fn compute_damage(
         }
     }
 
-    match mv.id.as_str() {
-        "weatherball" if state.weather != WEATHER_NONE => {
+    match mv.tag {
+        MoveTag::WeatherBall if state.weather != WEATHER_NONE => {
             bp = 100.0;
         }
-        "lastrespects" => {
+        MoveTag::LastRespects => {
             let fainted = (0..state.sides[atk_side].mon_count as usize)
                 .filter(|&i| !state.sides[atk_side].mons[i].alive())
                 .count();
             bp = 50.0 + 50.0 * (fainted as f32);
         }
-        "facade" if atk.status != STATUS_NONE => bp *= 2.0,
-        "acrobatics" if matches!(atk.item, Item::None | Item::Consumed) => bp *= 2.0,
-        "knockoff" if !matches!(def.item, Item::None | Item::Consumed | Item::MegaStone | Item::OgerponMask) => bp *= 1.5,
-        "expandingforce" if state.terrain == TERRAIN_PSYCHIC && atk.is_grounded(state.gravity > 0) => bp *= 1.5,
-        "lowkick" | "grassknot" => {
+        MoveTag::Facade if atk.status != STATUS_NONE => bp *= 2.0,
+        MoveTag::Acrobatics if matches!(atk.item, Item::None | Item::Consumed) => bp *= 2.0,
+        MoveTag::KnockOff if !matches!(def.item, Item::None | Item::Consumed | Item::MegaStone | Item::OgerponMask) => bp *= 1.5,
+        MoveTag::ExpandingForce if state.terrain == TERRAIN_PSYCHIC && atk.is_grounded(state.gravity > 0) => bp *= 1.5,
+        MoveTag::LowKick | MoveTag::GrassKnot => {
             let w = dex.species[def.species_id as usize].weight_hg;
             bp = if w < 100 { 20.0 }
                 else if w < 250 { 40.0 }
@@ -911,7 +911,7 @@ pub fn compute_damage(
     }
     if mv.move_type == TYPE_NORMAL
         && !(mv.is_tera_blast && atk.terastallized)
-        && !(mv.id == "weatherball" && state.weather != WEATHER_NONE)
+        && !(mv.tag == MoveTag::WeatherBall && state.weather != WEATHER_NONE)
         && matches!(
             atk.ability,
             Ability::Pixilate | Ability::Aerilate | Ability::Refrigerate | Ability::Galvanize
@@ -1000,7 +1000,7 @@ pub fn compute_damage(
     }
     if def.is_grounded(state.gravity > 0) {
         if state.terrain == TERRAIN_MISTY && mtype == TYPE_DRAGON { bp *= 0.5; }
-        if state.terrain == TERRAIN_GRASSY && matches!(mv.id.as_str(), "earthquake" | "bulldoze") { bp *= 0.5; }
+        if state.terrain == TERRAIN_GRASSY && matches!(mv.tag, MoveTag::Earthquake | MoveTag::Bulldoze) { bp *= 0.5; }
     }
 
     // Gen 9 Terastallization 60 BP floor for matching Tera-type single-hit non-priority moves
@@ -1120,7 +1120,7 @@ pub fn compute_damage(
         }
     }
     dmg *= eff;
-    if is_phys && atk.status == STATUS_BRN && atk.ability != Ability::Guts && mv.id != "facade" {
+    if is_phys && atk.status == STATUS_BRN && atk.ability != Ability::Guts && mv.tag != MoveTag::Facade {
         dmg *= 0.5;
     }
     // Doubles screens (2/3)
@@ -1480,20 +1480,20 @@ fn execute_move(
                 false
             }
         };
-        if (mv.id == "solarbeam" || mv.id == "solarblade")
+        if matches!(mv.tag, MoveTag::SolarBeam | MoveTag::SolarBlade)
             && state.weather != WEATHER_SUN
             && state.sides[side_idx].mons[a_idx].ability != Ability::MegaSol
             && !consume_power_herb(&mut state.sides[side_idx].mons[a_idx])
         {
             return;
         }
-        if mv.id == "electroshot" && state.weather != WEATHER_RAIN {
+        if mv.tag == MoveTag::ElectroShot && state.weather != WEATHER_RAIN {
             apply_boost(&mut state.sides[side_idx].mons[a_idx], 2, 1, true);
             if !consume_power_herb(&mut state.sides[side_idx].mons[a_idx]) {
                 return;
             }
         }
-        if !dex.format.is_champions && mv.id == "meteorbeam" {
+        if !dex.format.is_champions && mv.tag == MoveTag::MeteorBeam {
             apply_boost(&mut state.sides[side_idx].mons[a_idx], 2, 1, true);
             if !consume_power_herb(&mut state.sides[side_idx].mons[a_idx]) {
                 return;

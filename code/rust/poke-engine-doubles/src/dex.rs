@@ -592,9 +592,53 @@ pub struct SecondaryData {
     pub has_self_boost: bool,
 }
 
+/// Moves the simulator special-cases by name, resolved once at dex load so the hot path compares
+/// one byte instead of the move's id string.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MoveTag {
+    None,
+    WeatherBall,
+    LastRespects,
+    Facade,
+    Acrobatics,
+    KnockOff,
+    ExpandingForce,
+    LowKick,
+    GrassKnot,
+    Earthquake,
+    Bulldoze,
+    SolarBeam,
+    SolarBlade,
+    ElectroShot,
+    MeteorBeam,
+}
+
+impl MoveTag {
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "weatherball" => MoveTag::WeatherBall,
+            "lastrespects" => MoveTag::LastRespects,
+            "facade" => MoveTag::Facade,
+            "acrobatics" => MoveTag::Acrobatics,
+            "knockoff" => MoveTag::KnockOff,
+            "expandingforce" => MoveTag::ExpandingForce,
+            "lowkick" => MoveTag::LowKick,
+            "grassknot" => MoveTag::GrassKnot,
+            "earthquake" => MoveTag::Earthquake,
+            "bulldoze" => MoveTag::Bulldoze,
+            "solarbeam" => MoveTag::SolarBeam,
+            "solarblade" => MoveTag::SolarBlade,
+            "electroshot" => MoveTag::ElectroShot,
+            "meteorbeam" => MoveTag::MeteorBeam,
+            _ => MoveTag::None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MoveData {
     pub id: String,
+    pub tag: MoveTag,
     pub move_type: u8,
     pub category: Category,
     pub base_power: u16,
@@ -1006,6 +1050,7 @@ impl Dex {
         let mut move_by_id = HashMap::with_capacity(raw.moves.len());
         moves.push(MoveData {
             id: "struggle".into(),
+            tag: MoveTag::None,
             move_type: TYPE_NONE,
             category: Category::Physical,
             base_power: 50,
@@ -1217,6 +1262,7 @@ impl Dex {
             let idx = moves.len() as u16;
             moves.push(MoveData {
                 id: k.clone(),
+                tag: MoveTag::from_id(&k),
                 move_type: parse_type(&rm.move_type),
                 category,
                 base_power: rm.base_power,
