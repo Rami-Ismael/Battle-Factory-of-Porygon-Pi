@@ -88,7 +88,7 @@ def provenance(bin=None, dex=None, spreads=None, runtime=None, format_id=None):
     dex = dex or defs["dex"]
     spreads = spreads or defs["spreads"]
     runtime = runtime or RUNTIME
-    for p, what in ((bin, "Rust engine binary (cargo build --release in code/rust/poke-engine-doubles)"),
+    for p, what in ((bin, "Rust engine binary (python3 code/scripts/build_engine.py)"),
                     (dex, f"regulation dex JSON ({Path(dex).name})"),
                     (spreads, f"spreads dataset ({Path(spreads).name})"),
                     (runtime, "Showdown runtime")):

@@ -338,12 +338,26 @@ impl SlotNode {
     }
 }
 
-fn ucb_pick_slot(list: &[OptStat], parent_visits: u32, taken: Option<SlotAction>, rng: &mut Rng) -> usize {
+/// `ln` of a node's visit count, shared by the four slot picks made at that node.
+#[inline]
+fn ucb_ln(parent_visits: u32) -> f32 {
+    (parent_visits.max(1) as f32).ln()
+}
+
+/// True when `taken` can rule out a partner option (see `SlotAction::compatible`): only a switch,
+/// a Mega Evolution or a Terastallization can clash with the partner's pick.
+#[inline]
+fn can_clash(taken: Option<SlotAction>) -> bool {
+    matches!(taken, Some(t) if t.switch_target().is_some() || t.is_mega() || t.is_tera())
+}
+
+fn ucb_pick_slot(list: &[OptStat], ln_n: f32, taken: Option<SlotAction>, rng: &mut Rng) -> usize {
     let mut best = 0usize;
     let mut best_s = f32::NEG_INFINITY;
     let mut unvisited = [0usize; MAX_SLOT_OPTIONS];
     let mut u_len = 0usize;
-    let ln_n = (parent_visits.max(1) as f32).ln();
+    let taken = if can_clash(taken) { taken } else { None };
+    let two_ln = 2.0 * ln_n;
     for (i, o) in list.iter().enumerate() {
         if let Some(t) = taken {
             if !SlotAction::compatible(o.action, t) {
@@ -357,11 +371,12 @@ fn ucb_pick_slot(list: &[OptStat], parent_visits: u32, taken: Option<SlotAction>
             }
             continue;
         }
-        let s = (o.w / o.n as f32) + (2.0 * ln_n / o.n as f32).sqrt();
-        if s > best_s {
-            best_s = s;
-            best = i;
-        }
+        let s = (o.w / o.n as f32) + (two_ln / o.n as f32).sqrt();
+        // Selects instead of a branch: which option leads is close to random, so a branch here
+        // mispredicts often.
+        let better = s > best_s;
+        best_s = if better { s } else { best_s };
+        best = if better { i } else { best };
     }
     if u_len > 0 {
         unvisited[rng.gen_range(u_len)]
@@ -510,6 +525,39 @@ fn push_opts(arena: &mut Vec<OptStat>, v: &[SlotAction]) -> (u32, u32) {
     (start, v.len() as u32)
 }
 
+/// Writes one side's options for `state` into the arena as they are generated (slot 0's, then
+/// slot 1's: the same arena order as two `push_opts` calls) and returns the two `(start, len)` pairs.
+struct ArenaSink<'a> {
+    arena: &'a mut Vec<OptStat>,
+    spans: [(u32, u32); 2],
+}
+
+impl OptSink for ArenaSink<'_> {
+    #[inline]
+    fn push(&mut self, slot: usize, a: SlotAction) {
+        if self.spans[slot].1 == 0 {
+            // A u32 offset would wrap only after ~4.3 billion options; fail loudly, never alias.
+            self.spans[slot].0 = u32::try_from(self.arena.len()).expect("search tree option arena overflow");
+        }
+        assert!((self.spans[slot].1 as usize) < MAX_SLOT_OPTIONS, "slot option list overflow");
+        self.arena.push(OptStat { action: a, n: 0, w: 0.0 });
+        self.spans[slot].1 += 1;
+    }
+    #[inline]
+    fn is_empty(&self, slot: usize) -> bool {
+        self.spans[slot].1 == 0
+    }
+}
+
+#[inline]
+fn emit_opts(arena: &mut Vec<OptStat>, state: &BattleState, dex: &Dex, side_idx: usize) -> [(u32, u32); 2] {
+    arena.reserve(2 * MAX_SLOT_OPTIONS);
+    let end = arena.len() as u32;
+    let mut sink = ArenaSink { arena, spans: [(end, 0); 2] };
+    slot_options_emit(state, dex, side_idx, &mut sink);
+    sink.spans
+}
+
 #[inline]
 fn opt_list(arena: &[OptStat], (start, len): (u32, u32)) -> &[OptStat] {
     &arena[start as usize..(start + len) as usize]
@@ -614,12 +662,13 @@ fn run_slot_mcts(
             let mut acts = [[SlotAction::Pass; 2]; 2];
             {
                 let nd = nodes[node_idx];
+                let ln_n = ucb_ln(nd.visits);
                 for s in 0..2 {
                     let l0 = opt_list(&arena, nd.slots[s][0]);
                     let l1 = opt_list(&arena, nd.slots[s][1]);
-                    let p0 = ucb_pick_slot(l0, nd.visits, None, rng);
+                    let p0 = ucb_pick_slot(l0, ln_n, None, rng);
                     let a0 = l0[p0].action;
-                    let p1 = ucb_pick_slot(l1, nd.visits, Some(a0), rng);
+                    let p1 = ucb_pick_slot(l1, ln_n, Some(a0), rng);
                     let a1 = l1[p1].action;
                     picks[s] = [p0, p1];
                     acts[s] = [a0, a1];
@@ -640,12 +689,7 @@ fn run_slot_mcts(
                 node_idx = ch as usize;
             } else {
                 let new_idx = nodes.len();
-                let s0 = slot_options_fixed(&st, dex, 0);
-                let s1 = slot_options_fixed(&st, dex, 1);
-                let slots = [
-                    [push_opts(&mut arena, s0[0].as_slice()), push_opts(&mut arena, s0[1].as_slice())],
-                    [push_opts(&mut arena, s1[0].as_slice()), push_opts(&mut arena, s1[1].as_slice())],
-                ];
+                let slots = [emit_opts(&mut arena, &st, dex, 0), emit_opts(&mut arena, &st, dex, 1)];
                 nodes.push(FlatNode { visits: 0, slots });
                 children.insert(child_key, u32::try_from(new_idx).expect("search tree node overflow"));
                 score = Some(match mode {
