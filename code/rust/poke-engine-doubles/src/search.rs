@@ -467,12 +467,13 @@ pub fn run_search(
     seed: u64,
     p1_override: Option<[Vec<SlotAction>; 2]>,
     early_stop: bool,
+    lazy_expand: bool,
 ) -> SearchResult {
     let mut rng = Rng::new(seed);
     match mode {
         SearchMode::FlatMonteCarlo => run_flat_mc(root_state, dex, ms, max_iters, &mut rng, p1_override),
         SearchMode::FoulPlayJoint => run_joint_mcts(root_state, dex, ms, max_iters, &mut rng, p1_override),
-        _ => run_slot_mcts(root_state, dex, mode, ms, max_iters, &mut rng, p1_override, early_stop),
+        _ => run_slot_mcts(root_state, dex, mode, ms, max_iters, &mut rng, p1_override, early_stop, lazy_expand),
     }
 }
 
@@ -516,6 +517,10 @@ struct FlatNode {
     visits: u32,
     slots: [[(u32, u32); 2]; 2],
 }
+
+/// `slots` of a node whose option lists are not built yet (lazy expansion). A real list would
+/// start at `u32::MAX` only in an arena of 4.3 billion options (~50 GB), which a search never reaches.
+const UNEXPANDED: [[(u32, u32); 2]; 2] = [[(u32::MAX, 0); 2]; 2];
 
 #[inline]
 fn push_opts(arena: &mut Vec<OptStat>, v: &[SlotAction]) -> (u32, u32) {
@@ -597,6 +602,11 @@ impl Hasher for FxHasher {
 /// Child table of the whole tree: (parent node, packed picks, child state signature) -> node.
 type ChildTable = HashMap<(u32, u64, u64), u32, BuildHasherDefault<FxHasher>>;
 
+/// Slot MCTS. `lazy_expand` (request field `lazyExpand`, off by default) builds a new node's option
+/// lists on its first revisit, from that visit's state, instead of at creation; most nodes are
+/// scored once and never revisited. The child key (`signature()`) does not cover PP, Choice lock,
+/// Encore, Disable or which bench Pokemon are alive, so the revisit state can list different
+/// options than the creation state would have: `lazy_expand` changes choices.
 fn run_slot_mcts(
     root_state: &BattleState,
     dex: &Dex,
@@ -606,6 +616,7 @@ fn run_slot_mcts(
     rng: &mut Rng,
     p1_override: Option<[Vec<SlotAction>; 2]>,
     early_stop: bool,
+    lazy_expand: bool,
 ) -> SearchResult {
     let use_singles = matches!(mode, SearchMode::FoulPlay | SearchMode::FoulPlayDet);
     // Early stop needs a fixed iteration budget and a deterministic final pick: `foulplay` draws
@@ -661,6 +672,9 @@ fn run_slot_mcts(
             let mut picks = [[0usize; 2]; 2];
             let mut acts = [[SlotAction::Pass; 2]; 2];
             {
+                if lazy_expand && nodes[node_idx].slots[0][0].0 == u32::MAX {
+                    nodes[node_idx].slots = [emit_opts(&mut arena, &st, dex, 0), emit_opts(&mut arena, &st, dex, 1)];
+                }
                 let nd = nodes[node_idx];
                 let ln_n = ucb_ln(nd.visits);
                 for s in 0..2 {
@@ -689,7 +703,11 @@ fn run_slot_mcts(
                 node_idx = ch as usize;
             } else {
                 let new_idx = nodes.len();
-                let slots = [emit_opts(&mut arena, &st, dex, 0), emit_opts(&mut arena, &st, dex, 1)];
+                let slots = if lazy_expand {
+                    UNEXPANDED
+                } else {
+                    [emit_opts(&mut arena, &st, dex, 0), emit_opts(&mut arena, &st, dex, 1)]
+                };
                 nodes.push(FlatNode { visits: 0, slots });
                 children.insert(child_key, u32::try_from(new_idx).expect("search tree node overflow"));
                 score = Some(match mode {
