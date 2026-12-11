@@ -276,3 +276,13 @@ Added at the owner's request (see Deviations). Batch size 512 costs the same per
 Time per step doubles with the batch size, so the L4 is saturated at batch size 256. Only speed was measured; no training or legality run used batch size 512.
 
 The two columns above come from different L4 machines, and the gap between them (about 6% for the bfloat16 arms) is not a batch-size effect. A rerun of the batch size 256 sweep on 2026-12-11 (`weights_mode_sweep_l4_b256_receipt/profile_receipt.json`) timed the master copy at 438.7 s per epoch and the float32 control at 484.4 and 506.4, so batch size 512 is within −2% to +3.5% of batch size 256 per team across arms. The float32 control timed twice in one process differs by 4.5%, which is as large as those differences. In the per-operation breakdown only flash attention costs more per team at batch size 512 (about 8% more, 1.5% of a step); cross-entropy, matrix multiplies and layer norms cost the same.
+
+## Full bfloat16 arm (2026-12-11, NVIDIA L4)
+
+Added after the verdict at the owner's request ("Why not use full bfloat16"), so it is not part of the pre-registered rule. `--weights-mode bf16_full` keeps bfloat16 weights, bfloat16 AdamW moments and a bfloat16 EMA; EMA checkpoints are saved upcast to float32. Same recipe as the five parity runs. Run: `enc_mdlm_full_17m_bf16w_full`.
+
+| Arm | Final `val_loss` | Illegal teams of 2,048 | Illegal share | Difference from pooled control, 95% Newcombe interval | Mean gradient norm, pass 5 | Training seconds per pass | Peak GPU memory allocated |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| bfloat16 weights, AdamW state and EMA (unsafe diagnostic) | 0.35528 | 1,025 | 50.0% | +3.00 (−0.06 to +6.06) | 0.1488 | 175.7 | 9.2 GB |
+
+It fails check 3 (the interval reaches past +5), sits beside the nearest-rounding control, and is no faster than the master copy (174.2 s). Its `val_loss` moved 0.00842 from the start, 56% of the control's 0.01504. The verdict is unchanged.
