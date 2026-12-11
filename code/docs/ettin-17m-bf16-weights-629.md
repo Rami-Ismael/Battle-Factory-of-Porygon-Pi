@@ -263,7 +263,7 @@ What this does not show: the runs trained on 40% of the rows for five passes wit
 
 ## Batch size 512 timing (2026-12-10, NVIDIA L4, one process)
 
-Added at the owner's request (see Deviations). Batch size 512 is no faster per pass than batch size 256, so batch size 256 stays. Source: `weights_mode_sweep_l4_b512/profile_receipt.json`.
+Added at the owner's request (see Deviations). Batch size 512 costs the same per team as batch size 256 within timing noise, so batch size 256 stays. Source: `weights_mode_sweep_l4_b512/profile_receipt.json`.
 
 | Arm | Projected epoch (s), batch size 256 | Projected epoch (s), batch size 512 | ms per step, batch size 512 | Reserved GPU memory, batch size 512 |
 | --- | ---: | ---: | ---: | ---: |
@@ -274,3 +274,5 @@ Added at the owner's request (see Deviations). Batch size 512 is no faster per p
 | Stochastic rounding, bfloat16 weights | 429.7 | 444.6 | 1061.2 | 81.2% |
 
 Time per step doubles with the batch size, so the L4 is saturated at batch size 256. Only speed was measured; no training or legality run used batch size 512.
+
+The two columns above come from different L4 machines, and the gap between them (about 6% for the bfloat16 arms) is not a batch-size effect. A rerun of the batch size 256 sweep on 2026-12-11 (`weights_mode_sweep_l4_b256_receipt/profile_receipt.json`) timed the master copy at 438.7 s per epoch and the float32 control at 484.4 and 506.4, so batch size 512 is within −2% to +3.5% of batch size 256 per team across arms. The float32 control timed twice in one process differs by 4.5%, which is as large as those differences. In the per-operation breakdown only flash attention costs more per team at batch size 512 (about 8% more, 1.5% of a step); cross-entropy, matrix multiplies and layer norms cost the same.
