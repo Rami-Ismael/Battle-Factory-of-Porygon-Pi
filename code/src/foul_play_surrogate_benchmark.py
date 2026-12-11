@@ -76,14 +76,14 @@ def _battle_win_for(rec: dict[str, Any], team_id: int) -> float:
     return 0.0
 
 
-def _read_policy10_evidence(pilot_dir: Path, policy_id: int, pilot_set: set[int], top50_set: set[int]):
+def _read_policy10_evidence(pilot_dir: Path, policy_ids: tuple[int, ...], pilot_set: set[int], top50_set: set[int]):
     games: dict[tuple[int, int], dict[int, tuple[float, int]]] = defaultdict(dict)
     used_dirs = []
     for d in sorted((pilot_dir / "evidence").iterdir()):
         if not d.is_dir():
             continue
         cfg = json.loads((d / "config.json").read_text())
-        if int(cfg.get("policy_id", -1)) != policy_id:
+        if int(cfg.get("policy_id", -1)) not in policy_ids:
             continue
         n_rel = _ingest_evidence_file(d / "battles.jsonl", pilot_set, top50_set, games)
         if n_rel:
@@ -110,11 +110,15 @@ def _ingest_evidence_file(path: Path, pilot_set: set[int], top50_set: set[int], 
     return n_rel
 
 
-def _reconcile_with_sqlite(con, policy_id: int, games: dict, pilot_set: set[int], top50_set: set[int]) -> dict[str, int]:
+def _reconcile_with_sqlite(con, policy_ids: tuple[int, ...], games: dict, pilot_set: set[int], top50_set: set[int]) -> dict[str, int]:
     sql_cells = {}
-    for row in con.execute("SELECT row_team, col_team, wins, losses, ties, battles FROM matchup WHERE policy_id = ?", (policy_id,)):
-        if int(row[0]) in pilot_set and int(row[1]) in top50_set:
-            sql_cells[(int(row[0]), int(row[1]))] = (int(row[2]), int(row[3]), int(row[4]), int(row[5]))
+    for pid in policy_ids:
+        for row in con.execute("SELECT row_team, col_team, wins, losses, ties, battles FROM matchup WHERE policy_id = ?", (pid,)):
+            if int(row[0]) in pilot_set and int(row[1]) in top50_set:
+                key = (int(row[0]), int(row[1]))
+                if key in sql_cells:
+                    raise ValueError(f"cell {key} has battles under more than one of policies {policy_ids}")
+                sql_cells[key] = (int(row[2]), int(row[3]), int(row[4]), int(row[5]))
     mismatches = 0
     for key, gdict in games.items():
         ew = sum(1 for w, _ in gdict.values() if w == 1.0)
@@ -186,7 +190,9 @@ def _weighted_targets(team_ids: list[int], top50: dict[int, float], games: dict)
 def load_benchmark_dataset(con, pilot_dir: Path = PILOT_DIR) -> dict[str, Any]:
     """Load pilot teams, parsed builds, and 49-opponent weighted win rates & mean battle turns."""
     saved = json.loads((pilot_dir / "pilot_teams.json").read_text())
-    policy_id = int((pilot_dir / "policy_id").read_text().strip())
+    # One policy id, or several ("11,12") when engine rebuilds that play identical battles label disjoint teams.
+    policy_ids = tuple(int(x) for x in (pilot_dir / "policy_id").read_text().replace(",", " ").split())
+    policy_id = policy_ids[0] if len(policy_ids) == 1 else list(policy_ids)
     team_ids = [int(t) for t in saved["team_ids"]]
     top50 = {
         int(r[0]): float(r[1])
@@ -201,8 +207,8 @@ def load_benchmark_dataset(con, pilot_dir: Path = PILOT_DIR) -> dict[str, Any]:
     grid_hashes = {int(r[0]): r[3] for r in rows}
     teams = {tid: MP._parse_paste(pastes[tid]) for tid in team_ids}
 
-    games, used_dirs = _read_policy10_evidence(pilot_dir, policy_id, set(team_ids), set(top50))
-    reconcile = _reconcile_with_sqlite(con, policy_id, games, set(team_ids), set(top50))
+    games, used_dirs = _read_policy10_evidence(pilot_dir, policy_ids, set(team_ids), set(top50))
+    reconcile = _reconcile_with_sqlite(con, policy_ids, games, set(team_ids), set(top50))
     targets = _weighted_targets(team_ids, top50, games)
     train_opps_39 = [int(t) for t in saved.get("training_opponents", ())]
     wr39 = (
@@ -834,12 +840,16 @@ def _probe_repeat_determinism(data: dict[str, Any], folds: list[list[int]], stan
     return {"checked_fold": 0, "per_arm": per_arm, "passed": all(v["passed"] for v in per_arm.values())}
 
 
-def run_benchmark(con, *, pilot_dir: Path = PILOT_DIR, out_dir: Path = OUT) -> dict[str, Any]:
-    """Run full #507 benchmark (preflight, standard + grouped 5-fold CV, swaps, speed) and write results.json."""
+def run_benchmark(con, *, pilot_dir: Path = PILOT_DIR, out_dir: Path = OUT, allow_failed: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Run full #507 benchmark (preflight, standard + grouped 5-fold CV, swaps, speed) and write results.json.
+
+    allow_failed: preflight probes whose failure is recorded (preflight["allowed_failures"]) instead of stopping the run."""
     t0 = time.perf_counter()
     data = load_benchmark_dataset(con, pilot_dir)
     preflight = run_preflight(data)
-    if not preflight["all_passed"]:
+    failed = sorted(k for k, v in preflight.items() if isinstance(v, dict) and not v.get("passed", True))
+    preflight["allowed_failures"] = [k for k in failed if k in allow_failed]
+    if any(k not in allow_failed for k in failed):
         raise RuntimeError(f"Preflight failed: {json.dumps(preflight, indent=1)}")
 
     folds = MP.make_folds(data["team_ids"], k=K_FOLDS, seed=SEED)
@@ -857,8 +867,9 @@ def run_benchmark(con, *, pilot_dir: Path = PILOT_DIR, out_dir: Path = OUT) -> d
     inv_teams = [data["teams"][t] for t in data["team_ids"][:SWAP_N]]
     preflight["invariance_slot_order"] = probe_slot_order_invariance(full_models, inv_teams, seed=SEED)
     preflight["repeat"] = _probe_repeat_determinism(data, folds, standard_cv)
-    preflight["all_passed"] = all(v["passed"] for k, v in preflight.items() if k != "all_passed")
-    if not preflight["all_passed"]:
+    probes = {k: v for k, v in preflight.items() if isinstance(v, dict)}
+    preflight["all_passed"] = all(v["passed"] for v in probes.values())
+    if any(not v["passed"] and k not in allow_failed for k, v in probes.items()):
         raise RuntimeError(f"Post-fit preflight probe failed: {json.dumps(preflight, indent=1)}")
 
     swap_probes = run_swap_probes(data["team_ids"], data["teams"], folds, fold_models, full_models, n=SWAP_N, seed=SEED)
@@ -1312,6 +1323,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("cmd", choices=("preflight", "run", "figures", "report"))
     parser.add_argument("--pilot-dir", type=Path, default=PILOT_DIR)
     parser.add_argument("--out-dir", type=Path, default=OUT)
+    parser.add_argument("--allow-failed-probe", action="append", default=[], metavar="PROBE",
+                        help="preflight probe (e.g. training_smoke) whose failure is recorded instead of stopping the run")
     args = parser.parse_args(argv)
 
     if args.cmd in ("preflight", "run"):
@@ -1322,7 +1335,7 @@ def main(argv: list[str] | None = None) -> int:
             data = load_benchmark_dataset(con, args.pilot_dir)
             print(json.dumps(run_preflight(data), indent=2))
             return 0
-        payload = run_benchmark(con, pilot_dir=args.pilot_dir, out_dir=args.out_dir)
+        payload = run_benchmark(con, pilot_dir=args.pilot_dir, out_dir=args.out_dir, allow_failed=tuple(args.allow_failed_probe))
         paths = write_storyboard_figures(payload, args.out_dir / "storyboard")
         report_md = format_markdown_report(payload)
         (args.out_dir / "report.md").write_text(report_md)

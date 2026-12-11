@@ -1,0 +1,17 @@
+# ty, the static type checker (Astral, same maker as Ruff). Run from the repository root:
+#   uvx --from "$(grep '^ty==' code/requirements.txt | cut -d' ' -f1)" ty check --python <venv>
+# Errors and warnings that existed when ty was added (2026-12-10). Only new errors fail CI;
+# CI passes --exit-zero-on-warning, so new warnings show but do not fail.
+# After fixing old errors, shrink it with: ty check --python code/.venv --update-baseline
+baseline = "ty-baseline.json"
+
+[environment]
+python-version = "3.11"
+# CI runs on Linux; checking as Linux on the laptop too keeps the baseline the same in both places.
+python-platform = "linux"
+# Code puts these folders on sys.path at run time and imports their modules by bare name
+# (the two notes/ folders hold the battle runners matchup_db.py and foul_play_doubles_battles.py load).
+extra-paths = ["code/src", "code/scripts", "notes/team_completion_pipeline", "notes/battle_speed_lab"]
+
+[src]
+include = ["code", "tests"]

@@ -31,9 +31,13 @@ jobs:
         run: |
           uv venv --python 3.11 code/.venv
           uv pip install -p code/.venv --torch-backend cpu -r code/requirements.txt
+      - name: ty static type check (fails only on errors missing from ty-baseline.json)
+        run: code/.venv/bin/ty check --python code/.venv --output-format github --exit-zero-on-warning
       - name: Repository tests (tests/)
+        if: success() || failure()  # still run when only the ty step failed
         run: code/.venv/bin/python -m unittest discover -s tests
       - name: Code tests listed in code/scripts/ci_tests.txt
+        if: success() || failure()
         working-directory: code
         run: |
           status=0
@@ -43,3 +47,15 @@ jobs:
             echo "::endgroup::"
           done
           exit $status
+
+  engine-replay:
+    # The Rust search engine's answers to 117 recorded turn searches must not move by one byte (#652).
+    # Builds the engine the way battles do (scripts/build_engine.py, profile-guided with llvm-tools).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust llvm-tools, for the profile-guided build
+        run: rustup component add llvm-tools
+      - name: Byte-identical replay, early stop off and on
+        working-directory: code
+        run: python3 scripts/test_engine_replay.py -v

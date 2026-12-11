@@ -77,8 +77,12 @@ def meta_split(con):
     return [tids[i] for i in split["training"]], [tids[i] for i in split["validation"]]
 
 
-def sample(con, out=OUT, n=N_TEAMS, seed=SEED):
-    """Draw the pilot teams once and save them; a saved draw is checked and reused, never redrawn."""
+def sample(con, out=OUT, n=N_TEAMS, seed=SEED, extends=None):
+    """Draw the pilot teams once and save them; a saved draw is checked and reused, never redrawn.
+
+    extends: the pilot_teams.json of a smaller draw with the same seed. random.Random(seed).sample(pool, n) begins
+    with the smaller draw, so the larger draw contains it; its teams are left out here (they already have labels)
+    and team_ids holds only the new ones. Raises when the smaller draw is not contained, e.g. the pool changed."""
     import heldout as H
     path = out / "pilot_teams.json"
     train, val = meta_split(con)
@@ -89,11 +93,20 @@ def sample(con, out=OUT, n=N_TEAMS, seed=SEED):
     held = H.team_ids(con)
     pool = eligible(con, train + val, held)
     teams = draw(pool, n, seed)
+    prior = None
+    if extends:
+        prior = json.loads(Path(extends).read_text())
+        if prior["seed"] != seed or prior["n"] >= n or not set(prior["team_ids"]) <= set(teams):
+            raise ValueError(f"{extends} (seed {prior['seed']}, n {prior['n']}, population {prior['population']:,}) "
+                             f"is not contained in the seed {seed}, n {n} draw over {len(pool):,} teams")
+        teams = sorted(set(teams) - set(prior["team_ids"]))
     saved = {"issue": 447, "seed": seed, "n": n, "population": len(pool), "behaviour_cloning_policy_id": BC_POLICY,
              "rule": "generated teams with policy 8 cells against all 49 meta teams; not a meta, held-out or VGCPastes "
                      "pool team; random.Random(seed).sample over the sorted ids",
              "drawn_at": time.strftime("%Y-%m-%d %H:%M:%S"), "training_opponents": train,
              "validation_opponents": val, "team_ids": teams}
+    if prior:
+        saved["extends"] = {"path": str(extends), "n": prior["n"], "teams_left_out": len(prior["team_ids"])}
     out.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(saved, indent=1) + "\n")
     return saved
@@ -353,8 +366,8 @@ def meta_markdown(r, figure=None):
 
 def pilot_markdown(r, figure=None):
     s, lab = r["split_half"], r["label"]
-    lines = [f"### 500 training teams: split-half reliability of the {LABELER} win rate", ""]
-    if figure: lines += [f"![First-battle label against second-battle label, 500 teams]({figure})", ""]
+    lines = [f"### {r['teams']} training teams: split-half reliability of the {LABELER} win rate", ""]
+    if figure: lines += [f"![First-battle label against second-battle label, {r['teams']} teams]({figure})", ""]
     lines += ["Each team's label is its win rate over the 39 training opponents. Split-half: the label from the "
               "first battle per cell against the label from the second, correlated across teams; Spearman–Brown "
               "gives the reliability of the full two-battle label.", "",
@@ -418,7 +431,7 @@ def pilot_figure(r, path):
                          {"name": "same label twice", "type": "line", "data": [[0, 0], [1, 1]], "symbol": "none",
                           "lineStyle": {"type": "dashed", "color": "#6f6e69"}, "silent": True}]}
     return write_chart(option, path, title="Does a team get the same label twice?",
-                       subtitle="500 training teams, win rate over the 39 training opponents from one battle per cell. "
+                       subtitle=f"{r['teams']} training teams, win rate over the 39 training opponents from one battle per cell. "
                                 "Points near the diagonal mean a repeatable label.", height=560)
 
 
@@ -429,13 +442,15 @@ def main(argv=None):
     ap.add_argument("--db", default=str(M.DEFAULT_DB))
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--n", type=int, default=N_TEAMS, help="teams in the draw (default %(default)s)")
+    ap.add_argument("--extends", help="pilot_teams.json of a smaller same-seed draw; battle only the teams it lacks")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("sample", "smoke", "battle-meta", "bc-topup", "battle-pilot", "policy"): sub.add_parser(name)
     rp = sub.add_parser("report"); rp.add_argument("part", choices=("meta", "pilot"))
     a = ap.parse_args(argv)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     con = M.connect(a.db)
-    saved = sample(con, out)
+    saved = sample(con, out, a.n, extends=a.extends)
     meta = saved["training_opponents"] + saved["validation_opponents"]
     say = lambda m: print(f"{time.strftime('%m-%d %H:%M')} {m}", flush=True)
     if a.cmd == "sample":
