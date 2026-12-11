@@ -172,13 +172,15 @@ class ReflectionModelTests(unittest.TestCase):
             task = O.lm_for(self.m)
         self.assertEqual(lm.model, 'openrouter/openai/gpt-6-luna')
         self.assertNotIn('temperature', {k: v for k, v in lm.kwargs.items() if v is not None})
-        self.assertEqual(lm.kwargs['extra_body'], {'reasoning': {'effort': 'high'}})  # no provider pin
+        self.assertEqual(lm.kwargs['reasoning'], {'effort': 'high'})
+        self.assertNotIn('provider', lm.kwargs)  # no provider pin
+        self.assertEqual((lm.engine, task.engine), ('lm15', 'lm15'))  # never LiteLLM
         self.assertEqual(lm.kwargs['max_tokens'], 32000)
         with unittest.mock.patch.dict('os.environ', {'OPENROUTER_API_KEY': 'test'}):
             self.assertEqual(O.reflection_lm_for('openai/gpt-6-luna', num_retries=8).num_retries, 8)
             self.assertEqual(O.lm_for(self.m, num_retries=8).num_retries, 8)
         # The task model still carries the baseline's route and sampling settings.
-        self.assertEqual(task.kwargs['extra_body']['provider']['order'], ['inception'])
+        self.assertEqual(task.kwargs['provider']['order'], ['inception'])
         self.assertEqual(task.kwargs['temperature'], MANIFEST['temperature'])
 
     def test_reflection_model_needs_a_key(self):
