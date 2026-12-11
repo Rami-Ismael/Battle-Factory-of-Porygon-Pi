@@ -433,13 +433,12 @@ def _read_receipt_json(path: Path, *, strict: bool) -> Any:
         return None
 
 
-def load_vram_receipt(
+def _load_checked_receipt(
     receipt_path: str | Path | None,
     *,
-    active_batches: Mapping[str, int] | None = None,
-    strict: bool = True,
+    active_batches: Mapping[str, int] | None,
+    strict: bool,
 ) -> dict[str, Any] | None:
-    """Load a cached preflight VRAM receipt, verifying every active batch size when provided."""
     if not receipt_path:
         return None
     path = Path(receipt_path)
@@ -464,6 +463,26 @@ def load_vram_receipt(
                 raise
             return None
     return {**rec, 'source': 'preflight_receipt', 'receipt_path': path.name}
+
+
+def load_vram_receipt(
+    receipt_path: str | Path | None,
+    *,
+    active_batches: Mapping[str, int] | None = None,
+    strict: bool = True,
+    explicit_batches: Mapping[str, int] | None = None,
+) -> dict[str, Any] | None:
+    """Load a cached preflight VRAM receipt, verifying every active batch size when provided.
+
+    `explicit_batches` are user-forced sizes (e.g. `--micro-batch-overrides-receipt`): they skip validation and
+    are recorded under `explicit_batch_overrides` beside the receipt's own recommendation and probe figures.
+    """
+    explicit = {k: int(v) for k, v in (explicit_batches or {}).items()}
+    checked = {k: v for k, v in (active_batches or {}).items() if k not in explicit}
+    out = _load_checked_receipt(receipt_path, active_batches=checked or None, strict=strict)
+    if out is not None and explicit:
+        out['explicit_batch_overrides'] = {k: {'active': v, 'receipt': out.get(k)} for k, v in explicit.items()}
+    return out
 
 
 def cuda_epoch_vram_stats(device: torch.device) -> dict[str, Any]:

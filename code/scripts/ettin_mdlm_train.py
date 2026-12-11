@@ -1690,18 +1690,25 @@ def _sync_autotune_wandb_config(
     )
 
 
+def _load_active_vram_receipt(cfg: TrainConfig, *, strict: bool) -> dict[str, Any] | None:
+    """Load `--vram-receipt` checked against the active batches; an explicit micro batch override is recorded."""
+    micro = int(cfg.micro_batch or 0)
+    return vram_tune.load_vram_receipt(
+        cfg.vram_receipt_path,
+        active_batches={
+            'micro_batch': micro,
+            'val_batch': int(cfg.val_batch),
+            'legality_batch': int(cfg.legality_batch),
+        },
+        strict=strict,
+        explicit_batches={'micro_batch': micro} if cfg.micro_batch_overrides_receipt else None,
+    )
+
+
 def _maybe_autotune_cuda_batches(ctx: _RunContext) -> tuple[TrainConfig, dict[str, Any] | None]:
     cfg = ctx.cfg
     if not (cfg.auto_batch and ctx.device.type == 'cuda' and cfg.auto_batch_fields):
-        receipt = vram_tune.load_vram_receipt(
-            cfg.vram_receipt_path,
-            active_batches={
-                'micro_batch': cfg.micro_batch,
-                'val_batch': cfg.val_batch,
-                'legality_batch': cfg.legality_batch,
-            },
-            strict=True,
-        )
+        receipt = _load_active_vram_receipt(cfg, strict=True)
         _sync_autotune_wandb_config(ctx.tracker, cfg, receipt)
         return cfg, receipt
     knobs = make_cuda_vram_knobs(
@@ -2033,15 +2040,7 @@ def train_ettin_mdlm(
     resume_stop = _determine_resume_stop_reason(cfg, ctx.selection, ctx.control_guard, start_epoch, saved_term_reason)
     if resume_stop is not None:
         if cfg.vram_receipt_path:
-            receipt = vram_tune.load_vram_receipt(
-                cfg.vram_receipt_path,
-                active_batches={
-                    'micro_batch': cfg.micro_batch,
-                    'val_batch': cfg.val_batch,
-                    'legality_batch': cfg.legality_batch,
-                },
-                strict=False,
-            )
+            receipt = _load_active_vram_receipt(cfg, strict=False)
             if receipt is not None:
                 ctx = replace(ctx, vram_autotune=receipt)
                 _sync_autotune_wandb_config(ctx.tracker, cfg, receipt)
