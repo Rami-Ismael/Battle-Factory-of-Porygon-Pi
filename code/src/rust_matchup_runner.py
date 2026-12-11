@@ -41,7 +41,8 @@ REGF_DEX = Path(os.environ.get("REGF_DEX", CODE / "data/regf-dex.json"))
 SPREADS = CODE / "data/foul-play-doubles-spreads.json"
 REGF_SPREADS = CODE / "data/foul-play-doubles-regf-spreads.json"
 RUNNER_JS = HERE / "foul_play_doubles_runner.cjs"
-AGENT_JS = (HERE / "foul_play_doubles.cjs", RUNNER_JS, HERE / "rust_engine_client.cjs")
+AGENT_SOURCE = HERE / "foul_play_doubles.cjs"      # the Agent class that writes each engine search request
+AGENT_JS = (AGENT_SOURCE, RUNNER_JS, HERE / "rust_engine_client.cjs")
 RUNTIME = Path(os.environ.get("SHOWDOWN_RUNTIME", Path.home() / "vgc-data/battle-evaluations/runtime"))
 EVIDENCE = Path(os.environ.get("RUST_MATCHUP_EVIDENCE", Path.home() / "vgc-data/rust-matchup"))
 
@@ -97,16 +98,87 @@ def provenance(bin=None, dex=None, spreads=None, runtime=None, format_id=None):
             "agent": sha256_files(AGENT_JS), "runtime": runtime_hash(runtime)}
 
 
-def policy_strings(policy_name, iterations, samples, prov):
+# Team Preview and turn-search options (issue #653), as foul_play_doubles_battles.side_budget checks them.
+LEADS_FIRST_POLICIES = ("rust_foulplay_det",)        # of POLICIES, the one whose Team Preview runs leads-first
+PREVIEW_LEAD_ITERS, PREVIEW_BACK_ITERS = 2500, 500   # the engine's defaults (search.rs)
+PREVIEW_STAGE_ITERS_MAX = 1_000_000                  # the engine's per-stage cap
+
+
+def check_search_options(policy_name, preview_iterations, preview_leads_first, preview_lead_iters, preview_back_iters):
+    """Raise ValueError on a combination the agent or engine would not run as asked."""
+    if preview_leads_first and preview_iterations is not None:
+        raise ValueError("preview_iterations and preview_leads_first both set: leads-first Team Preview runs a "
+                         "fixed preview_lead_iters + preview_back_iters budget and ignores the iterations")
+    if not preview_leads_first and (preview_lead_iters is not None or preview_back_iters is not None):
+        raise ValueError("preview_lead_iters / preview_back_iters need preview_leads_first")
+    if preview_leads_first and policy_name not in LEADS_FIRST_POLICIES:
+        raise ValueError(f"preview_leads_first needs one of {LEADS_FIRST_POLICIES}; the policy is {policy_name!r}")
+    if preview_iterations is not None and preview_iterations <= 0:
+        raise ValueError(f"preview_iterations must be positive, got {preview_iterations}")
+    for name, value in (("preview_lead_iters", preview_lead_iters), ("preview_back_iters", preview_back_iters)):
+        if value is not None and not 0 < value <= PREVIEW_STAGE_ITERS_MAX:
+            raise ValueError(f"{name} must be in 1..{PREVIEW_STAGE_ITERS_MAX}, got {value}")
+
+
+LAZY_EXPAND_FIELD = "lazyExpand"     # the search request field (PR #660); agent and engine both name it
+
+
+def check_agent_reads_lazy_expand():
+    """Raise ValueError unless the agent source the node workers run passes lazyExpand to the engine. Without
+    it the battles would play today's search under a row that claims lazy expansion. Read at each call, so the
+    check passes as soon as the merged source is on disk."""
+    if LAZY_EXPAND_FIELD not in Path(AGENT_SOURCE).read_text():
+        raise ValueError(f"lazy_expand is on, but {AGENT_SOURCE} never sends {LAZY_EXPAND_FIELD}: this agent "
+                         f"would play today's search under a lazy-expansion policy row (support arrives with PR #660)")
+
+
+def check_engine_reads_lazy_expand(engine_binary):
+    """Raise ValueError unless the engine binary holds the lazyExpand request field name (serde keeps it as a
+    string in the binary; an engine built without PR #660 has none and silently ignores the field)."""
+    if LAZY_EXPAND_FIELD.encode() not in Path(engine_binary).read_bytes():
+        raise ValueError(f"lazy_expand is on, but the engine {engine_binary} does not read {LAZY_EXPAND_FIELD}: "
+                         f"rebuild it from a source with PR #660 (python3 code/scripts/build_engine.py)")
+
+
+def search_options(policy_name, iterations, preview_iterations=None, preview_leads_first=False,
+                   preview_lead_iters=None, preview_back_iters=None, lazy_expand=False):
+    """Checked search options with the engine defaults filled in: {"spec": extra agent keys,
+    "row": [(key, value)] for the policy row and note}. Leads-first budgets left unset take the
+    engine's 2,500 + 500 and are written out, so unset and explicit defaults share one row and no two
+    different budgets do. Preview iterations equal to the turn iterations are the agent's own default,
+    so they leave the row as today's. Nothing set: both empty."""
+    check_search_options(policy_name, preview_iterations, preview_leads_first, preview_lead_iters, preview_back_iters)
+    spec, row = {}, []
+    if preview_leads_first:
+        lead = PREVIEW_LEAD_ITERS if preview_lead_iters is None else preview_lead_iters
+        back = PREVIEW_BACK_ITERS if preview_back_iters is None else preview_back_iters
+        spec.update(previewLeadsFirst=True, previewLeadIters=lead, previewBackIters=back)
+        row += [("preview", "leadsfirst"), ("lead", lead), ("back", back)]
+    elif preview_iterations is not None:
+        spec["previewIterations"] = preview_iterations
+        if preview_iterations != iterations:
+            row.append(("preview_iterations", preview_iterations))
+    if lazy_expand:
+        check_agent_reads_lazy_expand()
+        spec[LAZY_EXPAND_FIELD] = True
+        row.append(("lazy_expand", 1))
+    return {"spec": spec, "row": row}
+
+
+def policy_strings(policy_name, iterations, samples, prov, **options):
+    """(row_policy, simulator). options: search_options keywords; each one set appends :key=value."""
     row = (f"{policy_name}:iterations={iterations}:samples={samples}:engine={prov['engine'][:16]}"
            f":dex={prov['dex'][:16]}:spreads={prov['spreads'][:16]}:agent={prov['agent'][:16]}{POLICY_TAG}")
+    row += "".join(f":{key}={value}" for key, value in search_options(policy_name, iterations, **options)["row"])
     return row, f"showdown-runtime:{prov['runtime']}"
 
 
-def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=30000, samples=1, slot_order=SLOT_ORDER, prov=None, format_id=None):
+def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=30000, samples=1, slot_order=SLOT_ORDER, prov=None,
+                    format_id=None, **options):
     """The policy_id of one Rust search configuration, registered on first use. Distinct from every
     behaviour-cloning row: row_policy names the search and hashes its inputs. Raises on a slot order
-    other than shuffled, the only order matchup cells take (src/slot_order.py)."""
+    other than shuffled, the only order matchup cells take (src/slot_order.py). options: search_options
+    keywords (Team Preview, lazy expansion); each one set goes into the row string and the note."""
     if policy_name not in POLICIES: raise ValueError(f"policy must be one of {POLICIES}, not {policy_name!r}")
     if slot_order != "shuffled":
         raise ValueError(f"Rust policies are battled with shuffled slots only, not {slot_order!r}")
@@ -117,12 +189,13 @@ def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=30000, samples=1
     if fmt != db_fmt:
         raise ValueError(f"Rust policy format {fmt!r} does not match database format {db_fmt!r}; refusing to mix regulations")
     prov = prov or provenance(format_id=fmt)
-    row, sim = policy_strings(policy_name, iterations, samples, prov)
+    row, sim = policy_strings(policy_name, iterations, samples, prov, **options)
     meta = {"labeler": policy_name, "iterations": iterations, "samples": samples, "sha256": prov}
     if fmt == REGMB_FORMAT:
         meta["issue"] = 418
     else:
         meta["format"] = fmt
+    meta.update(search_options(policy_name, iterations, **options)["row"])
     note = json.dumps(meta)
     pid = M.get_policy(con, row, row, sim, note, format_id=fmt)
     got = con.execute("SELECT row_policy, col_policy FROM policy WHERE policy_id=?", (pid,)).fetchone()
@@ -295,8 +368,13 @@ class RustMatchupRunner:
     def __init__(self, policy=DEFAULT_POLICY, samples=1, iterations=30000, workers=8, concurrency=1,
                  ms=1000, preview_ms=1000, flush_every=100, timeout=1800, evidence=None, evidence_root=None,
                  allow_errors=False, check_spreads=None, play=None, prov=None, format_id=REGMB_FORMAT,
-                 dex=None, spreads=None):
+                 dex=None, spreads=None, preview_iterations=None, preview_leads_first=False,
+                 preview_lead_iters=None, preview_back_iters=None, lazy_expand=False):
         if policy not in POLICIES: raise ValueError(f"policy must be one of {POLICIES}, not {policy!r}")
+        self.search = {"preview_iterations": preview_iterations, "preview_leads_first": preview_leads_first,
+                       "preview_lead_iters": preview_lead_iters, "preview_back_iters": preview_back_iters,
+                       "lazy_expand": lazy_expand}
+        search_options(policy, iterations, **self.search)      # refuse a bad combination before any battle
         if evidence is not None and evidence_root is not None:
             raise ValueError("pass either evidence or evidence_root, not both")
         self.format_id = format_id or REGMB_FORMAT
@@ -319,13 +397,13 @@ class RustMatchupRunner:
 
     def spec(self):
         return {"policy": self.policy, "samples": self.samples, "ms": self.ms, "previewMs": self.preview_ms,
-                "iterations": self.iterations}
+                "iterations": self.iterations, **search_options(self.policy, self.iterations, **self.search)["spec"]}
 
     def register(self, con, inputs=None):
         """This runner's policy_id for the inputs as they are now (created on first use). inputs: the
         snapshot {bin, dex, spreads} a call battles with; default the live files."""
         return get_rust_policy(con, self.policy, self.iterations, self.samples, self.slot_order,
-                               self.preflight(inputs), format_id=self.format_id)
+                               self.preflight(inputs), format_id=self.format_id, **self.search)
 
     def preflight(self, inputs=None):
         """Hash the inputs and fail before the first battle: engine, dex, runtime and node present; the
@@ -334,6 +412,7 @@ class RustMatchupRunner:
         bin_p, dex_p, spreads_p = self._resolved_paths()
         merged = {"bin": bin_p, "dex": dex_p, "spreads": spreads_p, **(inputs or {})}
         prov = provenance(**merged, format_id=self.format_id)
+        if self.search["lazy_expand"]: check_engine_reads_lazy_expand(merged["bin"])
         if self._play is None and shutil.which("node") is None: raise FileNotFoundError("node is not on PATH")
         if self.check_spreads and self._play is None and prov["spreads"] not in self._spreads_checked:
             if self.format_id == REGMB_FORMAT:
@@ -369,7 +448,8 @@ class RustMatchupRunner:
         folder.mkdir(parents=True, exist_ok=True)
         inputs = None if self._play else self.snapshot(folder)
         prov = self.preflight(inputs)
-        own = get_rust_policy(con, self.policy, self.iterations, self.samples, self.slot_order, prov, format_id=self.format_id)
+        own = get_rust_policy(con, self.policy, self.iterations, self.samples, self.slot_order, prov,
+                              format_id=self.format_id, **self.search)
         if policy_id is not None and policy_id != own:
             raise ValueError(f"this runner battles policy {own} ({self.policy}) with its current inputs; "
                              f"it cannot add battles to policy {policy_id}")
