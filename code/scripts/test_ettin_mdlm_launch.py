@@ -348,7 +348,7 @@ class WeightsModeLaunchTest(unittest.TestCase):
                 launch = EttinLaunch.for_colab_vm(TrainConfig(scale='17m', weights_mode=mode))
                 cmd = launch.train_cmd()
                 self.assertEqual(cmd[cmd.index('--weights-mode') + 1], mode)
-                self.assertIn('--amp-bf16', cmd)  # evaluation of the float32 EMA keeps autocast
+                self.assertIn('--amp-bf16', cmd)  # evaluation of the EMA keeps autocast
                 parsed = self._parse_train_cmd(cmd)
                 self.assertEqual(parsed.weights_mode, mode)
                 self.assertEqual(_recipe_dict(parsed), _recipe_dict(launch.config))
@@ -377,7 +377,7 @@ class WeightsModeLaunchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             local_ckpt = Path(tmp) / 'trunk_ep40.pt'
             local_ckpt.write_bytes(b'trunk-weights')
-            for mode in ('bf16_sr', 'bf16_master', 'bf16_nearest', 'fp32'):
+            for mode in ('bf16_sr', 'bf16_master', 'bf16_nearest', 'bf16_full', 'fp32'):
                 with self.subTest(mode=mode):
                     args = colab_sup.build_arg_parser().parse_args(self._arm_argv(local_ckpt, mode))
                     launch = EttinLaunch.for_colab_vm(TrainConfig.from_args(args))

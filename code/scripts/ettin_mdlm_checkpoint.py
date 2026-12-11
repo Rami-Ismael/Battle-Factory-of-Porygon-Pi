@@ -414,6 +414,18 @@ def _cpu_state_dict(module: torch.nn.Module) -> dict[str, torch.Tensor]:
     return {k.replace('._orig_mod.', '.'): v.detach().cpu() for k, v in base.state_dict().items()}
 
 
+def _cpu_ema_state_dict(ema_model: torch.nn.Module) -> dict[str, torch.Tensor]:
+    """`_cpu_state_dict` with bfloat16 tensors upcast exactly to float32 (`#629`).
+
+    Only the `bf16_full` weights mode keeps a bf16 EMA; storing it as float32 lets every EMA checkpoint load into a
+    float32 model as before, and `load_state_dict` into a bf16 EMA rounds it back exactly on resume. A float32 EMA
+    is saved unchanged.
+    """
+    return {
+        k: (v.float() if v.dtype == torch.bfloat16 else v) for k, v in _cpu_state_dict(ema_model).items()
+    }
+
+
 def _extract_rope_thetas(config: Any) -> tuple[Any, Any]:
     """Read `(local_rope_theta, global_rope_theta)` from either `transformers` 4.x or 5.x ModernBERT configs."""
     local_theta = getattr(config, 'local_rope_theta', None)
@@ -796,7 +808,7 @@ def save_ema_checkpoint(
     eff_guided_order = guided_decoding_order or cfg_dict.get('guided_decoding_order') or 'confidence'
     eff_unguided_order = unguided_decoding_order or cfg_dict.get('unguided_decoding_order') or 'confidence'
     payload: dict[str, Any] = {
-        'model_state_dict': _cpu_state_dict(ema_model),
+        'model_state_dict': _cpu_ema_state_dict(ema_model),
         'scale': scale,
         'init_mode': init_mode,
         'repo': spec.repo,
@@ -1098,7 +1110,7 @@ def save_resume_state(
             'provenance': provenance,
             'wandb_run_id': wandb_run_id,
             **_resume_weights_payload(model, optimizer),
-            'ema_state_dict': _cpu_state_dict(ema_model),
+            'ema_state_dict': _cpu_ema_state_dict(ema_model),
             'stopper_state': stopper.stopper.state_dict() if is_selection else stopper.state_dict(),
             'selection_state': stopper.state_dict() if is_selection else None,
             'control_guard_state': control_guard.state_dict() if control_guard is not None else None,

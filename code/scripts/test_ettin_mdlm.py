@@ -3291,7 +3291,7 @@ class _ConfigRecordingTracker(_RecordingWandbTracker):
 class WeightsMode629Test(unittest.TestCase):
     """CPU trainer tests for `--weights-mode` (#629): step order, autocast split, resume and grad-norm logging."""
 
-    BF16_MODES = ('bf16_sr', 'bf16_master', 'bf16_nearest')
+    BF16_MODES = ('bf16_sr', 'bf16_master', 'bf16_nearest', 'bf16_full')
 
     @staticmethod
     def _tiny_dataset() -> tuple[FakeEttinTokenizer, dict[str, Any]]:
@@ -3397,6 +3397,7 @@ class WeightsMode629Test(unittest.TestCase):
                 record, model = self._train(self._cfg(tmp, mode), tok, dataset, tracker=tracker)
                 want = torch.float32 if mode == 'fp32' else torch.bfloat16
                 self.assertTrue(all(p.dtype == want for p in model.parameters()))
+                # Checkpoints store the EMA as float32 in every mode, including bf16_full's bfloat16 EMA (exact upcast).
                 for name in ('wm629.pt', 'wm629_final.pt'):
                     ema = ckpt_io.load_checkpoint(Path(tmp) / name, trusted_objects=True, map_location='cpu')
                     self.assertTrue(all(v.dtype == torch.float32 for v in ema['model_state_dict'].values()))
@@ -3434,7 +3435,7 @@ class WeightsMode629Test(unittest.TestCase):
         tok, dataset = self._tiny_dataset()
         real_amp_context = eobj._amp_context
         real_legality = esample.evaluate_epoch_legality
-        for mode in ('fp32', 'bf16_master', 'bf16_sr'):
+        for mode in ('fp32', 'bf16_master', 'bf16_sr', 'bf16_full'):
             calls: list[tuple[bool, bool]] = []
             legality_amp: list[bool] = []
 
@@ -3483,7 +3484,7 @@ class WeightsMode629Test(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sr_dir, fp32_dir = Path(tmp) / 'sr', Path(tmp) / 'fp32'
             self._train(self._cfg(str(sr_dir), 'bf16_sr', stop_after_epoch=1), tok, dataset)
-            for other in ('fp32', 'bf16_master', 'bf16_nearest'):
+            for other in ('fp32', 'bf16_master', 'bf16_nearest', 'bf16_full'):
                 with self.subTest(saved='bf16_sr', target=other), self.assertRaisesRegex(ValueError, 'weights_mode'):
                     self._train(self._cfg(str(sr_dir), other, resume=True), tok, dataset)
 
@@ -3530,6 +3531,18 @@ class WeightsMode629Test(unittest.TestCase):
         self.assertEqual(seen[0], ('loss', torch.bfloat16, False))  # training workload: bf16 net, no autocast
         self.assertEqual(set(seen[1:]), {('loss', torch.float32, True), ('sample', torch.float32, True)})
         self.assertTrue(all(p.grad is None for p in model.parameters()))
+
+    def test_run_context_ema_is_bf16_only_in_bf16_full(self) -> None:
+        tok, dataset = self._tiny_dataset()
+        for mode in ('fp32', *self.BF16_MODES):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                ctx = etrain._build_run_context(
+                    self._cfg(tmp, mode), model=self._model(tok), tokenizer=tok, dataset=dataset, tracker=None,
+                    t_start=0.0,
+                )
+                want = torch.bfloat16 if mode == 'bf16_full' else torch.float32
+                self.assertTrue(all(p.dtype == want for p in ctx.ema_net.parameters()))
+                self.assertTrue(all(p.dtype == want for p in ctx.ema_params))
 
     def test_bf16_modes_refuse_mps(self) -> None:
         tok, dataset = self._tiny_dataset()

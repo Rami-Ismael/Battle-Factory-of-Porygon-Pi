@@ -25,8 +25,10 @@ import ettin_mdlm_train as etrain
 
 VOCAB = 16
 WIDTH = 8
-BF16_MODES = ('bf16_sr', 'bf16_master', 'bf16_nearest')
+BF16_MODES = ('bf16_sr', 'bf16_master', 'bf16_nearest', 'bf16_full')
 FLAT_BUFFER_MODES = ('bf16_sr', 'bf16_nearest')
+# Modes that keep float32 optimizer state, gradient norm and EMA; `bf16_full` (unsafe diagnostic) keeps none of them.
+FLOAT32_STATE_MODES = ('fp32', 'bf16_sr', 'bf16_master', 'bf16_nearest')
 
 
 class TinyTiedModel(nn.Module):
@@ -395,7 +397,7 @@ class LowLearningRateUnderflowTest(unittest.TestCase):
 
 class EmaTest(unittest.TestCase):
     def test_ema_stays_float32_and_follows_warmup_formula(self) -> None:
-        for mode in eprec.WEIGHTS_MODES:
+        for mode in FLOAT32_STATE_MODES:  # bf16_full's bfloat16 EMA: BfloatFullModeTest
             with self.subTest(mode=mode):
                 model = _tiny_model()
                 precision = _build(model, mode)
@@ -416,8 +418,12 @@ class EmaTest(unittest.TestCase):
                         self.assertTrue(torch.equal(value, masters[key]), key)
 
     def test_initial_ema_equals_float32_weights_in_every_mode(self) -> None:
-        """Every arm must score the same epoch-0 validation loss, so the EMA starts from the unrounded weights."""
-        for mode in eprec.WEIGHTS_MODES:
+        """Every arm must score the same epoch-0 validation loss, so the EMA starts from the unrounded weights.
+
+        `bf16_full` is the deliberate exception: the unsafe diagnostic keeps nothing in float32, so its EMA starts
+        from the bf16-rounded weights (`BfloatFullModeTest.test_ema_starts_from_bf16_rounded_weights`).
+        """
+        for mode in FLOAT32_STATE_MODES:
             with self.subTest(mode=mode):
                 model = _tiny_model()
                 float32_initial = {key: value.detach().clone() for key, value in model.state_dict().items()}
@@ -434,7 +440,7 @@ class EmaTest(unittest.TestCase):
 
 class ClipGradNormTest(unittest.TestCase):
     def test_norm_is_float32_over_upcast_grads_and_clips(self) -> None:
-        for mode in BF16_MODES:
+        for mode in ('bf16_sr', 'bf16_master', 'bf16_nearest'):  # bf16_full clips in bf16: BfloatFullModeTest
             with self.subTest(mode=mode):
                 model = _tiny_model()
                 precision = _build(model, mode)
@@ -499,6 +505,7 @@ class StateDictRoundTripTest(unittest.TestCase):
             },
         }
         expected_keys['bf16_nearest'] = expected_keys['bf16_sr']
+        expected_keys['bf16_full'] = expected_keys['fp32']
         for mode, keys in expected_keys.items():
             with self.subTest(mode=mode):
                 model = _tiny_model()
@@ -541,7 +548,7 @@ class Float32ExportTest(unittest.TestCase):
                 for key, value in exported.items():
                     self.assertEqual(value.dtype, torch.float32, key)
                     self.assertEqual(value.device.type, 'cpu', key)
-                if mode in FLAT_BUFFER_MODES:
+                if mode in (*FLAT_BUFFER_MODES, 'bf16_full'):
                     for key, value in model.state_dict().items():
                         self.assertTrue(torch.equal(exported[key], value.float()), key)
                 if mode == 'bf16_master':
@@ -565,6 +572,138 @@ class Float32ExportTest(unittest.TestCase):
                         self.assertTrue(torch.equal(model.state_dict()[key].float(), value.to(precision.weights_dtype).float()))
                 with self.assertRaisesRegex(KeyError, 'linear.bias'):
                     precision.load_float32_state_dict({k: v for k, v in source.items() if k != 'linear.bias'})
+
+
+class BfloatFullModeTest(unittest.TestCase):
+    """`bf16_full` (unsafe diagnostic): bfloat16 weights, AdamW state and EMA, every update rounded to nearest."""
+
+    def test_params_moments_and_ema_are_bf16_after_steps(self) -> None:
+        model = _tiny_model()
+        precision = _build(model, 'bf16_full')
+        self.assertEqual(precision.ema_dtype, torch.bfloat16)
+        self.assertIsInstance(precision.optimizer, torch.optim.AdamW)
+        optimized = [p for group in precision.param_groups for p in group['params']]
+        self.assertEqual({id(p) for p in optimized}, {id(p) for p in model.parameters()})
+        ema_model = precision.build_ema_model()
+        self.assertFalse(ema_model.training)
+        _train_steps(precision, model, ema_model, first_step=0, n_steps=4)
+        self.assertTrue(all(p.dtype == torch.bfloat16 for p in model.parameters()))
+        self.assertEqual(model.scale.dtype, torch.float32)
+        self.assertTrue(all(p.dtype == torch.bfloat16 for p in ema_model.parameters()))
+        self.assertEqual(len(precision.optimizer.state), len(optimized))
+        for state in precision.optimizer.state.values():
+            self.assertEqual(state['exp_avg'].dtype, torch.bfloat16)
+            self.assertEqual(state['exp_avg_sq'].dtype, torch.bfloat16)
+
+    def test_ema_starts_from_bf16_rounded_weights(self) -> None:
+        model = _tiny_model()
+        float32_initial = {key: value.detach().clone() for key, value in model.state_dict().items()}
+        ema_model = _build(model, 'bf16_full').build_ema_model()
+        self.assertIs(ema_model.decoder.weight, ema_model.embed.weight)
+        for key, value in ema_model.state_dict().items():
+            expected = float32_initial[key] if key == 'scale' else float32_initial[key].to(torch.bfloat16)
+            self.assertEqual(value.dtype, expected.dtype, key)
+            self.assertTrue(torch.equal(value, expected), key)
+
+    def test_step_at_large_learning_rate_changes_weights(self) -> None:
+        model = _tiny_model()
+        precision = _build(model, 'bf16_full', lr=5e-2)
+        before = {k: v.detach().clone() for k, v in model.named_parameters()}
+        _train_steps(precision, model, precision.build_ema_model(), first_step=0, n_steps=1, lr=5e-2)
+        for key, value in model.named_parameters():
+            self.assertFalse(torch.equal(value, before[key]), key)
+
+    def test_clip_matches_clip_grad_norm_on_bf16_grads(self) -> None:
+        model, ref_model = _tiny_model(), _tiny_model()
+        precision = _build(model, 'bf16_full')
+        ref_model.to(torch.bfloat16)
+        grads = _random_grads(model, torch.Generator().manual_seed(9))
+        for param, ref_param, grad in zip(model.parameters(), ref_model.parameters(), grads, strict=True):
+            param.grad, ref_param.grad = grad.clone(), grad.clone()
+        total = precision.clip_grad_norm(1.0)
+        expected = torch.nn.utils.clip_grad_norm_(list(ref_model.parameters()), 1.0)
+        self.assertEqual(total.dtype, torch.bfloat16)
+        self.assertTrue(torch.equal(total, expected))
+        for param, ref_param in zip(model.parameters(), ref_model.parameters(), strict=True):
+            self.assertTrue(torch.equal(param.grad, ref_param.grad))
+
+    def test_state_round_trip_is_exact_and_resumes_like_an_uninterrupted_run(self) -> None:
+        model = _tiny_model()
+        precision = _build(model, 'bf16_full')
+        ema_model = precision.build_ema_model()
+        step = _train_steps(precision, model, ema_model, first_step=0, n_steps=3)
+        saved = _save_and_load({
+            'precision': precision.state_dict(),
+            'model': precision.float32_state_dict(),
+            'ema': {k: v.detach().float().cpu() for k, v in ema_model.state_dict().items()},  # as checkpoints store it
+        })
+        resumed_model = _tiny_model(seed=123)
+        resumed = _build(resumed_model, 'bf16_full')
+        resumed.load_float32_state_dict(saved['model'])
+        resumed.load_state_dict(saved['precision'])
+        resumed_ema = resumed.build_ema_model()
+        resumed_ema.load_state_dict(saved['ema'])
+        self.assertTrue(all(p.dtype == torch.bfloat16 for p in resumed_ema.parameters()))
+        original_state = precision.optimizer.state_dict()['state']
+        resumed_state = resumed.optimizer.state_dict()['state']
+        self.assertEqual(original_state.keys(), resumed_state.keys())
+        for index, values in original_state.items():
+            for name in ('exp_avg', 'exp_avg_sq'):
+                self.assertEqual(resumed_state[index][name].dtype, torch.bfloat16)
+                self.assertTrue(torch.equal(values[name], resumed_state[index][name]), f'{index}.{name}')
+            self.assertEqual(float(values['step']), float(resumed_state[index]['step']))
+        for (key, value), other in zip(model.state_dict().items(), resumed_model.state_dict().values(), strict=True):
+            self.assertTrue(torch.equal(value, other), key)
+        _train_steps(precision, model, ema_model, first_step=step, n_steps=3)
+        _train_steps(resumed, resumed_model, resumed_ema, first_step=step, n_steps=3)
+        for (key, value), other in zip(model.state_dict().items(), resumed_model.state_dict().values(), strict=True):
+            self.assertTrue(torch.equal(value, other), key)
+        for (key, value), other in zip(ema_model.state_dict().items(), resumed_ema.state_dict().values(), strict=True):
+            self.assertTrue(torch.equal(value, other), key)
+
+    def test_float32_export_is_exact_upcast_and_load_rounds_to_nearest(self) -> None:
+        model = _tiny_model()
+        precision = _build(model, 'bf16_full')
+        _train_steps(precision, model, precision.build_ema_model(), first_step=0, n_steps=2)
+        exported = precision.float32_state_dict()
+        for key, value in model.state_dict().items():
+            self.assertEqual(exported[key].dtype, torch.float32, key)
+            self.assertTrue(torch.equal(exported[key], value.float()), key)
+        source = _tiny_model(seed=42).state_dict()
+        precision.load_float32_state_dict(source)
+        for key, value in model.named_parameters():
+            self.assertTrue(torch.equal(value, source[key].to(torch.bfloat16)), key)
+
+    def test_rejected_on_mps_and_rejects_a_float32_ema_model(self) -> None:
+        with self.assertRaisesRegex(ValueError, 'MPS'):
+            eprec.resolve_weights_mode('bf16_full', torch.device('mps'))
+        model = _tiny_model()
+        precision = _build(model, 'bf16_full')
+        with self.assertRaisesRegex(TypeError, 'bfloat16'):
+            precision.update_ema(copy.deepcopy(model).float(), step=1, decay=0.9)
+
+    def test_bf16_ema_loses_tiny_per_step_changes_that_the_float32_ema_keeps(self) -> None:
+        """Why the arm is unsafe: with decay 0.999 the EMA moves 0.1% of the gap per step. A one-ulp gap below 1.0
+        (2^-8) gives steps of about 3.9e-6, far below half a bf16 ulp at 1.0, so the bf16 EMA never moves."""
+        one_ulp_down = 1.0 - 2.0 ** -8  # the bf16 neighbour of 1.0 from below
+        size, n_updates, decay = 64, 100, 0.999
+        results: dict[str, torch.Tensor] = {}
+        for mode in ('bf16_full', 'bf16_master'):
+            model = FlatWeights(size, 1.0)
+            precision = _build(model, mode, weight_decay=0.0)
+            ema_model = precision.build_ema_model()
+            self.assertTrue(bool((ema_model.weight == 1.0).all()))
+            precision.load_float32_state_dict({'weight': torch.full((size,), one_ulp_down)})
+            self.assertTrue(bool((model.weight == one_ulp_down).all()))  # representable: the weights moved exactly
+            for update in range(n_updates):
+                precision.update_ema(ema_model, step=10_000 + update, decay=decay)
+            results[mode] = ema_model.weight.detach()
+        self.assertEqual(results['bf16_full'].dtype, torch.bfloat16)
+        self.assertTrue(bool((results['bf16_full'] == 1.0).all()))
+        self.assertEqual(results['bf16_master'].dtype, torch.float32)
+        expected = 1.0 - (1.0 - decay ** n_updates) * 2.0 ** -8
+        torch.testing.assert_close(results['bf16_master'], torch.full((size,), expected), rtol=0.0, atol=1e-6)
+        self.assertTrue(bool((results['bf16_master'] < 1.0).all()))
 
 
 if __name__ == '__main__':

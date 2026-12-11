@@ -263,7 +263,7 @@ class TestEttinMdlmModal(unittest.TestCase):
         default_cmd = mod.build_train_cmd(mod.ModalRunSpec(run_name='arm_fp32'), out_dir='/vol/test/fp32')
         self.assertNotIn('--weights-mode', default_cmd)
         self.assertIn('--amp-bf16', default_cmd)
-        for mode in ('bf16_sr', 'bf16_master', 'bf16_nearest'):
+        for mode in ('bf16_sr', 'bf16_master', 'bf16_nearest', 'bf16_full'):
             spec = mod.spec_from_mapping({'run_name': f'arm_{mode}', 'weights_mode': mode})
             cmd = mod.build_train_cmd(spec, out_dir=f'/vol/test/{mode}')
             self.assertEqual(cmd[cmd.index('--weights-mode') + 1], mode)

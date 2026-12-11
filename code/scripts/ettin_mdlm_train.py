@@ -7,8 +7,8 @@ Composes the deep Ettin modules directly:
   - `ettin_mdlm_data` / `ettin_mdlm_sample`: vectorized batching & table-free CFG legality sampling
   - `ettin_mdlm_precision`: flag-selected weight precision (`--weights-mode`, `#629`): optimizer, clipping, EMA
 
-Autocast split: `--amp-bf16` always governs evaluation of the float32 EMA model (validation, legality decoding,
-constraint probes). With `--weights-mode fp32` it also governs the training forward; bf16 weight modes train
+Autocast split: `--amp-bf16` always governs evaluation of the EMA model (validation, legality decoding,
+constraint probes; float32 except in the unsafe `bf16_full` diagnostic, whose EMA is bfloat16). With `--weights-mode fp32` it also governs the training forward; bf16 weight modes train
 without autocast on native bfloat16 weights.
 """
 from __future__ import annotations
@@ -495,7 +495,7 @@ def make_cuda_vram_knobs(
     """Build non-mutating Ettin `BatchKnob` specs for `cuda_vram_autotune.autotune_cuda_batches`.
 
     `train_objective` (default `objective`) runs the training workload on `model`; `eval_model` (default `model`)
-    runs the validation and legality workloads, so a bf16-weights run probes evaluation on its float32 EMA model.
+    runs the validation and legality workloads, so a bf16-weights run probes evaluation on its EMA model.
     """
     tune_set = set(tune_fields)
     eval_net = model if eval_model is None else eval_model

@@ -380,15 +380,16 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         field='amp_bf16', flag='--amp-bf16', scopes=frozenset({'train'}),
         kind='store_true', default=False, render_policy='never',
         help='Enable CUDA amp_bf16 (forbidden on MPS). With --weights-mode fp32 it covers training and evaluation; '
-             'with a bf16 weights mode it covers only evaluation of the float32 EMA model',
+             'with a bf16 weights mode it covers only evaluation of the EMA model',
     ),
     _KnobSpec(
         field='weights_mode', flag='--weights-mode', scopes=frozenset({'train', 'supervisor'}),
         choices=eprec.WEIGHTS_MODES, default='fp32', render_policy='if_non_default',
         help='Weight precision for training (#629): fp32 (float32 weights, default), bf16_sr (bfloat16 weights, '
              'float32 AdamW moments, stochastic rounding), bf16_master (bfloat16 weights, float32 master weights), '
-             'or bf16_nearest (diagnostic control: bf16_sr with round-to-nearest). bf16 modes train without '
-             'autocast; the EMA model stays float32. CUDA or CPU only',
+             'bf16_nearest (diagnostic control: bf16_sr with round-to-nearest), or bf16_full (bfloat16 weights, '
+             'AdamW state and EMA (unsafe diagnostic)). bf16 modes train without autocast; the EMA model stays '
+             'float32 except in bf16_full, and checkpoints store it as float32. CUDA or CPU only',
     ),
     _KnobSpec(
         field='tf32', flag='--tf32', scopes=frozenset({'train', 'supervisor'}),

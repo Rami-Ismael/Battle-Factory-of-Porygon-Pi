@@ -1,6 +1,6 @@
 """Weight precision modes for the Pretrained Ettin masked-diffusion trainer and profiler (`#629`).
 
-Four flag-selected modes behind one object, so call sites carry no mode branches:
+Five flag-selected modes behind one object, so call sites carry no mode branches:
 
 - `fp32`: today's run. Float32 weights, `ettin_mdlm_train.build_optimizer` (fused AdamW on CUDA),
   `torch.nn.utils.clip_grad_norm_` and `ettin_mdlm_train.update_ema`, called exactly as `_train_one_epoch` calls them.
@@ -13,10 +13,18 @@ Four flag-selected modes behind one object, so call sites carry no mode branches
 - `bf16_nearest` (diagnostic): `bf16_sr` with round-to-nearest write-back instead of stochastic rounding. Updates
   below half a bf16 ulp are lost every step, so it is the positive control showing whether low learning-rate
   underflow is visible at all in a comparison.
+- `bf16_full` (unsafe diagnostic): bfloat16 weights, AdamW state and EMA. The profiler's unsafe bf16 reference
+  (`ettin_mdlm_profile.UnsafeBf16Reference`) trained end to end: AdamW (fused on CUDA) runs directly on the bf16
+  parameters, so both moments are bf16 and every update rounds to nearest; `clip_grad_norm_` runs on the bf16
+  gradients; the EMA model is bf16, starts from the bf16-rounded weights and is updated in bf16. Nothing float32
+  survives, so per-step changes below half a bf16 ulp are lost in the weights, the moments and the EMA. It
+  measures what full bf16 training does to quality; do not use it for real runs.
 
 In the bf16 modes the forward/backward runs on native bf16 weights without `torch.amp.autocast`; the caller must
 pass `use_amp_bf16=False` to the objective. Only parameters are cast; floating buffers (RoPE `inv_freq`) stay
-float32. The EMA model is float32 in every mode. Apple MPS stays float32 (`resolve_weights_mode`).
+float32 (the profiler's unsafe reference also casts them). The EMA model is float32 in every mode except
+`bf16_full`, whose EMA is bf16 (`ema_dtype`); checkpoints still store it upcast to float32, which is exact. Apple
+MPS stays float32 (`resolve_weights_mode`).
 
 Per-step call order replacing `clip_grad_norm_ / optimizer.step() / zero_grad / update_ema`:
 
@@ -41,6 +49,7 @@ Kernel launches per optimizer step (expected on CUDA, not measured here; `fp32` 
   bytes per parameter of memory traffic, roughly 4-5 ms per step at 17M parameters on an L4 (300 GB/s), against
   about 2 ms for the fused float32 step. No Python loop over parameters runs per step except building grad lists.
 - `bf16_nearest` about 17: `bf16_sr` without the five stochastic-rounding kernels; the scatter to params rounds.
+- `bf16_full` about 8, as `fp32`: the same kernels on bf16 tensors, so about half of `fp32`'s memory traffic.
 """
 from __future__ import annotations
 
@@ -51,7 +60,7 @@ from typing import Any
 
 import torch
 
-WEIGHTS_MODES: tuple[str, ...] = ('fp32', 'bf16_sr', 'bf16_master', 'bf16_nearest')
+WEIGHTS_MODES: tuple[str, ...] = ('fp32', 'bf16_sr', 'bf16_master', 'bf16_nearest', 'bf16_full')
 STATE_FORMAT_VERSION = 1
 
 _ADAM_BETA1 = 0.9
@@ -170,11 +179,13 @@ class WeightPrecision:
     """Optimizer, gradient clipping, EMA and checkpoint I/O for one weights mode; build with `build_weight_precision`.
 
     Attributes: `mode` (one of `WEIGHTS_MODES`), `weights_dtype` (dtype of the model's parameters),
+    `ema_dtype` (dtype of the EMA model's parameters: float32 except in `bf16_full`),
     `optimizer` (the underlying `torch.optim.AdamW`, or None in `bf16_sr` and `bf16_nearest`).
     """
 
     mode: str = ''
     weights_dtype: torch.dtype = torch.float32
+    ema_dtype: torch.dtype = torch.float32
 
     def __init__(self, model: torch.nn.Module) -> None:
         self.optimizer: torch.optim.AdamW | None = None
@@ -214,7 +225,7 @@ class WeightPrecision:
         raise NotImplementedError
 
     def _ema_sources(self) -> list[torch.Tensor]:
-        """Float32 tensors, in `model.parameters()` order, that the EMA averages."""
+        """Tensors of dtype `ema_dtype`, in `model.parameters()` order, that the EMA averages."""
         raise NotImplementedError
 
     def _export_sources(self) -> Sequence[torch.Tensor]:
@@ -239,26 +250,26 @@ class WeightPrecision:
         decay: float,
         ema_params: Sequence[torch.Tensor] | None = None,
     ) -> None:
-        """EMA with warmup `d = min(decay, (1 + step) / (10 + step))` from the most accurate float32 weights."""
+        """EMA with warmup `d = min(decay, (1 + step) / (10 + step))` from the most accurate `ema_dtype` weights."""
         dst = list(ema_model.parameters()) if ema_params is None else list(ema_params)
         src = self._ema_sources()
         if len(dst) != len(src):
             raise ValueError(f'EMA parameter count mismatch: {len(dst)} vs {len(src)}')
-        if dst and dst[0].dtype != torch.float32:
-            raise TypeError(f'the EMA model must be float32 in weights_mode={self.mode}, got {dst[0].dtype}')
+        if dst and dst[0].dtype != self.ema_dtype:
+            raise TypeError(f'the EMA model must be {self.ema_dtype} in weights_mode={self.mode}, got {dst[0].dtype}')
         d = min(float(decay), (1.0 + float(step)) / (10.0 + float(step)))
         if dst:
             torch._foreach_lerp_(dst, src, 1.0 - d)
 
     @torch.no_grad()
     def build_ema_model(self) -> torch.nn.Module:
-        """A float32 `eval()` copy of the model holding the EMA source weights (`deepcopy(model).eval()` in `fp32`)."""
+        """An `ema_dtype` `eval()` copy of the model holding the EMA source weights (`deepcopy(model).eval()` in `fp32`)."""
         ema_model = copy.deepcopy(self._model)
         ema_params = list(ema_model.parameters())
         for param in ema_params:
             param.grad = None
-            if param.dtype != torch.float32:
-                param.data = param.data.float()
+            if param.dtype != self.ema_dtype:
+                param.data = param.data.to(self.ema_dtype)
         if self.weights_dtype != torch.float32:
             torch._foreach_copy_(ema_params, self._ema_sources())
         return ema_model.eval()
@@ -281,7 +292,8 @@ class WeightPrecision:
     def float32_state_dict(self) -> dict[str, torch.Tensor]:
         """CPU state dict of the trained weights with `model.state_dict()` keys; parameters are float32.
 
-        `bf16_master` exports the masters, `bf16_sr`/`bf16_nearest` the bf16 weights upcast exactly. Buffers are copied as-is.
+        `bf16_master` exports the masters, `bf16_sr`/`bf16_nearest`/`bf16_full` the bf16 weights upcast exactly.
+        Buffers are copied as-is.
         """
         sources = self._export_sources()
         exported: dict[str, torch.Tensor] = {}
@@ -608,6 +620,44 @@ class _NearestRoundingWeights(_StochasticRoundingWeights):
         torch._foreach_copy_(self._flat_params, self._work_views)
 
 
+class _FullBfloat16Weights(_Bfloat16Weights):
+    """Unsafe diagnostic: bf16 weights, bf16 AdamW moments (round to nearest) and a bf16 EMA, as the profiler's
+    `UnsafeBf16Reference` but with float32 buffers and `build_optimizer`'s parameter groups by name.
+
+    `clip_grad_norm` returns `clip_grad_norm_`'s norm in the gradients' dtype (bf16), as the profiler's reference does.
+    """
+
+    mode = 'bf16_full'
+    ema_dtype = torch.bfloat16
+
+    def __init__(self, model: torch.nn.Module, *, lr: float, weight_decay: float, beta2: float) -> None:
+        super().__init__(model)
+        self._cast_parameters_to_bf16()
+        self.optimizer = _build_adamw(self._named_params, lr=lr, weight_decay=weight_decay, beta2=beta2)
+
+    @property
+    def param_groups(self) -> list[dict[str, Any]]:
+        return self.optimizer.param_groups
+
+    def zero_grad(self, set_to_none: bool = True) -> None:
+        self.optimizer.zero_grad(set_to_none=set_to_none)
+
+    def clip_grad_norm(self, max_norm: float) -> torch.Tensor:
+        return torch.nn.utils.clip_grad_norm_(self._params, max_norm)
+
+    def step(self) -> None:
+        self.optimizer.step()
+
+    def _ema_sources(self) -> list[torch.Tensor]:
+        return list(self._params)
+
+    def _mode_state(self) -> dict[str, Any]:
+        return {'optimizer': self.optimizer.state_dict()}
+
+    def _load_mode_state(self, state: Mapping[str, Any]) -> None:
+        _load_optimizer_state(self.optimizer, state['optimizer'])
+
+
 def build_weight_precision(
     model: torch.nn.Module,
     *,
@@ -630,4 +680,6 @@ def build_weight_precision(
         return _StochasticRoundingWeights(model, lr=lr, weight_decay=weight_decay, beta2=beta2, seed=seed)
     if mode == 'bf16_nearest':
         return _NearestRoundingWeights(model, lr=lr, weight_decay=weight_decay, beta2=beta2, seed=seed)
+    if mode == 'bf16_full':
+        return _FullBfloat16Weights(model, lr=lr, weight_decay=weight_decay, beta2=beta2)
     raise ValueError(f'weights_mode must be one of {WEIGHTS_MODES}, got {mode!r}')

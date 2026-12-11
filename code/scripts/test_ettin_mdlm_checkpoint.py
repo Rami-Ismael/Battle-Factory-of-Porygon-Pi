@@ -964,6 +964,10 @@ class WeightsModeResumeStateTest(unittest.TestCase):
                         self.assertTrue(torch.equal(value, resumed.float32_state_dict()[key]), key)
                     for key, value in ema.state_dict().items():
                         self.assertTrue(torch.equal(value, resumed_ema.state_dict()[key]), key)
+                    # The EMA is saved as float32 (bf16_full's bfloat16 EMA upcast exactly) and comes back in the
+                    # mode's own EMA dtype.
+                    self.assertTrue(all(v.dtype == torch.float32 for v in raw['ema_state_dict'].values()))
+                    self.assertTrue(all(p.dtype == precision.ema_dtype for p in resumed_ema.parameters()))
                     for net, prec in ((model, precision), (resumed_model, resumed)):
                         gen = torch.Generator().manual_seed(5)
                         for param in net.parameters():
@@ -976,7 +980,7 @@ class WeightsModeResumeStateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sr_path, fp32_path, plain_path = (Path(tmp) / f'{n}.pt' for n in ('sr', 'fp32', 'plain'))
             self._save(sr_path, *_reorder(_precision_after_steps('bf16_sr', seed=1, n_steps=1)))
-            for target in ('fp32', 'bf16_master', 'bf16_nearest'):
+            for target in ('fp32', 'bf16_master', 'bf16_nearest', 'bf16_full'):
                 model, precision, ema = _precision_after_steps(target, seed=2, n_steps=0)
                 with self.subTest(target=target), self.assertRaisesRegex(ValueError, 'weights_mode'):
                     self._load(sr_path, model, ema, precision)
