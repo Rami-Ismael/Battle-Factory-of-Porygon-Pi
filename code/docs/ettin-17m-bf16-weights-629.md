@@ -286,3 +286,19 @@ Added after the verdict at the owner's request ("Why not use full bfloat16"), so
 | bfloat16 weights, AdamW state and EMA (unsafe diagnostic) | 0.35528 | 1,025 | 50.0% | +3.00 (−0.06 to +6.06) | 0.1488 | 175.7 | 9.2 GB |
 
 It fails check 3 (the interval reaches past +5), sits beside the nearest-rounding control, and is no faster than the master copy (174.2 s). Its `val_loss` moved 0.00842 from the start, 56% of the control's 0.01504. The verdict is unchanged.
+
+## Batch size 512 quality test
+
+Added 2026-12-11 at the owner's request, after the timing sweep showed batch size 512 takes the same time per pass. Two runs repeat the parity recipe (5-pass cooldown, same data, 2,048 unguided teams) with `--global-batch 512` and `--weights-mode bf16_master`, at the cooldown's learning rate (3e-4) and at 1.41 times it (4.24e-4). Run names: `enc_mdlm_full_17m_bf16w_b512_lr300`, `enc_mdlm_full_17m_bf16w_b512_lr424`.
+
+| Run | Batch size | Learning rate | Optimizer steps | Illegal share, 2,048 teams | Difference from pooled float32 control, 95% interval | Validation loss after 5 passes | Training seconds per pass |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Float32 weights (control, pooled) | 256 | 3e-4 | 1,675 | 47.05% | | 0.36190 | 199.0 |
+| Master weights | 256 | 3e-4 | 1,675 | 45.80% (938) | −1.25 (−4.30 to +1.81) | 0.36194 | 174.2 |
+| Master weights | 512 | 3e-4 | 840 | 46.39% (950) | −0.66 (−3.71 to +2.39) | 0.36000 | 177.1 |
+| Master weights | 512 | 4.24e-4 | 840 | 46.24% (947) | −0.81 (−3.86 to +2.25) | 0.36178 | 183.4 |
+- Legality: the three master-weights runs span 938 to 950 illegal teams out of 2,048, a 0.6-point spread. The two float32 control runs differ by 1.4 points, so batch size and learning rate show no effect here. Every interval ends below the +5 point bound.
+- Learning rate: multiplying by 1.41 brings validation loss back to the batch size 256 value (0.36178 against 0.36194). At the unchanged rate the weights moved less in half the steps. Legality is the same at both rates.
+- Time and memory: no time saved. The memory tuner split each batch of 512 into two halves of 256 with gradient accumulation, so peak reserved GPU memory stayed at 10.4 GB (46%).
+
+Reading: batch size 512 is safe for legality in this cooldown but buys neither quality nor speed. Limits: one seed per run, a 5-pass cooldown from a trained checkpoint and not a full training run, and no float32 control at batch size 512.
