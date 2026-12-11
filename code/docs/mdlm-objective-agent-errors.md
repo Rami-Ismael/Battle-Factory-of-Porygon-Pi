@@ -1,6 +1,6 @@
-# Two departures from MDLM in the Ettin training loss, written by AI agents
+# Three departures from MDLM in the Ettin training loss, written by AI agents
 
-Recorded 2026-12-11. The Ettin masked diffusion trainer (`code/scripts/ettin_mdlm_objective.py`) is meant to train with the loss from MDLM, *Simple and Effective Masked Diffusion Language Models* (Sahoo et al., 2024). A line-by-line comparison with MDLM's reference code (`kuleshov-group/mdlm`, `diffusion.py`) found two places where the agent-written trainer did something else. Both came in with the first trainer commit, `3962b6ea` (2026-12-01, "Build Ettin 17M MDLM trainer, sampler, preflight, and Colab L4/A100 bundle (#503)"). Neither was a decision anyone made; both are implementation errors and are now fixed.
+Recorded 2026-12-11. The Ettin masked diffusion trainer (`code/scripts/ettin_mdlm_objective.py`) is meant to train with the loss from MDLM, *Simple and Effective Masked Diffusion Language Models* (Sahoo et al., 2024). A line-by-line comparison with MDLM's reference code (`kuleshov-group/mdlm`, `diffusion.py`) found three places where the agent-written trainer did something else. Errors 1 and 2 came in with the first trainer commit, `3962b6ea` (2026-12-01, "Build Ettin 17M MDLM trainer, sampler, preflight, and Colab L4/A100 bundle (#503)"). Error 3 came in with `baa5e4ec` (2026-12-03, #559). All three are implementation errors and are now fixed.
 
 The owner's rule from this review: use MDLM as published, and do not invent new training ideas.
 
@@ -24,9 +24,15 @@ The owner's rule from this review: use MDLM as published, and do not invent new 
 | **Fix** | `antithetic_t` now draws one independent point per slot, as MDLM does. Rows are still shuffled afterwards so a micro-batch slice is not sorted by `t`; rows are exchangeable, so the shuffle does not change the distribution. |
 | **Test** | `test_antithetic_t_matches_mdlm_sample_t`: exactly one `t` per slot, with different positions inside the slots. |
 
-## Removed in the same change: flat loss weighting
+## Error 3: a flat loss weight (`uniform`) instead of MDLM's 1/t
 
-The `--loss-weighting uniform` option (a flat weight of `2.0` on every masked token) was added for the bundled run in #559. MDLM weights each row by `1/t`, which makes the loss a bound on negative log-likelihood. The flat option is gone: `LOSS_WEIGHTINGS` is now `('inv_t',)`, and asking for `uniform` raises an error. The trunk already trained with `inv_t`.
+| | |
+|---|---|
+| **MDLM** | Each row's masked cross-entropy is weighted by `dsigma / expm1(sigma)`, which is exactly `1/t` for the log-linear schedule. This makes the loss a bound on negative log-likelihood, and every masking level counts equally per token. |
+| **What the agents wrote** | A `--loss-weighting uniform` option that put a flat weight of `2.0` on every masked token, added in `baa5e4ec` for the bundled #559 run and used as that run's setting (`50/20/30` masking with flat `w(t) = 2.0`). |
+| **Effect** | Rows with many masked tokens (high `t`) dominated the loss, rows with few (low `t`) barely trained, and the loss was no longer MDLM's bound. The #559 run trained on this loss, so its result does not test MDLM; it was also bundled with three other changes. The trunk (#580 onwards) went back to `inv_t`. |
+| **Fix** | The option is gone: `LOSS_WEIGHTINGS` is now `('inv_t',)`, asking for `uniform` raises an error, and the #559 supervisor and preflight smoke configs now use `inv_t`. |
+| **Test** | The reference-loss test checks that `uniform` is rejected by both `compute_mdlm_loss` and `EttinMdlmObjective`. |
 
 ## Still different from MDLM, on purpose or too small to matter
 
