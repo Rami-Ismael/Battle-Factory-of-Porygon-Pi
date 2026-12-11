@@ -289,16 +289,22 @@ It fails check 3 (the interval reaches past +5), sits beside the nearest-roundin
 
 ## Batch size 512 quality test
 
-Added 2026-12-11 at the owner's request, after the timing sweep showed batch size 512 takes the same time per pass. Two runs repeat the parity recipe (5-pass cooldown, same data, 2,048 unguided teams) with `--global-batch 512` and `--weights-mode bf16_master`, at the cooldown's learning rate (3e-4) and at 1.41 times it (4.24e-4). Run names: `enc_mdlm_full_17m_bf16w_b512_lr300`, `enc_mdlm_full_17m_bf16w_b512_lr424`.
+Added 2026-12-11 at the owner's request, after the timing sweep showed batch size 512 takes the same time per pass. Runs repeat the parity recipe (5-pass cooldown, same data, 2,048 unguided teams) with `--global-batch 512` and `--weights-mode bf16_master`, at the cooldown's learning rate (3e-4) and at 1.41 times it (4.24e-4).
 
-| Run | Batch size | Learning rate | Optimizer steps | Illegal share, 2,048 teams | Difference from pooled float32 control, 95% interval | Validation loss after 5 passes | Training seconds per pass |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Float32 weights (control, pooled) | 256 | 3e-4 | 1,675 | 47.05% | | 0.36190 | 199.0 |
-| Master weights | 256 | 3e-4 | 1,675 | 45.80% (938) | −1.25 (−4.30 to +1.81) | 0.36194 | 174.2 |
-| Master weights | 512 | 3e-4 | 840 | 46.39% (950) | −0.66 (−3.71 to +2.39) | 0.36000 | 177.1 |
-| Master weights | 512 | 4.24e-4 | 840 | 46.24% (947) | −0.81 (−3.86 to +2.25) | 0.36178 | 183.4 |
-- Legality: the three master-weights runs span 938 to 950 illegal teams out of 2,048, a 0.6-point spread. The two float32 control runs differ by 1.4 points, so batch size and learning rate show no effect here. Every interval ends below the +5 point bound.
-- Learning rate: multiplying by 1.41 brings validation loss back to the batch size 256 value (0.36178 against 0.36194). At the unchanged rate the weights moved less in half the steps. Legality is the same at both rates.
-- Time and memory: no time saved. The memory tuner split each batch of 512 into two halves of 256 with gradient accumulation, so peak reserved GPU memory stayed at 10.4 GB (46%).
+The first pair (`enc_mdlm_full_17m_bf16w_b512_lr300`, `enc_mdlm_full_17m_bf16w_b512_lr424`) trained with gradient accumulation, two halves of 256 per step: the memory tuner probes with float32 weights, where 512 in one step runs out of memory on the L4. The owner asked for no gradient accumulation, so the supervisor gained a `--micro-batch` flag and the pair was rerun with 512 in one step (`enc_mdlm_full_17m_bf16w_b512_single_lr300`, `enc_mdlm_full_17m_bf16w_b512_single_lr424`).
+
+| Run | Batch size | Batch per optimizer step | Learning rate | Illegal share, 2,048 teams | Difference from pooled float32 control, 95% interval | Validation loss after 5 passes | Training seconds per pass | Peak reserved GPU memory |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Float32 weights (control, pooled) | 256 | 256 | 3e-4 | 47.05% | | 0.36190 | 199.0 | 10.7 GB |
+| Master weights | 256 | 256 | 3e-4 | 45.80% (938) | −1.25 (−4.30 to +1.81) | 0.36194 | 174.2 | 9.4 GB (42%) |
+| Master weights, gradient accumulation | 512 | 2 × 256 | 3e-4 | 46.39% (950) | −0.66 (−3.71 to +2.39) | 0.36000 | 177.1 | 10.4 GB (46%) |
+| Master weights, gradient accumulation | 512 | 2 × 256 | 4.24e-4 | 46.24% (947) | −0.81 (−3.86 to +2.25) | 0.36178 | 183.4 | 10.4 GB (46%) |
+| Master weights, no gradient accumulation | 512 | 512 | 3e-4 | 48.05% (984) | +1.00 (−2.06 to +4.06) | 0.36001 | 172.0 | 18.6 GB (82%) |
+| Master weights, no gradient accumulation | 512 | 512 | 4.24e-4 | 47.85% (980) | +0.81 (−2.25 to +3.86) | 0.36178 | 174.4 | 18.6 GB (82%) |
+
+- Legality: every batch size 512 run ends below the +5 point bound. The two runs without gradient accumulation sit 1.6 points above the two accumulated runs and 2.1 to 2.3 points above batch size 256. A gap that size between two runs of 2,048 teams has a 95% interval of about ±3 points, and the two float32 control runs differ by 1.4, so it is not a detected difference.
+- Accumulated and single-step runs reach the same validation loss to four decimals (0.36000 and 0.36001; 0.36178 and 0.36178). The weights are near identical, so the 1.6-point legality gap is sampling noise from tiny weight differences, not a training effect.
+- Learning rate: multiplying by 1.41 brings validation loss back to the batch size 256 value. Legality is the same at both rates.
+- Time and memory: 512 in one step takes 172 to 174 seconds per pass, the same as batch size 256 (174.2), and uses 82% of the L4's memory.
 
 Reading: batch size 512 is safe for legality in this cooldown but buys neither quality nor speed. Limits: one seed per run, a 5-pass cooldown from a trained checkpoint and not a full training run, and no float32 control at batch size 512.
