@@ -163,7 +163,7 @@ class _CompiledModelHandles:
     eval_backbone_unpadded: Callable[[torch.nn.Module, torch.Tensor], torch.Tensor]
     eval_backbone_masked: Callable[[torch.nn.Module, torch.Tensor, torch.Tensor | None], torch.Tensor]
     chunk_head_ce: (
-        Callable[[torch.nn.Module, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
+        Callable[[torch.nn.Module, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int], tuple[torch.Tensor, torch.Tensor]]
         | None
     )
     mode: str
@@ -282,7 +282,7 @@ def uncompile_model(model: torch.nn.Module) -> None:
 def get_compiled_chunk_head_ce(
     model: torch.nn.Module,
 ) -> (
-    Callable[[torch.nn.Module, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
+    Callable[[torch.nn.Module, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int], tuple[torch.Tensor, torch.Tensor]]
     | None
 ):
     """Return the compiled fixed-size chunk LM-head + float32 CE callable for `model`, or `None`."""
@@ -302,15 +302,21 @@ def _compiled_backbone_masked_impl(
     return base.model(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
 
 
+def block_mask_logit(logits: torch.Tensor, mask_id: int) -> torch.Tensor:
+    """MDLM SUBS zero-masking (`kuleshov-group/mdlm` `_subs_parameterization`): the clean token is never `[MASK]`."""
+    return logits.index_fill(-1, torch.tensor([int(mask_id)], device=logits.device), float('-inf'))
+
+
 def _compiled_chunk_head_ce_impl(
     base: torch.nn.Module,
     h_c: torch.Tensor,
     labels_c: torch.Tensor,
     weights_c: torch.Tensor,
     denom: torch.Tensor,
+    mask_id: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     logits_c = base.decoder(base.head(h_c))
-    ce_c = F.cross_entropy(logits_c.float(), labels_c, reduction='none')
+    ce_c = F.cross_entropy(block_mask_logit(logits_c.float(), mask_id), labels_c, reduction='none')
     loss_c = (ce_c * weights_c).sum() / denom
     return ce_c, loss_c
 

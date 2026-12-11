@@ -167,7 +167,10 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         masked = (u < t.unsqueeze(1)) & (labels != -100)
         noised = torch.where(masked, torch.full_like(ids, 1), ids)
         full_logits = m2(noised, attn).logits
-        ce = F.cross_entropy(full_logits.transpose(1, 2), ids, reduction='none')
+        # MDLM SUBS zero-masking: the [MASK] id (1) can never be the clean token, so its logit is -inf.
+        is_mask_col = F.one_hot(torch.tensor(1), 64).bool()
+        subs_logits = full_logits.masked_fill(is_mask_col, float('-inf'))
+        ce = F.cross_entropy(subs_logits.transpose(1, 2), ids, reduction='none')
         full_loss = (ce * (1.0 / (t + edata.WEIGHT_EPS)).unsqueeze(1) * masked.float()).sum() / (labels != -100).sum()
         full_loss.backward()
 
@@ -185,11 +188,41 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         buggy_loss = (buggy_ce * (1.0 / (t + edata.WEIGHT_EPS)).unsqueeze(1) * masked.float()).sum() / (labels != -100).sum()
         self.assertGreater(abs(float(out.loss.item()) - float(buggy_loss.item())), 1e-2)
 
-        # Uniform weighting w(t) = 2.0 matches exact formula and differs from inv_t.
-        out_unif = eobj.compute_mdlm_loss(m1, batch, mask_id=1, t_values=t, u_mask=u, loss_weighting='uniform')
-        expected_unif = 2.0 * out_unif.unweighted_ce_sum / float(out_unif.eligible_count)
-        self.assertAlmostEqual(float(out_unif.loss.item()), expected_unif, places=5)
-        self.assertGreater(abs(float(out_unif.loss.item()) - float(out.loss.item())), 1e-2)
+        # Flat weighting w(t) = 2.0 was removed (2026-12-11); only MDLM's 1/t weighting is accepted.
+        self.assertEqual(eobj.LOSS_WEIGHTINGS, ('inv_t',))
+        with self.assertRaisesRegex(ValueError, 'uniform'):
+            eobj.compute_mdlm_loss(m1, batch, mask_id=1, t_values=t, u_mask=u, loss_weighting='uniform')
+        with self.assertRaisesRegex(ValueError, 'uniform'):
+            eobj.EttinMdlmObjective(self.batcher, device='cpu', loss_weighting='uniform')
+
+    def test_mask_logit_never_changes_the_loss(self) -> None:
+        # SUBS zero-masking: raising the [MASK] logit cannot move the loss, on the sparse and chunked head paths.
+        torch.manual_seed(3)
+        ids = torch.tensor([[3, 4, 5, 6, 7, 8, 9, 10]])
+        labels = ids.clone()
+        attn = torch.ones_like(ids)
+        batch = edata.EttinBatch(ids, labels, attn, torch.zeros_like(ids, dtype=torch.bool))
+        t = torch.tensor([0.6])
+        u = torch.linspace(0.0, 0.9, 8).unsqueeze(0)
+        for chunk in (0, 3):
+            m = _TinyModel(vocab_size=64, dim=16, pad_id=0)
+            eckpt.enforce_model_invariants(m)
+            base = eobj.compute_mdlm_loss(m, batch, mask_id=1, t_values=t, u_mask=u, ce_chunk_tokens=chunk).loss
+            with torch.no_grad():
+                m.decoder.bias[1] += 50.0
+            bumped = eobj.compute_mdlm_loss(m, batch, mask_id=1, t_values=t, u_mask=u, ce_chunk_tokens=chunk).loss
+            self.assertAlmostEqual(float(base.item()), float(bumped.item()), places=5, msg=f'chunk={chunk}')
+
+    def test_antithetic_t_matches_mdlm_sample_t(self) -> None:
+        # MDLM `_sample_t`: exactly one t per 1/B slot, each with its own draw (not one shared offset).
+        gen = torch.Generator(device='cpu').manual_seed(11)
+        b = 16
+        t = eobj.antithetic_t(b, torch.device('cpu'), gen)
+        u = (t - edata.TIME_EPSILON) / (1.0 - edata.TIME_EPSILON)
+        slots = torch.floor(u * b).clamp(max=b - 1).long()
+        self.assertEqual(sorted(slots.tolist()), list(range(b)))
+        within = (u * b - slots.float()).sort().values
+        self.assertGreater(float((within[-1] - within[0]).item()), 1e-3)
 
     def test_accumulate_step_applies_mixed_granularity_masking_and_never_bypasses_mask_mix(self) -> None:
         rows_x = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(64)], axis=0)
@@ -270,7 +303,7 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
 
         for mask_mix, weighting in (
             (eobj.DEFAULT_MASK_MIX, 'inv_t'),
-            (eobj.PHASE_BUNDLE_MASK_MIX, 'uniform'),
+            (eobj.PHASE_BUNDLE_MASK_MIX, 'inv_t'),
         ):
             objective = eobj.EttinMdlmObjective(
                 self.batcher, device='cpu', mask_mix=mask_mix, loss_weighting=weighting
@@ -483,7 +516,10 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
             masked = (u_c < t_c.unsqueeze(1).expand_as(maskable)) & maskable
             noised = torch.where(masked, torch.full_like(ch.input_ids, self.batcher.mask_id), ch.input_ids)
             logits_m = eckpt.sparse_slot_logits(model, noised, ch.attention_mask, masked)
-            ce = F.cross_entropy(logits_m.float(), ch.labels[masked], reduction='none')
+            ce = F.cross_entropy(
+                logits_m.float().index_fill(-1, torch.tensor([self.batcher.mask_id], device=logits_m.device), float('-inf')),
+                ch.labels[masked], reduction='none',
+            )
             w = 1.0 / (t_c + edata.WEIGHT_EPS) if weighting == 'inv_t' else torch.full_like(t_c, 2.0)
             wnll = ce * w.unsqueeze(1).expand_as(masked)[masked]
             elig = int(maskable.sum().item())
@@ -543,7 +579,7 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         for dev_name in devices:
             dev = torch.device(dev_name)
             tol = 1e-4 if dev.type == 'mps' else 1e-6
-            for weighting in ('inv_t', 'uniform'):
+            for weighting in eobj.LOSS_WEIGHTINGS:
                 m_new = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id).to(dev)
                 m_ref = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id).to(dev)
                 eckpt.enforce_model_invariants(m_new)
@@ -648,7 +684,7 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         step_batch, _, _ = self.batcher.assemble(rows, asks)
         self.assertTrue(step_batch.all_unpadded)
 
-        for loss_weighting in ('inv_t', 'uniform'):
+        for loss_weighting in eobj.LOSS_WEIGHTINGS:
             for micro_batch in (6, 2):
                 torch.manual_seed(42)
                 m_full = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
@@ -846,7 +882,7 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         eckpt.enforce_model_invariants(model)
 
         for chunk_tokens in (0, 64):
-            for weighting in ('inv_t', 'uniform'):
+            for weighting in eobj.LOSS_WEIGHTINGS:
                 obj = eobj.EttinMdlmObjective(
                     self.batcher, device='cpu', loss_weighting=weighting, use_amp_bf16=False, ce_chunk_tokens=chunk_tokens,
                 )

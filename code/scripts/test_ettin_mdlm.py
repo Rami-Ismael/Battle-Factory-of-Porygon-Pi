@@ -1492,7 +1492,7 @@ class PhaseChange559EndToEndTest(unittest.TestCase):
             '--best-metric', 'val_unweighted_ce',
             '--global-attn-every-n-layers', '1',
             '--mask-mix', '0.5,0.2,0.3',
-            '--loss-weighting', 'uniform',
+            '--loss-weighting', 'inv_t',
             '--matched-epochs', '1,10,20,30',
         ])
         parsed = etrain.config_from_args(args)
@@ -1505,7 +1505,7 @@ class PhaseChange559EndToEndTest(unittest.TestCase):
         self.assertEqual(parsed.best_metric, 'val_unweighted_ce')
         self.assertEqual(parsed.global_attn_every_n_layers, 1)
         self.assertEqual(parsed.mask_mix, (0.5, 0.2, 0.3))
-        self.assertEqual(parsed.loss_weighting, 'uniform')
+        self.assertEqual(parsed.loss_weighting, 'inv_t')
         self.assertEqual(parsed.matched_epochs, (1, 10, 20, 30))
 
         tok = FakeEttinTokenizer()
@@ -1534,7 +1534,7 @@ class PhaseChange559EndToEndTest(unittest.TestCase):
                 best_metric='val_unweighted_ce',
                 global_attn_every_n_layers=1,
                 mask_mix=(0.5, 0.2, 0.3),
-                loss_weighting='uniform',
+                loss_weighting='inv_t',
                 constraint_probe_teams=2,
                 device='cpu',
                 legality_teams=2,
@@ -1594,7 +1594,7 @@ class PhaseChange559EndToEndTest(unittest.TestCase):
                 best_metric='val_unweighted_ce',
                 global_attn_every_n_layers=1,
                 mask_mix=(0.5, 0.2, 0.3),
-                loss_weighting='uniform',
+                loss_weighting='inv_t',
                 init_from_checkpoint=str(trunk_dir / 'phase_trunk.pt'),
                 constraint_probe_teams=2,
                 device='cpu',
@@ -1650,7 +1650,7 @@ class PhaseChange559EndToEndTest(unittest.TestCase):
                     scale='17m', init_mode='random', out_dir=tmp, run_name='mix_e2e',
                     epochs=1, global_batch=8, micro_batch=4, val_batch=2,
                     warmup_steps=1, patience=0, mask_mix=mask_mix,
-                    loss_weighting='uniform', constraint_probe_teams=0, device='cpu',
+                    loss_weighting='inv_t', constraint_probe_teams=0, device='cpu',
                     legality_teams=2, legality_steps=2, legality_batch=2, val_strata_t=(0.5,),
                     matched_epochs=(), smoke=True,
                 )
