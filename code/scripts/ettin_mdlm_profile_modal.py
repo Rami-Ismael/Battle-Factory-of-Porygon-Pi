@@ -41,6 +41,8 @@ HF_CACHE = '/hf-cache'
 VOL_SUBDIR = 'ettin_17m_profile_620'
 GPU = 'L4'
 PRICE_PER_HOUR_USD = 0.80
+# Mirrors `ettin_mdlm_objective.MASKED_TOKEN_SELECTIONS` (this launcher does not import torch); a test keeps them equal.
+MASKED_TOKEN_SELECTIONS: tuple[str, ...] = ('nonzero', 'all_slots', 'host_noise')
 CPU, MEMORY_MB = 4.0, 24_576
 # 60 min: `--weights-mode-sweep` recompiles the model for each of its 5 compiled arms.
 TIMEOUT_SECONDS = 60 * 60
@@ -166,6 +168,7 @@ def build_profile_cmd(
     compile_model: bool = True,
     compile_lm_head_chunk: bool = True,
     ce_chunk_tokens: int = 2048,
+    masked_token_selection: str = 'nonzero',
     smoke: bool = False,
 ) -> list[str]:
     cmd = [
@@ -181,6 +184,7 @@ def build_profile_cmd(
         '--compile' if compile_model else '--no-compile',
         '--compile-lm-head-chunk' if compile_lm_head_chunk else '--no-compile-lm-head-chunk',
         '--ce-chunk-tokens', str(int(ce_chunk_tokens)),
+        '--masked-token-selection', masked_token_selection,
         '--global-attn-every-n-layers', str(int(global_attn_every_n_layers)),
         '--global-batch', str(int(global_batch)),
         '--micro-batch', str(int(micro_batch)),
@@ -282,6 +286,7 @@ if modal is not None:
         compile_model: bool = True,
         compile_lm_head_chunk: bool = True,
         ce_chunk_tokens: int = 2048,
+        masked_token_selection: str = 'nonzero',
         smoke: bool = False,
     ) -> dict[str, str]:
         out_dir = Path(VOLUME) / VOL_SUBDIR / tag
@@ -317,6 +322,7 @@ if modal is not None:
             compile_model=compile_model,
             compile_lm_head_chunk=compile_lm_head_chunk,
             ce_chunk_tokens=ce_chunk_tokens,
+            masked_token_selection=masked_token_selection,
             smoke=smoke,
         )
 
@@ -354,15 +360,19 @@ if modal is not None:
         compile_model: bool = True,
         compile_lm_head_chunk: bool = True,
         ce_chunk_tokens: int = 2048,
+        masked_token_selection: str = 'nonzero',
         smoke: bool = False,
     ) -> None:
+        if masked_token_selection not in MASKED_TOKEN_SELECTIONS:
+            raise ValueError(f'Unknown masked_token_selection {masked_token_selection!r}')
         missing = [str(p) for p in (TABLE_LOCAL, *(VALIDATOR / e for e in VALIDATOR_ENTRIES)) if not p.exists()]
         if missing:
             raise FileNotFoundError(f'Missing required local Modal asset(s) before launch: {missing}')
         print(
             f'[ettin_mdlm_profile_modal] Launching {tag} on Modal {GPU} (${PRICE_PER_HOUR_USD:.2f}/hr, '
             f'smoke={smoke}, global_batch={global_batch}, all_global={global_attn_every_n_layers == 1}, '
-            f'compile={compile_model}, compile_lm_head_chunk={compile_lm_head_chunk}, ce_chunk_tokens={ce_chunk_tokens})',
+            f'compile={compile_model}, compile_lm_head_chunk={compile_lm_head_chunk}, ce_chunk_tokens={ce_chunk_tokens}, '
+            f'masked_token_selection={masked_token_selection})',
             flush=True,
         )
         t0 = time.time()
@@ -389,6 +399,7 @@ if modal is not None:
             compile_model=compile_model,
             compile_lm_head_chunk=compile_lm_head_chunk,
             ce_chunk_tokens=ce_chunk_tokens,
+            masked_token_selection=masked_token_selection,
             smoke=smoke,
         )
         wall_min = (time.time() - t0) / 60.0

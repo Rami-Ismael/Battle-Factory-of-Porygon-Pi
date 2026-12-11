@@ -38,9 +38,131 @@ DEFAULT_MASK_MIX: tuple[float, float, float] = (0.0, 0.0, 1.0)
 PHASE_BUNDLE_MASK_MIX: tuple[float, float, float] = (0.5, 0.2, 0.3)
 HIGH_T_THRESHOLD = 0.8125
 DEFAULT_CE_CHUNK_TOKENS = 2048
+IGNORE_LABEL = -100
+
+# How a training step finds its masked tokens (`#628`):
+# - `nonzero`: draw noise on the training device, then `torch.nonzero` the mask (one host-device sync per batch).
+# - `all_slots`: draw noise on the training device and score all 324 slot tokens, ignoring unmasked ones (no sync,
+#   about twice the LM-head tokens).
+# - `host_noise`: draw noise on the CPU so the host builds the masked-token indices itself, padded to whole LM-head
+#   chunks (no sync, no extra LM-head tokens, but a seed draws different masks than the device generator).
+MASKED_TOKEN_SELECTIONS: tuple[str, ...] = ('nonzero', 'all_slots', 'host_noise')
+DEFAULT_MASKED_TOKEN_SELECTION = 'nonzero'
+MASKED_TOKEN_SELECTION_DESCRIPTIONS: dict[str, str] = {
+    'nonzero': 'GPU noise, then torch.nonzero (one sync per batch)',
+    'all_slots': 'GPU noise, all 324 slots scored (no sync)',
+    'host_noise': 'CPU noise, host-built indices (no sync)',
+}
+
+
+def mask_noise_source(masked_token_selection: str) -> str:
+    """Where a selection draws masking noise: `cpu` or `device`. Runs may only resume onto the same source."""
+    return 'cpu' if masked_token_selection == 'host_noise' else 'device'
 
 
 _T_BAND_NAMES: tuple[str, ...] = ('low_t', 'mid_t', 'high_t')
+
+
+@dataclass(frozen=True)
+class _MaskedTokens:
+    """Coordinates of the tokens a step scores; entries with `labels == IGNORE_LABEL` are fixed-shape padding."""
+
+    row_idx: torch.Tensor  # [N] int64
+    col_idx: torch.Tensor  # [N] int64
+    labels: torch.Tensor   # [N] int64 target ids, IGNORE_LABEL on padding / unmasked slots
+    is_pad: torch.Tensor   # [N] bool, True on in-slot `[PAD]` targets
+    valid: torch.Tensor | None = None  # [N] bool, None when every entry is a masked token
+
+    @property
+    def size(self) -> int:
+        return int(self.labels.shape[0])
+
+    def gather(self, hidden: torch.Tensor) -> torch.Tensor:
+        """Select `[N, D]` rows of `[B, L, D]` with integer indices only (no boolean indexing, no `nonzero`)."""
+        b, seq_len, dim = hidden.shape
+        flat_idx = self.row_idx * seq_len + self.col_idx
+        return hidden.reshape(b * seq_len, dim).index_select(0, flat_idx)
+
+
+def _nonzero_masked_tokens(batch: edata.EttinBatch, masked_mask: torch.Tensor) -> _MaskedTokens:
+    row_idx, col_idx = torch.nonzero(masked_mask, as_tuple=True)
+    return _MaskedTokens(
+        row_idx=row_idx,
+        col_idx=col_idx,
+        labels=batch.labels[row_idx, col_idx],
+        is_pad=batch.slot_pad_mask[row_idx, col_idx],
+    )
+
+
+def _all_slot_masked_tokens(
+    batch: edata.EttinBatch,
+    masked_mask: torch.Tensor,
+    slot_idx: torch.Tensor,
+) -> _MaskedTokens:
+    """Fixed `[B * S]` selection of every slot token; unmasked slots get `IGNORE_LABEL` (zero loss and counts)."""
+    batch_size = int(batch.labels.shape[0])
+    n_slots = int(slot_idx.shape[0])
+    device = batch.labels.device
+    row_idx = torch.arange(batch_size, device=device, dtype=torch.int64).repeat_interleave(n_slots)
+    col_idx = slot_idx.to(device=device, dtype=torch.int64).repeat(batch_size)
+    masked_slots = masked_mask.index_select(1, col_idx[:n_slots]).reshape(-1)
+    slot_labels = batch.labels.index_select(1, col_idx[:n_slots]).reshape(-1)
+    return _MaskedTokens(
+        row_idx=row_idx,
+        col_idx=col_idx,
+        labels=torch.where(masked_slots, slot_labels, slot_labels.new_full((), IGNORE_LABEL)),
+        is_pad=batch.slot_pad_mask.index_select(1, col_idx[:n_slots]).reshape(-1),
+        valid=masked_slots,
+    )
+
+
+def _host_masked_tokens(
+    masked_host: torch.Tensor,
+    labels_host: torch.Tensor,
+    slot_pad_host: torch.Tensor,
+    *,
+    pad_multiple: int,
+    device: torch.device,
+    pin: bool,
+) -> _MaskedTokens:
+    """Build masked-token indices on the host with NumPy (no `aten::nonzero`), padded to `pad_multiple` entries."""
+    seq_len = int(masked_host.shape[1])
+    flat = np.flatnonzero(masked_host.numpy())
+    n_masked = int(flat.shape[0])
+    n_total = n_masked + ((-n_masked) % max(1, int(pad_multiple)))
+    # Padding points at distinct positions so the `index_select` backward never piles atomic adds on one row.
+    flat_pad = np.arange(n_total, dtype=np.int64) % max(1, int(masked_host.numel()))
+    flat_pad[:n_masked] = flat
+    labels = np.full((n_total,), IGNORE_LABEL, dtype=np.int64)
+    labels[:n_masked] = labels_host.numpy().reshape(-1)[flat]
+    is_pad = np.zeros((n_total,), dtype=np.bool_)
+    is_pad[:n_masked] = slot_pad_host.numpy().reshape(-1)[flat]
+    valid = np.zeros((n_total,), dtype=np.bool_)
+    valid[:n_masked] = True
+
+    def _to_dev(arr: np.ndarray) -> torch.Tensor:
+        t_host = torch.from_numpy(arr)
+        if pin and t_host.numel() > 0:
+            t_host = t_host.pin_memory()
+        return t_host.to(device=device, non_blocking=pin)
+
+    flat_dev = _to_dev(flat_pad)
+    return _MaskedTokens(
+        row_idx=torch.div(flat_dev, seq_len, rounding_mode='floor'),
+        col_idx=torch.remainder(flat_dev, seq_len),
+        labels=_to_dev(labels),
+        is_pad=_to_dev(is_pad),
+        valid=None if n_total == n_masked else _to_dev(valid),
+    )
+
+
+@dataclass(frozen=True)
+class _HostMaskedStep:
+    """Host-drawn masking for one micro-batch: device mask for `[MASK]` substitution plus prebuilt token indices."""
+
+    t: torch.Tensor            # [B] float32 on device
+    masked_mask: torch.Tensor  # [B, L] bool on device
+    tokens: _MaskedTokens
 
 
 def _acc_float_dtype(device: torch.device) -> torch.dtype:
@@ -153,8 +275,12 @@ def _bucket_stratum_tensors(
     ce_acc: torch.Tensor,
     is_pad: torch.Tensor,
     strata_t: Sequence[float] = edata.VAL_STRATA_T,
+    valid: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Vectorized device-resident `[S, 2]` value/`[PAD]` CE sums and counts (zero host-device syncs)."""
+    """Vectorized device-resident `[S, 2]` value/`[PAD]` CE sums and counts (zero host-device syncs).
+
+    Entries where `valid` is False add zero CE (their CE is already 0 under `IGNORE_LABEL`) and zero count.
+    """
     n_strata = len(strata_t)
     row_bins = torch.clamp((t * float(n_strata)).long(), 0, n_strata - 1)
     tok_bins = row_bins[row_idx]
@@ -162,7 +288,8 @@ def _bucket_stratum_tensors(
     ce_flat = torch.zeros(2 * n_strata, device=ce_acc.device, dtype=ce_acc.dtype)
     ce_flat.scatter_add_(0, buckets, ce_acc)
     cnt_flat = torch.zeros(2 * n_strata, device=ce_acc.device, dtype=torch.int64)
-    cnt_flat.scatter_add_(0, buckets, torch.ones_like(buckets))
+    ones = torch.ones_like(buckets) if valid is None else valid.to(dtype=torch.int64)
+    cnt_flat.scatter_add_(0, buckets, ones)
     return ce_flat.view(n_strata, 2), cnt_flat.view(n_strata, 2)
 
 
@@ -182,20 +309,6 @@ def _stratum_tensors_to_dict(
     return out
 
 
-def _bucket_stratum_sums(
-    t: torch.Tensor,
-    masked_mask: torch.Tensor,
-    token_ce: torch.Tensor,
-    is_pad: torch.Tensor,
-    strata_t: Sequence[float] = edata.VAL_STRATA_T,
-) -> dict[str, tuple[float, int, float, int]]:
-    """Bucket per-token value and `[PAD]` CE into equal-width `t` strata matching `VAL_STRATA_T`."""
-    row_idx, _ = torch.nonzero(masked_mask, as_tuple=True)
-    ce_acc = token_ce.detach().to(dtype=_acc_float_dtype(token_ce.device))
-    s_ce, s_cnt = _bucket_stratum_tensors(row_idx, t, ce_acc, is_pad, strata_t=strata_t)
-    return _stratum_tensors_to_dict(s_ce, s_cnt, strata_t)
-
-
 def _bucket_t_band_field_tensors(
     row_idx: torch.Tensor,
     col_idx: torch.Tensor,
@@ -203,6 +316,7 @@ def _bucket_t_band_field_tensors(
     ce_acc: torch.Tensor,
     is_pad: torch.Tensor,
     field_type_ids: torch.Tensor,
+    valid: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Vectorized device-resident `(t_band, field_type)` value-token CE sums and counts (zero syncs)."""
     n_ft = len(edata.FIELD_TYPES)
@@ -210,12 +324,14 @@ def _bucket_t_band_field_tensors(
     ft_dev = field_type_ids if field_type_ids.device == col_idx.device else field_type_ids.to(device=col_idx.device)
     tok_ft = ft_dev[col_idx]
     band = (tok_t >= 0.5).to(dtype=torch.int64) + (tok_t >= HIGH_T_THRESHOLD).to(dtype=torch.int64)
-    valid = (~is_pad) & (tok_ft >= 0) & (tok_ft < n_ft)
+    is_value = (~is_pad) & (tok_ft >= 0) & (tok_ft < n_ft)
+    if valid is not None:
+        is_value = is_value & valid
     buckets = band * n_ft + tok_ft.clamp(0, n_ft - 1)
     ce_flat = torch.zeros(len(_T_BAND_NAMES) * n_ft, device=ce_acc.device, dtype=ce_acc.dtype)
-    ce_flat.scatter_add_(0, buckets, torch.where(valid, ce_acc, ce_acc.new_zeros(())))
+    ce_flat.scatter_add_(0, buckets, torch.where(is_value, ce_acc, ce_acc.new_zeros(())))
     cnt_flat = torch.zeros(len(_T_BAND_NAMES) * n_ft, device=ce_acc.device, dtype=torch.int64)
-    cnt_flat.scatter_add_(0, buckets, valid.to(dtype=torch.int64))
+    cnt_flat.scatter_add_(0, buckets, is_value.to(dtype=torch.int64))
     return ce_flat.view(len(_T_BAND_NAMES), n_ft), cnt_flat.view(len(_T_BAND_NAMES), n_ft)
 
 
@@ -232,20 +348,6 @@ def _t_band_field_tensors_to_dict(
             if count > 0:
                 out[f'{band_name}:{ft_name}'] = (float(ce_cpu[b_idx][ft_id]), count)
     return out
-
-
-def _bucket_t_band_field_sums(
-    t: torch.Tensor,
-    masked_mask: torch.Tensor,
-    token_ce: torch.Tensor,
-    is_pad: torch.Tensor,
-    field_type_ids: torch.Tensor,
-) -> dict[str, tuple[float, int]]:
-    """Zero-cost `(t_band, field_type)` value-token CE breakdown (`low_t < 0.5`, `mid_t`, `high_t >= 0.8125`)."""
-    row_idx, col_idx = torch.nonzero(masked_mask, as_tuple=True)
-    ce_acc = token_ce.detach().to(dtype=_acc_float_dtype(token_ce.device))
-    tbf_ce, tbf_cnt = _bucket_t_band_field_tensors(row_idx, col_idx, t, ce_acc, is_pad, field_type_ids)
-    return _t_band_field_tensors_to_dict(tbf_ce, tbf_cnt)
 
 
 def _sample_mixed_u_mask(
@@ -508,39 +610,44 @@ def _prepare_masked_step_tensors(
     u_mask: torch.Tensor | None,
     generator: torch.Generator | None,
     loss_weighting: str,
-) -> tuple[
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-]:
+    selection: str = DEFAULT_MASKED_TOKEN_SELECTION,
+    slot_idx: torch.Tensor | None = None,
+    host_step: _HostMaskedStep | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, _MaskedTokens, torch.Tensor, torch.Tensor]:
     device = batch.input_ids.device
     batch_size, seq_len = batch.input_ids.shape
-    maskable = batch.labels != -100
-    t = (
-        antithetic_t(batch_size, device, generator)
-        if t_values is None
-        else t_values.to(device=device, dtype=torch.float32, non_blocking=(device.type == 'cuda' and t_values.is_pinned()))
-    )
-    u = (
-        torch.rand((batch_size, seq_len), device=device, generator=generator, dtype=torch.float32)
-        if u_mask is None
-        else u_mask.to(device=device, dtype=torch.float32, non_blocking=(device.type == 'cuda' and u_mask.is_pinned()))
-    )
-    masked_mask = (u < t.unsqueeze(1).expand(batch_size, seq_len)) & maskable
+    maskable = batch.labels != IGNORE_LABEL
+    if host_step is not None:
+        t = host_step.t
+        masked_mask = host_step.masked_mask
+    else:
+        t = (
+            antithetic_t(batch_size, device, generator)
+            if t_values is None
+            else t_values.to(
+                device=device, dtype=torch.float32, non_blocking=(device.type == 'cuda' and t_values.is_pinned()),
+            )
+        )
+        u = (
+            torch.rand((batch_size, seq_len), device=device, generator=generator, dtype=torch.float32)
+            if u_mask is None
+            else u_mask.to(device=device, dtype=torch.float32, non_blocking=(device.type == 'cuda' and u_mask.is_pinned()))
+        )
+        masked_mask = (u < t.unsqueeze(1).expand(batch_size, seq_len)) & maskable
     noised_ids = torch.where(masked_mask, torch.full_like(batch.input_ids, int(mask_id)), batch.input_ids)
     eligible_count_t = maskable.sum(dtype=torch.int64)
     masked_count_t = masked_mask.sum(dtype=torch.int64)
-    row_idx, col_idx = torch.nonzero(masked_mask, as_tuple=True)
-    labels_m = batch.labels[row_idx, col_idx]
-    token_w = _row_loss_weights(t, loss_weighting)[row_idx]
+    if host_step is not None:
+        tokens = host_step.tokens
+    elif selection == 'all_slots':
+        if slot_idx is None:
+            raise ValueError("masked_token_selection='all_slots' needs the batcher's slot positions (slot_idx)")
+        tokens = _all_slot_masked_tokens(batch, masked_mask, slot_idx)
+    else:
+        tokens = _nonzero_masked_tokens(batch, masked_mask)
+    token_w = _row_loss_weights(t, loss_weighting)[tokens.row_idx]
     denom = eligible_count_t.to(dtype=torch.float32).clamp_min(1.0)
-    return t, noised_ids, eligible_count_t, masked_count_t, row_idx, col_idx, labels_m, token_w, denom
+    return t, noised_ids, eligible_count_t, masked_count_t, tokens, token_w, denom
 
 
 def _build_device_loss_output(
@@ -550,8 +657,7 @@ def _build_device_loss_output(
     token_ce: torch.Tensor,
     weighted_nll: torch.Tensor,
     t: torch.Tensor,
-    row_idx: torch.Tensor,
-    col_idx: torch.Tensor,
+    tokens: _MaskedTokens,
     eligible_count_t: torch.Tensor,
     masked_count_t: torch.Tensor,
     track_strata: bool,
@@ -559,8 +665,9 @@ def _build_device_loss_output(
     field_type_ids: torch.Tensor | None,
 ) -> _DeviceLossOutput:
     device = batch.input_ids.device
-    is_pad = batch.slot_pad_mask[row_idx, col_idx]
-    is_val = ~is_pad
+    # Padding entries carry IGNORE_LABEL, so their CE (and weighted NLL) is exactly 0; only the counts need `valid`.
+    is_pad = tokens.is_pad if tokens.valid is None else (tokens.is_pad & tokens.valid)
+    is_val = ~tokens.is_pad if tokens.valid is None else ((~tokens.is_pad) & tokens.valid)
     acc_dtype = _acc_float_dtype(device)
     ce_acc = token_ce.detach().to(dtype=acc_dtype)
     wnll_acc = weighted_nll.detach().to(dtype=acc_dtype)
@@ -585,12 +692,16 @@ def _build_device_loss_output(
     eff_strata: tuple[float, ...] | None = None
     if track_strata:
         eff_strata = tuple(float(x) for x in strata_t)
-        stratum_ce, stratum_counts = _bucket_stratum_tensors(row_idx, t, ce_acc, is_pad, strata_t=eff_strata)
+        stratum_ce, stratum_counts = _bucket_stratum_tensors(
+            tokens.row_idx, t, ce_acc, tokens.is_pad, strata_t=eff_strata, valid=tokens.valid,
+        )
 
     tbf_ce: torch.Tensor | None = None
     tbf_counts: torch.Tensor | None = None
     if field_type_ids is not None:
-        tbf_ce, tbf_counts = _bucket_t_band_field_tensors(row_idx, col_idx, t, ce_acc, is_pad, field_type_ids)
+        tbf_ce, tbf_counts = _bucket_t_band_field_tensors(
+            tokens.row_idx, tokens.col_idx, t, ce_acc, tokens.is_pad, field_type_ids, valid=tokens.valid,
+        )
 
     return _DeviceLossOutput(
         loss=loss,
@@ -620,37 +731,39 @@ def _compute_mdlm_loss_device(
     ce_chunk_tokens: int = 0,
     backward_scale: float | None = None,
     timer: PhaseTimer | None = None,
+    selection: str = DEFAULT_MASKED_TOKEN_SELECTION,
+    slot_idx: torch.Tensor | None = None,
+    host_step: _HostMaskedStep | None = None,
 ) -> _DeviceLossOutput:
     """Single-forward absorbing MDLM loss with device-resident stat accumulation and optional chunked LM-head CE.
 
-    Shares a single `torch.nonzero(masked_mask, as_tuple=True)` call across hidden selection, labels, weights,
-    padding, and stratum bucketing. When `ce_chunk_tokens > 0` and `backward_scale` is set, runs zero-recomputation
-    chunked LM-head CE backward in-place with zero per-chunk GPU-CPU syncs (`#622`).
+    `selection` picks how masked tokens are found (`MASKED_TOKEN_SELECTIONS`, `#628`); `host_step` carries masks and
+    token indices the host already built (`host_noise`). Every path selects hidden states with integer indices, and
+    fixed-shape padding entries carry `IGNORE_LABEL` so they add zero loss, gradient, and counts. When
+    `ce_chunk_tokens > 0` and `backward_scale` is set, runs zero-recomputation chunked LM-head CE backward in-place
+    with zero per-chunk GPU-CPU syncs (`#622`).
     """
     device = batch.input_ids.device
+    prep_kw: dict[str, Any] = {
+        'mask_id': mask_id,
+        't_values': t_values,
+        'u_mask': u_mask,
+        'generator': generator,
+        'loss_weighting': loss_weighting,
+        'selection': selection,
+        'slot_idx': slot_idx,
+        'host_step': host_step,
+    }
     if timer is None:
-        t, noised_ids, eligible_count_t, masked_count_t, row_idx, col_idx, labels_m, token_w, denom = (
-            _prepare_masked_step_tensors(
-                batch,
-                mask_id=mask_id,
-                t_values=t_values,
-                u_mask=u_mask,
-                generator=generator,
-                loss_weighting=loss_weighting,
-            )
+        t, noised_ids, eligible_count_t, masked_count_t, tokens, token_w, denom = (
+            _prepare_masked_step_tensors(batch, **prep_kw)
         )
     else:
         with timer.span('noise_and_mask_prep'):
-            t, noised_ids, eligible_count_t, masked_count_t, row_idx, col_idx, labels_m, token_w, denom = (
-                _prepare_masked_step_tensors(
-                    batch,
-                    mask_id=mask_id,
-                    t_values=t_values,
-                    u_mask=u_mask,
-                    generator=generator,
-                    loss_weighting=loss_weighting,
-                )
+            t, noised_ids, eligible_count_t, masked_count_t, tokens, token_w, denom = (
+                _prepare_masked_step_tensors(batch, **prep_kw)
             )
+    labels_m = tokens.labels
 
     if _can_chunk_lm_head(model, ce_chunk_tokens):
         if timer is None:
@@ -658,7 +771,7 @@ def _compute_mdlm_loss_device(
                 hidden = eckpt.backbone_hidden(
                     model, noised_ids, batch.attention_mask, unpadded=batch.all_unpadded,
                 )
-            h_masked = hidden[row_idx, col_idx]
+            h_masked = tokens.gather(hidden)
             loss, token_ce = _chunked_lm_head_ce(
                 model,
                 h_masked,
@@ -677,7 +790,7 @@ def _compute_mdlm_loss_device(
                     hidden = eckpt.backbone_hidden(
                         model, noised_ids, batch.attention_mask, unpadded=batch.all_unpadded,
                     )
-            h_masked = hidden[row_idx, col_idx]
+            h_masked = tokens.gather(hidden)
             if backward_scale is not None:
                 loss, token_ce = _chunked_lm_head_ce(
                     model,
@@ -710,9 +823,13 @@ def _compute_mdlm_loss_device(
     elif timer is None:
         with _amp_context(device, use_amp_bf16):
             logits_masked = eckpt.sparse_slot_logits(
-                model, noised_ids, batch.attention_mask, (row_idx, col_idx), unpadded=batch.all_unpadded,
+                model, noised_ids, batch.attention_mask, (tokens.row_idx, tokens.col_idx),
+                unpadded=batch.all_unpadded,
             )
-        token_ce = F.cross_entropy(eckpt.block_mask_logit(logits_masked.float(), mask_id), labels_m, reduction='none')
+        token_ce = F.cross_entropy(
+            eckpt.block_mask_logit(logits_masked.float(), mask_id), labels_m,
+            reduction='none', ignore_index=IGNORE_LABEL,
+        )
         weighted_nll = token_ce * token_w
         loss = weighted_nll.sum() / denom
         if backward_scale is not None:
@@ -730,45 +847,34 @@ def _compute_mdlm_loss_device(
                     hidden_or_logits = base(input_ids=noised_ids, attention_mask=batch.attention_mask).logits
         with timer.span('lm_head_and_ce_fwd'):
             with _amp_context(device, use_amp_bf16):
-                selected = hidden_or_logits[row_idx, col_idx]
+                selected = tokens.gather(hidden_or_logits)
                 logits_masked = base.decoder(base.head(selected)) if has_split_head else selected
-            token_ce = F.cross_entropy(eckpt.block_mask_logit(logits_masked.float(), mask_id), labels_m, reduction='none')
+            token_ce = F.cross_entropy(
+                eckpt.block_mask_logit(logits_masked.float(), mask_id), labels_m,
+                reduction='none', ignore_index=IGNORE_LABEL,
+            )
             weighted_nll = token_ce * token_w
             loss = weighted_nll.sum() / denom
         if backward_scale is not None:
             with timer.span('backward'):
                 (loss * float(backward_scale)).backward()
 
+    out_kw: dict[str, Any] = {
+        'loss': loss,
+        'token_ce': token_ce,
+        'weighted_nll': weighted_nll,
+        't': t,
+        'tokens': tokens,
+        'eligible_count_t': eligible_count_t,
+        'masked_count_t': masked_count_t,
+        'track_strata': track_strata,
+        'strata_t': strata_t,
+        'field_type_ids': field_type_ids,
+    }
     if timer is None:
-        return _build_device_loss_output(
-            batch,
-            loss=loss,
-            token_ce=token_ce,
-            weighted_nll=weighted_nll,
-            t=t,
-            row_idx=row_idx,
-            col_idx=col_idx,
-            eligible_count_t=eligible_count_t,
-            masked_count_t=masked_count_t,
-            track_strata=track_strata,
-            strata_t=strata_t,
-            field_type_ids=field_type_ids,
-        )
+        return _build_device_loss_output(batch, **out_kw)
     with timer.span('loss_sync_and_stratum_bucketing'):
-        return _build_device_loss_output(
-            batch,
-            loss=loss,
-            token_ce=token_ce,
-            weighted_nll=weighted_nll,
-            t=t,
-            row_idx=row_idx,
-            col_idx=col_idx,
-            eligible_count_t=eligible_count_t,
-            masked_count_t=masked_count_t,
-            track_strata=track_strata,
-            strata_t=strata_t,
-            field_type_ids=field_type_ids,
-        )
+        return _build_device_loss_output(batch, **out_kw)
 
 
 def _materialize_loss_output(dev_out: _DeviceLossOutput) -> EttinLossOutput:
@@ -1188,21 +1294,34 @@ class EttinMdlmObjective:
         loss_weighting: str = 'inv_t',
         use_amp_bf16: bool = False,
         ce_chunk_tokens: int = DEFAULT_CE_CHUNK_TOKENS,
+        masked_token_selection: str = DEFAULT_MASKED_TOKEN_SELECTION,
     ) -> None:
         if loss_weighting not in LOSS_WEIGHTINGS:
             raise ValueError(f'loss_weighting must be one of {LOSS_WEIGHTINGS}, got {loss_weighting!r}')
         if int(ce_chunk_tokens) < 0:
             raise ValueError(f'ce_chunk_tokens must be >= 0, got {ce_chunk_tokens}')
+        if masked_token_selection not in MASKED_TOKEN_SELECTIONS:
+            raise ValueError(
+                f'masked_token_selection must be one of {MASKED_TOKEN_SELECTIONS}, got {masked_token_selection!r}'
+            )
         self.batcher = batcher
         self.device = torch.device(device)
         self.mask_mix = validate_mask_mix(mask_mix)
         self.loss_weighting = str(loss_weighting)
         self.use_amp_bf16 = bool(use_amp_bf16)
         self.ce_chunk_tokens = int(ce_chunk_tokens)
-        self._sem_ids, self._mon_ids, self._field_type_ids = batcher.slot_group_tensors(self.device)
+        self.masked_token_selection = str(masked_token_selection)
+        self._sem_ids, self._mon_ids, _ = batcher.slot_group_tensors(self.noise_device)
+        _, _, self._field_type_ids = batcher.slot_group_tensors(self.device)
+        self._slot_idx = torch.as_tensor(batcher.slot_indices, dtype=torch.int64).to(self.device)
         self._n_sem_groups = int(batcher.semantic_group_ids.max()) + 1
         self._n_mon_groups = int(batcher.mon_group_ids.max()) + 1
         self._val_cache: OrderedDict[Any, _CachedValDataset] = OrderedDict()
+
+    @property
+    def noise_device(self) -> torch.device:
+        """Device that draws training masking noise; pass `torch.Generator(device=objective.noise_device)`."""
+        return torch.device('cpu') if self.masked_token_selection == 'host_noise' else self.device
 
     def _draw_step_noise(
         self,
@@ -1212,15 +1331,22 @@ class EttinMdlmObjective:
         generator: torch.Generator | None,
         fixed_t: float | None,
     ) -> _StepNoiseDraw:
+        noise_dev = self.noise_device
+        if generator is not None and generator.device.type != noise_dev.type:
+            raise ValueError(
+                f"masked_token_selection={self.masked_token_selection!r} draws noise on {noise_dev.type}, "
+                f'but the generator is on {generator.device.type}; use '
+                'torch.Generator(device=objective.noise_device)'
+            )
         t = (
-            torch.full((step_n,), float(fixed_t), device=self.device, dtype=torch.float32)
+            torch.full((step_n,), float(fixed_t), device=noise_dev, dtype=torch.float32)
             if fixed_t is not None
-            else antithetic_t(step_n, self.device, generator)
+            else antithetic_t(step_n, noise_dev, generator)
         )
         u = _sample_mixed_u_mask(
             step_n,
             seq_len,
-            device=self.device,
+            device=noise_dev,
             generator=generator,
             mask_mix=self.mask_mix,
             semantic_group_ids=self._sem_ids,
@@ -1229,6 +1355,40 @@ class EttinMdlmObjective:
             n_mon_groups=self._n_mon_groups,
         )
         return _StepNoiseDraw(t=t, u=u)
+
+    def _host_masked_step(
+        self,
+        model: torch.nn.Module,
+        step_batch: edata.EttinBatch,
+        draw: _StepNoiseDraw,
+        micro_start: int,
+        micro_end: int,
+        *,
+        non_blocking: bool,
+    ) -> _HostMaskedStep:
+        """Apply a CPU noise draw to one micro-batch and build its masked-token indices on the host (`#628`)."""
+        if step_batch.labels.device.type != 'cpu':
+            raise ValueError("masked_token_selection='host_noise' needs the step batch on the CPU")
+        labels = step_batch.labels[micro_start:micro_end]
+        t_host = draw.t[micro_start:micro_end]
+        masked_host = (draw.u[micro_start:micro_end] < t_host.unsqueeze(1)) & (labels != IGNORE_LABEL)
+        pad_multiple = self.ce_chunk_tokens if _can_chunk_lm_head(model, self.ce_chunk_tokens) else 1
+        pin = non_blocking and torch.cuda.is_available()
+        tokens = _host_masked_tokens(
+            masked_host,
+            labels,
+            step_batch.slot_pad_mask[micro_start:micro_end],
+            pad_multiple=pad_multiple,
+            device=self.device,
+            pin=pin,
+        )
+        masked_src = masked_host.pin_memory() if pin else masked_host
+        t_src = t_host.pin_memory() if pin else t_host
+        return _HostMaskedStep(
+            t=t_src.to(device=self.device, non_blocking=pin),
+            masked_mask=masked_src.to(device=self.device, non_blocking=pin),
+            tokens=tokens,
+        )
 
     def _run_step_microbatch(
         self,
@@ -1250,20 +1410,36 @@ class EttinMdlmObjective:
         else:
             with timer.span('h2d_transfer'):
                 chunk = step_batch.slice(micro_start, micro_end, device=self.device, non_blocking=non_blocking)
-        chunk_draw = draw.slice(micro_start, micro_end)
         bwd_scale = (float(micro_end - micro_start) / step_rows) if backward else None
+        host_step: _HostMaskedStep | None = None
+        chunk_draw: _StepNoiseDraw | None = None
+        if self.masked_token_selection == 'host_noise':
+            if timer is None:
+                host_step = self._host_masked_step(
+                    model, step_batch, draw, micro_start, micro_end, non_blocking=non_blocking,
+                )
+            else:
+                with timer.span('noise_and_mask_prep'):
+                    host_step = self._host_masked_step(
+                        model, step_batch, draw, micro_start, micro_end, non_blocking=non_blocking,
+                    )
+        else:
+            chunk_draw = draw.slice(micro_start, micro_end)
         dev_out = _compute_mdlm_loss_device(
             model,
             chunk,
             mask_id=self.batcher.mask_id,
-            t_values=chunk_draw.t,
-            u_mask=chunk_draw.u,
+            t_values=None if chunk_draw is None else chunk_draw.t,
+            u_mask=None if chunk_draw is None else chunk_draw.u,
             use_amp_bf16=self.use_amp_bf16,
             track_strata=track_strata,
             loss_weighting=self.loss_weighting,
             ce_chunk_tokens=self.ce_chunk_tokens,
             backward_scale=bwd_scale,
             timer=timer,
+            selection=self.masked_token_selection,
+            slot_idx=self._slot_idx,
+            host_step=host_step,
         )
         if timer is None:
             step_acc.add_device(dev_out)
