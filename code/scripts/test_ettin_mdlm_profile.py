@@ -1163,12 +1163,12 @@ class WeightsModeSweepTest(unittest.TestCase):
     """`#629`: the weights-mode sweep times every weights mode with an optimizer split and a copy-op table."""
 
     def _cfg(self, out_dir: str, **overrides: Any) -> eprof.ProfileConfig:
-        base = dict(
+        base = eprof.ProfileConfig(
             scale='17m', init_mode='random', table_path='synthetic', out_dir=out_dir, device='cpu',
             global_attn_every_n_layers=None, train_warmup_steps=1, train_timing_steps=1, train_profile_steps=1,
             ce_chunk_tokens=16, phases=(), auto_batch=False, smoke=True, top_n=5,
         )
-        return eprof.ProfileConfig(**{**base, **overrides})
+        return eprof.replace(base, **overrides)
 
     def _capture_variant_steps(self) -> tuple[list[dict[str, Any]], Any]:
         """Patch `_make_variant_step` to record the model, precision, EMA and objective each arm trains with."""

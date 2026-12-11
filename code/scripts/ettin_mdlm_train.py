@@ -1533,6 +1533,7 @@ def _build_run_context(
     data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
     train_x, train_w, val_x, val_w = _slice_dataset(data, cfg)
     net, cfg = _build_or_load_model(cfg, model, device=device)
+    assert cfg.peak_lr is not None  # Resolved by TrainConfig.__post_init__.
     precision = eprec.build_weight_precision(
         net, mode=weights_mode, lr=cfg.peak_lr, weight_decay=cfg.weight_decay, beta2=cfg.adam_beta2, seed=cfg.seed,
     )

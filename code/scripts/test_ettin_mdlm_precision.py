@@ -530,6 +530,7 @@ class StateDictRoundTripTest(unittest.TestCase):
         precision = _build(model, 'fp32')
         _train_steps(precision, model, precision.build_ema_model(), first_step=0, n_steps=2)
         resumed = _build(_tiny_model(), 'fp32')
+        assert precision.optimizer is not None and resumed.optimizer is not None
         resumed.load_state_dict(precision.optimizer.state_dict())
         self.assertEqual(resumed.optimizer.state_dict()['state'].keys(), precision.optimizer.state_dict()['state'].keys())
         with self.assertRaisesRegex(ValueError, 'weights_mode'):
@@ -581,7 +582,7 @@ class BfloatFullModeTest(unittest.TestCase):
         model = _tiny_model()
         precision = _build(model, 'bf16_full')
         self.assertEqual(precision.ema_dtype, torch.bfloat16)
-        self.assertIsInstance(precision.optimizer, torch.optim.AdamW)
+        assert isinstance(precision.optimizer, torch.optim.AdamW)
         optimized = [p for group in precision.param_groups for p in group['params']]
         self.assertEqual({id(p) for p in optimized}, {id(p) for p in model.parameters()})
         ema_model = precision.build_ema_model()
@@ -599,6 +600,7 @@ class BfloatFullModeTest(unittest.TestCase):
         model = _tiny_model()
         float32_initial = {key: value.detach().clone() for key, value in model.state_dict().items()}
         ema_model = _build(model, 'bf16_full').build_ema_model()
+        assert isinstance(ema_model, TinyTiedModel)
         self.assertIs(ema_model.decoder.weight, ema_model.embed.weight)
         for key, value in ema_model.state_dict().items():
             expected = float32_initial[key] if key == 'scale' else float32_initial[key].to(torch.bfloat16)
@@ -625,6 +627,7 @@ class BfloatFullModeTest(unittest.TestCase):
         self.assertEqual(total.dtype, torch.bfloat16)
         self.assertTrue(torch.equal(total, expected))
         for param, ref_param in zip(model.parameters(), ref_model.parameters(), strict=True):
+            assert param.grad is not None and ref_param.grad is not None
             self.assertTrue(torch.equal(param.grad, ref_param.grad))
 
     def test_state_round_trip_is_exact_and_resumes_like_an_uninterrupted_run(self) -> None:
@@ -644,6 +647,7 @@ class BfloatFullModeTest(unittest.TestCase):
         resumed_ema = resumed.build_ema_model()
         resumed_ema.load_state_dict(saved['ema'])
         self.assertTrue(all(p.dtype == torch.bfloat16 for p in resumed_ema.parameters()))
+        assert precision.optimizer is not None and resumed.optimizer is not None
         original_state = precision.optimizer.state_dict()['state']
         resumed_state = resumed.optimizer.state_dict()['state']
         self.assertEqual(original_state.keys(), resumed_state.keys())
@@ -692,6 +696,7 @@ class BfloatFullModeTest(unittest.TestCase):
             model = FlatWeights(size, 1.0)
             precision = _build(model, mode, weight_decay=0.0)
             ema_model = precision.build_ema_model()
+            assert isinstance(ema_model, FlatWeights)
             self.assertTrue(bool((ema_model.weight == 1.0).all()))
             precision.load_float32_state_dict({'weight': torch.full((size,), one_ulp_down)})
             self.assertTrue(bool((model.weight == one_ulp_down).all()))  # representable: the weights moved exactly

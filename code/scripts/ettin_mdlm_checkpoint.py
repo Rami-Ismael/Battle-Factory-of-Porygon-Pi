@@ -1050,7 +1050,7 @@ def _resume_weights_payload(
         return {
             'weights_mode': 'fp32',
             'model_state_dict': _cpu_state_dict(model),
-            'optimizer_state_dict': optimizer.optimizer.state_dict(),
+            'optimizer_state_dict': optimizer.adamw.state_dict(),
         }
     return {
         'weights_mode': optimizer.mode,
@@ -1077,7 +1077,7 @@ def _load_resume_weights(
         optimizer.load_state_dict(ck['precision_state'])
         return
     unwrap_compiled_model(model).load_state_dict(ck['model_state_dict'])
-    torch_optimizer = optimizer.optimizer if isinstance(optimizer, eprec.WeightPrecision) else optimizer
+    torch_optimizer = optimizer.adamw if isinstance(optimizer, eprec.WeightPrecision) else optimizer
     torch_optimizer.load_state_dict(ck['optimizer_state_dict'])
     _reconcile_optimizer_state(torch_optimizer)
 

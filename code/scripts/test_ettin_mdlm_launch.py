@@ -286,7 +286,7 @@ class EttinLaunchRoundTripTest(unittest.TestCase):
                 etrain.build_arg_parser().parse_args(['--table', 't.npz', '--out-dir', 'o', *bad_flag])
 
         # Direct TrainConfig invariant enforcement.
-        for bad_kw in (
+        invalid_configs: tuple[dict[str, Any], ...] = (
             {'peak_lr': 0.0},
             {'peak_lr': 1e-4, 'min_lr': 2e-4},
             {'lr_schedule': 'cosine', 'warmup_steps': 0},
@@ -294,12 +294,16 @@ class EttinLaunchRoundTripTest(unittest.TestCase):
             {'weight_decay': -0.01},
             {'grad_clip': 0.0},
             {'ema_decay': 1.5},
-        ):
+        )
+        for bad_kw in invalid_configs:
             with self.assertRaises(ValueError, msg=str(bad_kw)):
                 TrainConfig(**bad_kw)
 
         # Non-renderable overrides raise ValueError instead of silently dropping in train_cmd().
-        for bad_override in ({'shuffle_slots': False}, {'label_noise': 0.1}, {'smoke': True}, {'max_val_rows': 100}):
+        invalid_overrides: tuple[dict[str, Any], ...] = (
+            {'shuffle_slots': False}, {'label_noise': 0.1}, {'smoke': True}, {'max_val_rows': 100},
+        )
+        for bad_override in invalid_overrides:
             with self.assertRaises(ValueError, msg=str(bad_override)):
                 EttinLaunch.for_colab_vm(TrainConfig(**bad_override)).train_cmd()
 
@@ -309,7 +313,7 @@ class EttinLaunchRoundTripTest(unittest.TestCase):
         self.assertEqual(reloaded.matched_epochs, (1, 5))
 
 
-class _FakeColabVm:
+class _FakeColabVm(colab_transport.ColabSession):
     """Records uploads and answers the supervisor's remote SHA-256 probe from an in-memory file table."""
 
     name = 'fake-vm'
@@ -327,7 +331,7 @@ class _FakeColabVm:
             out = 'SHA256 NONE'
         return colab_transport.CliResult(argv=('exec',), returncode=0, stdout=out + '\n', stderr='')
 
-    def upload(self, local: Path, remote: str) -> None:
+    def upload(self, local: Path, remote: str, *, chunk_bytes: int = colab_transport.DEFAULT_CHUNK_BYTES) -> None:
         self.uploads.append((str(local), remote))
         self.files[remote] = Path(local).read_bytes()
 
@@ -862,7 +866,7 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
             TrainConfig(best_metric='guided_illegal_share', guided_legality_mode='every').guided_legality_mode,
             'every',
         )
-        for bad_kw in (
+        invalid_configs: tuple[dict[str, Any], ...] = (
             {'guided_legality_mode': 'stride'},
             {'guided_legality_every': 5},
             {'guided_legality_mode': 'off', 'guided_legality_every': 5},
@@ -873,7 +877,8 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
             {'best_metric': 'guided_illegal_share', 'guided_legality_mode': 'matched'},
             {'best_metric': 'val_loss', 'unguided_legality_teams': 0, 'guided_legality_mode': 'off'},
             {'best_metric': 'val_loss', 'unguided_legality_teams': 0, 'guided_legality_mode': 'every'},
-        ):
+        )
+        for bad_kw in invalid_configs:
             with self.assertRaises(ValueError, msg=str(bad_kw)):
                 TrainConfig(**bad_kw)
 

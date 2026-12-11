@@ -20,7 +20,7 @@ import tempfile
 import time
 import types
 import unittest
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -966,7 +966,7 @@ class RegressionSafetyTest(unittest.TestCase):
             self.assertEqual(batch.input_ids[0].tolist(), slow_ids, f'tie mismatch at {tie_ask}')
 
     def test_train_config_rejects_invalid_batch_patience_and_legality_steps(self):
-        for bad_kw in (
+        invalid_configs: tuple[dict[str, Any], ...] = (
             {'val_batch': -1},
             {'val_batch': 0},
             {'global_batch': 0},
@@ -978,7 +978,8 @@ class RegressionSafetyTest(unittest.TestCase):
             {'target_vram_frac': 0.0},
             {'target_vram_frac': -0.5},
             {'target_vram_frac': 0.96},
-        ):
+        )
+        for bad_kw in invalid_configs:
             with self.assertRaises(ValueError):
                 etrain.TrainConfig(**bad_kw)
         # patience=0 disables early stopping on WSD stable trunks (#559)
@@ -1757,7 +1758,7 @@ class LrSweepControlsTest(unittest.TestCase):
             self.assertNotAlmostEqual(rec1['curves'][-1]['learning_rate'], wrong_2ep, places=6)
 
             # Seamless continuation to epoch 4 with the same provenance (only stop_after_epoch changed)
-            cfg_cont = etrain.TrainConfig(**{**asdict(cfg_screen), 'stop_after_epoch': 4})
+            cfg_cont = replace(cfg_screen, stop_after_epoch=4)
             m2 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
             rec2 = etrain.train_ettin_mdlm(cfg_cont, model=m2, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             self.assertEqual(rec2['stop_reason'], 'scheduled_stop')
@@ -1874,7 +1875,7 @@ class LrSweepControlsTest(unittest.TestCase):
             etrain.train_ettin_mdlm(cfg1, model=m1, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             # Save the epoch-1 _final.pt bytes, then continue to epoch 2 and restore stale epoch-1 _final.pt
             stale_final_bytes = (out_dir / 'cont_crash_final.pt').read_bytes()
-            cfg2 = etrain.TrainConfig(**{**asdict(cfg1), 'stop_after_epoch': 2})
+            cfg2 = replace(cfg1, stop_after_epoch=2)
             m2 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
             etrain.train_ettin_mdlm(cfg2, model=m2, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             (out_dir / 'cont_crash_final.pt').write_bytes(stale_final_bytes)
@@ -2546,7 +2547,7 @@ class CheckpointSelectionIllegalShareTest(unittest.TestCase):
             return v_it, _leg
 
         with tempfile.TemporaryDirectory() as tmp_full, tempfile.TemporaryDirectory() as tmp_res:
-            base_kw = dict(
+            base_kw: dict[str, Any] = dict(
                 scale='17m', init_mode='random', table_path='in_memory', run_name='res_sel',
                 epochs=3, global_batch=4, micro_batch=4, val_batch=2, patience=5, seed=0, device='cpu',
                 legality_teams=2, unguided_legality_teams=2, legality_steps=4, legality_batch=2,
@@ -2766,7 +2767,7 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
             return v_it, _leg
 
         with tempfile.TemporaryDirectory() as tmp_full, tempfile.TemporaryDirectory() as tmp_res:
-            base_kw = dict(
+            base_kw: dict[str, Any] = dict(
                 scale='17m', init_mode='random', table_path='in_memory', run_name='wsd_auto',
                 epochs=8, global_batch=4, micro_batch=4, val_batch=2,
                 peak_lr=3e-4, min_lr=3e-4, lr_schedule='wsd_constant', warmup_steps=1,
@@ -3171,7 +3172,7 @@ class RandomOrderUnguided619Test(unittest.TestCase):
             return real_eval(*a, **kw)
 
         with tempfile.TemporaryDirectory() as tmp:
-            base_kw = dict(
+            base_kw: dict[str, Any] = dict(
                 scale='17m', init_mode='random', table_path='in_memory',
                 run_name='rand619', epochs=2, global_batch=4, micro_batch=4, val_batch=2,
                 peak_lr=1e-3, min_lr=1e-4, warmup_steps=0, patience=0,
@@ -3351,6 +3352,7 @@ class WeightsMode629Test(unittest.TestCase):
 
             # The pre-#629 `_train_one_epoch` body, run on an identical context with its own AdamW.
             ctx = legacy_ctx
+            assert cfg.peak_lr is not None
             optimizer = etrain.build_optimizer(ctx.net, lr=cfg.peak_lr, weight_decay=cfg.weight_decay, beta2=cfg.adam_beta2)
             epoch_rng, mask_gen = np.random.default_rng(11), torch.Generator().manual_seed(12)
             ctx.net.train()
@@ -3383,6 +3385,7 @@ class WeightsMode629Test(unittest.TestCase):
 
             self.assertEqual(step, legacy_step)
             self.assertEqual(metrics['loss'], legacy_metrics['loss'])
+            assert last_norm is not None
             self.assertEqual(norms['grad_norm'], float(last_norm))
             for name, value in new_ctx.net.state_dict().items():
                 self.assertTrue(torch.equal(value, legacy_ctx.net.state_dict()[name]), name)
@@ -3527,6 +3530,7 @@ class WeightsMode629Test(unittest.TestCase):
         with mock.patch.object(eobj, '_compute_mdlm_loss_device', loss_spy), \
                 mock.patch.object(esample, 'sample_ettin_mdlm', sample_spy):
             for knob in knobs:
+                assert knob.workload is not None
                 knob.workload(knob.base)
         self.assertEqual(seen[0], ('loss', torch.bfloat16, False))  # training workload: bf16 net, no autocast
         self.assertEqual(set(seen[1:]), {('loss', torch.float32, True), ('sample', torch.float32, True)})
@@ -3676,9 +3680,9 @@ class GuidedLegalityCadence623Test(unittest.TestCase):
                 'decoding_order': str(kw.get('decoding_order', 'confidence')),
             }
 
-        for mode, extra_kw, expected_guided_epochs in (
-            ('matched', {'matched_epochs': (1, 3)}, [1, 3]),
-            ('stride', {'guided_legality_every': 2, 'matched_epochs': (1,)}, [2, 3]),
+        for mode, matched_epochs, stride, expected_guided_epochs in (
+            ('matched', (1, 3), None, [1, 3]),
+            ('stride', (1,), 2, [2, 3]),
         ):
             tracker = _RecordingWandbTracker()
 
@@ -3690,7 +3694,7 @@ class GuidedLegalityCadence623Test(unittest.TestCase):
                     legality_teams=2, legality_steps=4, legality_batch=2,
                     guided_legality_mode=mode, constraint_probe_teams=0,
                     shuffle_slots=False, shuffle_moves=False, val_shuffle_slots=False,
-                    val_strata_t=(0.5,), seed=0, device='cpu', **extra_kw,
+                    val_strata_t=(0.5,), seed=0, device='cpu', matched_epochs=matched_epochs, guided_legality_every=stride,
                 )
                 with (
                     mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_fake_eval),

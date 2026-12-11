@@ -999,6 +999,7 @@ class WeightsModeResumeStateTest(unittest.TestCase):
             self.assertNotIn('weights_mode', ckpt_io.load_checkpoint(plain_path, trusted_objects=True, map_location='cpu'))
             model, precision, ema = _precision_after_steps('fp32', seed=3, n_steps=0)
             self._load(plain_path, model, ema, precision)
+            assert precision.optimizer is not None
             self.assertEqual(len(precision.optimizer.state), 2 * 2)
             model, precision, ema = _precision_after_steps('bf16_master', seed=3, n_steps=0)
             with self.assertRaisesRegex(ValueError, 'weights_mode'):

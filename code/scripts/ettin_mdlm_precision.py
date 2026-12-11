@@ -150,13 +150,13 @@ def _build_adamw(
         {'params': decay, 'weight_decay': float(weight_decay)},
         {'params': no_decay, 'weight_decay': 0.0},
     ]
-    kwargs = {'lr': float(lr), 'betas': (_ADAM_BETA1, float(beta2)), 'eps': _ADAM_EPS}
+    betas = (_ADAM_BETA1, float(beta2))
     if named_params and all(p.is_cuda for _, p in named_params):
         try:
-            return torch.optim.AdamW(groups, fused=True, **kwargs)
+            return torch.optim.AdamW(groups, lr=lr, betas=betas, eps=_ADAM_EPS, fused=True)
         except (RuntimeError, TypeError, ValueError):
             pass
-    return torch.optim.AdamW(groups, **kwargs)
+    return torch.optim.AdamW(groups, lr=lr, betas=betas, eps=_ADAM_EPS)
 
 
 def _load_optimizer_state(optimizer: torch.optim.Optimizer, saved: Mapping[str, Any]) -> None:
@@ -196,6 +196,13 @@ class WeightPrecision:
         self._grads_ready = False
 
     @property
+    def adamw(self) -> torch.optim.AdamW:
+        """The underlying AdamW for modes that use a PyTorch optimizer."""
+        if self.optimizer is None:
+            raise RuntimeError(f'weights_mode={self.mode} uses flat-buffer updates')
+        return self.optimizer
+
+    @property
     def param_groups(self) -> list[dict[str, Any]]:
         """Parameter groups (decay, no-decay) whose `'lr'` the trainer sets before every step."""
         raise NotImplementedError
@@ -224,7 +231,7 @@ class WeightPrecision:
         """Apply one AdamW update with the current `param_groups` learning rates."""
         raise NotImplementedError
 
-    def _ema_sources(self) -> list[torch.Tensor]:
+    def _ema_sources(self) -> list[torch.Tensor] | tuple[torch.Tensor, ...]:
         """Tensors of dtype `ema_dtype`, in `model.parameters()` order, that the EMA averages."""
         raise NotImplementedError
 
@@ -251,7 +258,7 @@ class WeightPrecision:
         ema_params: Sequence[torch.Tensor] | None = None,
     ) -> None:
         """EMA with warmup `d = min(decay, (1 + step) / (10 + step))` from the most accurate `ema_dtype` weights."""
-        dst = list(ema_model.parameters()) if ema_params is None else list(ema_params)
+        dst: list[torch.Tensor] = list(ema_model.parameters() if ema_params is None else ema_params)
         src = self._ema_sources()
         if len(dst) != len(src):
             raise ValueError(f'EMA parameter count mismatch: {len(dst)} vs {len(src)}')
@@ -265,7 +272,7 @@ class WeightPrecision:
     def build_ema_model(self) -> torch.nn.Module:
         """An `ema_dtype` `eval()` copy of the model holding the EMA source weights (`deepcopy(model).eval()` in `fp32`)."""
         ema_model = copy.deepcopy(self._model)
-        ema_params = list(ema_model.parameters())
+        ema_params: list[torch.Tensor] = list(ema_model.parameters())
         for param in ema_params:
             param.grad = None
             if param.dtype != self.ema_dtype:
@@ -334,16 +341,16 @@ class _Float32Weights(WeightPrecision):
 
     @property
     def param_groups(self) -> list[dict[str, Any]]:
-        return self.optimizer.param_groups
+        return self.adamw.param_groups
 
     def zero_grad(self, set_to_none: bool = True) -> None:
-        self.optimizer.zero_grad(set_to_none=set_to_none)
+        self.adamw.zero_grad(set_to_none=set_to_none)
 
     def clip_grad_norm(self, max_norm: float) -> torch.Tensor:
         return torch.nn.utils.clip_grad_norm_(self._params, max_norm)
 
     def step(self) -> None:
-        self.optimizer.step()
+        self.adamw.step()
 
     def update_ema(
         self,
@@ -361,17 +368,17 @@ class _Float32Weights(WeightPrecision):
         return list(self._params)
 
     def _mode_state(self) -> dict[str, Any]:
-        return {'optimizer': self.optimizer.state_dict()}
+        return {'optimizer': self.adamw.state_dict()}
 
     def load_state_dict(self, state: Mapping[str, Any]) -> None:
         """Also accept a plain `AdamW.state_dict()` (checkpoints written before `#629`)."""
         if isinstance(state, Mapping) and 'weights_mode' not in state and {'state', 'param_groups'} <= set(state):
-            _load_optimizer_state(self.optimizer, state)
+            _load_optimizer_state(self.adamw, state)
             return
         super().load_state_dict(state)
 
     def _load_mode_state(self, state: Mapping[str, Any]) -> None:
-        _load_optimizer_state(self.optimizer, state['optimizer'])
+        _load_optimizer_state(self.adamw, state['optimizer'])
 
 
 class _Bfloat16Weights(WeightPrecision):
@@ -404,7 +411,7 @@ class _MasterWeights(_Bfloat16Weights):
 
     def __init__(self, model: torch.nn.Module, *, lr: float, weight_decay: float, beta2: float) -> None:
         super().__init__(model)
-        self._masters = [torch.nn.Parameter(p.detach().clone()) for p in self._params]
+        self._masters = tuple(torch.nn.Parameter(p.detach().clone()) for p in self._params)
         self._master_grads = [torch.zeros_like(m) for m in self._masters]
         self._cast_parameters_to_bf16()
         named_masters = [(name, m) for (name, _), m in zip(self._named_params, self._masters, strict=True)]
@@ -412,7 +419,7 @@ class _MasterWeights(_Bfloat16Weights):
 
     @property
     def param_groups(self) -> list[dict[str, Any]]:
-        return self.optimizer.param_groups
+        return self.adamw.param_groups
 
     def _gather_grads(self) -> None:
         """Upcast the model's bf16 gradients into persistent float32 master gradients (one `_foreach_copy_`)."""
@@ -436,11 +443,11 @@ class _MasterWeights(_Bfloat16Weights):
     @torch.no_grad()
     def step(self) -> None:
         self._gather_grads()
-        self.optimizer.step()
-        torch._foreach_copy_(list(self._params), self._masters)
+        self.adamw.step()
+        torch._foreach_copy_(self._params, self._masters)
         self._grads_ready = False
 
-    def _ema_sources(self) -> list[torch.Tensor]:
+    def _ema_sources(self) -> tuple[torch.Tensor, ...]:
         return self._masters
 
     def _export_sources(self) -> Sequence[torch.Tensor]:
@@ -448,7 +455,7 @@ class _MasterWeights(_Bfloat16Weights):
 
     def _mode_state(self) -> dict[str, Any]:
         masters = {name: m.detach().to('cpu', copy=True) for (name, _), m in zip(self._named_params, self._masters, strict=True)}
-        return {'optimizer': self.optimizer.state_dict(), 'master_weights': masters}
+        return {'optimizer': self.adamw.state_dict(), 'master_weights': masters}
 
     @torch.no_grad()
     def _load_mode_state(self, state: Mapping[str, Any]) -> None:
@@ -457,8 +464,8 @@ class _MasterWeights(_Bfloat16Weights):
         if list(saved) != names:
             raise ValueError(f'master weight names differ from the model: saved {list(saved)[:4]}..., model {names[:4]}...')
         torch._foreach_copy_(self._masters, [saved[name] for name in names])
-        _load_optimizer_state(self.optimizer, state['optimizer'])
-        torch._foreach_copy_(list(self._params), self._masters)
+        _load_optimizer_state(self.adamw, state['optimizer'])
+        torch._foreach_copy_(self._params, self._masters)
 
     @torch.no_grad()
     def _on_float32_weights_loaded(self, weights: Mapping[int, torch.Tensor]) -> None:
@@ -488,7 +495,7 @@ class _StochasticRoundingWeights(_Bfloat16Weights):
         n_decay_tensors = len(order)
         order += [i for i, (n, p) in enumerate(self._named_params) if _is_no_decay(n, p)]
         self._flat_order = order
-        self._flat_params = [self._params[i] for i in order]
+        self._flat_params: list[torch.Tensor] = [self._params[i] for i in order]
         offsets = [0]
         for param in self._flat_params:
             offsets.append(offsets[-1] + param.numel())
@@ -505,7 +512,7 @@ class _StochasticRoundingWeights(_Bfloat16Weights):
         work_by_index = dict(zip(order, self._work_views, strict=True))
         self._work_in_model_order = [work_by_index[i] for i in range(len(self._params))]
         betas = (_ADAM_BETA1, float(beta2))
-        self._groups = [
+        self._groups: list[dict[str, Any]] = [
             {'params': self._flat_params[:n_decay_tensors], 'lr': float(lr), 'weight_decay': float(weight_decay),
              'betas': betas, 'eps': _ADAM_EPS},
             {'params': self._flat_params[n_decay_tensors:], 'lr': float(lr), 'weight_decay': 0.0,
@@ -536,9 +543,14 @@ class _StochasticRoundingWeights(_Bfloat16Weights):
     def _gather_grads(self) -> None:
         if self._grads_ready:
             return
-        grads = [p.grad for p in self._flat_params]
-        if any(g is None for g in grads):
-            missing = [self._named_params[i][0] for i, g in zip(self._flat_order, grads, strict=True) if g is None]
+        grads: list[torch.Tensor] = []
+        missing = []
+        for i, param in zip(self._flat_order, self._flat_params, strict=True):
+            if param.grad is None:
+                missing.append(self._named_params[i][0])
+            else:
+                grads.append(param.grad)
+        if missing:
             raise RuntimeError(f'weights_mode={self.mode} found parameters with no gradient: {missing}')
         torch._foreach_copy_(self._grad_views, grads)
         self._grads_ready = True
@@ -637,25 +649,25 @@ class _FullBfloat16Weights(_Bfloat16Weights):
 
     @property
     def param_groups(self) -> list[dict[str, Any]]:
-        return self.optimizer.param_groups
+        return self.adamw.param_groups
 
     def zero_grad(self, set_to_none: bool = True) -> None:
-        self.optimizer.zero_grad(set_to_none=set_to_none)
+        self.adamw.zero_grad(set_to_none=set_to_none)
 
     def clip_grad_norm(self, max_norm: float) -> torch.Tensor:
         return torch.nn.utils.clip_grad_norm_(self._params, max_norm)
 
     def step(self) -> None:
-        self.optimizer.step()
+        self.adamw.step()
 
     def _ema_sources(self) -> list[torch.Tensor]:
         return list(self._params)
 
     def _mode_state(self) -> dict[str, Any]:
-        return {'optimizer': self.optimizer.state_dict()}
+        return {'optimizer': self.adamw.state_dict()}
 
     def _load_mode_state(self, state: Mapping[str, Any]) -> None:
-        _load_optimizer_state(self.optimizer, state['optimizer'])
+        _load_optimizer_state(self.adamw, state['optimizer'])
 
 
 def build_weight_precision(
