@@ -260,3 +260,17 @@ The checks, in the order of the decision rule:
 6. Both safe modes pass. In the profiler the master copy is 1.4% faster than stochastic rounding (506.5 against 513.4 ms per step), so the rule picks the master copy.
 
 What this does not show: the runs trained on 40% of the rows for five passes with one training seed, so the result covers a compressed cooldown, not a full production run. Gradients are still summed in bfloat16 in both safe modes (Known limits).
+
+## Batch size 512 timing (2026-12-10, NVIDIA L4, one process)
+
+Added at the owner's request (see Deviations). Batch size 512 is no faster per pass than batch size 256, so batch size 256 stays. Source: `weights_mode_sweep_l4_b512/profile_receipt.json`.
+
+| Arm | Projected epoch (s), batch size 256 | Projected epoch (s), batch size 512 | ms per step, batch size 512 | Reserved GPU memory, batch size 512 |
+| --- | ---: | ---: | ---: | ---: |
+| No rounding, float32 weights (control, first) | 480.2 | 484.2 | 1155.6 | 94.9% |
+| No rounding, float32 weights (control, last) | 484.0 | 497.1 | 1186.4 | 94.9% |
+| Unsafe reference: nearest rounding, bfloat16 AdamW state and EMA | 423.1 | 448.4 | 1070.2 | 79.9% |
+| Master copy, bfloat16 weights | 423.9 | 449.2 | 1072.0 | 80.9% |
+| Stochastic rounding, bfloat16 weights | 429.7 | 444.6 | 1061.2 | 81.2% |
+
+Time per step doubles with the batch size, so the L4 is saturated at batch size 256. Only speed was measured; no training or legality run used batch size 512.
