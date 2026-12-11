@@ -32,7 +32,8 @@ import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
 from phase_timer import PhaseTimer
 
-LOSS_WEIGHTINGS: tuple[str, ...] = ('inv_t', 'uniform')
+# MDLM's 1/t ELBO weighting only; the flat `uniform` w(t) = 2.0 option from #559 was removed 2026-12-11.
+LOSS_WEIGHTINGS: tuple[str, ...] = ('inv_t',)
 DEFAULT_MASK_MIX: tuple[float, float, float] = (0.0, 0.0, 1.0)
 PHASE_BUNDLE_MASK_MIX: tuple[float, float, float] = (0.5, 0.2, 0.3)
 HIGH_T_THRESHOLD = 0.8125
@@ -118,9 +119,14 @@ def validate_mask_mix(mask_mix: Sequence[float]) -> tuple[float, float, float]:
 
 
 def antithetic_t(batch_size: int, device: torch.device, generator: torch.Generator | None = None) -> torch.Tensor:
-    """Stratified antithetic `t ~ U(TIME_EPSILON, 1.0)` matching MDLM and `diffusion84.py`."""
-    offset = torch.rand(1, device=device, generator=generator, dtype=torch.float32)
-    grid = (offset + torch.arange(batch_size, device=device, dtype=torch.float32) / float(batch_size)) % 1.0
+    """MDLM's antithetic `t ~ U(TIME_EPSILON, 1.0)` (`kuleshov-group/mdlm` `_sample_t`): one independent draw per 1/B slot.
+
+    Rows are then shuffled so a micro-batch slice of the global step is not sorted by `t`; rows are exchangeable,
+    so the shuffle leaves MDLM's distribution of `t` unchanged.
+    """
+    eps_t = torch.rand(batch_size, device=device, generator=generator, dtype=torch.float32)
+    offset = torch.arange(batch_size, device=device, dtype=torch.float32) / float(batch_size)
+    grid = (eps_t / float(batch_size) + offset) % 1.0
     perm = torch.randperm(batch_size, device=device, generator=generator)
     u = grid[perm]
     return edata.TIME_EPSILON + (1.0 - edata.TIME_EPSILON) * u
@@ -279,8 +285,6 @@ def _sample_mixed_u_mask(
 def _row_loss_weights(t: torch.Tensor, loss_weighting: str) -> torch.Tensor:
     if loss_weighting == 'inv_t':
         return 1.0 / (t + edata.WEIGHT_EPS)
-    if loss_weighting == 'uniform':
-        return torch.full_like(t, 2.0, dtype=torch.float32)
     raise ValueError(f'Unknown loss_weighting {loss_weighting!r}; choose from {LOSS_WEIGHTINGS}')
 
 
@@ -311,12 +315,13 @@ def _chunk_lm_head_ce_step(
     device: torch.device,
     use_amp_bf16: bool,
     use_compiled: bool,
+    mask_id: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     with _amp_context(device, use_amp_bf16):
         if use_compiled and compiled_chunk_fn is not None:
-            return compiled_chunk_fn(base, h_c, labels_c, weights_c, denom)
+            return compiled_chunk_fn(base, h_c, labels_c, weights_c, denom, int(mask_id))
         logits_c = base.decoder(base.head(h_c))
-    ce_c = F.cross_entropy(logits_c.float(), labels_c, reduction='none')
+    ce_c = F.cross_entropy(eckpt.block_mask_logit(logits_c.float(), mask_id), labels_c, reduction='none')
     loss_c = (ce_c * weights_c).sum() / denom
     return ce_c, loss_c
 
@@ -333,6 +338,7 @@ def _chunked_head_forward_and_local_backward(
     use_amp_bf16: bool,
     step: int,
     scale_f: float,
+    mask_id: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     n_masked = int(h_masked.shape[0])
     loss_sum = torch.zeros((), device=device, dtype=torch.float32)
@@ -352,6 +358,7 @@ def _chunked_head_forward_and_local_backward(
             device=device,
             use_amp_bf16=use_amp_bf16,
             use_compiled=use_comp,
+            mask_id=mask_id,
         )
         loss_sum = loss_sum + loss_c.detach()
         (loss_c * scale_f).backward()
@@ -401,6 +408,7 @@ def _chunked_lm_head_ce(
     use_amp_bf16: bool,
     chunk_tokens: int,
     backward_scale: float | None,
+    mask_id: int,
     timer: PhaseTimer | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Zero-recomputation chunked LM-head + float32 CE over masked tokens with zero per-chunk syncs (`#622`)."""
@@ -420,13 +428,13 @@ def _chunked_lm_head_ce(
         if timer is None:
             loss_sum, ce_all, grad_h = _chunked_head_forward_and_local_backward(
                 base, compiled_fn, h_masked, labels_m, weights_m, denom,
-                device=device, use_amp_bf16=use_amp_bf16, step=step, scale_f=scale_f,
+                device=device, use_amp_bf16=use_amp_bf16, step=step, scale_f=scale_f, mask_id=mask_id,
             )
         else:
             with timer.span('lm_head_and_ce_fwd'):
                 loss_sum, ce_all, grad_h = _chunked_head_forward_and_local_backward(
                     base, compiled_fn, h_masked, labels_m, weights_m, denom,
-                    device=device, use_amp_bf16=use_amp_bf16, step=step, scale_f=scale_f,
+                    device=device, use_amp_bf16=use_amp_bf16, step=step, scale_f=scale_f, mask_id=mask_id,
                 )
         if h_masked.requires_grad:
             if timer is None:
@@ -452,6 +460,7 @@ def _chunked_lm_head_ce(
                 device=device,
                 use_amp_bf16=use_amp_bf16,
                 use_compiled=use_comp,
+                mask_id=mask_id,
             )
             loss_sum = loss_sum + loss_c
             ce_chunks.append(ce_c)
@@ -474,6 +483,7 @@ def _chunked_lm_head_ce(
             device=device,
             use_amp_bf16=use_amp_bf16,
             use_compiled=use_comp,
+            mask_id=mask_id,
         )
 
     for start in range(0, n_masked, step):
@@ -657,6 +667,7 @@ def _compute_mdlm_loss_device(
                 denom,
                 device=device,
                 use_amp_bf16=use_amp_bf16,
+                mask_id=mask_id,
                 chunk_tokens=ce_chunk_tokens,
                 backward_scale=backward_scale,
             )
@@ -676,6 +687,7 @@ def _compute_mdlm_loss_device(
                     denom,
                     device=device,
                     use_amp_bf16=use_amp_bf16,
+                    mask_id=mask_id,
                     chunk_tokens=ce_chunk_tokens,
                     backward_scale=backward_scale,
                     timer=timer,
@@ -690,6 +702,7 @@ def _compute_mdlm_loss_device(
                         denom,
                         device=device,
                         use_amp_bf16=use_amp_bf16,
+                        mask_id=mask_id,
                         chunk_tokens=ce_chunk_tokens,
                         backward_scale=None,
                     )
@@ -699,7 +712,7 @@ def _compute_mdlm_loss_device(
             logits_masked = eckpt.sparse_slot_logits(
                 model, noised_ids, batch.attention_mask, (row_idx, col_idx), unpadded=batch.all_unpadded,
             )
-        token_ce = F.cross_entropy(logits_masked.float(), labels_m, reduction='none')
+        token_ce = F.cross_entropy(eckpt.block_mask_logit(logits_masked.float(), mask_id), labels_m, reduction='none')
         weighted_nll = token_ce * token_w
         loss = weighted_nll.sum() / denom
         if backward_scale is not None:
@@ -719,7 +732,7 @@ def _compute_mdlm_loss_device(
             with _amp_context(device, use_amp_bf16):
                 selected = hidden_or_logits[row_idx, col_idx]
                 logits_masked = base.decoder(base.head(selected)) if has_split_head else selected
-            token_ce = F.cross_entropy(logits_masked.float(), labels_m, reduction='none')
+            token_ce = F.cross_entropy(eckpt.block_mask_logit(logits_masked.float(), mask_id), labels_m, reduction='none')
             weighted_nll = token_ce * token_w
             loss = weighted_nll.sum() / denom
         if backward_scale is not None:
@@ -1426,6 +1439,7 @@ class EttinMdlmObjective:
                 denom,
                 device=device,
                 use_amp_bf16=self.use_amp_bf16,
+                mask_id=self.batcher.mask_id,
                 chunk_tokens=self.ce_chunk_tokens,
                 backward_scale=None,
             )
@@ -1434,7 +1448,7 @@ class EttinMdlmObjective:
                 logits_masked = eckpt.sparse_slot_logits(
                     model, noised_ids, attn_mask, (row_idx_dev, col_idx_dev), unpadded=True,
                 )
-            token_ce = F.cross_entropy(logits_masked.float(), labels_m, reduction='none')
+            token_ce = F.cross_entropy(eckpt.block_mask_logit(logits_masked.float(), self.batcher.mask_id), labels_m, reduction='none')
 
         weighted_nll = token_ce * token_w
         is_val = ~is_pad
