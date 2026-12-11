@@ -10,13 +10,17 @@ and demonstrations. Its test is a normal phase-one study:
 
 so the optimized arm meets the identical request, validation and battle path.
 
-prepare makes no API calls. optimize makes paid calls through DSPy's LM client.
+prepare makes no API calls. optimize makes paid calls through DSPy's LM client on its
+native lm15 engine (engine='lm15'), never LiteLLM: the owner ruled LiteLLM out on 2026-12-11
+because it was compromised. With engine='lm15' an option lm15 cannot map raises instead of
+falling back to LiteLLM.
 """
 import argparse
 import copy
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import dspy
 
@@ -177,11 +181,14 @@ def lm_for(manifest, model=None, **overrides):
     key = os.environ.get('OPENROUTER_API_KEY')
     if not key:
         raise RuntimeError('OPENROUTER_API_KEY is not configured; no requests sent')
-    settings = dict(temperature=manifest['temperature'], max_tokens=manifest['max_tokens'], cache=False,
-                    extra_body=dict(reasoning=manifest.get('reasoning', {'enabled': True}),
-                                    provider=manifest.get('provider', {'order': ['novita'], 'allow_fallbacks': False})))
+    settings: dict[str, Any] = dict(temperature=manifest['temperature'], max_tokens=manifest['max_tokens'], cache=False,
+                                    reasoning=manifest.get('reasoning', {'enabled': True}))
     settings.update(overrides)
-    return dspy.LM('openrouter/' + (model or manifest['model']), api_key=key, **settings)
+    lm = dspy.LM('openrouter/' + (model or manifest['model']), engine='lm15', api_key=key, **settings)
+    # OpenRouter's provider pin. dspy.LM's own `provider` argument names a fine-tuning provider,
+    # so the pin goes into the request options, which lm15 sends as the body's `provider` object.
+    lm.kwargs['provider'] = manifest.get('provider', {'order': ['novita'], 'allow_fallbacks': False})
+    return lm
 
 
 ANSWER_CONTRACT = (
@@ -241,8 +248,8 @@ def reflection_lm_for(model, effort='high', num_retries=3):
     key = os.environ.get('OPENROUTER_API_KEY')
     if not key:
         raise RuntimeError('OPENROUTER_API_KEY is not configured; no requests sent')
-    return dspy.LM('openrouter/' + model, api_key=key, max_tokens=32000, cache=False, num_retries=num_retries,
-                   extra_body=dict(reasoning={'effort': effort}))
+    return dspy.LM('openrouter/' + model, engine='lm15', api_key=key, max_tokens=32000, cache=False,
+                   num_retries=num_retries, reasoning={'effort': effort})
 
 
 def export(program, optimizer):
@@ -264,7 +271,7 @@ def optimize(args):
     train, dev = examples(m, 'train'), examples(m, 'dev')
     import hps_generate as h
     validator = h.Validator()
-    # Retries go to LiteLLM, which backs off exponentially; more of them ride out shared-pool rate limits.
+    # DSPy retries with exponential backoff; more retries ride out shared-pool rate limits.
     lm = lm_for(m, num_retries=args.num_retries)
     adapter = S.adapter_for(m['structure'])
     if m['structure'].get('constraints'):

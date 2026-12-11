@@ -2,6 +2,8 @@
 
 Each fact comes from the maker's own page. Quotes are short excerpts. This research fills the missing cells of Table 2 on the Jev Picks a Team page.
 
+This table covers the models compared on the Jev page in October. The decision-model benchmark (map #673) uses a different roster, the eight models on Clash Royale Bench. For that roster, see `research/decision-model-roster.md` (#676) and `research/lm15-without-litellm.md` (#675).
+
 | Model | Options per choice question | Context limit (tokens) | Source |
 |---|---|---|---|
 | Jev (TypeSafe) | 255 | 32k per question, 64k per request, 262k with the long-context header | [Choice docs](https://docs.typesafe.ai/primitives/choice.md), [models](https://docs.typesafe.ai/models) |

@@ -260,7 +260,8 @@ def as_fills(completion, paths):
 
 def messages(manifest, trial):
     sig, inputs, adapter = parts(manifest, trial)
-    return adapter.format(sig, list(manifest['structure'].get('demos') or []), inputs)
+    from dspy.adapters.base import prompt_to_openai_messages  # DSPy 3.5 adapters render a Prompt, not chat messages
+    return prompt_to_openai_messages(adapter.format(sig, list(manifest['structure'].get('demos') or []), inputs))
 
 
 def raw_fills(structure, content):

@@ -2965,6 +2965,12 @@
       {
         "rule": "import-not-found",
         "startColumn": 9,
+        "endColumn": 24,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
         "endColumn": 26,
         "lineCount": 1
       },
@@ -3017,9 +3023,15 @@
         "lineCount": 1
       },
       {
-        "rule": "not-iterable",
-        "startColumn": 26,
-        "endColumn": 39,
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 24,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 24,
         "lineCount": 1
       }
     ],
@@ -15108,6 +15120,12 @@
     "code/scripts/test_jev_client.py": [
       {
         "rule": "import-not-found",
+        "startColumn": 7,
+        "endColumn": 13,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
         "startColumn": 5,
         "endColumn": 30,
         "lineCount": 1
@@ -19201,19 +19219,19 @@
       {
         "rule": "import-not-found",
         "startColumn": 9,
+        "endColumn": 24,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
+        "endColumn": 24,
+        "lineCount": 1
+      },
+      {
+        "rule": "import-not-found",
+        "startColumn": 9,
         "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 35,
-        "endColumn": 48,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-iterable",
-        "startColumn": 35,
-        "endColumn": 48,
         "lineCount": 1
       }
     ],

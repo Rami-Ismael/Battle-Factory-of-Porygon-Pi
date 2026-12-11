@@ -1,7 +1,7 @@
 torch>=2.0
 numpy>=1.24
 xgboost>=2.0
-dspy==3.4.1  # DSPy structure experiment only; the version is frozen into its manifests
+dspy==3.5.0  # DSPy structure experiment only; frozen into its manifests. Installs no LiteLLM; never add the dspy[litellm] extra
 jaxtyping>=0.3.11
 beartype>=0.23
 wandb>=0.19
