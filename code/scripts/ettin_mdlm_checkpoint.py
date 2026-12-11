@@ -35,6 +35,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 
 import checkpoints as ckpt_io
 import ettin_mdlm_data as edata
+import ettin_mdlm_precision as eprec
 
 EXPECTED_ETTIN_ROPE_THETA = 160000.0
 
@@ -49,6 +50,7 @@ _LEGACY_PROVENANCE_DEFAULTS: dict[str, Any] = {
     'init_from_checkpoint': None,
     'guided_decoding_order': 'confidence',
     'unguided_decoding_order': 'confidence',
+    'weights_mode': 'fp32',
 }
 _SCALAR_STOP_METRICS = frozenset({'val_loss', 'val_unweighted_ce'})
 
@@ -410,6 +412,18 @@ def _expected_layer_types(global_attn_every_n_layers: int, num_layers: int) -> l
 def _cpu_state_dict(module: torch.nn.Module) -> dict[str, torch.Tensor]:
     base = unwrap_compiled_model(module)
     return {k.replace('._orig_mod.', '.'): v.detach().cpu() for k, v in base.state_dict().items()}
+
+
+def _cpu_ema_state_dict(ema_model: torch.nn.Module) -> dict[str, torch.Tensor]:
+    """`_cpu_state_dict` with bfloat16 tensors upcast exactly to float32 (`#629`).
+
+    Only the `bf16_full` weights mode keeps a bf16 EMA; storing it as float32 lets every EMA checkpoint load into a
+    float32 model as before, and `load_state_dict` into a bf16 EMA rounds it back exactly on resume. A float32 EMA
+    is saved unchanged.
+    """
+    return {
+        k: (v.float() if v.dtype == torch.bfloat16 else v) for k, v in _cpu_state_dict(ema_model).items()
+    }
 
 
 def _extract_rope_thetas(config: Any) -> tuple[Any, Any]:
@@ -794,7 +808,7 @@ def save_ema_checkpoint(
     eff_guided_order = guided_decoding_order or cfg_dict.get('guided_decoding_order') or 'confidence'
     eff_unguided_order = unguided_decoding_order or cfg_dict.get('unguided_decoding_order') or 'confidence'
     payload: dict[str, Any] = {
-        'model_state_dict': _cpu_state_dict(ema_model),
+        'model_state_dict': _cpu_ema_state_dict(ema_model),
         'scale': scale,
         'init_mode': init_mode,
         'repo': spec.repo,
@@ -1020,11 +1034,59 @@ def _verify_resume_provenance(saved: dict[str, Any] | None, current: dict[str, A
         )
 
 
+def _resume_weights_payload(
+    model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer | eprec.WeightPrecision,
+) -> dict[str, Any]:
+    """Model weights and optimizer state for a resume file.
+
+    A plain optimizer or an `fp32` `WeightPrecision` writes the pre-`#629` keys (`model_state_dict`,
+    `optimizer_state_dict` as a plain AdamW state). bf16 modes write the float32 "true" weights and the precision
+    object's own state (`precision_state`) instead, so a resume restores masters, moments and rounding RNG.
+    """
+    if not isinstance(optimizer, eprec.WeightPrecision):
+        return {'model_state_dict': _cpu_state_dict(model), 'optimizer_state_dict': optimizer.state_dict()}
+    if optimizer.mode == 'fp32':
+        return {
+            'weights_mode': 'fp32',
+            'model_state_dict': _cpu_state_dict(model),
+            'optimizer_state_dict': optimizer.adamw.state_dict(),
+        }
+    return {
+        'weights_mode': optimizer.mode,
+        'model_state_dict': optimizer.float32_state_dict(),
+        'precision_state': optimizer.state_dict(),
+    }
+
+
+def _load_resume_weights(
+    ck: dict[str, Any],
+    model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer | eprec.WeightPrecision,
+    resume_path: Path,
+) -> None:
+    saved_mode = str(ck.get('weights_mode') or 'fp32')
+    current_mode = optimizer.mode if isinstance(optimizer, eprec.WeightPrecision) else 'fp32'
+    if saved_mode != current_mode:
+        raise ValueError(
+            f'Resume checkpoint {resume_path} was written with weights_mode={saved_mode!r} but this run uses '
+            f'weights_mode={current_mode!r}; resuming across weight modes is not supported'
+        )
+    if isinstance(optimizer, eprec.WeightPrecision) and current_mode != 'fp32':
+        optimizer.load_float32_state_dict(ck['model_state_dict'])
+        optimizer.load_state_dict(ck['precision_state'])
+        return
+    unwrap_compiled_model(model).load_state_dict(ck['model_state_dict'])
+    torch_optimizer = optimizer.adamw if isinstance(optimizer, eprec.WeightPrecision) else optimizer
+    torch_optimizer.load_state_dict(ck['optimizer_state_dict'])
+    _reconcile_optimizer_state(torch_optimizer)
+
+
 def save_resume_state(
     resume_path: str | Path,
     model: torch.nn.Module,
     ema_model: torch.nn.Module,
-    optimizer: torch.optim.Optimizer,
+    optimizer: torch.optim.Optimizer | eprec.WeightPrecision,
     stopper: Any,
     *,
     epoch: int,
@@ -1035,7 +1097,10 @@ def save_resume_state(
     control_guard: Any | None = None,
     terminal_stop_reason: str | None = None,
 ) -> Path:
-    """Persist full training resume state atomically (`stopper` may be `TrainingSelection` or `EarlyStopper`)."""
+    """Persist full training resume state atomically (`stopper` may be `TrainingSelection` or `EarlyStopper`).
+
+    `optimizer` is a `torch.optim.Optimizer` or the trainer's `WeightPrecision` (see `_resume_weights_payload`).
+    """
     is_selection = hasattr(stopper, 'stopper') and hasattr(stopper, 'selector')
     return atomic_save_torch(
         resume_path,
@@ -1044,9 +1109,8 @@ def save_resume_state(
             'step': int(step),
             'provenance': provenance,
             'wandb_run_id': wandb_run_id,
-            'model_state_dict': _cpu_state_dict(model),
-            'ema_state_dict': _cpu_state_dict(ema_model),
-            'optimizer_state_dict': optimizer.state_dict(),
+            **_resume_weights_payload(model, optimizer),
+            'ema_state_dict': _cpu_ema_state_dict(ema_model),
             'stopper_state': stopper.stopper.state_dict() if is_selection else stopper.state_dict(),
             'selection_state': stopper.state_dict() if is_selection else None,
             'control_guard_state': control_guard.state_dict() if control_guard is not None else None,
@@ -1083,14 +1147,14 @@ def load_resume_state(
     resume_path: str | Path,
     model: torch.nn.Module,
     ema_model: torch.nn.Module,
-    optimizer: torch.optim.Optimizer,
+    optimizer: torch.optim.Optimizer | eprec.WeightPrecision,
     stopper: Any,
     *,
     device: str | torch.device,
     expected_provenance: dict[str, Any],
     control_guard: Any | None = None,
 ) -> ResumeState:
-    """Restore training state from `resume_path` via `load_checkpoint`, checking provenance strictly."""
+    """Restore training state from `resume_path` via `load_checkpoint`, checking provenance and weights mode strictly."""
     path = Path(resume_path)
     if not path.exists():
         return ResumeState(epoch=0, step=0, curves=[], terminal_stop_reason=None, resumed=False)
@@ -1099,12 +1163,10 @@ def load_resume_state(
     dev = torch.device(device)
     base_model = unwrap_compiled_model(model)
     base_ema = unwrap_compiled_model(ema_model)
-    base_model.load_state_dict(ck['model_state_dict'])
-    base_ema.load_state_dict(ck['ema_state_dict'])
     base_model.to(dev)
     base_ema.to(dev)
-    optimizer.load_state_dict(ck['optimizer_state_dict'])
-    _reconcile_optimizer_state(optimizer)
+    _load_resume_weights(ck, base_model, optimizer, path)
+    base_ema.load_state_dict(ck['ema_state_dict'])
     if hasattr(stopper, 'load_legacy_stopper_state'):
         if isinstance(ck.get('selection_state'), dict):
             stopper.load_state_dict(ck['selection_state'])

@@ -9,7 +9,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import torch
 import torch.nn as nn
@@ -23,6 +23,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 import checkpoints as ckpt_io
 import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
+import ettin_mdlm_precision as eprec
 from early_stopping import EarlyStopper, TrainingSelection
 
 
@@ -905,6 +906,121 @@ class EttinCheckpointCodecTest(unittest.TestCase):
         cpu_info = eckpt.compile_model(model, device=torch.device('cpu'), enabled=True)
         self.assertFalse(cpu_info['compiled'])
         self.assertEqual(cpu_info['reason'], 'eager_fallback_cpu')
+
+
+
+class _SmallNet(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.proj = nn.Linear(6, 6)
+        self.norm = nn.LayerNorm(6)
+
+
+def _precision_after_steps(mode: str, seed: int, n_steps: int) -> tuple[nn.Module, eprec.WeightPrecision, nn.Module]:
+    torch.manual_seed(seed)
+    model = _SmallNet()
+    precision = eprec.build_weight_precision(model, mode=mode, lr=1e-2, weight_decay=0.1, seed=seed)
+    ema = precision.build_ema_model()
+    gen = torch.Generator().manual_seed(77)
+    for step in range(1, n_steps + 1):
+        for param in model.parameters():
+            param.grad = torch.randn(param.shape, generator=gen).to(param.dtype)
+        precision.clip_grad_norm(1.0)
+        precision.step()
+        precision.zero_grad()
+        precision.update_ema(ema, step=step, decay=0.9)
+    return model, precision, ema
+
+
+class WeightsModeResumeStateTest(unittest.TestCase):
+    """`save_resume_state` / `load_resume_state` with a `WeightPrecision` in place of the optimizer (`#629`)."""
+
+    PROV: ClassVar[dict[str, str]] = {'scale': '17m', 'init_mode': 'random'}
+
+    def _save(self, path: Path, model: nn.Module, ema: nn.Module, optimizer: Any) -> None:
+        eckpt.save_resume_state(
+            path, model, ema, optimizer, EarlyStopper(patience=3), epoch=1, step=2, curves=[], provenance=self.PROV,
+        )
+
+    def _load(self, path: Path, model: nn.Module, ema: nn.Module, optimizer: Any) -> eckpt.ResumeState:
+        return eckpt.load_resume_state(
+            path, model, ema, optimizer, EarlyStopper(patience=3), device='cpu', expected_provenance=self.PROV,
+        )
+
+    def test_round_trip_restores_true_weights_and_optimizer_state_in_every_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for mode in eprec.WEIGHTS_MODES:
+                with self.subTest(mode=mode):
+                    path = Path(tmp) / f'{mode}_resume.pt'
+                    model, precision, ema = _precision_after_steps(mode, seed=1, n_steps=2)
+                    self._save(path, model, ema, precision)
+                    raw = ckpt_io.load_checkpoint(path, trusted_objects=True, map_location='cpu')
+                    self.assertEqual(raw['weights_mode'], mode)
+                    self.assertEqual('precision_state' in raw, mode != 'fp32')
+                    self.assertEqual('optimizer_state_dict' in raw, mode == 'fp32')
+                    resumed_model, resumed, resumed_ema = _precision_after_steps(mode, seed=9, n_steps=0)
+                    self.assertTrue(self._load(path, resumed_model, resumed_ema, resumed).resumed)
+                    for key, value in precision.float32_state_dict().items():
+                        self.assertTrue(torch.equal(value, resumed.float32_state_dict()[key]), key)
+                    for key, value in ema.state_dict().items():
+                        self.assertTrue(torch.equal(value, resumed_ema.state_dict()[key]), key)
+                    # The EMA is saved as float32 (bf16_full's bfloat16 EMA upcast exactly) and comes back in the
+                    # mode's own EMA dtype.
+                    self.assertTrue(all(v.dtype == torch.float32 for v in raw['ema_state_dict'].values()))
+                    self.assertTrue(all(p.dtype == precision.ema_dtype for p in resumed_ema.parameters()))
+                    for net, prec in ((model, precision), (resumed_model, resumed)):
+                        gen = torch.Generator().manual_seed(5)
+                        for param in net.parameters():
+                            param.grad = torch.randn(param.shape, generator=gen).to(param.dtype)
+                        prec.step()
+                    for key, value in model.state_dict().items():
+                        self.assertTrue(torch.equal(value, resumed_model.state_dict()[key]), key)
+
+    def test_cross_mode_raises_and_fp32_files_stay_compatible_with_plain_optimizers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sr_path, fp32_path, plain_path = (Path(tmp) / f'{n}.pt' for n in ('sr', 'fp32', 'plain'))
+            self._save(sr_path, *_reorder(_precision_after_steps('bf16_sr', seed=1, n_steps=1)))
+            for target in ('fp32', 'bf16_master', 'bf16_nearest', 'bf16_full'):
+                model, precision, ema = _precision_after_steps(target, seed=2, n_steps=0)
+                with self.subTest(target=target), self.assertRaisesRegex(ValueError, 'weights_mode'):
+                    self._load(sr_path, model, ema, precision)
+            plain_model = _SmallNet()
+            with self.assertRaisesRegex(ValueError, 'weights_mode'):
+                self._load(sr_path, plain_model, _SmallNet(), _pre_629_adamw(plain_model))
+
+            # A file written through the fp32 precision object loads into a plain AdamW (pre-#629 reader) ...
+            self._save(fp32_path, *_reorder(_precision_after_steps('fp32', seed=1, n_steps=2)))
+            plain_model = _SmallNet()
+            plain_opt = _pre_629_adamw(plain_model)
+            self._load(fp32_path, plain_model, _SmallNet(), plain_opt)
+            self.assertEqual(len(plain_opt.state), 2 * 2)
+            # ... and a pre-#629 file (plain AdamW, no weights_mode key) loads into the fp32 precision object.
+            self._save(plain_path, plain_model, _SmallNet(), plain_opt)
+            self.assertNotIn('weights_mode', ckpt_io.load_checkpoint(plain_path, trusted_objects=True, map_location='cpu'))
+            model, precision, ema = _precision_after_steps('fp32', seed=3, n_steps=0)
+            self._load(plain_path, model, ema, precision)
+            assert precision.optimizer is not None
+            self.assertEqual(len(precision.optimizer.state), 2 * 2)
+            model, precision, ema = _precision_after_steps('bf16_master', seed=3, n_steps=0)
+            with self.assertRaisesRegex(ValueError, 'weights_mode'):
+                self._load(plain_path, model, ema, precision)
+
+
+def _pre_629_adamw(model: _SmallNet) -> torch.optim.AdamW:
+    """The two-group AdamW `ettin_mdlm_train.build_optimizer` builds for `_SmallNet` (decay, no decay)."""
+    return torch.optim.AdamW(
+        [
+            {'params': [model.proj.weight], 'weight_decay': 0.1},
+            {'params': [model.proj.bias, model.norm.weight, model.norm.bias], 'weight_decay': 0.0},
+        ],
+        lr=1e-2, betas=(0.9, 0.98), eps=1e-6,
+    )
+
+
+def _reorder(built: tuple[nn.Module, eprec.WeightPrecision, nn.Module]) -> tuple[nn.Module, nn.Module, Any]:
+    """`(model, precision, ema)` -> `(model, ema, precision)`, the `save_resume_state` argument order."""
+    model, precision, ema = built
+    return model, ema, precision
 
 
 if __name__ == '__main__':

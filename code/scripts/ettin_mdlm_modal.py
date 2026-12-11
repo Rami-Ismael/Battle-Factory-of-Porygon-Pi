@@ -49,6 +49,7 @@ SCRIPT_FILES: tuple[str, ...] = (
     'ettin_mdlm_data.py',
     'ettin_mdlm_checkpoint.py',
     'ettin_mdlm_objective.py',
+    'ettin_mdlm_precision.py',
     'ettin_mdlm_sample.py',
     'ettin_mdlm_launch.py',
     'ettin_mdlm_train.py',
@@ -122,6 +123,7 @@ class ModalRunSpec:
     shuffle_moves: bool = True
     val_shuffle_slots: bool = True
     seed: int = 0
+    weights_mode: str = 'fp32'
     compile_model: bool = True
     ce_chunk_tokens: int = 2048
     legality_teams: int = 64
@@ -293,6 +295,8 @@ def build_train_cmd(
     ]
     if spec.guided_legality_mode == 'stride' and spec.guided_legality_every is not None:
         cmd += ['--guided-legality-every', str(int(spec.guided_legality_every))]
+    if spec.weights_mode != 'fp32':
+        cmd += ['--weights-mode', spec.weights_mode]
     if spec.reader_name:
         cmd += ['--reader-name', spec.reader_name]
     if spec.min_lr is not None:
@@ -550,6 +554,7 @@ if modal is not None:
         mask_mix: str = '0.0,0.0,1.0',
         loss_weighting: str = 'inv_t',
         seed: int = 0,
+        weights_mode: str = 'fp32',
         compile_model: bool = True,
         ce_chunk_tokens: int = 2048,
         legality_teams: int = 64,
@@ -584,6 +589,7 @@ if modal is not None:
             mask_mix=mask_mix,
             loss_weighting=loss_weighting,
             seed=seed,
+            weights_mode=weights_mode,
             compile_model=compile_model,
             ce_chunk_tokens=ce_chunk_tokens,
             legality_teams=legality_teams,

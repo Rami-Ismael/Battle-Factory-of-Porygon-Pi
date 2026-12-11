@@ -51,6 +51,7 @@ REPO_SCRIPT_FILES: tuple[str, ...] = (
     'ettin_mdlm_data.py',
     'ettin_mdlm_checkpoint.py',
     'ettin_mdlm_objective.py',
+    'ettin_mdlm_precision.py',
     'ettin_mdlm_sample.py',
     'ettin_mdlm_launch.py',
     'ettin_mdlm_train.py',
@@ -327,6 +328,7 @@ print('Drive outputs:  ', OUT_DRIVE)
         _code_cell(f"""# Cell 3: Shared paired-arm recipe + mandatory CUDA preflight (SHA-256, amp_bf16 parity < 0.5, VRAM batch autotune, {esample.DEFAULT_STEPS}-pass benchmark, 3 raw eye-read smoke decodes)
 import json, os, subprocess, sys, torch
 from pathlib import Path
+from typing import Any
 
 WORK = Path('/content/ettin_work')
 OUT_DRIVE = Path('/content/drive/MyDrive/{drive_folder}/outputs')
@@ -336,7 +338,7 @@ for _p in (str(WORK / 'repo/code/scripts'), str(WORK / 'repo/code/src')):
 from ettin_mdlm_launch import EttinLaunch, TrainConfig
 
 # Paired-arm recipe — edit once here; persisted to Drive and reused by Cells 4 & 5 even after kernel restarts.
-RECIPE = dict(
+RECIPE: dict[str, Any] = dict(
     scale='{scale}',
     epochs=80,
     global_batch=128,

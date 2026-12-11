@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import io
 import json
 import sys
 import tempfile
 import unittest
 from dataclasses import asdict, fields
+from unittest import mock
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +32,9 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 
 import build_ettin_colab_bundle as colab_bundle
 import colab_ettin_supervisor as colab_sup
+import colab_transport
 import ettin_mdlm_data as edata
+import ettin_mdlm_precision as eprec
 import ettin_mdlm_eval as eeval
 import ettin_mdlm_launch as elaunch
 import ettin_mdlm_preflight as epreflight
@@ -207,10 +211,11 @@ class EttinLaunchRoundTripTest(unittest.TestCase):
     def test_supervisor_cli_rejects_trainer_only_single_shot_and_local_path_flags(self) -> None:
         parser = colab_sup.build_arg_parser()
         base = ['--session', 's', '--bundle', 'b.tgz', '--runs-root', '/tmp/r']
+        # --init-from-checkpoint is accepted: the supervisor uploads the local file (see WeightsModeLaunchTest).
+        # --stop-after-epoch stays trainer-only: the supervisor treats stop_reason='scheduled_stop' as fatal.
         for flag, val in (
             ('--stop-after-epoch', '5'),
             ('--cooldown-stop-after-epoch', '3'),
-            ('--init-from-checkpoint', '/tmp/a.pt'),
             ('--control-curve-json', '/tmp/c.json'),
         ):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -281,7 +286,7 @@ class EttinLaunchRoundTripTest(unittest.TestCase):
                 etrain.build_arg_parser().parse_args(['--table', 't.npz', '--out-dir', 'o', *bad_flag])
 
         # Direct TrainConfig invariant enforcement.
-        for bad_kw in (
+        invalid_configs: tuple[dict[str, Any], ...] = (
             {'peak_lr': 0.0},
             {'peak_lr': 1e-4, 'min_lr': 2e-4},
             {'lr_schedule': 'cosine', 'warmup_steps': 0},
@@ -289,12 +294,16 @@ class EttinLaunchRoundTripTest(unittest.TestCase):
             {'weight_decay': -0.01},
             {'grad_clip': 0.0},
             {'ema_decay': 1.5},
-        ):
+        )
+        for bad_kw in invalid_configs:
             with self.assertRaises(ValueError, msg=str(bad_kw)):
                 TrainConfig(**bad_kw)
 
         # Non-renderable overrides raise ValueError instead of silently dropping in train_cmd().
-        for bad_override in ({'shuffle_slots': False}, {'label_noise': 0.1}, {'smoke': True}, {'max_train_rows': 100}):
+        invalid_overrides: tuple[dict[str, Any], ...] = (
+            {'shuffle_slots': False}, {'label_noise': 0.1}, {'smoke': True}, {'max_val_rows': 100},
+        )
+        for bad_override in invalid_overrides:
             with self.assertRaises(ValueError, msg=str(bad_override)):
                 EttinLaunch.for_colab_vm(TrainConfig(**bad_override)).train_cmd()
 
@@ -302,6 +311,250 @@ class EttinLaunchRoundTripTest(unittest.TestCase):
         reloaded = TrainConfig(**json.loads(json.dumps({'scale': '17m', 'mask_mix': [0.5, 0.2, 0.3], 'matched_epochs': [1, 5]})))
         self.assertEqual(reloaded.mask_mix, (0.5, 0.2, 0.3))
         self.assertEqual(reloaded.matched_epochs, (1, 5))
+
+
+class _FakeColabVm(colab_transport.ColabSession):
+    """Records uploads and answers the supervisor's remote SHA-256 probe from an in-memory file table."""
+
+    name = 'fake-vm'
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+        self.uploads: list[tuple[str, str]] = []
+
+    def exec_python(self, code: str, **_kwargs: Any) -> colab_transport.CliResult:
+        out = ''
+        for remote, data in self.files.items():
+            if repr(remote) in code and 'hashlib' in code:
+                out = 'SHA256 ' + hashlib.sha256(data).hexdigest()
+        if 'hashlib' in code and not out:
+            out = 'SHA256 NONE'
+        return colab_transport.CliResult(argv=('exec',), returncode=0, stdout=out + '\n', stderr='')
+
+    def upload(self, local: Path, remote: str, *, chunk_bytes: int = colab_transport.DEFAULT_CHUNK_BYTES) -> None:
+        self.uploads.append((str(local), remote))
+        self.files[remote] = Path(local).read_bytes()
+
+
+class WeightsModeLaunchTest(unittest.TestCase):
+    """`--weights-mode` (#629) passthrough and the supervisor's branch-from-trunk arm."""
+
+    def _parse_train_cmd(self, cmd: list[str]) -> TrainConfig:
+        return TrainConfig.from_args(etrain.build_arg_parser().parse_args(cmd[3:]), device_type='cuda')
+
+    def test_default_launch_omits_weights_mode_and_bf16_modes_round_trip(self) -> None:
+        default_cmd = EttinLaunch.for_colab_vm(TrainConfig(scale='17m')).train_cmd()
+        self.assertNotIn('--weights-mode', default_cmd)
+        self.assertIn('--amp-bf16', default_cmd)
+        self.assertEqual(self._parse_train_cmd(default_cmd).weights_mode, 'fp32')
+        for mode in eprec.WEIGHTS_MODES[1:]:
+            with self.subTest(mode=mode):
+                launch = EttinLaunch.for_colab_vm(TrainConfig(scale='17m', weights_mode=mode))
+                cmd = launch.train_cmd()
+                self.assertEqual(cmd[cmd.index('--weights-mode') + 1], mode)
+                self.assertIn('--amp-bf16', cmd)  # evaluation of the EMA keeps autocast
+                parsed = self._parse_train_cmd(cmd)
+                self.assertEqual(parsed.weights_mode, mode)
+                self.assertEqual(_recipe_dict(parsed), _recipe_dict(launch.config))
+                self.assertNotIn('--weights-mode', launch.preflight_cmd())
+        with self.assertRaises(ValueError):
+            TrainConfig(weights_mode='fp16')
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            etrain.build_arg_parser().parse_args(['--table', 't', '--out-dir', 'o', '--weights-mode', 'fp16'])
+
+    def test_wsd_cooldown_inherits_weights_mode(self) -> None:
+        trunk = TrainConfig(scale='17m', lr_schedule='wsd_constant', cooldown_epochs=3, weights_mode='bf16_master')
+        cooldown = etrain.build_wsd_cooldown_config(trunk, trunk_checkpoint=Path('/tmp/trunk.pt'))
+        self.assertEqual(cooldown.weights_mode, 'bf16_master')
+
+    def _arm_argv(self, local_ckpt: Path, mode: str) -> list[str]:
+        return [
+            '--session', 'l4-629', '--bundle', '/tmp/bundle.tar.gz', '--runs-root', '/tmp/runs',
+            '--scale', '17m', '--init-mode', 'pretrained', '--arm', f'ettin_17m_629_{mode}_s0',
+            '--init-from-checkpoint', str(local_ckpt), '--weights-mode', mode,
+            '--lr-schedule', 'wsd_sqrt', '--peak-lr', '3e-4', '--min-lr', '0', '--warmup-steps', '0',
+            '--adam-beta2', '0.99', '--patience', '0', '--epochs', '5', '--max-train-rows', '50000',
+            '--global-batch', '256', '--seed', '0',
+        ]
+
+    def test_supervisor_branch_arm_uploads_local_checkpoint_and_renders_full_train_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            local_ckpt = Path(tmp) / 'trunk_ep40.pt'
+            local_ckpt.write_bytes(b'trunk-weights')
+            for mode in ('bf16_sr', 'bf16_master', 'bf16_nearest', 'bf16_full', 'fp32'):
+                with self.subTest(mode=mode):
+                    args = colab_sup.build_arg_parser().parse_args(self._arm_argv(local_ckpt, mode))
+                    launch = EttinLaunch.for_colab_vm(TrainConfig.from_args(args))
+                    self.assertEqual(launch.config.init_from_checkpoint, str(local_ckpt))
+                    launch, local_path = colab_sup.resolve_init_checkpoint(launch)
+                    self.assertEqual(local_path, local_ckpt.resolve())
+                    remote = '/content/outputs/init_checkpoints/trunk_ep40.pt'
+                    self.assertEqual(launch.config.init_from_checkpoint, remote)
+                    cmd = launch.train_cmd(
+                        preflight_receipt=_valid_receipt(global_attn_every_n_layers=3, recommended_batches={
+                            **_valid_receipt()['recommended_batches'], 'global_batch': 256, 'micro_batch': 256,
+                        }),
+                        live_gpu_name='NVIDIA L4', bundle_sha256='sha_bundle_ok', require_valid_receipt=True,
+                    )
+                    self.assertEqual(cmd[cmd.index('--init-from-checkpoint') + 1], remote)
+                    self.assertEqual(cmd[cmd.index('--max-train-rows') + 1], '50000')
+                    self.assertEqual('--weights-mode' in cmd, mode != 'fp32')
+                    parsed = self._parse_train_cmd(cmd)
+                    self.assertEqual(_recipe_dict(parsed), _recipe_dict(launch.config))
+                    self.assertEqual(
+                        (parsed.weights_mode, parsed.lr_schedule, parsed.peak_lr, parsed.min_lr, parsed.warmup_steps),
+                        (mode, 'wsd_sqrt', 3e-4, 0.0, 0),
+                    )
+                    self.assertEqual(
+                        (parsed.adam_beta2, parsed.patience, parsed.epochs, parsed.max_train_rows, parsed.global_batch),
+                        (0.99, 0, 5, 50000, 256),
+                    )
+                    self.assertEqual((parsed.micro_batch, parsed.run_name), (256, f'ettin_17m_629_{mode}_s0'))
+
+            vm = _FakeColabVm()
+            remote = '/content/outputs/init_checkpoints/trunk_ep40.pt'
+            self.assertTrue(colab_sup.ensure_remote_init_checkpoint(vm, local_ckpt, remote))
+            self.assertFalse(colab_sup.ensure_remote_init_checkpoint(vm, local_ckpt, remote))
+            self.assertEqual(vm.uploads, [(str(local_ckpt), remote)])
+            vm.files[remote] = b'stale'
+            self.assertTrue(colab_sup.ensure_remote_init_checkpoint(vm, local_ckpt, remote))
+            self.assertEqual(len(vm.uploads), 2)
+
+            missing = EttinLaunch.for_colab_vm(TrainConfig(init_from_checkpoint=str(Path(tmp) / 'missing.pt')))
+            with self.assertRaises(colab_sup.FatalSupervisorError):
+                colab_sup.resolve_init_checkpoint(missing)
+            no_init = EttinLaunch.for_colab_vm(TrainConfig())
+            self.assertEqual(colab_sup.resolve_init_checkpoint(no_init), (no_init, None))
+
+
+class _FakeProfileVm:
+    """Fake Colab VM for `--profile-args`: a ready VM whose profiler exits with `exit_code`."""
+
+    name = 'fake-profile-vm'
+
+    def __init__(self, *, exit_code: int | None, probe_state: str = 'PROFILE_CLEAN') -> None:
+        self.exit_code = exit_code
+        self.probe_state = probe_state
+        self.launched: list[dict[str, Any]] = []
+        self.waited: list[str] = []
+        self.downloads: list[str] = []
+        self.stops = 0
+
+    def provision(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    def exec_python(self, code: str, **_kwargs: Any) -> colab_transport.CliResult:
+        if "'READY' if ok" in code:
+            out = 'READY|NVIDIA L4\n'
+        elif 'PROFILE_CLEAN' in code:
+            out = self.probe_state + '\n'
+        else:  # log tail
+            out = 'step 3/3 done\n' + (f'PROFILE_EXIT_CODE={self.exit_code}\n' if self.exit_code is not None else '')
+        return colab_transport.CliResult(argv=('exec',), returncode=0, stdout=out, stderr='')
+
+    def launch_detached(self, cmd: list[str], **kwargs: Any) -> colab_transport.LaunchResult:
+        self.launched.append({'cmd': list(cmd), **kwargs})
+        return colab_transport.LaunchResult(pid='4242', already_running=None, stdout='LAUNCHED_PID 4242')
+
+    def wait_pid(self, pid: str, **_kwargs: Any) -> None:
+        self.waited.append(pid)
+
+    def download(self, remote: str, local: Path, *, required: bool = True, timeout: float = 300) -> bool:
+        self.downloads.append(remote)
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text(json.dumps({'weights_mode_sweep': [{}, {}]}) if remote.endswith('.json') else 'text\n')
+        return True
+
+    def stop(self) -> colab_transport.CliResult:
+        self.stops += 1
+        return colab_transport.CliResult(argv=('stop',), returncode=0, stdout='', stderr='')
+
+
+class ProfileArgsSupervisorTest(unittest.TestCase):
+    """`--profile-args` (#629) runs `ettin_mdlm_profile.py` on the Colab VM instead of preflight, training and Stage 2."""
+
+    _ARGV_TAIL: tuple[str, ...] = ('--arm', 'weights_mode_sweep_l4', '--profile-args', '--phases none --weights-mode-sweep')
+
+    def _run_main(self, vm: _FakeProfileVm, runs_root: Path) -> None:
+        argv = ['--session', 's', '--bundle', str(runs_root / 'missing_bundle.tar.gz'), '--runs-root', str(runs_root), *self._ARGV_TAIL]
+        trainer_path = AssertionError('trainer path must not run in profile mode')
+        with (
+            mock.patch.object(colab_sup, 'SubprocessColabCli'),
+            mock.patch.object(colab_sup, 'ColabSession', return_value=vm),
+            mock.patch.object(colab_sup, '_ensure_preflight', side_effect=trainer_path),
+            mock.patch.object(colab_sup, '_monitor_training_loop', side_effect=trainer_path),
+            mock.patch.object(colab_sup, 'log'),
+        ):
+            colab_sup.main(argv)
+
+    def test_profile_cmd_renders_remote_paths_and_reaches_the_real_profiler_parser(self) -> None:
+        launch = EttinLaunch.for_colab_vm(TrainConfig(run_name='weights_mode_sweep_l4'))
+        tokens = colab_sup.parse_profile_args('--phases none --weights-mode-sweep')
+        cmd = colab_sup.profile_cmd(launch, tokens)
+        self.assertEqual(cmd[:3], ['/usr/bin/python3', '-u', '/content/ettin_work/repo/code/scripts/ettin_mdlm_profile.py'])
+        self.assertEqual(cmd[3:], [
+            '--device', 'cuda', '--amp-bf16',
+            '--table', '/content/ettin_work/results/lossdata84_foul_play_ridge_214k.npz',
+            '--out-dir', '/content/outputs/weights_mode_sweep_l4',
+            '--phases', 'none', '--weights-mode-sweep',
+        ])
+        import ettin_mdlm_profile as eprofile
+        cfg = eprofile.config_from_args(eprofile.build_arg_parser().parse_args(cmd[3:]))
+        self.assertEqual((cfg.phases, cfg.weights_mode_sweep, cfg.device, cfg.amp_bf16), ((), True, 'cuda', True))
+        self.assertIsNone(cfg.showdown_dir)  # no legality phase, so no validator needed
+        wrapped = colab_sup.profile_shell_cmd(cmd)
+        self.assertEqual(wrapped[:2], ['bash', '-c'])
+        self.assertTrue(wrapped[2].endswith('; echo "PROFILE_EXIT_CODE=$?"'))
+        for bad in ('--out-dir /tmp/x', '--table=/tmp/t.npz', '--device cpu'):
+            with self.subTest(bad=bad), self.assertRaises(colab_sup.FatalSupervisorError):
+                colab_sup.parse_profile_args(bad)
+        self.assertEqual(colab_sup.parse_profile_exit_code('PROFILE_EXIT_CODE=1\nretry\nPROFILE_EXIT_CODE=0\n'), 0)
+        self.assertIsNone(colab_sup.parse_profile_exit_code('Killed\n'))
+        compile(colab_sup._profile_prepare_script(launch), '<prepare>', 'exec')
+
+    def test_success_skips_trainer_downloads_receipt_marks_done_and_stops_vm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_root = Path(tmp)
+            vm = _FakeProfileVm(exit_code=0)
+            self._run_main(vm, runs_root)
+            self.assertEqual(len(vm.launched), 1)
+            launched = vm.launched[0]
+            self.assertIn('/content/outputs/weights_mode_sweep_l4 --phases none --weights-mode-sweep', launched['cmd'][2])
+            self.assertNotIn('ettin_mdlm_train', launched['cmd'][2])
+            self.assertEqual(launched['env']['PYTORCH_CUDA_ALLOC_CONF'], 'expandable_segments:True')
+            self.assertFalse(launched['append'])
+            self.assertEqual(vm.waited, ['4242'])
+            self.assertIn('/content/outputs/weights_mode_sweep_l4/profile_receipt.json', vm.downloads)
+            self.assertIn('/content/outputs/weights_mode_sweep_l4/profile_summary.md', vm.downloads)
+            self.assertIn('/content/outputs/logs/weights_mode_sweep_l4.log', vm.downloads)
+            arm_dir = runs_root / 'weights_mode_sweep_l4'
+            self.assertTrue((arm_dir / 'profile_receipt.json').exists())
+            self.assertIn('weights_mode_rows=2', (arm_dir / 'SUPERVISOR_DONE').read_text())
+            self.assertEqual(vm.stops, 1)
+
+            rerun = _FakeProfileVm(exit_code=0)
+            self._run_main(rerun, runs_root)  # SUPERVISOR_DONE short-circuits before any VM call
+            self.assertEqual((rerun.launched, rerun.stops), ([], 0))
+
+    def test_failure_or_missing_exit_code_stops_vm_with_log_tail_and_no_done_marker(self) -> None:
+        for exit_code in (1, None):
+            with self.subTest(exit_code=exit_code), tempfile.TemporaryDirectory() as tmp:
+                vm = _FakeProfileVm(exit_code=exit_code)
+                with self.assertRaises(colab_sup.FatalSupervisorError) as ctx:
+                    self._run_main(vm, Path(tmp))
+                self.assertIn(f'exited with code {exit_code}', str(ctx.exception))
+                self.assertIn('step 3/3 done', str(ctx.exception))
+                self.assertEqual(vm.stops, 1)
+                self.assertNotIn('/content/outputs/weights_mode_sweep_l4/profile_receipt.json', vm.downloads)
+                self.assertFalse((Path(tmp) / 'weights_mode_sweep_l4' / 'SUPERVISOR_DONE').exists())
+
+    def test_retry_reattaches_to_running_profiler_or_skips_finished_run(self) -> None:
+        for probe_state, waited in (('PROFILE_RUNNING 777', ['777']), ('PROFILE_FINISHED', [])):
+            with self.subTest(probe_state=probe_state), tempfile.TemporaryDirectory() as tmp:
+                vm = _FakeProfileVm(exit_code=0, probe_state=probe_state)
+                self._run_main(vm, Path(tmp))
+                self.assertEqual((vm.launched, vm.waited, vm.stops), ([], waited, 1))
+                self.assertTrue((Path(tmp) / 'weights_mode_sweep_l4' / 'SUPERVISOR_DONE').exists())
 
 
 class ReceiptStatusContractTest(unittest.TestCase):
@@ -515,6 +768,18 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
         self.assertEqual(cd_cfg.guided_decoding_order, 'random')
         self.assertEqual(cd_cfg.unguided_decoding_order, 'confidence')
 
+
+    def test_stage2_extra_args_are_appended_last_and_parse(self) -> None:
+        import ettin_mdlm_eval as eeval
+        launch = EttinLaunch.for_colab_vm(TrainConfig(scale='17m'))
+        extra = ['--n-teams', '2048', '--ask', 'n/a', '--guidance', '1.0']
+        s2_cmd = launch.stage2_cmd(checkpoint_name=f'{launch.arm}_final.pt', extra_args=extra)
+        self.assertEqual(s2_cmd[-len(extra):], extra)
+        parsed = eeval.build_arg_parser().parse_args(s2_cmd[s2_cmd.index('stage2'):])
+        self.assertEqual(parsed.n_teams, 2048)
+        self.assertIsNone(parsed.ask)
+        self.assertTrue(parsed.checkpoint.endswith('_final.pt'))
+
     def test_compile_and_ce_chunk_tokens_round_trip_and_invalidate_legacy_receipts(self) -> None:
         default_cfg = TrainConfig(scale='17m')
         self.assertTrue(default_cfg.compile_model)
@@ -601,7 +866,7 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
             TrainConfig(best_metric='guided_illegal_share', guided_legality_mode='every').guided_legality_mode,
             'every',
         )
-        for bad_kw in (
+        invalid_configs: tuple[dict[str, Any], ...] = (
             {'guided_legality_mode': 'stride'},
             {'guided_legality_every': 5},
             {'guided_legality_mode': 'off', 'guided_legality_every': 5},
@@ -612,7 +877,8 @@ class BundleImportClosureAndNotebookTest(unittest.TestCase):
             {'best_metric': 'guided_illegal_share', 'guided_legality_mode': 'matched'},
             {'best_metric': 'val_loss', 'unguided_legality_teams': 0, 'guided_legality_mode': 'off'},
             {'best_metric': 'val_loss', 'unguided_legality_teams': 0, 'guided_legality_mode': 'every'},
-        ):
+        )
+        for bad_kw in invalid_configs:
             with self.assertRaises(ValueError, msg=str(bad_kw)):
                 TrainConfig(**bad_kw)
 
