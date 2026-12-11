@@ -827,6 +827,73 @@ def seed(con, pool_dir=POOL_DIR, top50=TOP50, validate=True):
     seed_heldout(con, None)
     return {"new_teams": made, "duplicate_files": dup, "top50_missing": missing, **stats(con)}
 
+# ---------------------------------------------------------------- private subset for one re-label arm (#653)
+def subset_team_ids(spec):
+    """Team ids from a pilot_teams.json (its "team_ids") or a comma-separated list of ids."""
+    path = Path(spec)
+    if path.is_file():
+        saved = json.loads(path.read_text())
+        return [int(team_id) for team_id in (saved["team_ids"] if isinstance(saved, dict) else saved)]
+    return [int(team_id) for team_id in spec.split(",")]
+
+def _copy_rows(source, out, table, where, parameters):
+    out_columns = [column[1] for column in out.execute(f"PRAGMA table_info({table})")]
+    source_columns = {column[1] for column in source.execute(f"PRAGMA table_info({table})")}
+    columns = ",".join(name for name in out_columns if name in source_columns)
+    rows = source.execute(f"SELECT {columns} FROM {table} WHERE {where}", parameters).fetchall()
+    if rows:
+        out.executemany(f"INSERT INTO {table} ({columns}) VALUES ({','.join('?' * len(rows[0]))})", rows)
+    return len(rows)
+
+def _remove_database_files(path):
+    """Delete a database and its -wal and -shm files, whichever exist."""
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+
+def subset(source_path, team_ids, set_names, out_path):
+    """Write a new database at `out_path` holding only the given teams plus every member of `set_names`:
+    their team, team_source and team_set rows (named sets only), with team_ids unchanged. No policy, cell
+    or batch rows. The source is opened read-only; an existing `out_path` is refused."""
+    out_path = Path(out_path)
+    if out_path.exists():
+        raise FileExistsError(f"{out_path} already exists; subset never writes into an existing database")
+    source = sqlite3.connect(f"{Path(source_path).resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        format_id = db_format(source)
+        set_members_by_name = {}
+        for set_name in set_names:
+            members = [row[0] for row in source.execute("SELECT team_id FROM team_set WHERE set_name=?", (set_name,))]
+            if not members:
+                raise ValueError(f"team set {set_name!r} has no members in {source_path}")
+            set_members_by_name[set_name] = members
+        wanted = sorted({int(team_id) for team_id in team_ids}
+                        | {team_id for members in set_members_by_name.values() for team_id in members})
+        found = {row[0] for chunk in _id_chunks(wanted) for row in source.execute(
+            f"SELECT team_id FROM team WHERE team_id IN ({','.join('?' * len(chunk))})", chunk)}
+        if missing := sorted(set(wanted) - found):
+            raise ValueError(f"{len(missing)} team ids are not in {source_path}: {missing[:10]}")
+        out = None
+        try:
+            out = connect(out_path, format_id=format_id)
+            counts = {"team": 0, "team_source": 0, "team_set": 0}
+            with out:
+                for chunk in _id_chunks(wanted):
+                    marks = ",".join("?" * len(chunk))
+                    for table in ("team", "team_source"):
+                        counts[table] += _copy_rows(source, out, table, f"team_id IN ({marks})", chunk)
+                for set_name in set_members_by_name:
+                    counts["team_set"] += _copy_rows(source, out, "team_set", "set_name=?", (set_name,))
+        except BaseException:
+            if out is not None: out.close()
+            _remove_database_files(out_path)
+            raise
+        out.close()
+    finally:
+        source.close()
+    return {"out": str(out_path), "format_id": format_id, "teams": counts["team"],
+            "team_sources": counts["team_source"], "set_members": counts["team_set"],
+            "sets": {name: len(members) for name, members in set_members_by_name.items()}}
+
 # ---------------------------------------------------------------- cost of coverage
 def bytes_per_cell(n=100_000):
     """Measured on-disk bytes per cell (+ one contribution row), after VACUUM."""
@@ -899,7 +966,15 @@ def main(argv=None):  # noqa: C901
     c = sub.add_parser("cost", help="storage and simulation cost of coverage")
     c.add_argument("--rate", type=float, default=55.0, help="measured battles/sec across all servers")
     bk = sub.add_parser("backup", help="consistent snapshot (SQLite backup API)"); bk.add_argument("--out", required=True)
+    subset_parser = sub.add_parser("subset", help="new small database: chosen teams plus whole team sets; no policies or cells")
+    subset_parser.add_argument("--from", dest="source", required=True, help="database to copy from, opened read-only")
+    subset_parser.add_argument("--teams", required=True, help="a pilot_teams.json, or comma-separated team ids")
+    subset_parser.add_argument("--sets", default="top50", help="comma-separated team sets whose members are all copied")
+    subset_parser.add_argument("--out", required=True, help="new database path; refused if it exists")
     a = ap.parse_args(argv)
+    if a.cmd == "subset":   # never opens --db
+        print(json.dumps(subset(a.source, subset_team_ids(a.teams), a.sets.split(","), a.out), indent=1))
+        return
     con = connect(a.db, format_id=a.format)
     ids = lambda spec: set_members(con, spec) if not spec[0].isdigit() else [int(x) for x in spec.split(",")]
     runner = None
