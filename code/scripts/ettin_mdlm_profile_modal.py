@@ -41,6 +41,8 @@ HF_CACHE = '/hf-cache'
 VOL_SUBDIR = 'ettin_17m_profile_620'
 GPU = 'L4'
 PRICE_PER_HOUR_USD = 0.80
+# Mirrors `ettin_mdlm_objective.MASKED_TOKEN_SELECTIONS` (this launcher does not import torch); a test keeps them equal.
+MASKED_TOKEN_SELECTIONS: tuple[str, ...] = ('nonzero', 'all_slots', 'host_noise')
 CPU, MEMORY_MB = 4.0, 24_576
 # 60 min: `--weights-mode-sweep` recompiles the model for each of its 5 compiled arms.
 TIMEOUT_SECONDS = 60 * 60
@@ -361,7 +363,7 @@ if modal is not None:
         masked_token_selection: str = 'nonzero',
         smoke: bool = False,
     ) -> None:
-        if masked_token_selection not in ('nonzero', 'all_slots', 'host_noise'):
+        if masked_token_selection not in MASKED_TOKEN_SELECTIONS:
             raise ValueError(f'Unknown masked_token_selection {masked_token_selection!r}')
         missing = [str(p) for p in (TABLE_LOCAL, *(VALIDATOR / e for e in VALIDATOR_ENTRIES)) if not p.exists()]
         if missing:

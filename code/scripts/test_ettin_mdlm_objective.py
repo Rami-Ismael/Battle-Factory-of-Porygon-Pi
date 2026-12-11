@@ -9,6 +9,7 @@ import types
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import numpy as np
 import torch
@@ -128,6 +129,7 @@ class _MaskRecordingModel(nn.Module):
 
 
 class EttinMdlmObjectiveTest(unittest.TestCase):
+    _last_scalar_reads: int = -1
     tok: _FakeTokenizer
     vocab: edata.RegMBVocab
     batcher: edata.EttinFastBatcher
@@ -956,6 +958,11 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         nonzero_calls = (
             sum(int(ev.count) for ev in ctx.key_averages() if ev.key == 'aten::nonzero') if ctx is not None else -1
         )
+        scalar_reads = (
+            sum(int(ev.count) for ev in ctx.key_averages() if ev.key in ('aten::item', 'aten::_local_scalar_dense'))
+            if ctx is not None else -1
+        )
+        self._last_scalar_reads = scalar_reads
         return res, acc.finalize(), model, nonzero_calls
 
     def test_static_masked_token_selections_match_nonzero_with_zero_nonzero_calls(self) -> None:
@@ -989,6 +996,8 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
                 res, fin, m_new, nz = self._step_with_selection(selection, step_batch, base_state, **kw)
                 self.assertTrue(res.finite, tag)
                 self.assertEqual(nz, 0, f'{tag}: aten::nonzero calls')
+                # One `.item()` (and its `_local_scalar_dense`) for the step-boundary finite check, nothing else.
+                self.assertLessEqual(self._last_scalar_reads, 2, f'{tag}: host-device scalar reads')
                 self._assert_loss_dict_parity(fin, fin_ref, tol=1e-6, tag=tag)
                 for (name, p_new), (_, p_ref) in zip(m_new.named_parameters(), m_ref.named_parameters(), strict=True):
                     g_new, g_ref = p_new.grad, p_ref.grad
@@ -1011,6 +1020,59 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
                 grad = param.grad
                 assert grad is not None, f'{selection}: {name}'
                 self.assertEqual(float(grad.abs().max()), 0.0, f'{selection}: {name}')
+
+    def test_static_selections_keep_one_lm_head_chunk_shape_and_t_band_field_parity(self) -> None:
+        rows_x = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(8)], axis=0)
+        rows_w = np.linspace(0.2, 0.8, 8, dtype=np.float32)
+        step_batch, _, _ = self.batcher.assemble(rows_x, rows_w)
+        torch.manual_seed(5)
+        base = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
+        eckpt.enforce_model_invariants(base)
+        base_state = {k: v.clone() for k, v in base.state_dict().items()}
+
+        # Every LM-head chunk of a real `host_noise` step has exactly `ce_chunk_tokens` rows (one static shape).
+        chunk_rows: list[int] = []
+        real_step = eobj._chunk_lm_head_ce_step
+
+        def _spy(base_mod: nn.Module, compiled_fn: Any, h_c: torch.Tensor, *args: Any, **kwargs: Any):
+            chunk_rows.append(int(h_c.shape[0]))
+            return real_step(base_mod, compiled_fn, h_c, *args, **kwargs)
+
+        with mock.patch.object(eobj, '_chunk_lm_head_ce_step', _spy):
+            self._step_with_selection('host_noise', step_batch, base_state, ce_chunk_tokens=64, micro_batch=3)
+        self.assertGreater(len(chunk_rows), 3)
+        self.assertEqual(set(chunk_rows), {64})
+
+        # (t band, field) value-token sums and counts match `nonzero` for the same masks.
+        field_ids = torch.from_numpy(self.batcher.slot_field_type_ids)
+        t_cpu = torch.tensor([0.05, 0.3, 0.55, 0.7, 0.82, 0.9, 0.95, 1.0], dtype=torch.float32)
+        u_cpu = torch.rand(step_batch.input_ids.shape, generator=torch.Generator().manual_seed(3), dtype=torch.float32)
+        obj = eobj.EttinMdlmObjective(self.batcher, device='cpu', ce_chunk_tokens=64, masked_token_selection='host_noise')
+        model = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
+        eckpt.enforce_model_invariants(model)
+        model.load_state_dict(base_state)
+        host_step = obj._host_masked_step(
+            model, step_batch, eobj._StepNoiseDraw(t=t_cpu, u=u_cpu), 0, 8, non_blocking=False,
+        )
+        common: dict[str, Any] = {
+            'mask_id': self.batcher.mask_id, 'track_strata': True, 'field_type_ids': field_ids, 'ce_chunk_tokens': 64,
+        }
+        with torch.no_grad():
+            ref = eobj._compute_mdlm_loss_device(model, step_batch, t_values=t_cpu, u_mask=u_cpu, **common)
+            outs = {
+                'all_slots': eobj._compute_mdlm_loss_device(
+                    model, step_batch, t_values=t_cpu, u_mask=u_cpu, selection='all_slots',
+                    slot_idx=torch.as_tensor(self.batcher.slot_indices, dtype=torch.int64), **common,
+                ),
+                'host_noise': eobj._compute_mdlm_loss_device(model, step_batch, host_step=host_step, **common),
+            }
+        assert ref.t_band_field_ce is not None and ref.t_band_field_counts is not None
+        self.assertGreater(int(ref.t_band_field_counts.sum()), 0)
+        for name, out in outs.items():
+            assert out.t_band_field_ce is not None and out.t_band_field_counts is not None
+            self.assertTrue(torch.equal(out.t_band_field_counts, ref.t_band_field_counts), name)
+            self.assertTrue(torch.allclose(out.t_band_field_ce, ref.t_band_field_ce, atol=1e-6, rtol=1e-6), name)
+            self.assertTrue(torch.equal(out.int_counts, ref.int_counts), name)
 
     def test_host_noise_tokens_pad_to_whole_lm_head_chunks(self) -> None:
         masked = torch.tensor([[True, False, True], [False, True, False]])

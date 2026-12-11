@@ -145,8 +145,18 @@ class ModalRunSpec:
     reprobe: bool = False
     preflight_only: bool = False
 
+    def __post_init__(self) -> None:
+        if self.masked_token_selection not in MASKED_TOKEN_SELECTIONS:
+            raise ValueError(
+                f'Unknown masked_token_selection {self.masked_token_selection!r}; choose from {MASKED_TOKEN_SELECTIONS}'
+            )
+
 
 _SPEC_FIELD_NAMES = frozenset(f.name for f in fields(ModalRunSpec))
+
+
+# Mirrors `ettin_mdlm_objective.MASKED_TOKEN_SELECTIONS` (this launcher does not import torch); a test keeps them equal.
+MASKED_TOKEN_SELECTIONS: tuple[str, ...] = ('nonzero', 'all_slots', 'host_noise')
 
 
 def spec_from_mapping(data: Mapping[str, Any]) -> ModalRunSpec:

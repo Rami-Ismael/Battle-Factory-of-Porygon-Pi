@@ -1876,6 +1876,8 @@ def format_profile_markdown(receipt: dict[str, Any]) -> str:
     acc = receipt.get('accelerator') or {}
     init_label = 'Pretrained' if receipt.get('init_mode', 'pretrained') == 'pretrained' else 'Random-init'
     val_strata_n = len(edata.VAL_STRATA_T)
+    selection = str(acc.get('masked_token_selection', eobj.DEFAULT_MASKED_TOKEN_SELECTION))
+    selection_label = eobj.MASKED_TOKEN_SELECTION_DESCRIPTIONS.get(selection, selection)
     lines = [
         f"# {init_label} Ettin {receipt['scale'].upper()} Diagnostic Profile (`#620`)",
         '',
@@ -1885,7 +1887,7 @@ def format_profile_markdown(receipt: dict[str, Any]) -> str:
         f"batch size `{receipt['batches']['global_batch']}` (step batch `{receipt['batches']['micro_batch']}`), "
         f"validation batch `{receipt['batches']['val_batch']}`, legality batch `{receipt['batches']['legality_batch']}`, "
         f"`ce_chunk_tokens={acc.get('ce_chunk_tokens', 0)}`, `torch_compile={acc.get('torch_compile', False)}`, "
-        f"masked tokens found by `{acc.get('masked_token_selection', eobj.DEFAULT_MASKED_TOKEN_SELECTION)}`",
+        f'masked tokens found by {selection_label}',
     ]
     if summary['phases_ranked']:
         lines += [
@@ -2006,6 +2008,7 @@ def _verify_cuda_chunked_ce_parity(
     use_amp_bf16: bool,
     loss_weighting: str,
     ce_chunk_tokens: int,
+    masked_token_selection: str = eobj.DEFAULT_MASKED_TOKEN_SELECTION,
 ) -> dict[str, Any]:
     """Verify chunked LM-head CE matches full materialization on CUDA (`amp_bf16`) for loss, strata, & tied grads."""
     base = eckpt.unwrap_compiled_model(model)
@@ -2025,18 +2028,20 @@ def _verify_cuda_chunked_ce_parity(
 
     obj_full = eobj.EttinMdlmObjective(
         batcher, device=device, loss_weighting=loss_weighting, use_amp_bf16=use_amp_bf16, ce_chunk_tokens=0,
+        masked_token_selection=masked_token_selection,
     )
     obj_chunk = eobj.EttinMdlmObjective(
         batcher, device=device, loss_weighting=loss_weighting, use_amp_bf16=use_amp_bf16, ce_chunk_tokens=probe_chunk,
+        masked_token_selection=masked_token_selection,
     )
     n_rows = int(batch.input_ids.shape[0])
     try:
         res_full = obj_full.accumulate_step(
-            m_full, batch, micro_batch=n_rows, generator=torch.Generator(device=device).manual_seed(2026),
+            m_full, batch, micro_batch=n_rows, generator=torch.Generator(device=obj_full.noise_device).manual_seed(2026),
             backward=True, track_strata=True,
         )
         res_chunk = obj_chunk.accumulate_step(
-            m_chunk, batch, micro_batch=n_rows, generator=torch.Generator(device=device).manual_seed(2026),
+            m_chunk, batch, micro_batch=n_rows, generator=torch.Generator(device=obj_chunk.noise_device).manual_seed(2026),
             backward=True, track_strata=True,
         )
     finally:
@@ -2104,6 +2109,7 @@ def _verify_cuda_chunked_ce_parity(
         'compiled': bool(compile_chunk),
         'amp_bf16': bool(use_amp_bf16),
         'probe_chunk_tokens': int(probe_chunk),
+        'masked_token_selection': str(masked_token_selection),
         'max_scalar_diff': float(max(scalar_diffs.values())),
         'max_stratum_diff': float(max_stratum_diff),
         'max_grad_diff': float(max_grad_diff),
@@ -2253,6 +2259,7 @@ def _run_cuda_parity_checks(
         _verify_cuda_chunked_ce_parity(
             net, batcher, parity_batch, device=device, use_amp_bf16=use_amp,
             loss_weighting=cfg.loss_weighting, ce_chunk_tokens=cfg.ce_chunk_tokens,
+            masked_token_selection=cfg.masked_token_selection,
         )
         if cfg.ce_chunk_tokens > 0
         else None

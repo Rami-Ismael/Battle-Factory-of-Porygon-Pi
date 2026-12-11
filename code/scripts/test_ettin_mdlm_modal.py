@@ -274,7 +274,14 @@ class TestEttinMdlmModal(unittest.TestCase):
 
     def test_masked_token_selection_is_forwarded_only_when_not_default_and_parses_in_the_trainer(self) -> None:
         import ettin_mdlm_launch as elaunch
+        import ettin_mdlm_objective as eobj
+        import ettin_mdlm_profile_modal as eprof_modal
         import ettin_mdlm_train as etrain
+
+        self.assertEqual(mod.MASKED_TOKEN_SELECTIONS, eobj.MASKED_TOKEN_SELECTIONS)
+        self.assertEqual(eprof_modal.MASKED_TOKEN_SELECTIONS, eobj.MASKED_TOKEN_SELECTIONS)
+        with self.assertRaisesRegex(ValueError, 'masked_token_selection'):
+            mod.spec_from_mapping({'run_name': 'typo', 'masked_token_selection': 'all-slots'})
 
         default_cmd = mod.build_train_cmd(mod.ModalRunSpec(run_name='arm_nonzero'), out_dir='/vol/test/nonzero')
         self.assertNotIn('--masked-token-selection', default_cmd)

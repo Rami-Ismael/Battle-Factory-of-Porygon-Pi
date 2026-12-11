@@ -47,6 +47,16 @@ IGNORE_LABEL = -100
 #   chunks (no sync, no extra LM-head tokens, but a seed draws different masks than the device generator).
 MASKED_TOKEN_SELECTIONS: tuple[str, ...] = ('nonzero', 'all_slots', 'host_noise')
 DEFAULT_MASKED_TOKEN_SELECTION = 'nonzero'
+MASKED_TOKEN_SELECTION_DESCRIPTIONS: dict[str, str] = {
+    'nonzero': 'GPU noise, then torch.nonzero (one sync per batch)',
+    'all_slots': 'GPU noise, all 324 slots scored (no sync)',
+    'host_noise': 'CPU noise, host-built indices (no sync)',
+}
+
+
+def mask_noise_source(masked_token_selection: str) -> str:
+    """Where a selection draws masking noise: `cpu` or `device`. Runs may only resume onto the same source."""
+    return 'cpu' if masked_token_selection == 'host_noise' else 'device'
 
 
 _T_BAND_NAMES: tuple[str, ...] = ('low_t', 'mid_t', 'high_t')

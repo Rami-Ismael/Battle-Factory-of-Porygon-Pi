@@ -893,6 +893,7 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
         'shuffle_moves': bool(cfg.shuffle_moves),
         'val_shuffle_slots': bool(cfg.val_shuffle_slots),
         'weights_mode': str(cfg.weights_mode),
+        'mask_noise_source': eobj.mask_noise_source(cfg.masked_token_selection),
     }
     if cfg.init_from_checkpoint:
         init_path = Path(cfg.init_from_checkpoint)
