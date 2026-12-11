@@ -1,0 +1,134 @@
+{
+ "model": "pretrained Ettin 17M masked text diffusion model",
+ "passes": 5,
+ "batch_size": 256,
+ "n_teams": 2048,
+ "decoding": "unguided, random order",
+ "pooled_control_illegal_share": 0.470459,
+ "control_gap_pts": 1.416,
+ "bound_pts": 5.0,
+ "control_val_loss": 0.361903,
+ "val_loss_limit": 0.362403,
+ "arms": {
+  "fp32_r1": {
+   "reader_name": "Float32 weights (control), run 1",
+   "weights_mode": "fp32",
+   "run_name": "enc_mdlm_full_17m_bf16w_fp32_r1",
+   "n_teams": 2048,
+   "illegal_teams": 949,
+   "illegal_share": 0.463379,
+   "val_loss": [
+    0.346857,
+    0.360446,
+    0.361233,
+    0.360796,
+    0.361091,
+    0.361898
+   ],
+   "train_seconds_per_pass": 197.3,
+   "val_loss_rise": 0.01504
+  },
+  "fp32_r2": {
+   "reader_name": "Float32 weights (control), run 2",
+   "weights_mode": "fp32",
+   "run_name": "enc_mdlm_full_17m_bf16w_fp32_r2",
+   "n_teams": 2048,
+   "illegal_teams": 978,
+   "illegal_share": 0.477539,
+   "val_loss": [
+    0.346857,
+    0.360464,
+    0.36122,
+    0.360817,
+    0.361115,
+    0.361907
+   ],
+   "train_seconds_per_pass": 200.7,
+   "val_loss_rise": 0.01505
+  },
+  "master": {
+   "reader_name": "bfloat16 weights, float32 master weights",
+   "weights_mode": "bf16_master",
+   "run_name": "enc_mdlm_full_17m_bf16w_master",
+   "n_teams": 2048,
+   "illegal_teams": 938,
+   "illegal_share": 0.458008,
+   "val_loss": [
+    0.346857,
+    0.360452,
+    0.361211,
+    0.360838,
+    0.361124,
+    0.36194
+   ],
+   "train_seconds_per_pass": 174.2,
+   "diff_pts": -1.2451,
+   "interval_pts": [
+    -4.295,
+    1.8081
+   ],
+   "passes_legality": true,
+   "val_loss_rise": 0.01508
+  },
+  "sr": {
+   "reader_name": "bfloat16 weights, stochastic rounding",
+   "weights_mode": "bf16_sr",
+   "run_name": "enc_mdlm_full_17m_bf16w_sr",
+   "n_teams": 2048,
+   "illegal_teams": 961,
+   "illegal_share": 0.469238,
+   "val_loss": [
+    0.346857,
+    0.360526,
+    0.361355,
+    0.360931,
+    0.36141,
+    0.362229
+   ],
+   "train_seconds_per_pass": 175.2,
+   "diff_pts": -0.1221,
+   "interval_pts": [
+    -3.176,
+    2.9321
+   ],
+   "passes_legality": true,
+   "val_loss_rise": 0.01537
+  },
+  "nearest": {
+   "reader_name": "bfloat16 weights, nearest rounding (positive control)",
+   "weights_mode": "bf16_nearest",
+   "run_name": "enc_mdlm_full_17m_bf16w_nearest",
+   "n_teams": 2048,
+   "illegal_teams": 1018,
+   "illegal_share": 0.49707,
+   "val_loss": [
+    0.346857,
+    0.355946,
+    0.356298,
+    0.356402,
+    0.356277,
+    0.35641
+   ],
+   "train_seconds_per_pass": 173.0,
+   "diff_pts": 2.6611,
+   "interval_pts": [
+    -0.3993,
+    5.7145
+   ],
+   "passes_legality": false,
+   "val_loss_rise": 0.00955
+  }
+ },
+ "sources": [
+  "enc_mdlm_full_17m_bf16w_fp32_r1/enc_mdlm_full_17m_bf16w_fp32_r1.json",
+  "enc_mdlm_full_17m_bf16w_fp32_r2/enc_mdlm_full_17m_bf16w_fp32_r2.json",
+  "enc_mdlm_full_17m_bf16w_master/enc_mdlm_full_17m_bf16w_master.json",
+  "enc_mdlm_full_17m_bf16w_sr/enc_mdlm_full_17m_bf16w_sr.json",
+  "enc_mdlm_full_17m_bf16w_nearest/enc_mdlm_full_17m_bf16w_nearest.json",
+  "stage2_enc_mdlm_full_17m_bf16w_fp32_r1_final.json",
+  "stage2_enc_mdlm_full_17m_bf16w_fp32_r2_final.json",
+  "stage2_enc_mdlm_full_17m_bf16w_master_final.json",
+  "stage2_enc_mdlm_full_17m_bf16w_sr_final.json",
+  "stage2_enc_mdlm_full_17m_bf16w_nearest_final.json"
+ ]
+}

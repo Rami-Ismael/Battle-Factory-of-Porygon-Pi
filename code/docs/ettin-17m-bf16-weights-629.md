@@ -216,6 +216,10 @@ Record every change of plan here, with its date and whether it came before or af
 
 - 2026-12-10, before any result: the queue script was renamed from `.zsh` to `.sh` and restarted during VM provisioning, because the waiting Foul Play battle queue for `#645` counts any `*.zsh` process as busy. The restart left one unused L4 session alive from 13:07 to about 13:21; it was released by hand.
 - 2026-12-10, after the throughput sweep finished: the sweep's `profile_receipt.json` was not downloaded. The supervisor read a Colab CLI update notice where it expected the log tail, found no exit code, and stopped the VM. The full log was downloaded, with exit code 0 and the complete result table, so the throughput numbers come from `weights_mode_sweep_l4.log` (table copied to `weights_mode_sweep_l4/profile_summary_from_log.md`). The per-arm operator tables beyond the `aten::copy_` columns are lost. The supervisor now reads the exit code from the downloaded log when the tail has none. The sweep was not rerun.
+- 2026-12-10, after the first control run: every arm overfits. Five passes over the first 85,760 rows raise `val_loss` from 0.34686 to about 0.3619, so there is no pass-5 drop and the "stalls" test in check 4 cannot be applied. The nearest-rounding control is judged on checks 2 and 3 only.
+- 2026-12-10, after the first control run: the queue's Stage 2 arguments left out `--guided-decoding-order random`, so each arm also decoded 2,048 teams in confidence order (about 14 minutes per arm). The flag was left as it was so all five arms stay comparable. The verdict uses only the random-order unguided decode.
+- 2026-12-10, during the master-copy arm: the laptop slept during Stage 2 and the VM was lost. The supervisor then looped on a fresh VM that lacked the matched-epoch checkpoint. The queue was stopped, the supervisor was patched to keep a matched-epoch file that is already on the laptop, and the queue was relaunched at 17:29. The rescored final EMA checkpoint is identical, tensor for tensor, to the one saved before the sleep. The laptop slept again at the start of the stochastic-rounding arm (18:10 to 19:09); the supervisor retried on a fresh VM and training started at 19:16 with no partial state reused.
+- 2026-12-10, at the owner's request, before the parity verdict: a batch-size-512 timing sweep was added after the queue (`--weights-mode-batch 512`), to test whether the memory bfloat16 weights free can buy a faster step on the L4. It does not enter the decision rule.
 
 ## Throughput result (2026-12-10, NVIDIA L4, one process)
 
@@ -231,3 +235,28 @@ Compiled model with chunked cross-entropy at batch size 256, 30 timed steps per 
 
 The control mean is 576.0 ms per step and its two timings differ by 4.6 ms, so the unsafe gain of 70.5 ms is well above twice that gap. Both safe modes pass check 5. The master copy trains 12.1% faster than the control mean and stochastic rounding 10.9% faster. On the eager model at batch size 64 (the `#620` setup) the control took 963.5 and 963.8 s per epoch against 959.3 in `#620`, the unsafe reference 869.1, the master copy 870.2 and stochastic rounding 894.8.
 
+
+## Parity result (2026-12-10, NVIDIA L4)
+
+Verdict: adopt the master copy (`--weights-mode bf16_master`). Both safe modes pass every check; the master copy is the faster of the two and the deterministic one.
+
+Five passes at batch size 256 from `enc_mdlm_full_17m_allglobal_wsd.pt`, each scored on its float32 EMA after pass 5. Sources: `enc_mdlm_full_17m_bf16w_<arm>/enc_mdlm_full_17m_bf16w_<arm>.json` and `stage2_enc_mdlm_full_17m_bf16w_<arm>_final.json` under `~/vgc-data/ettin_17m_bf16_weights_629/`.
+
+| Arm | Final `val_loss` | Illegal teams of 2,048 | Illegal share | Difference from pooled control, 95% Newcombe interval | Mean gradient norm, pass 5 | Training seconds per pass | Peak GPU memory allocated |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| No rounding, float32 weights (control), run 1 | 0.36190 | 949 | 46.3% | | 0.1545 | 197.3 | 10.7 GB |
+| No rounding, float32 weights (control), run 2 | 0.36191 | 978 | 47.8% | | 0.1545 | 200.6 | 10.7 GB |
+| Master copy, bfloat16 weights | 0.36194 | 938 | 45.8% | −1.25 (−4.30 to +1.81) | 0.1545 | 174.2 | 9.4 GB |
+| Stochastic rounding, bfloat16 weights | 0.36223 | 961 | 46.9% | −0.12 (−3.18 to +2.93) | 0.1541 | 175.2 | 9.5 GB |
+| Nearest rounding, bfloat16 weights (positive control) | 0.35641 | 1,018 | 49.7% | +2.66 (−0.40 to +5.71) | 0.1488 | 172.9 | 9.5 GB |
+
+The checks, in the order of the decision rule:
+
+1. Noise floor. `δ = 0.000008` and `b = 0.361903`, so the validation-loss limit is `b + 0.0005 = 0.362403`.
+2. Validation loss. All three bfloat16 arms are under the limit. The master copy is 0.00004 above `b` and stochastic rounding 0.00033 above it.
+3. Legality. The pooled control illegal share is 47.05%. Both safe modes have intervals that end below +5 points. Nearest rounding's interval reaches +5.71, so it fails.
+4. Validity. The nearest-rounding control fails check 3, so the test can see lost updates. The margin is thin: its interval also includes zero, and the two control runs, which share every seed and end 0.00001 apart in `val_loss`, differ by 1.4 points of illegal share between themselves. The clearer sign of lost updates is how far the weights moved. Nearest rounding's `val_loss` moved 0.00955 from the start against 0.01504 for the control (63%), and its pass-5 gradient norm is 0.1488 against 0.1545. The low `val_loss` is not a win: every arm overfits (see Deviations), and lost updates mean less overfitting. Check 2 is one-sided, so it could not catch this.
+5. Speed. Both safe modes keep more than half of the unsafe gain (99% and 89%, Throughput result above). In the parity runs the master copy trains 12.4% faster than the control mean of 198.9 s per pass and stochastic rounding 11.9% faster.
+6. Both safe modes pass. In the profiler the master copy is 1.4% faster than stochastic rounding (506.5 against 513.4 ms per step), so the rule picks the master copy.
+
+What this does not show: the runs trained on 40% of the rows for five passes with one training seed, so the result covers a compressed cooldown, not a full production run. Gradients are still summed in bfloat16 in both safe modes (Known limits).
