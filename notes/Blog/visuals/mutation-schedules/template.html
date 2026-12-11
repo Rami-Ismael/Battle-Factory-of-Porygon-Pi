@@ -1,0 +1,1139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mutation Schedules Compared</title>
+<meta name="description" content="Seven candidate mutation schedules for corpus-free MAP-Elites team search, replayed from the real battle-free pre-screen (issue #645).">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;500;600&family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#F2EEE4; --card:#FBF9F4; --well:#ECE7DA;
+  --ink:#1B1A17; --ink-2:#47443C; --ink-3:#686357;
+  --rule:#DDD6C6; --rule-2:#C4BBA6;
+  --wr-lo:#E6DFCF; --wr-hi:#36556F;
+  --hot-lo:#D9581F; --hot-hi:#A53017; --gold:#B07A06;
+  --macro:#A12C78; --micro:#2C4A63; --fail:#9A9384;
+  --a-fixed1:#3552C8; --a-geom05:#0A7C76; --a-frac_p005:#7E3CA6; --a-anneal_geom:#C4440F;
+  --a-macro_micro_geom:#2B8A3E; --a-adapt_r20:#B5245A; --a-cell_age_det:#9A6A12;
+  --focus:#3552C8;
+  --shadow:0 1px 0 rgba(27,26,23,.04),0 8px 24px -16px rgba(27,26,23,.25);
+  --serif:"Instrument Serif",ui-serif,Georgia,serif;
+  --sans:"Atkinson Hyperlegible Next","Atkinson Hyperlegible",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"Atkinson Hyperlegible Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --paper:#0E1210; --card:#151A17; --well:#1B211E;
+    --ink:#ECE8DD; --ink-2:#BDB8AA; --ink-3:#979284;
+    --rule:#29302C; --rule-2:#3A423D;
+    --wr-lo:#222A26; --wr-hi:#8DB2CE;
+    --hot-lo:#E26A35; --hot-hi:#FF9B5E; --gold:#E7B43C;
+    --macro:#EE7CC4; --micro:#9CC0DA; --fail:#6F6A5E;
+    --a-fixed1:#8EA2FF; --a-geom05:#45C7BC; --a-frac_p005:#C79BF0; --a-anneal_geom:#FF8A55;
+    --a-macro_micro_geom:#6BD486; --a-adapt_r20:#FF7BA8; --a-cell_age_det:#E3B451;
+    --focus:#8EA2FF;
+    --shadow:0 1px 0 rgba(0,0,0,.3),0 12px 28px -18px rgba(0,0,0,.8);
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#0E1210; --card:#151A17; --well:#1B211E;
+  --ink:#ECE8DD; --ink-2:#BDB8AA; --ink-3:#979284;
+  --rule:#29302C; --rule-2:#3A423D;
+  --wr-lo:#222A26; --wr-hi:#8DB2CE;
+  --hot-lo:#E26A35; --hot-hi:#FF9B5E; --gold:#E7B43C;
+  --macro:#EE7CC4; --micro:#9CC0DA; --fail:#6F6A5E;
+  --a-fixed1:#8EA2FF; --a-geom05:#45C7BC; --a-frac_p005:#C79BF0; --a-anneal_geom:#FF8A55;
+  --a-macro_micro_geom:#6BD486; --a-adapt_r20:#FF7BA8; --a-cell_age_det:#E3B451;
+  --focus:#8EA2FF;
+  --shadow:0 1px 0 rgba(0,0,0,.3),0 12px 28px -18px rgba(0,0,0,.8);
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 16px/24px var(--sans);font-variant-numeric:tabular-nums}
+.num,.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:6px}
+.wrap{max-width:1320px;margin:0 auto;padding:32px 24px 64px}
+
+/* ---------- Band 1: masthead + control deck ---------- */
+.mast{display:grid;grid-template-columns:1fr auto;gap:8px 24px;align-items:end;padding-bottom:20px;border-bottom:1px solid var(--rule-2)}
+.eyebrow{font:600 12px/16px var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+h1{font:400 48px/52px var(--serif);letter-spacing:-.01em;margin:12px 0 4px}
+h1 em{font-style:italic;color:var(--ink-2)}
+.deck{margin:0;max-width:66ch;color:var(--ink-2)}
+.takeaway{margin:10px 0 0;max-width:70ch;padding:8px 12px;border-left:3px solid var(--hot-lo);background:var(--card);border-radius:0 8px 8px 0;font:500 14px/20px var(--sans);color:var(--ink)}
+.theme-btn{border:1px solid var(--rule-2);background:var(--card);border-radius:999px;padding:6px 12px;font:500 12px/16px var(--sans);color:var(--ink-2);cursor:pointer;transition:transform 140ms var(--ease-out)}
+.theme-btn:active{transform:scale(.97)}
+
+.deckbar{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:18px 0 22px}
+.fams{display:flex;flex-wrap:wrap;gap:12px}
+.fam{flex:1 1 auto;min-width:0;border:1px solid var(--rule);background:var(--card);border-radius:12px;padding:10px 12px 12px}
+.fam-h{font:600 12px/16px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin:0 0 8px;display:flex;gap:8px;align-items:center}
+.fam-h i{display:inline-block;width:16px;height:2px;background:currentColor;opacity:.5}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.sch{position:relative;display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:6px 12px 6px 10px;border-radius:8px;border:1px solid var(--rule-2);background:transparent;cursor:pointer;font:500 14px/18px var(--sans);text-align:left;transition:transform 140ms var(--ease-out)}
+.sch:active{transform:scale(.97)}
+.sch .dot{width:10px;height:10px;border-radius:3px;background:var(--c);flex:none}
+.sch[aria-pressed="true"]{background:var(--ink);color:var(--card);border-color:var(--ink)}
+.sch.is-b{border:2px dashed var(--c);padding:5px 11px 5px 9px}
+.sch .tag{font:600 12px/16px var(--mono);border-radius:4px;padding:1px 4px;margin-left:2px}
+.sch[aria-pressed="true"] .tag{background:var(--card);color:var(--ink)}
+.sch.is-b .tag{background:var(--c);color:var(--card)}
+@media (hover:hover) and (pointer:fine){.sch:not([aria-pressed="true"]):hover{background:var(--well)}}
+
+.transport{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;border:1px solid var(--rule);background:var(--card);border-radius:12px;padding:12px 16px}
+.tbtn{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:6px 14px;border-radius:8px;border:1px solid var(--rule-2);background:var(--paper);cursor:pointer;font:600 14px/18px var(--sans);transition:transform 140ms var(--ease-out)}
+.tbtn:active{transform:scale(.97)}
+.tbtn.primary{background:var(--ink);color:var(--card);border-color:var(--ink)}
+.tbtn svg{width:14px;height:14px;fill:currentColor}
+.scrub{flex:1 1 100%;order:9;min-width:0;display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center}
+.scrub label{font:600 12px/16px var(--sans);color:var(--ink-3);letter-spacing:.04em;text-transform:uppercase}
+.scrub .end{font:500 12px/16px var(--mono);color:var(--ink-3)}
+.rng{position:relative;height:36px}
+.rng input{position:absolute;inset:0;width:100%;margin:0;opacity:0;cursor:pointer}
+.rng .trk{position:absolute;left:8px;right:8px;top:17px;height:2px;background:var(--rule-2);border-radius:2px;pointer-events:none}
+.rng .fill{position:absolute;left:0;top:0;height:2px;background:var(--ink);border-radius:2px;transform-origin:left;width:100%}
+.rng .tk{position:absolute;top:-4px;width:2px;height:10px;background:var(--rule-2);margin-left:-1px}
+.rng .thumb{position:absolute;top:-8px;width:18px;height:18px;margin-left:-9px;border-radius:50%;background:var(--card);border:2px solid var(--ink);box-shadow:var(--shadow)}
+.rng input:focus-visible + .trk .thumb{outline:2px solid var(--focus);outline-offset:2px}
+.readout{font:500 14px/18px var(--mono);color:var(--ink);white-space:nowrap}
+.readout b{font-weight:600}
+.seg{display:inline-flex;border:1px solid var(--rule-2);border-radius:8px;padding:2px;background:var(--paper)}
+.seg button{border:0;background:transparent;border-radius:6px;padding:6px 10px;min-height:32px;cursor:pointer;font:600 14px/20px var(--sans);color:var(--ink-2)}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--card)}
+.ctl-label{font:600 12px/16px var(--sans);color:var(--ink-3);letter-spacing:.04em;text-transform:uppercase}
+.ctl{display:flex;align-items:center;gap:8px}
+.cmp[aria-pressed="true"]{border:2px dashed var(--b,var(--ink));padding:5px 13px}
+.hint{font:400 14px/20px var(--sans);color:var(--ink-3)}
+
+/* ---------- Band 2 ---------- */
+.stage{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:20px;align-items:start}
+.panel{background:var(--card);border:1px solid var(--rule);border-radius:16px;padding:20px;box-shadow:var(--shadow);min-width:0}
+.panel h2{font:400 32px/36px var(--serif);margin:0}
+.panel h2 .n{font:600 12px/16px var(--mono);color:var(--ink-3);vertical-align:6px;margin-right:8px}
+.sub{margin:4px 0 0;max-width:64ch;color:var(--ink-2);font-size:14px;line-height:22px}
+.sub b{color:var(--ink);font-weight:600}
+.gridwrap{position:relative;margin-top:12px;max-width:620px;margin-left:auto;margin-right:auto}
+#grid{display:block;width:100%;height:auto;overflow:visible}
+#grid text{font-family:var(--mono)}
+.arc-layer{pointer-events:none}
+.gc{cursor:pointer}
+.gc:focus{outline:none}
+.gc:focus-visible .cell-bg{stroke:var(--focus);stroke-width:3}
+.pop-flash{transform-box:fill-box;transform-origin:center;animation:flash 260ms var(--ease-out) both;pointer-events:none}
+@keyframes flash{from{opacity:.95;transform:scale(1.12)}to{opacity:0;transform:scale(1)}}
+.arc-new{animation:fadein 200ms var(--ease-out) both}
+@keyframes fadein{from{opacity:0}to{opacity:1}}
+.legend{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:8px;font:500 12px/16px var(--sans);color:var(--ink-2)}
+.legend .sw{display:inline-block;vertical-align:-2px;margin-right:6px}
+.legend .ramp{width:96px;height:10px;border-radius:2px;display:inline-block;vertical-align:-1px;margin:0 6px}
+
+.pop{position:absolute;z-index:5;width:300px;max-width:calc(100% - 8px);background:var(--card);border:1px solid var(--rule-2);border-radius:12px;box-shadow:0 18px 40px -16px rgba(0,0,0,.45);padding:12px 14px;opacity:0;transform:scale(.97);transform-origin:var(--to,top left);pointer-events:none;transition:opacity 150ms var(--ease-out),transform 150ms var(--ease-out)}
+.pop.on{opacity:1;transform:none;pointer-events:auto}
+.pop-h{display:flex;justify-content:space-between;gap:8px;align-items:baseline;font:600 14px/20px var(--sans)}
+.pop-h .num{font-size:13px}
+.pop-meta{font:400 12px/16px var(--sans);color:var(--ink-2);margin:2px 0 8px}
+.mon{display:grid;grid-template-columns:36px 1fr;gap:2px 8px;align-items:center;padding:3px 0;border-top:1px solid var(--rule)}
+.mon:first-of-type{border-top:0}
+.mon img{width:36px;height:36px;image-rendering:pixelated;grid-row:span 2}
+.mon .nm{font:600 14px/20px var(--sans)}
+.mon .dt{font:400 12px/16px var(--sans);color:var(--ink-2)}
+.pop-x{border:0;background:transparent;cursor:pointer;color:var(--ink-3);font:600 12px/16px var(--sans);padding:2px 6px;border-radius:6px}
+
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:14px}
+.kpi{border:1px solid var(--rule);border-radius:10px;padding:10px 12px;background:var(--paper);min-width:0}
+.kpi .l{font:600 12px/16px var(--sans);letter-spacing:.05em;text-transform:uppercase;color:var(--ink-3)}
+.kpi .v{font:500 24px/32px var(--mono);letter-spacing:-.01em;white-space:nowrap}
+.kpi .d{font:500 12px/16px var(--mono);color:var(--ink-2)}
+.kpi .bv{font:500 12px/16px var(--mono);margin-top:2px;color:var(--b)}
+.kpi .bv[hidden]{display:none}
+.traj{margin-top:14px}
+.traj-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
+.traj-h b{font:600 14px/20px var(--sans)}
+.traj-h span{font:400 12px/16px var(--sans);color:var(--ink-3)}
+#traj{display:block;width:100%;height:auto}
+#traj text{font:500 12px/1 var(--mono);fill:var(--ink-3)}
+
+/* inspector */
+.strip{display:grid;grid-template-columns:repeat(32,minmax(0,1fr));gap:2px;margin-top:14px}
+.strip button{height:24px;border:0;padding:0;border-radius:3px;cursor:pointer;background:var(--well);position:relative}
+.strip button.applied{background:var(--rule-2)}
+.strip button.imp{background:var(--micro)}
+.strip button.newc{background:var(--a-macro_micro_geom)}
+.strip button.pending{background:transparent;box-shadow:inset 0 0 0 1px var(--rule-2)}
+.strip button[aria-current="true"]::after{content:"";position:absolute;left:-1px;right:-1px;bottom:-6px;height:3px;border-radius:2px;background:var(--ink)}
+.strip-key{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:10px;font:500 12px/16px var(--sans);color:var(--ink-2)}
+.strip-key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.childmeta{margin-top:12px;min-height:66px;padding:10px 12px;border-radius:10px;background:var(--paper);border:1px solid var(--rule);font:400 14px/20px var(--sans);color:var(--ink-2)}
+.childmeta b{color:var(--ink);font-weight:600}
+.childmeta .verdict{font-weight:600}
+.childmeta .verdict.up{color:var(--micro)}
+.childmeta .verdict.new{color:var(--a-macro_micro_geom)}
+.diff{margin-top:10px;min-height:368px;display:grid;gap:6px;align-content:start}
+.drow{display:grid;grid-template-columns:20px 40px 14px 40px minmax(0,1fr);gap:4px 8px;align-items:center;padding:6px 8px;border-radius:10px;border:1px solid var(--rule)}
+.drow.same{background:transparent;color:var(--ink-2)}
+.drow.same img{opacity:.78}
+.drow.chg{background:var(--paper);border-color:var(--rule-2)}
+.drow .ix{font:600 12px/16px var(--mono);color:var(--ink-3);text-align:right}
+.drow img{width:40px;height:40px;image-rendering:pixelated}
+.drow .ar{color:var(--ink-3);font:500 12px/1 var(--mono);text-align:center}
+.drow .who{font:600 14px/18px var(--sans);min-width:0}
+.drow .who small{font:400 12px/16px var(--sans);color:var(--ink-2);display:block;overflow-wrap:anywhere}
+.pills{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:4px}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:6px;padding:2px 8px;font:500 12px/18px var(--sans);background:var(--well);color:var(--ink);max-width:100%;overflow-wrap:anywhere}
+.pill b{font:600 11px/16px var(--sans);letter-spacing:.05em;text-transform:uppercase;color:var(--ink-3)}
+.pill.macro{background:color-mix(in srgb,var(--macro) 16%,transparent)}
+.pill.macro b{color:var(--macro)}
+.spbars{display:inline-grid;grid-template-columns:repeat(6,10px);gap:3px;align-items:end;height:30px;vertical-align:middle}
+.spbars span{position:relative;display:block;height:30px}
+.spbars span i{position:absolute;left:0;right:0;bottom:0;border-radius:2px 2px 0 0}
+.spbars span i.p{background:var(--rule-2)}
+.spbars span i.c{background:var(--micro);left:3px;right:3px}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+.mini{border:1px solid var(--rule);border-radius:10px;padding:10px 12px;background:var(--paper);min-width:0}
+.mini h3{font:600 14px/20px var(--sans);margin:0}
+.mini p{margin:2px 0 6px;font:400 12px/16px var(--sans);color:var(--ink-3)}
+.mini svg{display:block;width:100%;height:auto}
+.mini svg text{font:500 12px/1 var(--mono);fill:var(--ink-2)}
+.op-bar{transform-box:fill-box;transform-origin:left center;transition:transform 200ms var(--ease-out)}
+.op-dot{transition:cx 200ms var(--ease-out)}
+.receipt{margin-top:14px;border:1px dashed var(--rule-2);border-radius:10px;padding:10px 14px;background:var(--paper)}
+.receipt h3{font:600 14px/20px var(--sans);margin:0 0 6px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.receipt h3 span{font:400 12px/16px var(--sans);color:var(--ink-3)}
+.receipt ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.receipt li{display:grid;grid-template-columns:18px 1fr auto;gap:8px;align-items:baseline;font:400 14px/20px var(--sans);color:var(--ink-2)}
+.receipt li .ok{color:var(--a-geom05);font-weight:700}
+.receipt li .bc{color:var(--ink-3);font-weight:700}
+.receipt li .num{color:var(--ink);font-weight:600;white-space:nowrap}
+
+/* ---------- Band 3: gallery ---------- */
+.band3{margin-top:36px}
+.band3-h{display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--rule-2);padding-bottom:10px}
+.band3-h h2{font:400 32px/36px var(--serif);margin:0}
+.band3-h p{margin:0;color:var(--ink-2);font-size:14px;line-height:20px;max-width:52ch}
+.gal{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px;margin-top:16px}
+.card{position:relative;background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:14px 16px 12px;display:flex;flex-direction:column;gap:8px;box-shadow:var(--shadow);cursor:pointer;transition:transform 160ms var(--ease-out)}
+.card:active{transform:scale(.985)}
+.card::before{content:"";position:absolute;left:0;top:14px;bottom:14px;width:3px;border-radius:0 3px 3px 0;background:var(--c)}
+.card.is-a{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink),var(--shadow)}
+.card.is-b{border:2px dashed var(--c)}
+.card .fam-t{font:600 12px/16px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);display:flex;justify-content:space-between;gap:8px}
+.card .fam-t .rank{font-family:var(--mono);letter-spacing:0;text-transform:none}
+.card h3{font:600 16px/20px var(--sans);margin:0}
+.card .code{font:400 12px/16px var(--mono);color:var(--ink-3);margin-top:-5px}
+.card .how{font:400 14px/21px var(--sans);color:var(--ink-2);margin:0}
+.card-all13{cursor:default;--c:var(--ink-3);background:var(--paper)}
+.card-all13:active{transform:none}
+.all13-list{list-style:none;margin:2px 0 0;padding:0;display:grid;gap:4px}
+.all13-list li{display:grid;grid-template-columns:22px 1fr auto auto;gap:6px;align-items:baseline;font:400 12px/17px var(--sans);color:var(--ink-2);padding:2px 4px;border-radius:4px}
+.all13-list li.featured{background:var(--card);color:var(--ink);font-weight:500}
+.all13-list li .rk{font-family:var(--mono);color:var(--ink-3);text-align:right}
+.all13-list li .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.all13-list li .qd,.all13-list li .wr{font-family:var(--mono);font-size:11.5px;white-space:nowrap}
+.all13-list li .wr{color:var(--ink-3)}
+.card .sig{height:56px}
+.card .sig svg,.card .spark svg{display:block;width:100%;height:100%}
+.card svg text{font:500 11px/1 var(--mono);fill:var(--ink-3)}
+.mets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;border-top:1px solid var(--rule);padding-top:8px}
+.mets div{min-width:0}
+.mets .l{font:600 12px/16px var(--sans);letter-spacing:.04em;text-transform:uppercase;color:var(--ink-3);white-space:nowrap}
+.mets .v{font:500 14px/18px var(--mono);white-space:nowrap}
+.mets .s{font:400 12px/16px var(--mono);color:var(--ink-3);white-space:nowrap}
+.spark{height:44px}
+.card-foot{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.card-foot span{font:400 12px/16px var(--sans);color:var(--ink-3)}
+.cbtn{border:1px solid var(--rule-2);background:transparent;border-radius:6px;padding:4px 10px;min-height:28px;cursor:pointer;font:600 12px/16px var(--sans);color:var(--ink-2);transition:transform 140ms var(--ease-out)}
+.cbtn:active{transform:scale(.97)}
+.cbtn[aria-pressed="true"]{border:2px dashed var(--c);color:var(--ink);padding:3px 9px}
+
+.notes{margin-top:32px;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;color:var(--ink-2);font-size:15px;line-height:24px}
+.notes h4{font:600 12px/16px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin:0 0 4px}
+.notes p{margin:0;max-width:62ch}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+@media (max-width:1100px){.stage{grid-template-columns:minmax(0,1fr)}.fams{grid-template-columns:1fr}}
+@media (max-width:640px){
+  .wrap{padding:20px 16px 48px}
+  h1{font-size:36px;line-height:40px}
+  .mast{grid-template-columns:1fr}
+  .panel{padding:14px;border-radius:14px}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .duo{grid-template-columns:1fr}
+  .kpi .v{font-size:20px;line-height:28px}
+  .drow{grid-template-columns:16px 32px 12px 32px minmax(0,1fr)}
+  .drow img{width:32px;height:32px}
+  .strip{grid-template-columns:repeat(16,minmax(0,1fr));gap:3px}
+  .strip button{height:28px}
+  .scrub{grid-template-columns:auto minmax(0,1fr)}
+  .scrub .readout{grid-column:1/-1}
+  .pop{width:min(300px,calc(100% - 8px))}
+}
+@media (prefers-reduced-motion:reduce){
+  .pop-flash,.arc-new{animation:none}
+  .pop{transition:opacity 120ms linear;transform:none}
+  .sch,.tbtn,.card,.cbtn,.theme-btn,.op-bar,.op-dot{transition:none}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="mast">
+    <div>
+      <div class="eyebrow">Issue #645 · Wayfinder map #497 · battle-free proxy pre-screen · 10 rounds × 32 children · 13 variants screened</div>
+      <h1>Candidate Mutation Schedules <em>to Compare</em></h1>
+      <p class="deck">Seven representative mutation schedules (out of 13 variants screened) for <b>No surrogate, random mutation</b> (<span class="mono">me_nosurr_rand</span>). No surrogate guides mutation or parent selection — every parent is drawn uniformly at random from occupied archive cells — while the #507 species-bound ridge proxy scores children before real Foul Play battles.</p>
+      <p class="takeaway" id="takeaway">Pre-screen verdict: Macro-to-micro operator weights (Geometric 2.0) leads both Sobol 6×5D and LHS on Quality-Diversity (QD) score, coverage, and Top-8 predicted win rate; top ranks overlap within 1 SD across 5 seeds.</p>
+    </div>
+    <button class="theme-btn" id="themeBtn" type="button" aria-label="Colour theme: follow system">Theme · auto</button>
+  </header>
+
+  <section class="deckbar" aria-label="Controls">
+    <div class="fams" id="fams"></div>
+    <div class="transport">
+      <button class="tbtn primary" id="playBtn" type="button" aria-label="Play rounds 1 to 10"><svg viewBox="0 0 14 14" aria-hidden="true"><path id="playIcon" d="M3 1.5v11l9-5.5z"/></svg><span id="playTxt">Play R1→R10</span></button>
+      <button class="tbtn" id="stepBtn" type="button">+1 Child</button>
+      <div class="scrub">
+        <label for="roundIn">Round</label>
+        <div class="rng">
+          <input id="roundIn" type="range" min="0" max="10" step="1" value="4" aria-label="Round after which the archive is shown">
+          <div class="trk" aria-hidden="true"><div class="fill" id="rngFill"></div><div id="rngTicks"></div><div class="thumb" id="rngThumb"></div></div>
+        </div>
+        <span class="readout" id="readout"></span>
+      </div>
+      <div class="ctl" role="group" aria-label="Exact uniform Stat Points sampler">
+        <span class="ctl-label">Stat Points</span>
+        <div class="seg" id="samplerSeg">
+          <button type="button" data-s="sobol" aria-pressed="true" title="Owen-scrambled Sobol sequence over 6 Pokémon slots × 5 free Stat Point dimensions">Sobol 6×5D</button>
+          <button type="button" data-s="lhs" aria-pressed="false" title="Latin Hypercube Sampling (LHS) on the exact bounded simplex">LHS</button>
+        </div>
+      </div>
+      <button class="tbtn cmp" id="cmpBtn" type="button" aria-pressed="false">⇄ Overlay 2 schedules</button>
+      <span class="hint" id="cmpHint">Shift-click a schedule to overlay it</span>
+    </div>
+  </section>
+
+  <main class="stage">
+    <section class="panel" aria-labelledby="h-arch">
+      <h2 id="h-arch"><span class="n">01</span>8×8 Archive (Species-bound ridge proxy)</h2>
+      <p class="sub" id="archSub"></p>
+      <div class="gridwrap" id="gridwrap">
+        <svg id="grid" viewBox="0 0 548 544" role="img" aria-label="8 by 8 archive grid"></svg>
+        <div class="pop" id="pop" role="dialog" aria-label="Cell elite"></div>
+      </div>
+      <div class="legend" id="legend"></div>
+      <div class="kpis" id="kpis"></div>
+      <div class="traj">
+        <div class="traj-h"><b>Quality-Diversity (QD) score gain by round</b><span>Thick line: 5-seed mean ± 1 SD · thin dotted line &amp; KPIs above: Seed 11 replay</span></div>
+        <svg id="traj" viewBox="0 0 560 176" role="img" aria-label="QD-score gain by round"></svg>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="h-insp">
+      <h2 id="h-insp"><span class="n">02</span>Mutation inspector: parent → child</h2>
+      <p class="sub">Every edit draws uniformly from the conditional legal domain (Regulation M-B tables and Exact Bounded-Simplex Stat Points via Owen-scrambled Sobol or Latin Hypercube Sampling). Nothing is copied from stored corpus teams.</p>
+      <div class="strip" id="strip" role="group" aria-label="The 32 children of this round"></div>
+      <div class="strip-key"><span><i style="background:var(--a-macro_micro_geom)"></i>filled an empty cell</span><span><i style="background:var(--micro)"></i>replaced a weaker elite</span><span><i style="background:var(--rule-2)"></i>did not improve</span><span><i style="box-shadow:inset 0 0 0 1px var(--rule-2)"></i>not yet applied</span></div>
+      <div class="childmeta" id="childmeta" aria-live="polite"></div>
+      <div class="diff" id="diff"></div>
+      <div class="duo">
+        <div class="mini"><h3 id="kTitle">Step size k this round</h3><p id="kSub"></p><svg id="kChart" viewBox="0 0 240 124"></svg></div>
+        <div class="mini"><h3>The 6 uniform legal operators</h3><p id="opSub"></p><svg id="opChart" viewBox="0 0 284 146"></svg></div>
+      </div>
+      <div class="receipt" id="receipt"></div>
+    </section>
+  </main>
+
+  <section class="band3" aria-labelledby="h-gal">
+    <div class="band3-h">
+      <h2 id="h-gal"><span class="vh">03 </span>7 representative schedules &amp; all 13 screened variants</h2>
+      <p>Click (or press Enter on) a card to load it above; shift-click or press <b>Compare</b> to overlay it as schedule B. Metrics are 5-seed means at round 10; ranks are out of all 13 screened variants (see card 8).</p>
+    </div>
+    <div class="gal" id="gal"></div>
+  </section>
+
+  <section class="notes" aria-label="Definitions and caveats">
+    <div><h4>What the win rates are</h4><p>This pre-screen runs no battles. Every win rate is predicted by a ridge regression on species (<span class="mono">surr_ridge_species_bound</span>), fitted on the 500 pilot teams' Foul Play results against 49 top-50 meta teams. Schedules that survive the screen move on to real Foul Play battles (battle policy 11).</p></div>
+    <div><h4>Scores</h4><p><b>QD-score</b> (quality-diversity score) is the sum of predicted win rates over every occupied cell, so it rises by filling empty cells and by replacing elites. <b>Top-8 WR</b> is the mean predicted win rate of the 8 best elites. The elite cut is 0.500.</p></div>
+    <div><h4>Counting novel line-ups</h4><p>A line-up is the set of six species. The live count tallies distinct child line-ups absent from the starting archive, replayed from seed 11; at round 10 it matches the logged count against all 500 pilot teams to within one. Gallery numbers are the logged 5-seed means.</p></div>
+    <div><h4>Grid axes</h4><p>x: static offense/bulk ratio, log(max(Atk, SpA)) minus half log(HP × mean defence), averaged over the six Pokémon. y: <span id="yAxisNote">mean level-50 Speed across the six Pokémon (base + Stat Points + 20, × alignment), separating slow Trick Room cores from fast Tailwind teams with zero battle noise</span>. Bin edges span the 1st to 99th percentile of the pilot teams.</p></div>
+  </section>
+</div>
+
+<script>const D=/*__DATA__*/null;</script>
+<script>
+(() => {
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const SVGNS = "http://www.w3.org/2000/svg";
+const ARMS = D.arms, ARM = Object.fromEntries(ARMS.map(a => [a.id, a]));
+const short = id => id.replace("nosurr_sched_", "");
+const CHIP = {
+  nosurr_sched_fixed1: "Single edit (k = 1)", nosurr_sched_geom05: "Geometric-k (p = 0.5)", nosurr_sched_frac_p005: "Per-field mask (p = 0.05)",
+  nosurr_sched_anneal_geom: "Annealed (4→1)", nosurr_sched_macro_micro_geom: "Macro→Micro",
+  nosurr_sched_adapt_r20: "Global adaptive (20%)", nosurr_sched_cell_age_det: "Per-cell stagnation",
+};
+const OPNAME = {move_swap: "Move swap", ability_swap: "Ability swap", item_swap: "Item swap", alignment_swap: "Alignment swap", spread_edit: "Stat Points", whole_pokemon_swap: "Whole Pokémon"};
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+
+/* ---------------- state ---------------- */
+const S = {a: "nosurr_sched_cell_age_det", b: null, sampler: "sobol", R: 4, ci: 32, sel: null, playing: false, cmp: false, pinned: null};
+(function readURL() {
+  const q = new URLSearchParams(location.search);
+  const arm = id => id && ARM["nosurr_sched_" + id] ? "nosurr_sched_" + id : null;
+  S.a = arm(q.get("arm")) || S.a;
+  S.b = arm(q.get("b")); S.cmp = !!S.b;
+  if (q.get("sp") === "lhs") S.sampler = "lhs";
+  if (q.has("r")) S.R = Math.max(0, Math.min(10, +q.get("r") || 0));
+  if (q.has("ci")) S.ci = Math.max(S.R === 0 ? 0 : 1, Math.min(32, +q.get("ci")));
+  if (S.R === 0) S.ci = 0;
+})();
+function writeURL() {
+  const q = new URLSearchParams();
+  q.set("arm", short(S.a)); if (S.cmp && S.b) q.set("b", short(S.b));
+  if (S.sampler !== "sobol") q.set("sp", S.sampler);
+  q.set("r", S.R); if (S.ci !== 32 && S.R > 0) q.set("ci", S.ci);
+  try { history.replaceState(null, "", "?" + q.toString()); } catch (e) {}
+}
+
+/* ---------------- data decoding ---------------- */
+const V = D.vocab, TEAMS = D.teams, memo = new Map();
+function team(tid) {
+  if (tid < 0) return null;
+  if (memo.has(tid)) return memo.get(tid);
+  const row = TEAMS[tid];
+  let rows;
+  if (Array.isArray(row)) rows = row;
+  else { rows = team(row.b).slice(); for (const [i, r] of row.d) rows[i] = r; }
+  memo.set(tid, rows);
+  return rows;
+}
+function slot(r) {
+  const nm = r[4];
+  return {sp: V.sp[r[0]], it: V.it[r[1]], ab: V.ab[r[2]], nat: V.nat[r[3]], mv: r.slice(5, 5 + nm).map(i => V.mv[i]), st: r.slice(5 + nm, 11 + nm)};
+}
+const sprite = name => D.sprites[name] || "";
+const arm = (id = S.a) => D.samplers[S.sampler].arms[id];
+const kid = c => ({pr: c[0], pc: c[1], cr: c[2], cc: c[3], wr: c[4] / 1e4, turns: c[5] / 100, imp: !!(c[6] & 1), nw: !!(c[6] & 2), k: c[7], mask: c[8], ops: c[9], de: c[10], pt: c[11], ct: c[12]});
+const lineupKey = rows => rows.map(r => r[0]).sort((x, y) => x - y).join(",");
+
+/* archive state at (R, ci), replayed child by child — reproduces the logged grid exactly at ci = 32 */
+const cache = new Map();
+function archiveAt(id, R, ci) {
+  const key = `${S.sampler}|${id}|${R}|${ci}`;
+  if (cache.has(key)) return cache.get(key);
+  const A = D.samplers[S.sampler].arms[id];
+  const cells = new Map();
+  const fromGrid = g => { for (const c of g) cells.set(c[0] * 8 + c[1], {r: c[0], c: c[1], wr: c[2] / 1e4, age: c[3], round: c[4], tid: c[5], turns: c[6] / 100, ratio: c[7] / 1000, sp: c[8]}); };
+  let touched = null;
+  if (R === 0 || ci >= 32) fromGrid(A.grids[R]);
+  else {
+    fromGrid(A.grids[R - 1]);
+    const kids = A.children[R];
+    for (let i = 0; i < ci; i++) {
+      const k = kid(kids[i]);
+      const ck = k.cr * 8 + k.cc, pk = k.pr * 8 + k.pc;
+      if (k.imp) cells.set(ck, {r: k.cr, c: k.cc, wr: k.wr, age: 0, round: R, tid: k.ct, turns: k.turns, ratio: null, sp: 0});
+      const p = cells.get(pk);
+      if (p) cells.set(pk, Object.assign({}, p, {age: k.imp ? 0 : p.age + 1}));
+      if (i === ci - 1) touched = k.imp ? ck : null;
+    }
+  }
+  if (R > 0 && ci >= 32) { const k = kid(A.children[R][31]); touched = k.imp ? k.cr * 8 + k.cc : null; }
+  // novel line-ups: distinct child line-ups absent from the starting archive
+  const known = new Set(A.grids[0].map(c => lineupKey(team(c[5]) || c[8].map(x => [x]))));
+  const seen = new Set();
+  for (let r = 1; r <= R; r++) {
+    const kids = A.children[r], n = r < R ? 32 : (ci >= 32 ? 32 : ci);
+    for (let i = 0; i < n; i++) { const lk = lineupKey(team(kids[i][12])); if (!known.has(lk)) seen.add(lk); }
+  }
+  const wrs = [...cells.values()].map(c => c.wr).sort((x, y) => y - x);
+  const top = wrs.slice(0, 8);
+  const out = {cells, touched, qd: wrs.reduce((s, w) => s + w, 0), cov: cells.size, top8: top.reduce((s, w) => s + w, 0) / top.length, elites: wrs.filter(w => w >= .5).length, novel: seen.size};
+  cache.set(key, out);
+  return out;
+}
+
+/* ---------------- colour ---------------- */
+let C = {};
+function readColors() {
+  const cs = getComputedStyle(document.documentElement);
+  const g = n => cs.getPropertyValue(n).trim();
+  C = {lo: g("--wr-lo"), hi: g("--wr-hi"), hlo: g("--hot-lo"), hhi: g("--hot-hi"), gold: g("--gold"), ink: g("--ink"), ink2: g("--ink-2"), ink3: g("--ink-3"), rule: g("--rule"), rule2: g("--rule-2"), card: g("--card"), paper: g("--paper"), macro: g("--macro"), micro: g("--micro"), fail: g("--fail")};
+  for (const a of ARMS) C[a.id] = g("--a-" + short(a.id));
+}
+const hex = h => { h = h.replace("#", ""); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); };
+const lin = v => { v /= 255; return v <= .04045 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); };
+const unlin = v => Math.round(255 * (v <= .0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - .055));
+function mix(a, b, t) { const A = hex(a).map(lin), B = hex(b).map(lin); return "#" + A.map((x, i) => unlin(x + (B[i] - x) * t).toString(16).padStart(2, "0")).join(""); }
+const lum = h => { const [r, g, b] = hex(h).map(lin); return .2126 * r + .7152 * g + .0722 * b; };
+function wrFill(w) { return w >= .5 ? mix(C.hlo, C.hhi, Math.min(1, (w - .5) / .1)) : mix(C.lo, C.hi, Math.pow(Math.max(0, w) / .5, .85)); }
+const textOn = f => lum(f) > .32 ? "#1B1A17" : "#F7F4EC";
+const f3 = w => w.toFixed(3).replace(/^0/, "");
+const f2 = w => w.toFixed(2).replace(/^0/, "");
+const sign = v => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2);
+
+/* ---------------- Band 1: schedule chips ---------------- */
+function buildChips() {
+  const fams = $("#fams");
+  fams.innerHTML = "";
+  for (const [fk, fname] of Object.entries(D.families)) {
+    const box = document.createElement("div");
+    box.className = "fam";
+    box.innerHTML = `<p class="fam-h"><i></i>${fname}</p><div class="chips"></div>`;
+    for (const a of ARMS.filter(a => a.family === fk)) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "sch"; b.dataset.id = a.id;
+      b.style.setProperty("--c", `var(--a-${short(a.id)})`);
+      b.title = a.name;
+      b.innerHTML = `<span class="dot"></span><span>${CHIP[a.id]}</span><span class="tag" hidden></span>`;
+      b.addEventListener("click", e => pickArm(a.id, e.shiftKey));
+      $(".chips", box).appendChild(b);
+    }
+    fams.appendChild(box);
+  }
+}
+function pickArm(id, asB) {
+  if (asB || (S.cmp && S.pickingB)) {
+    if (id === S.a) return;
+    S.b = S.b === id ? null : id; S.cmp = !!S.b; S.pickingB = false;
+  } else {
+    if (id === S.b) S.b = S.a;
+    S.a = id;
+    if (S.b === S.a) S.b = null;
+    S.cmp = !!S.b;
+  }
+  if (S.sel !== null && S.R > 0) S.sel = Math.min(S.sel, S.ci - 1);
+  if (S.ci >= 32) S.sel = null;
+  render();
+}
+
+/* ---------------- transport ---------------- */
+function notable(id, R) {
+  if (R === 0) return null;
+  const kids = arm(id).children[R].map(kid);
+  let best = -1, score = -1;
+  kids.forEach((k, i) => {
+    const s = (k.nw ? 100 : 0) + (k.imp ? 50 : 0) + k.de[0] * 4 + k.de[6] * .1;
+    if (s > score) { score = s; best = i; }
+  });
+  return best;
+}
+function setRound(R) { S.R = R; S.ci = R === 0 ? 0 : 32; S.sel = null; render(); }
+function stepChild() {
+  if (S.R === 0) { S.R = 1; S.ci = 1; S.sel = 0; }
+  else if (S.ci < 32) { S.sel = S.ci; S.ci++; }
+  else if (S.R < 10) { S.R++; S.ci = 1; S.sel = 0; }
+  else { S.R = 1; S.ci = 1; S.sel = 0; }
+  render();
+}
+let timer = null;
+function scheduleNextTick() {
+  if (!S.playing) return;
+  if (S.R === 10 && S.ci >= 32) { setPlaying(false); S.sel = null; render(); return; }
+  const holdEnd = S.R > 0 && S.ci >= 32;
+  const delay = holdEnd ? (reduce.matches ? 420 : 380) : (reduce.matches ? 140 : 75);
+  timer = setTimeout(() => {
+    if (!S.playing) return;
+    stepChild();
+    scheduleNextTick();
+  }, delay);
+}
+function setPlaying(on) {
+  S.playing = on;
+  clearTimeout(timer);
+  $("#childmeta").setAttribute("aria-live", on ? "off" : "polite");
+  $("#playTxt").textContent = on ? "Pause" : "Play R1→R10";
+  $("#playIcon").setAttribute("d", on ? "M3 1.5h3v11H3zM8 1.5h3v11H8z" : "M3 1.5v11l9-5.5z");
+  $("#playBtn").setAttribute("aria-label", on ? "Pause" : "Play rounds 1 to 10");
+  if (on) {
+    if (S.R === 10 && S.ci >= 32) { S.R = 0; S.ci = 0; }
+    scheduleNextTick();
+  }
+}
+
+/* ---------------- Band 2 left: grid ---------------- */
+const G = {x0: 62, y0: 6, cs: 54, gap: 5};
+const cx = r => G.x0 + r * (G.cs + G.gap);
+const cy = c => G.y0 + (7 - c) * (G.cs + G.gap);
+function renderGrid() {
+  const A = archiveAt(S.a, S.R, S.ci);
+  const B = S.cmp && S.b ? archiveAt(S.b, S.R, S.ci) : null;
+  const isAge = S.a === "nosurr_sched_cell_age_det";
+  const W = G.cs, out = [];
+  const edges = D.edges;
+  // axes
+  const gw = 8 * W + 7 * G.gap, gy = G.y0 + gw;
+  out.push(`<text x="${G.x0 + gw / 2}" y="${gy + 42}" text-anchor="middle" fill="${C.ink2}" style="font:600 13px var(--sans)">Static offense/bulk ratio  ·  bulky → hyper-offense</text>`);
+  out.push(`<text transform="translate(15 ${G.y0 + gw / 2}) rotate(-90)" text-anchor="middle" fill="${C.ink2}" style="font:600 13px var(--sans)">${D.yAxis.label}</text>`);
+  for (let i = 0; i <= 8; i += 2) {
+    const v = i === 0 ? edges.ratio_p01_p99[0] : i === 8 ? edges.ratio_p01_p99[1] : edges.ratio[i - 1];
+    const x = i === 0 ? G.x0 : i === 8 ? G.x0 + gw : cx(i) - G.gap / 2;
+    out.push(`<text x="${x}" y="${gy + 20}" text-anchor="${i === 0 ? "start" : i === 8 ? "end" : "middle"}" fill="${C.ink3}" font-size="12.5">${v.toFixed(2)}</text>`);
+    const t = i === 0 ? edges.turns_p01_p99[0] : i === 8 ? edges.turns_p01_p99[1] : edges.turns[i - 1];
+    const y = i === 0 ? G.y0 + gw : i === 8 ? G.y0 : cy(i) + W + G.gap / 2;
+    out.push(`<text x="${G.x0 - 6}" y="${y + 4}" text-anchor="end" fill="${C.ink3}" font-size="12.5">${t.toFixed(D.yAxis.decimals)}</text>`);
+  }
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+    const k = r * 8 + c, cell = A.cells.get(k), x = cx(r), y = cy(c);
+    const bcell = B ? B.cells.get(k) : null;
+    if (!cell) {
+      out.push(`<rect x="${x + .5}" y="${y + .5}" width="${W - 1}" height="${W - 1}" rx="7" fill="none" stroke="${C.rule2}" stroke-dasharray="3 4"/>`);
+      if (B && bcell) out.push(`<rect x="${x + 3}" y="${y + 3}" width="${W - 6}" height="${W - 6}" rx="5" fill="none" stroke="${C[S.b]}" stroke-width="2" stroke-dasharray="5 3"/><text x="${x + W / 2}" y="${y + W / 2 + 5}" text-anchor="middle" fill="${C[S.b]}" font-size="12" font-weight="600">B ${f2(bcell.wr)}</text>`);
+      continue;
+    }
+    const fill = wrFill(cell.wr), tc = textOn(fill), elite = cell.wr >= .5;
+    const fresh = cell.round === S.R && S.R > 0;
+    out.push(`<g class="gc" data-k="${k}" tabindex="0" role="button" aria-label="Cell ${r + 1},${c + 1}: predicted win rate ${f3(cell.wr)}">`);
+    out.push(`<rect class="cell-bg" x="${x}" y="${y}" width="${W}" height="${W}" rx="7" fill="${fill}" ${elite ? `stroke="${C.gold}" stroke-width="2.5"` : ""}/>`);
+    out.push(`<text x="${x + W / 2}" y="${y + W / 2 + 5}" text-anchor="middle" fill="${tc}" font-size="15.5" font-weight="600">${f2(cell.wr)}</text>`);
+    if (fresh) out.push(`<circle cx="${x + 8}" cy="${y + 8}" r="3.2" fill="${tc}" opacity=".9"/>`);
+    if (isAge) {
+      const lvl = Math.min(4, 1 + Math.floor(cell.age / 2));
+      for (let i = 0; i < 4; i++) out.push(`<rect x="${x + 7 + i * 10}" y="${y + W - 8}" width="8" height="3" rx="1.5" fill="${tc}" opacity="${i < lvl ? .92 : .24}"/>`);
+      out.push(`<text x="${x + W - 4}" y="${y + 13}" text-anchor="end" fill="${tc}" font-size="11.5" font-weight="600" opacity=".9">k${lvl}</text>`);
+    }
+    if (B) {
+      if (!bcell) out.push(`<path d="M${x + W - 14} ${y} h8 a6 6 0 0 1 6 6 v8 z" fill="${C[S.a]}"/>`);
+      else if (Math.abs(bcell.wr - cell.wr) > 1e-4) {
+        const up = bcell.wr > cell.wr;
+        out.push(up ? `<path d="M${x + W - 15} ${y + W - 4} l5 -7 l5 7 z" fill="${C[S.b]}"/>` : `<path d="M${x + W - 15} ${y + W - 11} l10 0 l-5 7 z" fill="${C[S.a]}"/>`);
+      }
+    }
+    if (A.touched === k && !reduce.matches) out.push(`<rect class="pop-flash" x="${x}" y="${y}" width="${W}" height="${W}" rx="7" fill="none" stroke="${C.ink}" stroke-width="3"/>`);
+    out.push(`</g>`);
+  }
+  // arcs for the shown round (pointer-events:none, offset away from cell numerals)
+  if (S.R > 0) {
+    const kids = arm().children[S.R].map(kid);
+    const n = S.ci >= 32 ? 32 : S.ci;
+    const selI = S.sel ?? (S.ci >= 32 ? null : S.ci - 1);
+    const arcs = [];
+    for (let i = 0; i < n; i++) {
+      const k = kids[i];
+      if (!k.imp && i !== selI) continue;
+      arcs.push([i, k]);
+    }
+    arcs.sort((a, b) => (a[0] === selI) - (b[0] === selI));
+    out.push(`<g class="arc-layer">`);
+    for (const [i, k] of arcs) {
+      const sel = i === selI;
+      const macro = k.de[0] > 0;
+      const col = !k.imp ? C.fail : macro ? C.macro : C.micro;
+      const x1c = cx(k.pr) + W / 2, y1c = cy(k.pc) + W / 2, x2c = cx(k.cr) + W / 2, y2c = cy(k.cc) + W / 2;
+      const op = sel ? 1 : (S.playing ? Math.max(.12, 1 - (n - 1 - i) / 6) : .34);
+      if (sel && S.playing && op < .12) continue;
+      if (x1c === x2c && y1c === y2c) {
+        out.push(`<path class="${sel ? "arc-new" : ""}" d="M${x1c - 10} ${y1c - W / 2 + 2} a10 9 0 1 1 20 0" fill="none" stroke="${col}" stroke-width="${sel ? 3 : 1.6}" opacity="${op}" marker-end="url(#ah${sel ? "s" : ""}-${k.imp ? (macro ? "m" : "u") : "f"})"/>`);
+        continue;
+      }
+      const dx = x2c - x1c, dy = y2c - y1c, len = Math.hypot(dx, dy);
+      const ux = dx / len, uy = dy / len;
+      const x1 = x1c + ux * 17, y1 = y1c + uy * 17;
+      const ex = x2c - ux * 20, ey = y2c - uy * 20;
+      const mx = (x1 + ex) / 2 - dy * .20, my = (y1 + ey) / 2 + dx * .20;
+      out.push(`<path class="${sel ? "arc-new" : ""}" d="M${x1.toFixed(1)} ${y1.toFixed(1)} Q${mx.toFixed(1)} ${my.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${col}" stroke-width="${sel ? 3 : 1.6}" stroke-linecap="round" ${k.imp ? "" : `stroke-dasharray="4 4"`} opacity="${op}" marker-end="url(#ah${sel ? "s" : ""}-${k.imp ? (macro ? "m" : "u") : "f"})"/>`);
+      if (sel) out.push(`<circle cx="${x1.toFixed(1)}" cy="${y1.toFixed(1)}" r="4.2" fill="${C.card}" stroke="${col}" stroke-width="2.2"/>`);
+    }
+    out.push(`</g>`);
+  }
+  const defs = `<defs>${[["m", C.macro], ["u", C.micro], ["f", C.fail]].map(([n, c]) => `<marker id="ah-${n}" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="${c}"/></marker><marker id="ahs-${n}" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="${c}"/></marker>`).join("")}</defs>`;
+  $("#grid").innerHTML = defs + out.join("");
+  const sub = $("#archSub");
+  const r0Cov = D.samplers[S.sampler].round0.coverage;
+  sub.innerHTML = `Showing <b>${ARM[S.a].name}</b>${B ? ` against <b style="color:${C[S.b]}">${ARM[S.b].name}</b>` : ""}. Each cell keeps its highest-scoring team (predicted win rate via #507 species-bound ridge proxy; gold ring = at or above the 0.500 elite cut). Seeded from pilot teams (${r0Cov} of 64 cells on ${D.yAxis.short}).`;
+  renderLegend(B);
+  renderKPIs(A, B);
+}
+function renderLegend(B) {
+  const isAge = S.a === "nosurr_sched_cell_age_det";
+  const ramp = `linear-gradient(90deg,${[0, .1, .2, .3, .4, .499].map(w => wrFill(w)).join(",")})`;
+  let h = `<span>Predicted win rate 0<span class="ramp" style="background:${ramp}"></span>.50</span>`;
+  h += `<span><svg class="sw" width="14" height="14"><rect x="1.5" y="1.5" width="11" height="11" rx="3" fill="${wrFill(.53)}" stroke="${C.gold}" stroke-width="2"/></svg>elite ≥ .500</span>`;
+  h += `<span><svg class="sw" width="10" height="10"><circle cx="5" cy="5" r="3.2" fill="${C.ink}"/></svg>updated this round</span>`;
+  h += `<span><svg class="sw" width="22" height="10"><path d="M1 8 Q11 -2 20 6" fill="none" stroke="${C.macro}" stroke-width="2"/></svg>macro edit (species changed)</span>`;
+  h += `<span><svg class="sw" width="22" height="10"><path d="M1 8 Q11 -2 20 6" fill="none" stroke="${C.micro}" stroke-width="2"/></svg>micro edit</span>`;
+  if (isAge) h += `<span><svg class="sw" width="24" height="8"><rect x="0" y="3" width="5" height="3" fill="${C.ink}"/><rect x="6" y="3" width="5" height="3" fill="${C.ink}"/><rect x="12" y="3" width="5" height="3" fill="${C.ink}" opacity=".25"/><rect x="18" y="3" width="5" height="3" fill="${C.ink}" opacity=".25"/></svg>cell's next step size k (rises every 2 failed children)</span>`;
+  if (B) h += `<span><svg class="sw" width="14" height="14"><rect x="2" y="2" width="10" height="10" rx="2" fill="none" stroke="${C[S.b]}" stroke-width="2" stroke-dasharray="3 2"/></svg>cell only B filled</span><span><svg class="sw" width="12" height="12"><path d="M2 1h5a4 4 0 0 1 4 4v5z" fill="${C[S.a]}"/></svg>cell only A filled</span><span><svg class="sw" width="12" height="10"><path d="M1 9 l5 -7 l5 7z" fill="${C[S.b]}"/></svg>B's elite stronger</span><span><svg class="sw" width="12" height="10"><path d="M1 1 l10 0 l-5 7z" fill="${C[S.a]}"/></svg>A's elite stronger</span>`;
+  $("#legend").innerHTML = h;
+}
+function renderKPIs(A, B) {
+  const r0 = D.samplers[S.sampler].round0.qd_score;
+  const r0Cov = D.samplers[S.sampler].round0.coverage;
+  const tiles = [
+    ["Seed 11 · QD-score", A.qd.toFixed(2), `${sign(A.qd - r0)} since R0`, B && `B ${B.qd.toFixed(2)} (${sign(B.qd - r0)})`],
+    ["Seed 11 · Coverage", `${A.cov}<span style="font-size:.6em;color:var(--ink-3)">/64</span>`, `${(A.cov / 64 * 100).toFixed(0)}% · started at ${r0Cov}`, B && `B ${B.cov}/64`],
+    ["Seed 11 · Top-8 WR", f3(A.top8), `${A.elites} elite${A.elites === 1 ? "" : "s"} ≥ .500`, B && `B ${f3(B.top8)} · ${B.elites} ≥ .500`],
+    ["Seed 11 · Novel", String(A.novel), "six-species sets new to archive", B && `B ${B.novel}`],
+  ];
+  $("#kpis").innerHTML = tiles.map(([l, v, d, b]) => `<div class="kpi" style="--b:${S.b ? C[S.b] : ""}"><div class="l">${l}</div><div class="v">${v}</div><div class="d">${d}</div><div class="bv" ${b ? "" : "hidden"}>${b || ""}</div></div>`).join("");
+}
+
+/* QD trajectory */
+function renderTraj() {
+  const w = 560, h = 176, l = 40, r = 128, t = 12, b = 26;
+  const labels = [];
+  const ids = [S.a].concat(S.cmp && S.b ? [S.b] : []);
+  let ymax = 0;
+  for (const a of ARMS) {
+    for (const [m, sd] of arm(a.id).perRound.qd_gain) ymax = Math.max(ymax, m + sd);
+    for (const rd of arm(a.id).seed11.rounds) ymax = Math.max(ymax, rd[9] || 0);
+  }
+  ymax = Math.ceil(ymax);
+  const X = i => l + (w - l - r) * i / 10, Y = v => t + (h - t - b) * (1 - v / ymax);
+  const out = [];
+  for (let v = 0; v <= ymax; v++) out.push(`<line x1="${l}" x2="${X(10)}" y1="${Y(v)}" y2="${Y(v)}" stroke="${C.rule}" stroke-width="1"/><text x="${l - 6}" y="${Y(v) + 4}" text-anchor="end">${v === 0 ? "0" : "+" + v}</text>`);
+  for (let i = 0; i <= 10; i++) out.push(`<text x="${X(i)}" y="${h - 8}" text-anchor="middle">R${i}</text>`);
+  for (const a of ARMS) {
+    if (ids.includes(a.id)) continue;
+    const pr = arm(a.id).perRound.qd_gain;
+    out.push(`<path d="M${X(0)} ${Y(0)} ${pr.map(([m], i) => `L${X(i + 1)} ${Y(m)}`).join(" ")}" fill="none" stroke="${C.rule2}" stroke-width="1"/>`);
+  }
+  for (const id of ids) {
+    const pr = arm(id).perRound.qd_gain, col = C[id];
+    const up = [[0, 0]].concat(pr.map(([m, sd], i) => [i + 1, m + sd])), dn = [[0, 0]].concat(pr.map(([m, sd], i) => [i + 1, Math.max(0, m - sd)]));
+    out.push(`<path d="M${up.map(([i, v]) => `${X(i)} ${Y(v)}`).join(" L")} L${dn.reverse().map(([i, v]) => `${X(i)} ${Y(v)}`).join(" L")} Z" fill="${col}" opacity=".16"/>`);
+    out.push(`<path d="M${X(0)} ${Y(0)} ${pr.map(([m], i) => `L${X(i + 1)} ${Y(m)}`).join(" ")}" fill="none" stroke="${col}" stroke-width="2.5" stroke-linejoin="round" ${id === S.b ? `stroke-dasharray="6 4"` : ""}/>`);
+    // Seed 11's own curve (matches the KPI tiles above)
+    const s11 = arm(id).seed11.rounds.map(x => x[9]);
+    out.push(`<path d="M${X(0)} ${Y(0)} ${s11.map((v, i) => `L${X(i + 1)} ${Y(v)}`).join(" ")}" fill="none" stroke="${col}" stroke-width="1.3" stroke-dasharray="2 3" opacity=".85"/>`);
+    const [mL, sdL] = pr[9];
+    labels.push({y: Y(mL) + 4, col, txt: `${id === S.b ? "B" : "A"} ${sign(mL)} ± ${sdL.toFixed(2)}`});
+  }
+  labels.sort((p, q) => p.y - q.y);
+  for (let i = 1; i < labels.length; i++) if (labels[i].y - labels[i - 1].y < 15) labels[i].y = labels[i - 1].y + 15;
+  for (const L of labels) out.push(`<text x="${X(10) + 8}" y="${L.y}" style="fill:${L.col};font-weight:600">${L.txt}</text>`);
+  const ph = S.R === 0 ? 0 : S.R - 1 + Math.min(32, S.ci) / 32;
+  out.push(`<line x1="${X(ph)}" x2="${X(ph)}" y1="${t}" y2="${h - b}" stroke="${C.ink}" stroke-width="1.5" stroke-dasharray="2 3"/>`);
+  $("#traj").innerHTML = out.join("");
+}
+
+/* cell popover */
+function cellHTML(cell, label) {
+  const rows = team(cell.tid);
+  const mons = rows ? rows.map(slot) : (cell.sp || []).map(i => ({sp: V.sp[i]}));
+  return `<div class="pop-h"><span>${label}</span><span class="num">WR ${f3(cell.wr)}</span></div>
+  <div class="pop-meta">Cell (${cell.r + 1}, ${cell.c + 1}) · ${cell.round === 0 ? "pilot team" : `found in round ${cell.round}`} · ${cell.turns.toFixed(D.yAxis.decimals)} ${D.yAxis.unit}${cell.ratio != null ? ` · ratio ${cell.ratio.toFixed(3)}` : ""} · ${cell.age} failed child${cell.age === 1 ? "" : "ren"} since last update</div>
+  ${mons.map(m => `<div class="mon"><img alt="${m.sp}" src="${sprite(m.sp)}" width="36" height="36"><div class="nm">${m.sp}${m.it ? ` <span class="dt">@ ${m.it}</span>` : ""}</div><div class="dt">${m.ab ? `${m.ab} · ${m.nat} · ${m.mv.join(", ")}` : ""}</div></div>`).join("")}`;
+}
+function showPop(k, pin) {
+  const A = archiveAt(S.a, S.R, S.ci), cell = A.cells.get(k);
+  const pop = $("#pop");
+  if (!cell) { S.pinned = null; hidePop(); return; }
+  pop.innerHTML = cellHTML(cell, "Elite team") + (pin ? `<div style="text-align:right;margin-top:6px"><button class="pop-x" type="button" id="popX">Close</button></div>` : "");
+  const wrap = $("#gridwrap").getBoundingClientRect(), svg = $("#grid").getBoundingClientRect();
+  const s = svg.width / 548;
+  const r = Math.floor(k / 8), c = k % 8;
+  const pw = Math.min(300, Math.max(200, Math.floor(wrap.width - 12)));
+  pop.style.width = pw + "px";
+  let x = (cx(r) + G.cs) * s + 8, y = cy(c) * s;
+  let origin = "top left";
+  if (x + pw > wrap.width - 4) { x = cx(r) * s - pw - 8; origin = "top right"; }
+  if (x < 4) { x = Math.max(4, Math.floor((wrap.width - pw) / 2)); y = (cy(c) + G.cs) * s + 8; origin = "top center"; }
+  x = Math.max(4, Math.min(x, Math.max(4, wrap.width - pw - 4)));
+  pop.style.left = x + "px"; pop.style.top = Math.max(0, Math.min(y, Math.max(0, wrap.height - 80))) + "px";
+  pop.style.setProperty("--to", origin);
+  pop.classList.add("on");
+  S.pinned = pin ? k : null;
+  const xb = $("#popX"); if (xb) xb.addEventListener("click", () => { S.pinned = null; hidePop(); });
+}
+function hidePop() { $("#pop").classList.remove("on"); }
+
+/* ---------------- Band 2 right: inspector ---------------- */
+let stripBtns = [];
+function buildStrip() {
+  const strip = $("#strip");
+  strip.innerHTML = "";
+  stripBtns = Array.from({length: 32}, (_, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.i = String(i);
+    strip.appendChild(b);
+    return b;
+  });
+}
+function renderStrip() {
+  if (!stripBtns.length) buildStrip();
+  if (S.R === 0) {
+    stripBtns.forEach((b, i) => {
+      b.className = "pending";
+      b.disabled = true;
+      b.removeAttribute("aria-current");
+      b.setAttribute("aria-label", `Child ${i + 1}: round 0 has no children`);
+    });
+    return;
+  }
+  const kids = arm().children[S.R].map(kid);
+  const sel = S.sel ?? (S.ci >= 32 ? notable(S.a, S.R) : S.ci - 1);
+  kids.forEach((k, i) => {
+    const b = stripBtns[i];
+    const applied = i < S.ci;
+    b.disabled = false;
+    b.className = !applied ? "pending" : k.nw ? "newc" : k.imp ? "imp" : "applied";
+    b.setAttribute("aria-current", String(i === sel));
+    b.setAttribute("aria-label", `Child ${i + 1}: ${k.nw ? "filled an empty cell" : k.imp ? "replaced a weaker elite" : "did not improve"}`);
+  });
+}
+function changes(p, c) {
+  const out = [];
+  if (p.sp !== c.sp) return [{kind: "Whole Pokémon", macro: true, txt: `${p.sp} → ${c.sp} with a fresh legal set`}];
+  if (p.it !== c.it) out.push({kind: "Item", txt: `${p.it} → ${c.it}`});
+  if (p.ab !== c.ab) out.push({kind: "Ability", txt: `${p.ab} → ${c.ab}`});
+  if (p.nat !== c.nat) out.push({kind: "Alignment", txt: `${p.nat} → ${c.nat}`});
+  const n = Math.max(p.mv.length, c.mv.length);
+  for (let i = 0; i < n; i++) if (p.mv[i] !== c.mv[i]) out.push({kind: "Move", txt: `${p.mv[i] || "—"} → ${c.mv[i] || "—"}`});
+  if (p.st.join() !== c.st.join()) out.push({kind: "Stat Points", sp: true, txt: `${p.st.join("/")} → ${c.st.join("/")}`});
+  return out;
+}
+function spBars(p, c) {
+  return `<span class="spbars" aria-hidden="true">${c.map((v, i) => `<span title="${D.stats[i]}"><i class="p" style="height:${p[i] / 32 * 100}%"></i><i class="c" style="height:${v / 32 * 100}%"></i></span>`).join("")}</span>`;
+}
+function renderInspector() {
+  const A = arm();
+  const meta = $("#childmeta"), diff = $("#diff");
+  if (S.R === 0) {
+    meta.innerHTML = `<b>Round 0</b> is the seed archive: the best pilot team in each of ${D.samplers[S.sampler].round0.coverage} cells. Press <b>+1 Child</b> to watch the first child of round 1 land.`;
+    diff.innerHTML = "";
+    renderKChart(null); renderOpChart(null); renderReceipt();
+    return;
+  }
+  const i = S.sel ?? (S.ci >= 32 ? notable(S.a, S.R) : S.ci - 1);
+  const k = kid(A.children[S.R][i]);
+  const before = archiveAt(S.a, S.R, i).cells.get(k.cr * 8 + k.cc);
+  const verdict = k.nw ? `<span class="verdict new">filled an empty cell</span>` : k.imp ? `<span class="verdict up">replaced the elite (${f3(before.wr)} → ${f3(k.wr)})</span>` : `<span class="verdict">kept out: cell elite ${before ? f3(before.wr) : "—"} beats ${f3(k.wr)}</span>`;
+  const step = k.k >= 0 ? `requested k = <b>${k.k}</b>` : `<b>${k.mask}</b> field${k.mask === 1 ? "" : "s"} masked`;
+  const opsTxt = k.ops.some(x => x) ? " · " + D.ops.map((o, j) => k.ops[j] ? `${k.ops[j]}× ${OPNAME[o]}` : "").filter(Boolean).join(", ") : "";
+  meta.innerHTML = `<b>Child ${i + 1} of 32</b>, round ${S.R} · parent cell (${k.pr + 1}, ${k.pc + 1}) → cell (${k.cr + 1}, ${k.cc + 1}) · ${step}${opsTxt} · edit distance <b>${k.de[6]}</b> field${k.de[6] === 1 ? "" : "s"} · predicted WR <b class="num">${f3(k.wr)}</b> · ${verdict}`;
+  const P = team(k.pt).map(slot), Q = team(k.ct).map(slot);
+  diff.innerHTML = P.map((p, j) => {
+    const c = Q[j], ch = changes(p, c), same = ch.length === 0;
+    const pills = ch.map(x => `<span class="pill ${x.macro ? "macro" : ""}"><b>${x.kind}</b>${x.sp ? spBars(p.st, c.st) + " " : ""}${x.txt}</span>`).join("");
+    return `<div class="drow ${same ? "same" : "chg"}"><span class="ix">${j + 1}</span><img alt="${p.sp}" src="${sprite(p.sp)}" width="40" height="40"><span class="ar">${p.sp === c.sp ? "·" : "→"}</span><img alt="${c.sp}" src="${sprite(c.sp)}" width="40" height="40"><div class="who">${c.sp}<small>@ ${c.it} · ${c.ab}</small>${same ? `<small>unchanged</small>` : `<div class="pills">${pills}</div>`}</div></div>`;
+  }).join("");
+  if (!reduce.matches && !S.playing) diff.animate([{opacity: .55}, {opacity: 1}], {duration: 140, easing: "ease-out"});
+  renderKChart(A.children[S.R].map(kid)); renderOpChart(A.children[S.R].map(kid)); renderReceipt();
+}
+function geomDist(mean) {
+  if (mean <= 1) return [1, 0, 0, 0, 0];
+  const p = 1 / mean, d = [1, 2, 3, 4].map(k => Math.pow(1 - p, k - 1) * p);
+  return d.concat([Math.pow(1 - p, 4)]);
+}
+function intendedK() {
+  const id = S.a, R = S.R;
+  if (id === "nosurr_sched_fixed1") return {d: [1, 0, 0, 0, 0], note: "always exactly one edit"};
+  if (id === "nosurr_sched_geom05" || id === "nosurr_sched_macro_micro_geom") return {d: geomDist(2), note: "k ~ Geometric, mean 2"};
+  if (id === "nosurr_sched_anneal_geom") { const m = 4 - 3 * (R - 1) / 9; return {d: geomDist(m), note: `mean k = ${m.toFixed(2)} in round ${R}`}; }
+  if (id === "nosurr_sched_adapt_r20") { const m = R === 1 ? 2 : arm().adaptK[R - 1]; return {d: geomDist(m), note: `mean k = ${m.toFixed(2)}, set by round ${R - 1}'s improvement rate`}; }
+  if (id === "nosurr_sched_cell_age_det") return {d: null, note: "k comes from each parent cell's failure count"};
+  return {d: null, note: "each of 54 fields masked with p = 0.05"};
+}
+function renderKChart(kids) {
+  const svg = $("#kChart"), isFrac = S.a === "nosurr_sched_frac_p005";
+  $("#kTitle").textContent = isFrac ? "Fields masked per child this round" : "Step size k this round";
+  if (!kids) { svg.innerHTML = `<text x="120" y="62" text-anchor="middle">no children in round 0</text>`; $("#kSub").textContent = ""; return; }
+  const counts = [0, 0, 0, 0, 0], vals = kids.map(k => isFrac ? k.mask : k.k);
+  for (const v of vals) counts[Math.min(5, Math.max(1, v)) - 1]++;
+  const it = intendedK();
+  const meanDe = kids.reduce((s, k) => s + k.de[6], 0) / kids.length;
+  $("#kSub").textContent = `Bars: 32 children. Ticks: schedule target (${it.note}). Mean edit distance ${meanDe.toFixed(1)} fields.`;
+  const l = 38, b = 22, t = 12, w = 240, h = 124, bw = (w - l - 6) / 5;
+  const Y = v => t + (h - t - b) * (1 - v);
+  const out = [`<line x1="${l}" x2="${w}" y1="${Y(0)}" y2="${Y(0)}" stroke="${C.rule2}"/>`, `<text x="${l - 4}" y="${Y(1) + 4}" text-anchor="end">100%</text>`, `<text x="${l - 4}" y="${Y(.5) + 4}" text-anchor="end">50%</text>`, `<line x1="${l}" x2="${w}" y1="${Y(.5)}" y2="${Y(.5)}" stroke="${C.rule}" stroke-dasharray="2 3"/>`];
+  counts.forEach((n, i) => {
+    const x = l + 4 + i * bw, v = n / 32;
+    out.push(`<rect x="${x + 4}" y="${Y(v)}" width="${bw - 10}" height="${Y(0) - Y(v)}" rx="2" fill="${C[S.a]}"/>`);
+    out.push(`<text x="${x + bw / 2 - 1}" y="${h - 6}" text-anchor="middle">${i === 4 ? "5+" : i + 1}</text>`);
+    if (n) out.push(`<text x="${x + bw / 2 - 1}" y="${Y(v) - 4}" text-anchor="middle" style="fill:${C.ink}">${n}</text>`);
+    if (it.d) out.push(`<line x1="${x + 1}" x2="${x + bw - 3}" y1="${Y(it.d[i])}" y2="${Y(it.d[i])}" stroke="${C.ink}" stroke-width="2"/>`);
+  });
+  svg.innerHTML = out.join("");
+}
+function opWeights() {
+  const id = S.a, R = S.R;
+  if (id === "nosurr_sched_frac_p005") return null;
+  if (id === "nosurr_sched_macro_micro_geom") {
+    const prog = (R - 1) / 9, whole = .5 + prog * (.05 - .5), micro = Math.max(0, 1 - whole - .2) / 4;
+    return [micro, micro, micro, micro, .2, whole];
+  }
+  return [1, 1, 1, 1, 1, 1].map(x => x / 6);
+}
+let opDomReady = false;
+function initOpChartDom() {
+  const svg = $("#opChart");
+  const l = 114, w = 284, rowH = 21, t = 4, trackW = w - l - 44;
+  const parts = [];
+  D.ops.forEach((o, j) => {
+    const y = t + j * rowH;
+    parts.push(`<text x="${l - 6}" y="${y + 14}" text-anchor="end">${OPNAME[o]}</text>`);
+    parts.push(`<rect class="op-track" x="${l}" y="${y + 4}" width="${trackW}" height="12" rx="2" fill="${C.rule}" opacity=".5"/>`);
+    parts.push(`<rect class="op-bar" id="opb-${j}" x="${l}" y="${y + 4}" width="${trackW}" height="12" rx="2" fill="${j === 5 ? C.macro : C.micro}" opacity=".85"/>`);
+    parts.push(`<text id="opp-${j}" x="${w - 2}" y="${y + 14}" text-anchor="end" style="fill:${C.ink}"></text>`);
+    parts.push(`<circle class="op-dot" id="opd-${j}" cx="${l}" cy="${y + 10}" r="4" fill="${C.card}" stroke="${C.ink}" stroke-width="2"/>`);
+  });
+  parts.push(`<text x="${l}" y="${t + 6 * rowH + 15}">0</text><text x="${l + trackW}" y="${t + 6 * rowH + 15}" text-anchor="end">55%</text>`);
+  parts.push(`<text id="op-empty" x="${w / 2}" y="72" text-anchor="middle" style="display:none">no children in round 0</text>`);
+  svg.innerHTML = parts.join("");
+  opDomReady = true;
+}
+function renderOpChart(kids) {
+  if (!opDomReady) initOpChartDom();
+  const svg = $("#opChart");
+  const l = 114, w = 284, trackW = w - l - 44, max = .55;
+  const emptyEl = $("#op-empty", svg);
+  if (!kids) {
+    emptyEl.style.display = "";
+    D.ops.forEach((_, j) => {
+      $(`#opb-${j}`, svg).style.transform = "scaleX(0)";
+      $(`#opp-${j}`, svg).textContent = "";
+      $(`#opd-${j}`, svg).style.display = "none";
+    });
+    $("#opSub").textContent = "";
+    return;
+  }
+  emptyEl.style.display = "none";
+  const W8 = opWeights();
+  const real = [0, 0, 0, 0, 0, 0];
+  if (W8) for (const k of kids) k.ops.forEach((n, j) => real[j] += n);
+  else for (const k of kids) { real[0] += k.de[4]; real[1] += k.de[1]; real[2] += k.de[2]; real[3] += k.de[3]; real[4] += k.de[5]; real[5] += k.de[0]; }
+  const tot = real.reduce((s, x) => s + x, 0) || 1;
+  $("#opSub").textContent = W8
+    ? (S.a === "nosurr_sched_macro_micro_geom" ? `Bars: round ${S.R} weights (whole Pokémon ${Math.round(W8[5] * 100)}% → 5% by round 10). Dots: 32 children drawn.` : "Bars: uniform weights (1/6 each). Dots: 32 children drawn.")
+    : "Per-field masking picks no operator; dots show realized share of changed fields.";
+  D.ops.forEach((_, j) => {
+    const bar = $(`#opb-${j}`, svg);
+    bar.setAttribute("fill", j === 5 ? C.macro : C.micro);
+    const frac = W8 ? Math.min(W8[j], max) / max : 0;
+    bar.style.transform = `scaleX(${frac.toFixed(4)})`;
+    $(`#opp-${j}`, svg).textContent = `${Math.round((W8 ? W8[j] : real[j] / tot) * 100)}%`;
+    $(`#opp-${j}`, svg).style.fill = C.ink;
+    const dot = $(`#opd-${j}`, svg);
+    dot.style.display = "";
+    dot.setAttribute("cx", (l + trackW * Math.min(real[j] / tot, max) / max).toFixed(1));
+    dot.setAttribute("fill", C.card);
+    dot.setAttribute("stroke", C.ink);
+  });
+}
+const receiptCache = new Map();
+function spCheck(id) {
+  const key = S.sampler + id;
+  if (receiptCache.has(key)) return receiptCache.get(key);
+  let n = 0, ok = 0;
+  for (const round of arm(id).children) for (const c of round) {
+    const P = team(c[11]), Q = team(c[12]);
+    Q.forEach((r, j) => {
+      const s = slot(r), p = slot(P[j]);
+      if (s.st.join() === p.st.join() && s.sp === p.sp) return;
+      n++; const sum = s.st.reduce((a, x) => a + x, 0);
+      if (sum === 66 && s.st.every(x => x >= 0 && x <= 32)) ok++;
+    });
+  }
+  const out = {n, ok};
+  receiptCache.set(key, out);
+  return out;
+}
+function renderReceipt() {
+  const A = arm(), dg = A.seed11.diag, sm = A.summary;
+  const minD = S.R > 0 ? Math.min(...A.children[S.R].map(c => c[10][6])) : null;
+  const sp = spCheck(S.a);
+  const items = [
+    ["ok", "✓", "Showdown TeamValidator (after wrong-stone gate)", `${(dg.pre_gate_validator_legality * 100).toFixed(1)}% legal`],
+    ["ok", "✓", `Edit distance ≥ 1 field${S.R ? ` (round ${S.R} min ${minD})` : ""}; ${(dg.noop_rate * 100).toFixed(1)}% no-ops dropped`, minD === null || minD >= 1 ? "pass" : "fail"],
+    ["bc", "•", `Wrong Mega Stones reaching scoring (#602; gate turned back ${dg.wrong_stone_rejects})`, "0 (gated)"],
+    ["ok", "✓", `Resampled Stat Point spreads in 0..32, sum 66 (${S.sampler === "sobol" ? "Sobol 6×5D" : "LHS"})`, `${sp.ok.toLocaleString()} / ${sp.n.toLocaleString()}`],
+    ["bc", "•", `Corpus copying (legal tables only); held-out 51–100 hits: ${dg.heldout_rejects}, dupes: ${(dg.dup_rate * 100).toFixed(1)}%`, "0 (by design)"],
+  ];
+  $("#receipt").innerHTML = `<h3>Legality and integrity receipt <span>seed 11, all 10 rounds · 5-seed legality ${(sm.pre_gate_legality * 100).toFixed(1)}%</span></h3><ul>${items.map(([cls, mk, t, v]) => `<li><span class="${cls}" aria-hidden="true">${mk}</span><span>${t}</span><span class="num">${v}</span></li>`).join("")}</ul>`;
+}
+
+/* ---------------- Band 3: gallery ---------------- */
+function sigSVG(a) {
+  const w = 240, h = 58, col = C[a.id], o = [];
+  const bars = (d, lab) => { d.forEach((v, i) => { const x = 8 + i * 30, bh = v * 38; o.push(`<rect x="${x}" y="${44 - bh}" width="22" height="${Math.max(bh, .5)}" rx="2" fill="${col}"/><text x="${x + 11}" y="${h - 1}" text-anchor="middle">${i === 4 ? "5+" : i + 1}</text>`); }); o.push(`<text x="${w - 2}" y="12" text-anchor="end">${lab}</text>`); };
+  const line = (pts, lab, dash) => o.push(`<path d="M${pts.map(([x, y]) => `${x} ${y}`).join(" L")}" fill="none" stroke="${col}" stroke-width="2" ${dash ? `stroke-dasharray="4 3"` : ""}/>`) && lab;
+  if (a.sig === "fixed") bars([1, 0, 0, 0, 0], "k = 1 every round");
+  if (a.sig === "geom") bars(geomDist(2), "P(k) halves per step");
+  if (a.sig === "frac") {
+    for (let i = 0; i < 54; i++) { const x = 8 + (i % 18) * 12, y = 4 + Math.floor(i / 18) * 13; const lit = [7, 26, 47].includes(i); o.push(`<rect x="${x}" y="${y}" width="9" height="9" rx="2" fill="${lit ? col : "none"}" stroke="${lit ? col : C.rule2}"/>`); }
+    o.push(`<text x="8" y="${h - 1}">54 fields, p = 0.05 each</text>`);
+  }
+  if (a.sig === "anneal") {
+    const X = i => 18 + i * 22, Y = m => 42 - (m - 1) / 3 * 26;
+    line(Array.from({length: 10}, (_, i) => [X(i), Y(4 - 3 * i / 9)]));
+    o.push(`<text x="${X(0)}" y="11">R1: mean k 4</text><text x="${w - 4}" y="${Y(1) - 6}" text-anchor="end">R10: 1</text><text x="4" y="${h - 2}">mean k by round</text>`);
+  }
+  if (a.sig === "macro") {
+    const X = i => 20 + i * 22, Y = v => 46 - v * 38;
+    line(Array.from({length: 10}, (_, i) => [X(i), Y(.5 - .45 * i / 9)]));
+    o.push(`<path d="M${Array.from({length: 10}, (_, i) => `${X(i)} ${Y(Math.max(0, 1 - (.5 - .45 * i / 9) - .2))}`).join(" L")}" fill="none" stroke="${C.ink3}" stroke-width="2" stroke-dasharray="4 3"/>`);
+    o.push(`<text x="4" y="13" style="fill:${col}">whole 50%→5%</text><text x="${w - 4}" y="13" text-anchor="end">micro 30%→75%</text><text x="4" y="${h - 1}">operator share R1→R10</text>`);
+  }
+  if (a.sig === "adapt") {
+    const ks = [2].concat(arm(a.id).adaptK.slice(1)), X = i => 34 + i * 19, Y = m => 38 - (m - 1) / 3 * 26;
+    line(ks.map((m, i) => [X(i), Y(m)]));
+    ks.forEach((m, i) => o.push(`<circle cx="${X(i)}" cy="${Y(m)}" r="2" fill="${col}"/>`));
+    o.push(`<text x="${w - 2}" y="${h - 1}" text-anchor="end">seed 11 k: 2.0 → ${ks[10].toFixed(2)}</text><text x="2" y="${Y(4) + 4}">k 4</text><text x="2" y="${Y(1) + 4}">k 1</text>`);
+  }
+  if (a.sig === "cellage") {
+    const ks = [1, 1, 2, 2, 3, 3, 4, 4], X = i => 14 + i * 26, Y = k => 40 - (k - 1) * 9;
+    o.push(`<path d="M${ks.map((k, i) => `${X(i)} ${Y(k)} L${X(i) + 26} ${Y(k)}`).join(" L")}" fill="none" stroke="${col}" stroke-width="2"/>`);
+    o.push(`<text x="${X(0)}" y="${Y(1) - 5}">k=1</text><text x="${w - 6}" y="${Y(4) - 4}" text-anchor="end">k=4</text><text x="4" y="${h - 1}">failures since update: 0→7</text>`);
+  }
+  return `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true">${o.join("")}</svg>`;
+}
+function sparkSVG(id, ymax) {
+  const pr = arm(id).perRound.qd_gain, w = 240, h = 44, X = i => 4 + (w - 60) * i / 10, Y = v => h - 4 - (h - 10) * v / ymax;
+  const col = C[id];
+  const up = [[0, 0]].concat(pr.map(([m, s], i) => [i + 1, m + s])), dn = [[0, 0]].concat(pr.map(([m, s], i) => [i + 1, Math.max(0, m - s)])).reverse();
+  return `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true"><path d="M${up.map(([i, v]) => `${X(i)} ${Y(v)}`).join(" L")} L${dn.map(([i, v]) => `${X(i)} ${Y(v)}`).join(" L")}Z" fill="${col}" opacity=".16"/><path d="M${X(0)} ${Y(0)} ${pr.map(([m], i) => `L${X(i + 1)} ${Y(m)}`).join(" ")}" fill="none" stroke="${col}" stroke-width="2"/><text x="${w - 2}" y="${Y(pr[9][0]) + 4}" text-anchor="end">ΔQD R10</text><text x="4" y="10">R0→R10</text></svg>`;
+}
+function renderGallery() {
+  const active = document.activeElement;
+  const focusSel = active && $("#gal").contains(active)
+    ? (active.dataset.cmp ? `[data-cmp="${active.dataset.cmp}"]` : active.dataset.id ? `.card[data-id="${active.dataset.id}"]` : null)
+    : null;
+  let ymax = 0; for (const a of ARMS) for (const [m, s] of arm(a.id).perRound.qd_gain) ymax = Math.max(ymax, m + s);
+  const cards = ARMS.map((a, idx) => {
+    const A = arm(a.id), s = A.summary, isA = a.id === S.a, isB = S.cmp && a.id === S.b;
+    return `<article class="card ${isA ? "is-a" : ""} ${isB ? "is-b" : ""}" data-id="${a.id}" tabindex="0" role="button" aria-label="Load ${a.name}" style="--c:var(--a-${short(a.id)})">
+      <div class="fam-t"><span>${idx + 1} · ${D.families[a.family]}</span><span class="rank">#${A.rank13} of 13 screened</span></div>
+      <h3>${a.name}</h3><div class="code">(${a.id})</div>
+      <p class="how">${a.how}</p>
+      <div class="sig">${sigSVG(a)}</div>
+      <div class="mets">
+        <div><div class="l">ΔQD (5-seed)</div><div class="v">${sign(s.qd_gain_mean)}</div><div class="s">± ${s.qd_gain_sd.toFixed(2)} SD</div></div>
+        <div><div class="l">Coverage</div><div class="v">${s.coverage_mean.toFixed(1)}</div><div class="s">of 64</div></div>
+        <div><div class="l">Top-8 WR</div><div class="v">${f3(s.top8_wr_mean)}</div><div class="s">± ${f3(s.top8_wr_sd)}</div></div>
+        <div><div class="l">Novel line-ups</div><div class="v">${s.novel_lineups_mean.toFixed(1)}</div><div class="s">± ${s.novel_lineups_sd.toFixed(1)}</div></div>
+      </div>
+      <div class="spark">${sparkSVG(a.id, ymax)}</div>
+      <div class="card-foot"><span>${isA ? "Loaded above as A" : isB ? "Overlaid as B" : "Click or Enter to load"}</span><button type="button" class="cbtn" data-cmp="${a.id}" aria-pressed="${isB}" ${isA ? "disabled" : ""}>${isB ? "Comparing" : "Compare"}</button></div>
+    </article>`;
+  });
+  const all13 = D.samplers[S.sampler].all13 || [];
+  const allCard = `<article class="card card-all13" aria-label="All 13 screened variants ranking">
+    <div class="fam-t"><span>All 13 variants</span><span class="rank">${S.sampler === "sobol" ? "Sobol 6×5D" : "LHS"} · 5 seeds</span></div>
+    <h3>Full pre-screen ranking</h3>
+    <div class="code">Top ranks overlap within ±1 SD</div>
+    <ol class="all13-list">${all13.map((r, i) => `<li class="${r.in7 ? "featured" : ""}" title="${r.name} (${r.id}): ΔQD ${sign(r.qd_gain_mean)} ± ${r.qd_gain_sd.toFixed(2)}, Top-8 WR ${f3(r.top8_wr_mean)}"><span class="rk">${i + 1}.</span><span class="nm">${r.in7 ? "● " : ""}${r.name}</span><span class="qd">${sign(r.qd_gain_mean)}</span><span class="wr">${f3(r.top8_wr_mean)}</span></li>`).join("")}</ol>
+    <div class="card-foot"><span>● = 7 featured replay arms above</span><span>ΔQD · Top-8 WR</span></div>
+  </article>`;
+  $("#gal").innerHTML = cards.join("") + allCard;
+  if (focusSel) {
+    const el = $(focusSel, $("#gal"));
+    if (el && !el.disabled) el.focus({preventScroll: true});
+  }
+}
+
+/* ---------------- render ---------------- */
+function renderChrome() {
+  document.querySelectorAll(".sch").forEach(b => {
+    const id = b.dataset.id, isA = id === S.a, isB = S.cmp && id === S.b;
+    b.setAttribute("aria-pressed", isA);
+    b.classList.toggle("is-b", isB);
+    const tag = $(".tag", b); tag.hidden = !(isA || isB); tag.textContent = isA ? "A" : "B";
+  });
+  document.querySelectorAll("#samplerSeg button").forEach(b => b.setAttribute("aria-pressed", b.dataset.s === S.sampler));
+  const cb = $("#cmpBtn");
+  cb.setAttribute("aria-pressed", S.cmp);
+  cb.style.setProperty("--b", S.b ? C[S.b] : C.ink);
+  cb.textContent = S.cmp && S.b ? `⇄ Overlaying ${CHIP[S.b]}` : "⇄ Overlay 2 schedules";
+  $("#cmpHint").textContent = S.cmp && S.b ? "Click again to stop overlaying" : S.pickingB ? "Now pick a schedule to overlay" : "Shift-click a schedule to overlay it";
+  const inp = $("#roundIn");
+  inp.value = S.R;
+  const frac = (S.R === 0 ? 0 : S.R - 1 + Math.min(32, S.ci) / 32) / 10;
+  $("#rngFill").style.transform = `scaleX(${frac})`;
+  $("#rngThumb").style.left = `${frac * 100}%`;
+  inp.setAttribute("aria-valuetext", S.R === 0 ? "Round 0, seed archive" : `Round ${S.R}, ${Math.min(32, S.ci)} of 32 children applied`);
+  $("#readout").innerHTML = S.R === 0 ? `<b>R0</b> / 10 · seed archive` : `<b>R${S.R}</b> / 10 · child ${String(Math.min(32, S.ci)).padStart(2, " ")}/32`;
+}
+function render() {
+  renderChrome(); renderGrid(); renderTraj(); renderStrip(); renderInspector(); renderGallery();
+  if (S.pinned != null) showPop(S.pinned, true); else hidePop();
+  writeURL();
+}
+
+/* ---------------- wiring ---------------- */
+function init() {
+  readColors();
+  buildChips();
+  if (D.yAxis) $("#yAxisNote").textContent = D.yAxis.note;
+  const topS = (D.samplers.sobol.all13 || [])[0], topL = (D.samplers.lhs.all13 || [])[0];
+  if (topS && topL) {
+    const same = topS.id === topL.id;
+    $("#takeaway").textContent = same
+      ? `Pre-screen verdict (${D.yAxis.short}): ${topS.name} leads both Sobol 6×5D (${sign(topS.qd_gain_mean)} ± ${topS.qd_gain_sd.toFixed(2)} ΔQD, ${topS.coverage_mean.toFixed(1)}/64 cells, ${f3(topS.top8_wr_mean)} Top-8 WR) and LHS (${sign(topL.qd_gain_mean)} ± ${topL.qd_gain_sd.toFixed(2)}); all 13 variants pass Showdown validation 100%, with top ranks overlapping within 1 SD across 5 seeds.`
+      : `Pre-screen verdict (${D.yAxis.short}): ${topS.name} leads Sobol 6×5D (${sign(topS.qd_gain_mean)} ± ${topS.qd_gain_sd.toFixed(2)} ΔQD) while ${topL.name} leads LHS (${sign(topL.qd_gain_mean)} ± ${topL.qd_gain_sd.toFixed(2)}); all 13 variants pass Showdown validation 100%, with top ranks overlapping within 1 SD across 5 seeds.`;
+  }
+  $("#rngTicks").innerHTML = Array.from({length: 11}, (_, i) => `<span class="tk" style="left:${i * 10}%"></span>`).join("");
+  $("#roundIn").addEventListener("input", e => { setPlaying(false); setRound(+e.target.value); });
+  $("#playBtn").addEventListener("click", () => setPlaying(!S.playing));
+  $("#stepBtn").addEventListener("click", () => { setPlaying(false); stepChild(); });
+  $("#samplerSeg").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; S.sampler = b.dataset.s; render(); });
+  $("#cmpBtn").addEventListener("click", () => {
+    if (S.cmp) { S.cmp = false; S.b = null; S.pickingB = false; }
+    else {
+      const ranked = ARMS.map(a => a.id).filter(id => id !== S.a).sort((x, y) => arm(y).summary.qd_gain_mean - arm(x).summary.qd_gain_mean);
+      S.b = ranked[0]; S.cmp = true;
+    }
+    render();
+  });
+  $("#strip").addEventListener("click", e => {
+    const b = e.target.closest("button[data-i]"); if (!b) return;
+    setPlaying(false);
+    const i = +b.dataset.i; S.sel = i; S.ci = i + 1; render();
+  });
+  $("#gal").addEventListener("click", e => {
+    if (String(getSelection())) return;
+    const cmp = e.target.closest("[data-cmp]");
+    if (cmp) { e.stopPropagation(); pickArm(cmp.dataset.cmp, true); return; }
+    const card = e.target.closest(".card[data-id]"); if (!card) return;
+    pickArm(card.dataset.id, e.shiftKey);
+    if (!e.shiftKey) $(".stage").scrollIntoView({behavior: reduce.matches ? "auto" : "smooth", block: "start"});
+  });
+  $("#gal").addEventListener("keydown", e => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.target.closest("[data-cmp]")) return;
+    const card = e.target.closest(".card[data-id]"); if (!card) return;
+    e.preventDefault();
+    pickArm(card.dataset.id, e.shiftKey);
+  });
+  const grid = $("#grid");
+  let hoverTimer = null;
+  grid.addEventListener("pointerover", e => {
+    if (S.pinned != null || e.pointerType === "touch") return;
+    const g = e.target.closest(".gc");
+    clearTimeout(hoverTimer);
+    if (g) hoverTimer = setTimeout(() => { if (S.pinned == null) showPop(+g.dataset.k, false); }, 110);
+  });
+  grid.addEventListener("pointerleave", () => { clearTimeout(hoverTimer); if (S.pinned == null) hidePop(); });
+  grid.addEventListener("click", e => { const g = e.target.closest(".gc"); if (!g) { S.pinned = null; hidePop(); return; } const k = +g.dataset.k; if (S.pinned === k) { S.pinned = null; hidePop(); } else showPop(k, true); });
+  grid.addEventListener("keydown", e => { if (e.key !== "Enter" && e.key !== " ") return; const g = e.target.closest(".gc"); if (!g) return; e.preventDefault(); showPop(+g.dataset.k, true); });
+  grid.addEventListener("focusin", e => { const g = e.target.closest(".gc"); if (g && S.pinned == null) showPop(+g.dataset.k, false); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") { S.pinned = null; hidePop(); } });
+  const themes = ["auto", "light", "dark"];
+  let ti = 0;
+  try { const saved = localStorage.getItem("mutsched-theme"); if (saved && themes.includes(saved)) ti = themes.indexOf(saved); } catch (e) {}
+  const applyTheme = () => {
+    const t = themes[ti];
+    if (t === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", t);
+    $("#themeBtn").textContent = `Theme · ${t}`;
+    $("#themeBtn").setAttribute("aria-label", `Colour theme: ${t === "auto" ? "follow system" : t}`);
+    readColors(); render();
+  };
+  $("#themeBtn").addEventListener("click", () => { ti = (ti + 1) % 3; try { localStorage.setItem("mutsched-theme", themes[ti]); } catch (e) {} applyTheme(); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { readColors(); render(); });
+  window.addEventListener("resize", () => { if (S.pinned != null) showPop(S.pinned, true); });
+  applyTheme();
+}
+window.__MS = {S, archiveAt, arm, D, render, stepChild, setRound};
+init();
+})();
+</script>
+</body>
+</html>

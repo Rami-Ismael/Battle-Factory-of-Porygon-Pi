@@ -1,0 +1,122 @@
+{
+ "page": "notes/Blog/visuals/mutation-schedules/index.html",
+ "viewport": "1440x900",
+ "theme": "light",
+ "steps": [
+  {
+   "id": "default-round4",
+   "expect": "#kpis .kpi:nth-child(1) .v",
+   "text": "22.50",
+   "within": 2000
+  },
+  {
+   "id": "default-round4",
+   "expect": "#kpis .kpi:nth-child(2) .v",
+   "contains": "58"
+  },
+  {
+   "id": "plus-one-child",
+   "click": {
+    "role": "button",
+    "name": "+1 Child",
+    "exact": true
+   }
+  },
+  {
+   "id": "plus-one-child",
+   "expect": "#readout",
+   "contains": "R5",
+   "within": 1000
+  },
+  {
+   "id": "plus-one-child",
+   "expect": "#childmeta",
+   "contains": "Child 1 of 32",
+   "within": 1000
+  },
+  {
+   "id": "pick-macro-micro",
+   "click": ".sch[data-id='nosurr_sched_macro_micro_geom']"
+  },
+  {
+   "id": "pick-macro-micro",
+   "expect": ".sch[data-id='nosurr_sched_macro_micro_geom']",
+   "attr": "aria-pressed",
+   "value": "true",
+   "within": 1000
+  },
+  {
+   "id": "scrub-to-round10",
+   "click": "#roundIn"
+  },
+  {
+   "id": "scrub-to-round10",
+   "press": "End"
+  },
+  {
+   "id": "scrub-to-round10",
+   "expect": "#readout",
+   "contains": "R10",
+   "within": 1000
+  },
+  {
+   "id": "scrub-to-round10",
+   "expect": "#kpis .kpi:nth-child(1) .v",
+   "text": "25.24",
+   "within": 1000
+  },
+  {
+   "id": "scrub-to-round10",
+   "expect": "#kpis .kpi:nth-child(2) .v",
+   "contains": "63"
+  },
+  {
+   "shot": "mutation-schedules-macro-r10-sobol"
+  },
+  {
+   "id": "switch-to-lhs",
+   "click": {
+    "role": "button",
+    "name": "LHS",
+    "exact": true
+   }
+  },
+  {
+   "id": "switch-to-lhs",
+   "expect": "#kpis .kpi:nth-child(1) .v",
+   "text": "25.52",
+   "within": 1000
+  },
+  {
+   "id": "overlay-second",
+   "click": "#cmpBtn"
+  },
+  {
+   "id": "overlay-second",
+   "expect": "#kpis .kpi:nth-child(1) .bv",
+   "contains": "B ",
+   "within": 1000
+  },
+  {
+   "shot": "mutation-schedules-overlay"
+  },
+  {
+   "id": "inspect-child",
+   "click": "#strip button[data-i='9']"
+  },
+  {
+   "id": "inspect-child",
+   "expect": "#childmeta",
+   "contains": "Child 10 of 32",
+   "within": 1000
+  },
+  {
+   "id": "inspect-child",
+   "expect": "#diff .drow",
+   "count": 6
+  },
+  {
+   "shot": "mutation-schedules-child10"
+  }
+ ]
+}
