@@ -1,6 +1,6 @@
 ---
 created_at: 2026-10-20
-updated_at: 2026-11-14
+updated_at: 2026-12-11
 tags:
   - vocabulary
 ---
@@ -321,6 +321,21 @@ _Avoid_: DiBO reproduction
 **Jev**:
 TypeSafe AI's decision model. It picks one option from a list of at most 255 and gives a probability for each. In the Mask Lab grids it gets only legal options.
 _Avoid_: the baseline
+
+**Decision model**:
+A model that answers a question by picking one option from a list it is given, instead of writing text. Some return a probability for every option; others return only the pick. Jev is one.
+_Avoid_: chooser, judge model, classifier
+
+**Top-pick calibration**:
+How closely the probability a decision model gives its top pick tracks the win-rate gain of the team that pick produces. Measured only for decision models that return a probability per option; the others have none.
+_Avoid_: confidence (alone)
+
+**Species tournament**:
+How a species question reaches a decision model whose option limit is smaller than the species list: random groups that fit the limit, one winner per group, then a final among the winners.
+
+**Surrogate version**:
+One fitted surrogate model, identified by its model family, its training teams and the battle policies that labelled them, and its fit date. Win rates from two surrogate versions are never compared; results are rescored with one version first.
+_Avoid_: the surrogate (alone, when scores are compared)
 
 **Mercury**:
 Mercury 2.5, Inception's diffusion language model, called through OpenRouter as `inception/mercury-2.5`. It writes a team as text, at reasoning off, low, medium or high.
