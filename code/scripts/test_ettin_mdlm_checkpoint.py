@@ -412,6 +412,17 @@ class EttinCheckpointCodecTest(unittest.TestCase):
                     res_path, m2, ema2, opt2, stopper2,
                     device='cpu', expected_provenance={**prov, 'loss_weighting': 'uniform'},
                 )
+            # A checkpoint from before #628 drew its masks on the device: resuming with device noise works,
+            # switching to CPU-drawn noise (`host_noise`) must fail loudly instead of splicing two noise streams.
+            eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, stopper2,
+                device='cpu', expected_provenance={**prov, 'mask_noise_source': 'device'},
+            )
+            with self.assertRaises(ValueError):
+                eckpt.load_resume_state(
+                    res_path, m2, ema2, opt2, stopper2,
+                    device='cpu', expected_provenance={**prov, 'mask_noise_source': 'cpu'},
+                )
 
             # wsd_constant permits extending epochs (80 -> 100) and rejects shrinking (80 -> 60).
             wsd_prov = {**prov, 'lr_schedule': 'wsd_constant', 'epochs': 80}

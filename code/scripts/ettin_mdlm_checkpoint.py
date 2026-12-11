@@ -51,6 +51,7 @@ _LEGACY_PROVENANCE_DEFAULTS: dict[str, Any] = {
     'guided_decoding_order': 'confidence',
     'unguided_decoding_order': 'confidence',
     'weights_mode': 'fp32',
+    'mask_noise_source': 'device',
 }
 _SCALAR_STOP_METRICS = frozenset({'val_loss', 'val_unweighted_ce'})
 

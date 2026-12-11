@@ -380,7 +380,7 @@ def _make_train_vram_workload(
                     model,
                     batch,
                     micro_batch=bsz,
-                    generator=torch.Generator(device=objective.device).manual_seed(2026),
+                    generator=torch.Generator(device=objective.noise_device).manual_seed(2026),
                     backward=True,
                     track_strata=False,
                     fixed_t=eobj.train_probe_t(bsz, global_batch),
@@ -893,6 +893,7 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
         'shuffle_moves': bool(cfg.shuffle_moves),
         'val_shuffle_slots': bool(cfg.val_shuffle_slots),
         'weights_mode': str(cfg.weights_mode),
+        'mask_noise_source': eobj.mask_noise_source(cfg.masked_token_selection),
     }
     if cfg.init_from_checkpoint:
         init_path = Path(cfg.init_from_checkpoint)
@@ -1444,7 +1445,7 @@ def _step_epoch(
     if ctx.device.type == 'cuda':
         torch.cuda.reset_peak_memory_stats(ctx.device)
     ep_rng = np.random.default_rng(ctx.cfg.seed * 100_003 + epoch)
-    mask_gen = torch.Generator(device=ctx.device).manual_seed(ctx.cfg.seed * 1_000_003 + epoch)
+    mask_gen = torch.Generator(device=ctx.train_objective.noise_device).manual_seed(ctx.cfg.seed * 1_000_003 + epoch)
     (train_m, step, last_lr, grad_norm_stats), train_sec = _timed_phase(
         ctx.device,
         lambda: _train_one_epoch(ctx, step=step, epoch_rng=ep_rng, mask_gen=mask_gen),
@@ -1547,6 +1548,7 @@ def _build_run_context(
         loss_weighting=cfg.loss_weighting,
         use_amp_bf16=use_amp,
         ce_chunk_tokens=cfg.ce_chunk_tokens,
+        masked_token_selection=cfg.masked_token_selection,
     )
     train_objective = objective if train_use_amp == use_amp else eobj.EttinMdlmObjective(
         batcher,
@@ -1555,6 +1557,7 @@ def _build_run_context(
         loss_weighting=cfg.loss_weighting,
         use_amp_bf16=train_use_amp,
         ce_chunk_tokens=cfg.ce_chunk_tokens,
+        masked_token_selection=cfg.masked_token_selection,
     )
     use_pin = bool(device.type == 'cuda' and cfg.pin_memory and torch.cuda.is_available())
     want_compile, compile_reason = eckpt.resolve_torch_compile(cfg.compile_model, device)
@@ -1576,6 +1579,7 @@ def _build_run_context(
         'sparse_masked_decode': True,
         'vectorized_decode_sampling': True,
         'ce_chunk_tokens': int(cfg.ce_chunk_tokens),
+        'masked_token_selection': str(cfg.masked_token_selection),
         'sdpa_unpadded_fast_path': eckpt.supports_unpadded_sdpa_fast_path(net),
         'torch_compile': bool(want_compile),
         'torch_compile_reason': compile_reason,

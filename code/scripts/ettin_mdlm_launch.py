@@ -421,6 +421,14 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
              f'(0 disables chunking; default: {eobj.DEFAULT_CE_CHUNK_TOKENS})',
     ),
     _KnobSpec(
+        field='masked_token_selection', flag='--masked-token-selection', scopes=frozenset({'train', 'supervisor'}),
+        choices=eobj.MASKED_TOKEN_SELECTIONS, default=eobj.DEFAULT_MASKED_TOKEN_SELECTION,
+        render_policy='if_non_default',
+        help='How a training step finds its masked tokens (#628): nonzero = GPU noise + torch.nonzero (one '
+             'host-device sync per batch); all_slots = GPU noise, score all 324 slots (no sync, about 2x LM-head '
+             'tokens); host_noise = CPU noise and host-built indices (no sync, but a seed draws different masks)',
+    ),
+    _KnobSpec(
         field='grad_checkpointing', flag='--grad-checkpointing',
         scopes=frozenset({'train', 'supervisor', 'preflight'}),
         kind='store_true', default=False, render_policy='if_non_default',
@@ -782,6 +790,7 @@ class TrainConfig:
     prefetch_batches: int = 2
     compile_model: bool = True
     ce_chunk_tokens: int = eobj.DEFAULT_CE_CHUNK_TOKENS
+    masked_token_selection: str = eobj.DEFAULT_MASKED_TOKEN_SELECTION
     grad_checkpointing: bool = False
     legality_teams: int = esample.DEFAULT_LEGALITY_TEAMS
     legality_steps: int = esample.DEFAULT_STEPS
