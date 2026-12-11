@@ -272,6 +272,23 @@ class TestEttinMdlmModal(unittest.TestCase):
             self.assertEqual(cfg.weights_mode, mode)
             self.assertTrue(cfg.amp_bf16)
 
+    def test_masked_token_selection_is_forwarded_only_when_not_default_and_parses_in_the_trainer(self) -> None:
+        import ettin_mdlm_launch as elaunch
+        import ettin_mdlm_train as etrain
+
+        default_cmd = mod.build_train_cmd(mod.ModalRunSpec(run_name='arm_nonzero'), out_dir='/vol/test/nonzero')
+        self.assertNotIn('--masked-token-selection', default_cmd)
+        default_cfg = elaunch.TrainConfig.from_args(
+            etrain.build_arg_parser().parse_args(default_cmd[3:]), device_type='cuda',
+        )
+        self.assertEqual(default_cfg.masked_token_selection, 'nonzero')
+        for selection in ('all_slots', 'host_noise'):
+            spec = mod.spec_from_mapping({'run_name': f'arm_{selection}', 'masked_token_selection': selection})
+            cmd = mod.build_train_cmd(spec, out_dir=f'/vol/test/{selection}')
+            self.assertEqual(cmd[cmd.index('--masked-token-selection') + 1], selection)
+            cfg = elaunch.TrainConfig.from_args(etrain.build_arg_parser().parse_args(cmd[3:]), device_type='cuda')
+            self.assertEqual(cfg.masked_token_selection, selection)
+
 
 if __name__ == '__main__':
     unittest.main()

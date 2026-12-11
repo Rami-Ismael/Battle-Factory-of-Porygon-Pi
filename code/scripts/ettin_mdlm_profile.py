@@ -127,6 +127,7 @@ class ProfileConfig:
     weights_mode_batch: int = 256
     weights_mode_reference_batch: int = 64
     ce_chunk_tokens: int = 2048
+    masked_token_selection: str = eobj.DEFAULT_MASKED_TOKEN_SELECTION
     showdown_dir: str | None = None
     with_stack: bool = False
     top_n: int = 20
@@ -543,7 +544,7 @@ def _measure_train_component_breakdown(
     use_pin = device.type == 'cuda' and torch.cuda.is_available()
     phase_timer = DevicePhaseTimer(device, initial_keys=_TRAIN_COMPONENT_KEYS)
     rng = np.random.default_rng(cfg.seed + 91_001)
-    mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 91_002)
+    mask_gen = torch.Generator(device=objective.noise_device).manual_seed(cfg.seed + 91_002)
     step_count = max(1, int(n_steps))
     epoch_acc = eobj.LossAccumulator()
     for s_idx in range(step_count):
@@ -608,7 +609,7 @@ def _profile_train_phase(
     ema_params = tuple(ema_model.parameters())
     use_pin = device.type == 'cuda' and torch.cuda.is_available()
     rng = np.random.default_rng(cfg.seed + 1001)
-    mask_gen = torch.Generator(device=device).manual_seed(cfg.seed + 1002)
+    mask_gen = torch.Generator(device=objective.noise_device).manual_seed(cfg.seed + 1002)
     step_counter = [0]
 
     def _run_steps(n_steps: int) -> None:
@@ -1269,7 +1270,7 @@ def _make_variant_step(
     device = objective.device
     use_pin = device.type == 'cuda' and torch.cuda.is_available()
     rng = np.random.default_rng(seed)
-    mask_gen = torch.Generator(device=device).manual_seed(seed + 1)
+    mask_gen = torch.Generator(device=objective.noise_device).manual_seed(seed + 1)
     ema_params = tuple(ema_model.parameters())
     step_num = [0]
 
@@ -1411,6 +1412,7 @@ def _run_train_variant_benchmark(
             loss_weighting=cfg.loss_weighting,
             use_amp_bf16=use_amp_bf16,
             ce_chunk_tokens=ce_chunk_tokens,
+            masked_token_selection=cfg.masked_token_selection,
         )
         compile_info = eckpt.compile_model(
             model,
@@ -1882,7 +1884,8 @@ def format_profile_markdown(receipt: dict[str, Any]) -> str:
         f"- **Recipe:** `global_attn_every_n_layers={receipt['global_attn_every_n_layers']}`, "
         f"batch size `{receipt['batches']['global_batch']}` (step batch `{receipt['batches']['micro_batch']}`), "
         f"validation batch `{receipt['batches']['val_batch']}`, legality batch `{receipt['batches']['legality_batch']}`, "
-        f"`ce_chunk_tokens={acc.get('ce_chunk_tokens', 0)}`, `torch_compile={acc.get('torch_compile', False)}`",
+        f"`ce_chunk_tokens={acc.get('ce_chunk_tokens', 0)}`, `torch_compile={acc.get('torch_compile', False)}`, "
+        f"masked tokens found by `{acc.get('masked_token_selection', eobj.DEFAULT_MASKED_TOKEN_SELECTION)}`",
     ]
     if summary['phases_ranked']:
         lines += [
@@ -2297,6 +2300,7 @@ def run_profile(
         loss_weighting=cfg.loss_weighting,
         use_amp_bf16=use_amp,
         ce_chunk_tokens=cfg.ce_chunk_tokens,
+        masked_token_selection=cfg.masked_token_selection,
     )
     spec = edata.ETTIN_SCALES[cfg.scale]
     optimizer = etrain.build_optimizer(net, lr=spec.peak_lr, weight_decay=0.01, beta2=0.98)
@@ -2359,6 +2363,7 @@ def run_profile(
         'sparse_masked_decode': True,
         'vectorized_decode_sampling': True,
         'ce_chunk_tokens': int(cfg.ce_chunk_tokens),
+        'masked_token_selection': str(cfg.masked_token_selection),
         'sdpa_unpadded_fast_path': eckpt.supports_unpadded_sdpa_fast_path(net),
         'torch_compile': bool(compile_info['compiled']),
         'torch_compile_reason': str(compile_info['reason']),
@@ -2522,6 +2527,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                    help='Batch size for the --weights-mode-sweep arms on the eager model with full cross-entropy, '
                    "matching #620's precision sweep (0 skips them)")
     p.add_argument('--ce-chunk-tokens', type=int, default=2048)
+    p.add_argument('--masked-token-selection', choices=eobj.MASKED_TOKEN_SELECTIONS,
+                   default=eobj.DEFAULT_MASKED_TOKEN_SELECTION,
+                   help='How a training step finds masked tokens (#628): nonzero = GPU noise + torch.nonzero (one '
+                   'sync per batch); all_slots = GPU noise, score all 324 slots (no sync, ~2x LM-head tokens); '
+                   'host_noise = CPU noise, host-built indices (no sync, different masks per seed)')
     p.add_argument('--showdown-dir', default=None)
     p.add_argument('--with-stack', action='store_true')
     p.add_argument('--top-n', type=int, default=20)
@@ -2591,6 +2601,7 @@ def config_from_args(args: argparse.Namespace) -> ProfileConfig:
         weights_mode_batch=int(args.weights_mode_batch),
         weights_mode_reference_batch=int(args.weights_mode_reference_batch),
         ce_chunk_tokens=int(args.ce_chunk_tokens),
+        masked_token_selection=str(args.masked_token_selection),
         showdown_dir=args.showdown_dir,
         with_stack=bool(args.with_stack),
         top_n=int(args.top_n),

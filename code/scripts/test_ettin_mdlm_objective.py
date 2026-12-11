@@ -1,6 +1,7 @@
 """Interface-level CPU-only tests for `EttinMdlmObjective`, `compute_mdlm_loss`, and `#559` probes."""
 from __future__ import annotations
 
+import contextlib
 import inspect
 import re
 import sys
@@ -924,6 +925,119 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         cand = obj.evaluate_val(model, val_x, val_w, batch_size=1, strata_t=(0.0005, 0.5), use_cache=True)
         self.assertAlmostEqual(float(cand['loss']), float(ref['loss']), delta=1e-6)
         self.assertEqual(cand['masked_count'], ref['masked_count'])
+
+    def _step_with_selection(
+        self,
+        selection: str,
+        step_batch: edata.EttinBatch,
+        base_state: dict[str, torch.Tensor],
+        *,
+        ce_chunk_tokens: int,
+        micro_batch: int,
+        mask_mix: tuple[float, float, float] = eobj.DEFAULT_MASK_MIX,
+        fixed_t: float | None = None,
+        profile: bool = False,
+    ) -> tuple[eobj.StepResult, dict[str, Any], nn.Module, int]:
+        model = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
+        eckpt.enforce_model_invariants(model)
+        model.load_state_dict(base_state)
+        obj = eobj.EttinMdlmObjective(
+            self.batcher, device='cpu', ce_chunk_tokens=ce_chunk_tokens,
+            mask_mix=mask_mix, masked_token_selection=selection,
+        )
+        acc = eobj.LossAccumulator()
+        gen = torch.Generator(device=obj.noise_device).manual_seed(2026)
+        ctx = torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) if profile else None
+        with ctx if ctx is not None else contextlib.nullcontext():
+            res = obj.accumulate_step(
+                model, step_batch, micro_batch=micro_batch, generator=gen, acc=acc,
+                backward=True, track_strata=True, fixed_t=fixed_t, materialize_metrics=False,
+            )
+        nonzero_calls = (
+            sum(int(ev.count) for ev in ctx.key_averages() if ev.key == 'aten::nonzero') if ctx is not None else -1
+        )
+        return res, acc.finalize(), model, nonzero_calls
+
+    def test_static_masked_token_selections_match_nonzero_with_zero_nonzero_calls(self) -> None:
+        """`all_slots` and `host_noise` (#628) reproduce the `nonzero` loss, strata, and gradients without `nonzero`."""
+        rows_x = np.stack([_synthetic_row(self.vocab, offset=i) for i in range(8)], axis=0)
+        rows_w = np.linspace(0.2, 0.8, 8, dtype=np.float32)
+        step_batch, _, _ = self.batcher.assemble(rows_x, rows_w)
+        torch.manual_seed(31)
+        base = _TinyModel(vocab_size=len(self.tok), dim=16, pad_id=self.tok.pad_token_id)
+        eckpt.enforce_model_invariants(base)
+        base_state = {k: v.clone() for k, v in base.state_dict().items()}
+
+        # On CPU every selection draws from the same CPU generator, so all three see identical masks.
+        # Each case lists ce_chunk_tokens, micro_batch, mask_mix and fixed_t.
+        cases: tuple[tuple[int, int, tuple[float, float, float], float | None], ...] = (
+            (0, 8, eobj.DEFAULT_MASK_MIX, None),
+            (64, 8, eobj.DEFAULT_MASK_MIX, None),
+            (64, 3, eobj.DEFAULT_MASK_MIX, None),
+            (64, 4, eobj.PHASE_BUNDLE_MASK_MIX, None),
+            (64, 4, eobj.DEFAULT_MASK_MIX, 1.0),
+        )
+        for chunk, micro, mix, fixed_t in cases:
+            kw: dict[str, Any] = {
+                'ce_chunk_tokens': chunk, 'micro_batch': micro, 'mask_mix': mix, 'fixed_t': fixed_t, 'profile': True,
+            }
+            res_ref, fin_ref, m_ref, nz_ref = self._step_with_selection('nonzero', step_batch, base_state, **kw)
+            self.assertTrue(res_ref.finite)
+            self.assertGreater(nz_ref, 0, f'{kw}: baseline should still use nonzero')
+            for selection in ('all_slots', 'host_noise'):
+                tag = f'{selection} {kw}'
+                res, fin, m_new, nz = self._step_with_selection(selection, step_batch, base_state, **kw)
+                self.assertTrue(res.finite, tag)
+                self.assertEqual(nz, 0, f'{tag}: aten::nonzero calls')
+                self._assert_loss_dict_parity(fin, fin_ref, tol=1e-6, tag=tag)
+                for (name, p_new), (_, p_ref) in zip(m_new.named_parameters(), m_ref.named_parameters(), strict=True):
+                    g_new, g_ref = p_new.grad, p_ref.grad
+                    assert g_new is not None and g_ref is not None, f'{tag}: {name}'
+                    self.assertTrue(
+                        torch.allclose(g_new, g_ref, atol=1e-6, rtol=1e-5),
+                        f'{tag}: grad {name} max diff {float((g_new - g_ref).abs().max())}',
+                    )
+
+        # Zero masked tokens (t = 0): zero loss, zero counts, zero (not missing) gradients.
+        for selection in ('all_slots', 'host_noise'):
+            res0, fin0, m0, nz0 = self._step_with_selection(
+                selection, step_batch, base_state, ce_chunk_tokens=64, micro_batch=4, fixed_t=0.0, profile=True,
+            )
+            self.assertTrue(res0.finite)
+            self.assertEqual(nz0, 0)
+            self.assertEqual(fin0['masked_count'], 0)
+            self.assertEqual(fin0['loss'], 0.0)
+            for name, param in m0.named_parameters():
+                grad = param.grad
+                assert grad is not None, f'{selection}: {name}'
+                self.assertEqual(float(grad.abs().max()), 0.0, f'{selection}: {name}')
+
+    def test_host_noise_tokens_pad_to_whole_lm_head_chunks(self) -> None:
+        masked = torch.tensor([[True, False, True], [False, True, False]])
+        labels = torch.tensor([[5, -100, 7], [-100, 9, -100]])
+        slot_pad = torch.tensor([[False, False, True], [False, False, False]])
+        tokens = eobj._host_masked_tokens(masked, labels, slot_pad, pad_multiple=4, device=torch.device('cpu'), pin=False)
+        self.assertEqual(tokens.size, 4)
+        self.assertEqual(tokens.row_idx.tolist()[:3], [0, 0, 1])
+        self.assertEqual(tokens.col_idx.tolist()[:3], [0, 2, 1])
+        coords = list(zip(tokens.row_idx.tolist(), tokens.col_idx.tolist(), strict=True))
+        self.assertEqual(len(set(coords)), len(coords), 'padding entries must not share a position')
+        self.assertEqual(tokens.labels.tolist(), [5, 7, 9, eobj.IGNORE_LABEL])
+        self.assertEqual(tokens.is_pad.tolist(), [False, True, False, False])
+        assert tokens.valid is not None
+        self.assertEqual(tokens.valid.tolist(), [True, True, True, False])
+        exact = eobj._host_masked_tokens(masked, labels, slot_pad, pad_multiple=3, device=torch.device('cpu'), pin=False)
+        self.assertEqual(exact.size, 3)
+        self.assertIsNone(exact.valid)
+
+    def test_host_noise_rejects_a_generator_on_the_training_device(self) -> None:
+        if not torch.backends.mps.is_available() and not torch.cuda.is_available():
+            self.skipTest('needs a non-CPU device')
+        dev = 'cuda' if torch.cuda.is_available() else 'mps'
+        obj = eobj.EttinMdlmObjective(self.batcher, device=dev, masked_token_selection='host_noise')
+        self.assertEqual(obj.noise_device.type, 'cpu')
+        with self.assertRaisesRegex(ValueError, 'noise_device'):
+            obj._draw_step_noise(2, self.batcher.seq_len, generator=torch.Generator(device=dev), fixed_t=None)
 
 
 if __name__ == '__main__':

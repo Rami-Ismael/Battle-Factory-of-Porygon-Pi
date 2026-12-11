@@ -126,6 +126,7 @@ class ModalRunSpec:
     weights_mode: str = 'fp32'
     compile_model: bool = True
     ce_chunk_tokens: int = 2048
+    masked_token_selection: str = 'nonzero'
     legality_teams: int = 64
     legality_steps: int = 324
     unguided_legality_teams: int = 64
@@ -243,6 +244,16 @@ def build_preflight_cmd(spec: ModalRunSpec, *, out_dir: str) -> list[str]:
     ]
 
 
+def _non_default_step_flags(spec: ModalRunSpec) -> list[str]:
+    """Trainer flags for weight precision and masked-token selection, emitted only when they leave the default."""
+    flags: list[str] = []
+    if spec.weights_mode != 'fp32':
+        flags += ['--weights-mode', spec.weights_mode]
+    if spec.masked_token_selection != 'nonzero':
+        flags += ['--masked-token-selection', spec.masked_token_selection]
+    return flags
+
+
 def build_train_cmd(
     spec: ModalRunSpec,
     *,
@@ -295,8 +306,7 @@ def build_train_cmd(
     ]
     if spec.guided_legality_mode == 'stride' and spec.guided_legality_every is not None:
         cmd += ['--guided-legality-every', str(int(spec.guided_legality_every))]
-    if spec.weights_mode != 'fp32':
-        cmd += ['--weights-mode', spec.weights_mode]
+    cmd += _non_default_step_flags(spec)
     if spec.reader_name:
         cmd += ['--reader-name', spec.reader_name]
     if spec.min_lr is not None:
@@ -557,6 +567,7 @@ if modal is not None:
         weights_mode: str = 'fp32',
         compile_model: bool = True,
         ce_chunk_tokens: int = 2048,
+        masked_token_selection: str = 'nonzero',
         legality_teams: int = 64,
         legality_steps: int = 324,
         unguided_legality_teams: int = 64,
@@ -592,6 +603,7 @@ if modal is not None:
             weights_mode=weights_mode,
             compile_model=compile_model,
             ce_chunk_tokens=ce_chunk_tokens,
+            masked_token_selection=masked_token_selection,
             legality_teams=legality_teams,
             legality_steps=legality_steps,
             unguided_legality_teams=unguided_legality_teams,
