@@ -1,11 +1,17 @@
 """Run: /tmp/vgc-pilot/.venv/bin/python scripts/test_matchup_db.py  (no battles; fake runner)."""
-import random, sqlite3, sys, tempfile, unittest
+import json, random, sqlite3, sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import matchup_db as M
 
-POOL = sorted(M.POOL_DIR.glob("MB*.txt"))[:6]
+# Each team omits a different species so the opponent-grouping tests start with distinct keys.
+SPECIES = ("Garchomp", "Gyarados", "Tyranitar", "Gengar", "Dragonite", "Arcanine", "Raichu")
+TEAM_PASTES = [
+    "\n\n".join(f"{species}\n- Protect\n- Substitute" for species in SPECIES if species != omitted)
+    for omitted in SPECIES[:6]
+]
 
 def reorder(paste):
     blocks = paste.strip().split("\n\n")[::-1]
@@ -25,20 +31,28 @@ def fake_runner(con, jobs, seed=None):
     res = [(j["row"], c, *(lambda w: (w, 1 - w, 0))(int(rng.random() < .5))) for j in jobs for c in j["schedule"]]
     return res, 0, 0.0
 
-class MatchupDBTest(unittest.TestCase):
+class MatchupFixture(unittest.TestCase):
+    """A temporary database with six test teams, a policy, and the first four teams as 'top50'."""
     def setUp(self):
         self.d = tempfile.TemporaryDirectory()
+        # The synthetic pool has no held-out teams. Keep the real database lookup.
+        heldout = mock.patch.object(M.H, "identities", return_value=frozenset())
+        heldout.start()
+        self.addCleanup(heldout.stop)
         M.PASTES = Path(self.d.name) / "pastes"
         self.con = M.connect(Path(self.d.name) / "t.sqlite")
         self.pid = M.get_policy(self.con, "p", "p", "sim")
-        self.ids = [M.add_team(self.con, f.read_text(), "test")[0] for f in POOL]
+        self.ids = [M.add_team(self.con, paste, "test")[0] for paste in TEAM_PASTES]
         with self.con:
             for t in self.ids[:4]: self.con.execute("INSERT INTO team_set VALUES ('top50', ?, 1)", (t,))
     def tearDown(self):
         self.con.close(); self.d.cleanup()
 
+
+class MatchupDBTest(MatchupFixture):
+
     def test_canonical_form_ignores_order_nicknames_and_neutral_spelling(self):
-        p = POOL[0].read_text()
+        p = TEAM_PASTES[0]
         self.assertEqual(M.canonical_paste(p), M.canonical_paste(reorder(p)))
         first_move = p.split("\n- ", 1)[1].splitlines()[0]
         changed = p.replace(f"- {first_move}", "- Helping Hand", 1)
@@ -46,7 +60,7 @@ class MatchupDBTest(unittest.TestCase):
         self.assertNotEqual(M.canon_hash(M.canonical_paste(p)), M.canon_hash(M.canonical_paste(changed)))
 
     def test_duplicate_paste_maps_to_the_same_team(self):
-        tid, created = M.add_team(self.con, reorder(POOL[0].read_text()), "test")
+        tid, created = M.add_team(self.con, reorder(TEAM_PASTES[0]), "test")
         self.assertEqual((tid, created), (self.ids[0], False))
 
     def test_cells_store_one_pair_and_read_both_directions(self):
@@ -93,6 +107,103 @@ class MatchupDBTest(unittest.TestCase):
         jobs = M.jobs_for(self.con, [(self.ids[0], self.ids[1], 2), (self.ids[0], self.ids[2], 2), (self.ids[0], self.ids[3], 2)])
         self.assertEqual(len(jobs), 2)
         for j in jobs: self.assertFalse({self.ids[1], self.ids[2]} <= set(j["schedule"]))
+
+
+class SubsetTest(MatchupFixture):
+    """`matchup_db.py subset`: a small private database holding chosen teams plus whole team sets (#653 T1)."""
+    def setUp(self):
+        super().setUp()
+        self.source_path = Path(self.d.name) / "t.sqlite"
+        self.out_path = Path(self.d.name) / "arm" / "labels.sqlite"
+        with self.con:
+            self.con.execute("INSERT INTO team_set VALUES ('other_set', ?, 1)", (self.ids[4],))
+            for team_id in self.ids:
+                self.con.execute("INSERT INTO team_source VALUES ('test', ?, ?, NULL, NULL, NULL, NULL)",
+                                 (f"source-{team_id}", team_id))
+        M.record(self.con, self.pid, [(self.ids[4], self.ids[0], 3, 1, 0)])
+        self.con.commit()
+
+    def rows(self, path, sql):
+        connection = sqlite3.connect(path)
+        try:
+            return connection.execute(sql).fetchall()
+        finally:
+            connection.close()
+
+    def test_copies_chosen_teams_and_set_members_with_unchanged_ids_and_nothing_else(self):
+        chosen_team = self.ids[5]
+        summary = M.subset(self.source_path, [chosen_team], ["top50"], self.out_path)
+        expected_ids = sorted([*self.ids[:4], chosen_team])
+        self.assertEqual(summary["teams"], len(expected_ids))
+        team_sql = "SELECT * FROM team ORDER BY team_id"
+        self.assertEqual(self.rows(self.out_path, team_sql),
+                         [r for r in self.rows(self.source_path, team_sql) if r[0] in expected_ids])
+        self.assertEqual([r[0] for r in self.rows(self.out_path, "SELECT team_id FROM team_source ORDER BY team_id")],
+                         expected_ids)
+        self.assertEqual(self.rows(self.out_path, "SELECT set_name, team_id, weight FROM team_set ORDER BY team_id"),
+                         [("top50", t, 1.0) for t in self.ids[:4]])
+        for table in ("policy", "cell", "batch", "contribution"):
+            self.assertEqual(self.rows(self.out_path, f"SELECT COUNT(*) FROM {table}"), [(0,)], table)
+        self.assertEqual(self.rows(self.out_path, "SELECT value FROM meta WHERE key='format_id'"),
+                         self.rows(self.source_path, "SELECT value FROM meta WHERE key='format_id'"))
+        self.assertEqual(self.rows(self.out_path, "SELECT name, sql FROM sqlite_master ORDER BY name"),
+                         self.rows(self.source_path, "SELECT name, sql FROM sqlite_master ORDER BY name"))
+
+    def test_source_is_left_unchanged(self):
+        before = self.rows(self.source_path, "SELECT COUNT(*) FROM team")
+        M.subset(self.source_path, [self.ids[5]], ["top50"], self.out_path)
+        self.assertEqual(self.rows(self.source_path, "SELECT COUNT(*) FROM team"), before)
+        self.assertEqual(self.rows(self.source_path, "SELECT COUNT(*) FROM cell"), [(1,)])
+
+    def test_refuses_an_existing_out_and_keeps_it(self):
+        self.out_path.parent.mkdir(parents=True)
+        self.out_path.write_text("keep me")
+        with self.assertRaises(FileExistsError):
+            M.subset(self.source_path, [self.ids[5]], ["top50"], self.out_path)
+        self.assertEqual(self.out_path.read_text(), "keep me")
+
+    def test_missing_source_is_an_error_and_is_not_created(self):
+        missing = Path(self.d.name) / "missing.sqlite"
+        with self.assertRaises(sqlite3.OperationalError):
+            M.subset(missing, [self.ids[5]], ["top50"], self.out_path)
+        self.assertFalse(missing.exists())
+        self.assertFalse(self.out_path.exists())
+
+    def test_unknown_team_or_empty_set_is_an_error_and_leaves_no_out(self):
+        with self.assertRaises(ValueError):
+            M.subset(self.source_path, [max(self.ids) + 1000], ["top50"], self.out_path)
+        self.assertFalse(self.out_path.exists())
+        with self.assertRaises(ValueError):
+            M.subset(self.source_path, [self.ids[5]], ["no_such_set"], self.out_path)
+        self.assertFalse(self.out_path.exists())
+
+    def test_a_connect_that_fails_partway_leaves_no_out_or_wal_files(self):
+        self.out_path.parent.mkdir(parents=True)
+        partial_files = [Path(f"{self.out_path}{suffix}") for suffix in ("", "-wal", "-shm")]
+
+        def connect_that_fails_partway(path, **keywords):
+            for partial in partial_files: partial.write_bytes(b"partial")   # created, then the schema step fails
+            raise sqlite3.OperationalError("disk I/O error")
+        with mock.patch.object(M, "connect", connect_that_fails_partway):
+            with self.assertRaises(sqlite3.OperationalError):
+                M.subset(self.source_path, [self.ids[5]], ["top50"], self.out_path)
+        self.assertEqual([partial for partial in partial_files if partial.exists()], [])
+
+    def test_team_ids_read_from_pilot_teams_json_or_a_comma_list(self):
+        pilot_teams = Path(self.d.name) / "pilot_teams.json"
+        pilot_teams.write_text(json.dumps({"seed": 1, "n": 2, "team_ids": [self.ids[5], self.ids[4]]}))
+        self.assertEqual(M.subset_team_ids(str(pilot_teams)), [self.ids[5], self.ids[4]])
+        self.assertEqual(M.subset_team_ids(f"{self.ids[5]},{self.ids[4]}"), [self.ids[5], self.ids[4]])
+
+    def test_command_line_writes_out_without_opening_the_default_database(self):
+        untouched_db = Path(self.d.name) / "default.sqlite"
+        pilot_teams = Path(self.d.name) / "pilot_teams.json"
+        pilot_teams.write_text(json.dumps({"team_ids": [self.ids[5]]}))
+        M.main(["--db", str(untouched_db), "subset", "--from", str(self.source_path), "--teams", str(pilot_teams),
+                "--sets", "top50", "--out", str(self.out_path)])
+        self.assertFalse(untouched_db.exists())
+        self.assertEqual(self.rows(self.out_path, "SELECT COUNT(*) FROM team"), [(5,)])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
