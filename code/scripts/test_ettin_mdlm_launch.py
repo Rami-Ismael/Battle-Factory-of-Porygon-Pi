@@ -19,7 +19,7 @@ import json
 import sys
 import tempfile
 import unittest
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from unittest import mock
 from pathlib import Path
 from typing import Any
@@ -45,6 +45,7 @@ _RUNTIME_LAYOUT_FIELDS = frozenset({
     'table_path', 'out_dir', 'device', 'amp_bf16', 'resume', 'showdown_dir',
     'micro_batch', 'val_batch', 'legality_batch',
     'auto_batch', 'auto_batch_fields', 'target_vram_frac', 'vram_receipt_path',
+    'micro_batch_overrides_receipt',
 })
 
 _EXPLICIT_NON_CLI_FIELDS = frozenset({
@@ -633,6 +634,134 @@ class ReceiptStatusContractTest(unittest.TestCase):
             self.assertTrue(st.valid)
             self.assertFalse(st.batches_reusable)
 
+
+
+class MicroBatchOverrideTest(unittest.TestCase):
+    """Supervisor `--micro-batch N` replaces the receipt's micro batch without touching receipt validity."""
+
+    _BASE_ARGV = (
+        '--session', 's', '--bundle', '/tmp/bundle.tar.gz', '--runs-root', '/tmp/runs',
+        '--scale', '17m', '--global-batch', '512', '--weights-mode', 'bf16_master',
+    )
+
+    @staticmethod
+    def _receipt_512() -> dict[str, Any]:
+        rec = {
+            **_valid_receipt()['recommended_batches'],
+            'global_batch': 512, 'micro_batch': 256, 'micro_batch_vram_pct': 70.0,
+            'probes': {
+                'micro_batch': [
+                    {'batch_size': 128, 'fits_target': True, 'oom': False, 'vram_pct': 40.0},
+                    {'batch_size': 256, 'fits_target': True, 'oom': False, 'vram_pct': 70.0},
+                    {'batch_size': 512, 'fits_target': False, 'oom': True, 'vram_pct': None},
+                ],
+                'legality_batch': [{'batch_size': 16}, {'batch_size': 48}],
+            },
+        }
+        return _valid_receipt(global_attn_every_n_layers=3, recommended_batches=rec)
+
+    def _launch(self, *extra: str) -> tuple[Any, EttinLaunch]:
+        args = colab_sup.build_arg_parser().parse_args([*self._BASE_ARGV, *extra])
+        return args, EttinLaunch.for_colab_vm(
+            TrainConfig.from_args(args), wandb_group=args.wandb_group, micro_batch_override=args.micro_batch,
+        )
+
+    def _train_cmd(self, launch: EttinLaunch, gpu: str = 'NVIDIA L4') -> list[str]:
+        return launch.train_cmd(
+            preflight_receipt=self._receipt_512(), live_gpu_name=gpu,
+            receipt_path='/content/outputs/cuda_preflight_17m.json',
+            bundle_sha256='sha_bundle_ok', require_valid_receipt=True,
+        )
+
+    @staticmethod
+    def _parse(cmd: list[str]) -> TrainConfig:
+        return TrainConfig.from_args(etrain.build_arg_parser().parse_args(cmd[3:]), device_type='cuda')
+
+    def test_omitted_flag_keeps_receipt_batches_and_command_unchanged(self) -> None:
+        args, launch = self._launch()
+        self.assertEqual((args.micro_batch, launch.micro_batch_override), (0, 0))
+        self.assertEqual(launch.config.micro_batch, edata.ETTIN_SCALES['17m'].default_micro_batch)
+        legacy = EttinLaunch.for_colab_vm(TrainConfig.from_args(args), wandb_group=args.wandb_group)
+        self.assertEqual(launch, legacy)
+        cmd = self._train_cmd(launch)
+        self.assertEqual(cmd[-9:], [
+            '--micro-batch', '256', '--val-batch', '96', '--legality-batch', '48',
+            '--no-auto-batch', '--vram-receipt', '/content/outputs/cuda_preflight_17m.json',
+        ])
+        self.assertNotIn('--micro-batch-overrides-receipt', cmd)
+        status = launch.check_receipt(self._receipt_512(), gpu_name='NVIDIA L4', bundle_sha256='sha_bundle_ok')
+        self.assertIn('micro=256 (70.0%)', status.batch_summary)
+        parsed = self._parse(cmd)
+        self.assertFalse(parsed.micro_batch_overrides_receipt)
+
+    def test_explicit_override_renders_into_trainer_command_and_keeps_receipt_valid(self) -> None:
+        _, plain = self._launch()
+        _, launch = self._launch('--micro-batch', '512')
+        self.assertEqual(launch.micro_batch_override, 512)
+        receipt = self._receipt_512()
+        status = launch.check_receipt(receipt, gpu_name='NVIDIA L4', bundle_sha256='sha_bundle_ok')
+        self.assertTrue(status.valid)
+        self.assertTrue(status.batches_reusable)
+        self.assertEqual(status.batches, (256, 96, 48))
+        self.assertIn('micro=512 (explicit --micro-batch override, not covered by the preflight probe', status.batch_summary)
+        self.assertIn('largest fitting probe 256', status.batch_summary)
+        self.assertEqual(status.preview_digest, plain.check_receipt(receipt).preview_digest)
+
+        cmd = self._train_cmd(launch)
+        self.assertEqual(cmd[-10:], [
+            '--micro-batch', '512', '--val-batch', '96', '--legality-batch', '48',
+            '--no-auto-batch', '--vram-receipt', '/content/outputs/cuda_preflight_17m.json',
+            '--micro-batch-overrides-receipt',
+        ])
+        self.assertEqual(cmd[cmd.index('--weights-mode') + 1], 'bf16_master')
+        parsed = self._parse(cmd)
+        self.assertEqual((parsed.global_batch, parsed.micro_batch, parsed.val_batch, parsed.legality_batch), (512, 512, 96, 48))
+        self.assertFalse(parsed.auto_batch)
+        self.assertEqual(parsed.auto_batch_fields, ())
+        self.assertTrue(parsed.micro_batch_overrides_receipt)
+        self.assertEqual(_recipe_dict(parsed), _recipe_dict(launch.config))
+
+        # The trainer accepts the receipt for val/legality and records the override instead of failing.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'cuda_preflight_17m.json'
+            path.write_text(json.dumps(receipt))
+            loaded = etrain._load_active_vram_receipt(replace(parsed, vram_receipt_path=str(path)), strict=True)
+            assert loaded is not None
+            self.assertEqual(loaded['source'], 'preflight_receipt')
+            self.assertEqual(loaded['explicit_batch_overrides'], {'micro_batch': {'active': 512, 'receipt': 256}})
+            # Without the override marker the strict receipt guard still rejects the mismatch.
+            with self.assertRaises(ValueError):
+                etrain._load_active_vram_receipt(
+                    replace(parsed, vram_receipt_path=str(path), micro_batch_overrides_receipt=False), strict=True,
+                )
+            # A stale val batch is still caught with the override on.
+            with self.assertRaises(ValueError):
+                etrain._load_active_vram_receipt(replace(parsed, vram_receipt_path=str(path), val_batch=32), strict=True)
+
+        # Override equal to the receipt's recommendation is a plain receipt reuse.
+        _, same = self._launch('--micro-batch', '256')
+        self.assertNotIn('--micro-batch-overrides-receipt', self._train_cmd(same))
+
+        # GPU changed: live --auto-batch tunes val/legality only and leaves the explicit micro batch alone.
+        fallback = self._train_cmd(launch, gpu='NVIDIA A100-SXM4-40GB')
+        self.assertEqual(fallback[fallback.index('--micro-batch') + 1], '512')
+        self.assertIn('--auto-batch', fallback)
+        fb_parsed = self._parse(fallback)
+        self.assertEqual(fb_parsed.micro_batch, 512)
+        self.assertTrue(fb_parsed.auto_batch)
+        self.assertEqual(fb_parsed.auto_batch_fields, ('val_batch', 'legality_batch'))
+
+    def test_non_divisor_override_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, r'--micro-batch 384 must exactly divide --global-batch 512'):
+            self._launch('--micro-batch', '384')
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = [*self._BASE_ARGV, '--micro-batch', '384']
+            argv[argv.index('--runs-root') + 1] = tmp
+            with self.assertRaisesRegex(ValueError, 'must exactly divide'):
+                colab_sup.main(argv)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            colab_sup.build_arg_parser().parse_args([*self._BASE_ARGV, '--micro-batch', '-4'])
 
 _OFF_COLAB_LEGACY_IMPORTS = frozenset({
     'asked_vs_got',

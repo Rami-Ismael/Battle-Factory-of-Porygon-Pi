@@ -286,3 +286,27 @@ Added after the verdict at the owner's request ("Why not use full bfloat16"), so
 | bfloat16 weights, AdamW state and EMA (unsafe diagnostic) | 0.35528 | 1,025 | 50.0% | +3.00 (−0.06 to +6.06) | 0.1488 | 175.7 | 9.2 GB |
 
 It fails check 3 (the interval reaches past +5), sits beside the nearest-rounding control, and is no faster than the master copy (174.2 s). Its `val_loss` moved 0.00842 from the start, 56% of the control's 0.01504. The verdict is unchanged.
+
+## Batch size 512 quality test
+
+Added 2026-12-11 at the owner's request, after the timing sweep showed batch size 512 takes the same time per pass. Runs repeat the parity recipe (5-pass cooldown, same data, 2,048 unguided teams) with `--global-batch 512` and `--weights-mode bf16_master`, at the cooldown's learning rate (3e-4) and at 1.41 times it (4.24e-4).
+
+The first pair (`enc_mdlm_full_17m_bf16w_b512_lr300`, `enc_mdlm_full_17m_bf16w_b512_lr424`) trained with gradient accumulation, two halves of 256 per step: the memory tuner probes with float32 weights, where 512 in one step runs out of memory on the L4. The owner asked for no gradient accumulation, so the supervisor gained a `--micro-batch` flag and the pair was rerun with 512 in one step (`enc_mdlm_full_17m_bf16w_b512_single_lr300`, `enc_mdlm_full_17m_bf16w_b512_single_lr424`).
+
+| Run | Batch size | Batch per optimizer step | Learning rate | Illegal share, 2,048 teams | Difference from pooled float32 control, 95% interval | Validation loss after 5 passes | Training seconds per pass | Peak reserved GPU memory |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Float32 weights (control, pooled) | 256 | 256 | 3e-4 | 47.05% | | 0.36190 | 199.0 | 10.7 GB |
+| Master weights | 256 | 256 | 3e-4 | 45.80% (938) | −1.25 (−4.30 to +1.81) | 0.36194 | 174.2 | 9.4 GB (42%) |
+| Master weights, gradient accumulation | 512 | 2 × 256 | 3e-4 | 46.39% (950) | −0.66 (−3.71 to +2.39) | 0.36000 | 177.1 | 10.4 GB (46%) |
+| Master weights, gradient accumulation | 512 | 2 × 256 | 4.24e-4 | 46.24% (947) | −0.81 (−3.86 to +2.25) | 0.36178 | 183.4 | 10.4 GB (46%) |
+| Master weights, no gradient accumulation | 512 | 512 | 3e-4 | 48.05% (984) | +1.00 (−2.06 to +4.06) | 0.36001 | 172.0 | 18.6 GB (82%) |
+| Master weights, no gradient accumulation | 512 | 512 | 4.24e-4 | 47.85% (980) | +0.81 (−2.25 to +3.86) | 0.36178 | 174.4 | 18.6 GB (82%) |
+
+- Legality: every batch size 512 run ends below the +5 point bound. The two runs without gradient accumulation sit 1.6 points above the two accumulated runs and 2.1 to 2.3 points above batch size 256. A gap that size between two runs of 2,048 teams has a 95% interval of about ±3 points, and the two float32 control runs differ by 1.4, so it is not a detected difference.
+- Accumulated and single-step runs reach the same validation loss to four decimals (0.36000 and 0.36001; 0.36178 and 0.36178). The weights are near identical, so the 1.6-point legality gap is sampling noise from tiny weight differences, not a training effect.
+- Learning rate: multiplying by 1.41 brings validation loss back to the batch size 256 value. Legality is the same at both rates.
+- Time and memory: 512 in one step takes 172 to 174 seconds per pass, the same as batch size 256 (174.2), and uses 82% of the L4's memory.
+
+Owner decision, 2026-12-11: train at batch size 512 in one step, no gradient accumulation. The owner's reasons: it is slightly faster (172.0 against 174.2 seconds per pass at 3e-4, about 1%) and it reaches a lower validation loss (0.36001 against 0.36194). The illegal share is 2.1 to 2.3 points higher than at batch size 256, inside the ±3 point noise between two runs. A batch size 512 run on the L4 needs `--global-batch 512 --micro-batch 512 --weights-mode bf16_master`; without `--micro-batch 512` the memory tuner falls back to gradient accumulation.
+
+Reading: batch size 512 is safe for legality in this cooldown; the speed and validation loss gains are small. Limits: one seed per run, a 5-pass cooldown from a trained checkpoint and not a full training run, and no float32 control at batch size 512.

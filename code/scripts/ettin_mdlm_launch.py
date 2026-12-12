@@ -221,9 +221,17 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
         arg_type=_positive_int, default=128, render_policy='always',
     ),
     _KnobSpec(
-        field='micro_batch', flag='--micro-batch', scopes=frozenset({'train'}),
+        field='micro_batch', flag='--micro-batch', scopes=frozenset({'train', 'supervisor'}),
         arg_type=_nonneg_int, default=0, render_policy='never',
-        help='0 uses scale default (32/16/8) or CUDA --auto-batch',
+        help='0 uses scale default (32/16/8) or CUDA --auto-batch. On the Colab supervisor, a positive value '
+             'must divide --global-batch and replaces the preflight receipt micro batch (val/legality batches '
+             'still come from the receipt)',
+    ),
+    _KnobSpec(
+        field='micro_batch_overrides_receipt', flag='--micro-batch-overrides-receipt', scopes=frozenset({'train'}),
+        kind='store_true', default=False, render_policy='never',
+        help='--micro-batch is an explicit override of the --vram-receipt micro batch: validate only the '
+             'val/legality batches against the receipt and record the override in vram_autotune',
     ),
     _KnobSpec(
         field='val_batch', flag='--val-batch', scopes=frozenset({'train'}),
@@ -520,6 +528,7 @@ _LAUNCH_OWNED_CONFIG_FIELDS: frozenset[str] = frozenset({
     'run_name', 'table_path', 'out_dir', 'device', 'amp_bf16', 'resume', 'showdown_dir',
     'micro_batch', 'val_batch', 'legality_batch',
     'auto_batch', 'auto_batch_fields', 'target_vram_frac', 'vram_receipt_path',
+    'micro_batch_overrides_receipt',
 })
 
 
@@ -814,6 +823,7 @@ class TrainConfig:
     auto_batch_fields: tuple[str, ...] = ALL_AUTOBATCH_FIELDS
     target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC
     vram_receipt_path: str | None = None
+    micro_batch_overrides_receipt: bool = False
 
     def effective_end_epoch(self) -> int:
         return self.epochs if self.stop_after_epoch is None else min(self.epochs, int(self.stop_after_epoch))
@@ -1090,21 +1100,47 @@ def _check_receipt_tuning_match(
     return all_reasons, (None if all_reasons else batches)
 
 
+def _micro_override_note(rec: Mapping[str, Any], override: int) -> str:
+    """Describe an explicit `--micro-batch` override against the receipt's micro-batch probes."""
+    probes = rec.get('probes') if isinstance(rec.get('probes'), Mapping) else {}
+    rows = probes.get('micro_batch') if isinstance(probes, Mapping) else None
+    rows = [r for r in (rows or []) if isinstance(r, Mapping)]
+    hit = next((r for r in rows if _strict_int(r.get('batch_size')) == override and r.get('fits_target')), None)
+    if hit is not None:
+        return f'micro={override} (explicit --micro-batch override; preflight probe fit at {hit.get("vram_pct")}%)'
+    fitting = [b for r in rows if r.get('fits_target') and (b := _strict_int(r.get('batch_size'))) is not None]
+    largest = max(fitting) if fitting else rec.get('micro_batch')
+    return (
+        f'micro={override} (explicit --micro-batch override, not covered by the preflight probe; '
+        f'largest fitting probe {largest}, receipt recommended {rec.get("micro_batch")})'
+    )
+
+
 def _format_batch_summary(
     cfg: TrainConfig,
     receipt: Mapping[str, Any] | None,
     *,
     gpu_name: str | None,
     batches: tuple[int, int, int] | None,
+    micro_batch_override: int = 0,
 ) -> str:
     label_gpu = gpu_name or (receipt or {}).get('gpu_name') or 'unknown GPU'
     if batches is not None and isinstance(receipt, Mapping):
         rec = receipt.get('recommended_batches') or {}
+        micro_part = (
+            _micro_override_note(rec, micro_batch_override) if micro_batch_override > 0
+            else f'micro={batches[0]} ({rec.get("micro_batch_vram_pct")}%)'
+        )
         return (
             f'Using preflight-tuned batches for {label_gpu}: '
-            f'micro={batches[0]} ({rec.get("micro_batch_vram_pct")}%), '
+            f'{micro_part}, '
             f'val={batches[1]} ({rec.get("val_batch_vram_pct")}%), '
             f'legality={batches[2]} ({rec.get("legality_batch_vram_pct")}%)'
+        )
+    if micro_batch_override > 0:
+        return (
+            f'Preflight batches not reusable for {label_gpu}; keeping explicit --micro-batch {micro_batch_override} '
+            f'and enabling live --auto-batch for val/legality (target {cfg.target_vram_frac:.0%}).'
         )
     return (
         f'Preflight batches not reusable for {label_gpu}; '
@@ -1168,11 +1204,21 @@ class EttinLaunch:
     device: str = 'cuda'
     amp_bf16: bool = True
     resume: bool = True
+    # >0: trainer micro batch forced to this value instead of the preflight receipt's recommendation.
+    micro_batch_override: int = 0
 
     def __post_init__(self) -> None:
         for attr in ('work_dir', 'out_root', 'python_bin', 'device'):
             if not str(getattr(self, attr)).strip():
                 raise ValueError(f'{attr} must be non-empty')
+        override = int(self.micro_batch_override)
+        if override < 0:
+            raise ValueError(f'micro_batch_override must be >= 0 (0 = use the preflight receipt), got {override}')
+        if override > 0 and int(self.config.global_batch) % override != 0:
+            raise ValueError(
+                f'--micro-batch {override} must exactly divide --global-batch {self.config.global_batch} '
+                f'(gradient accumulation must be a whole number of steps)'
+            )
         if not self.config.run_name:
             spec = edata.ETTIN_SCALES[self.config.scale]
             object.__setattr__(self, 'config', replace(self.config, run_name=spec.arm_code(self.config.init_mode)))
@@ -1184,9 +1230,13 @@ class EttinLaunch:
         *,
         wandb_group: str | None = None,
         python_bin: str = '/usr/bin/python3',
+        micro_batch_override: int = 0,
     ) -> EttinLaunch:
         """Standard detached Google Colab VM layout used by `colab_ettin_supervisor.py`."""
-        return cls(config=config, wandb_group=wandb_group, python_bin=python_bin)
+        return cls(
+            config=config, wandb_group=wandb_group, python_bin=python_bin,
+            micro_batch_override=int(micro_batch_override or 0),
+        )
 
     @classmethod
     def for_colab_notebook(
@@ -1264,6 +1314,7 @@ class EttinLaunch:
     ) -> ReceiptStatus:
         """Audit a CUDA preflight receipt for core validity and GPU-matched batch reuse."""
         digest = _eye_read_preview_digest(receipt)
+        override = int(self.micro_batch_override)
         core_reasons = _check_core_receipt(receipt, bundle_sha256=bundle_sha256)
         if core_reasons:
             return ReceiptStatus(
@@ -1271,17 +1322,23 @@ class EttinLaunch:
                 batches_reusable=False,
                 reasons=tuple(core_reasons),
                 batches=None,
-                batch_summary=_format_batch_summary(self.config, receipt, gpu_name=gpu_name, batches=None),
+                batch_summary=_format_batch_summary(
+                    self.config, receipt, gpu_name=gpu_name, batches=None, micro_batch_override=override,
+                ),
                 preview_digest=digest,
             )
         assert receipt is not None
+        # The receipt is audited on its own recommendation; an explicit micro-batch override is applied
+        # afterwards in `train_cmd` and never makes the receipt invalid or non-reusable.
         tune_reasons, batches = _check_receipt_tuning_match(self.config, receipt, gpu_name=gpu_name)
         return ReceiptStatus(
             valid=True,
             batches_reusable=batches is not None,
             reasons=tuple(tune_reasons),
             batches=batches,
-            batch_summary=_format_batch_summary(self.config, receipt, gpu_name=gpu_name, batches=batches),
+            batch_summary=_format_batch_summary(
+                self.config, receipt, gpu_name=gpu_name, batches=batches, micro_batch_override=override,
+            ),
             preview_digest=digest,
         )
 
@@ -1351,8 +1408,10 @@ class EttinLaunch:
         ])
         if self.resume:
             cmd.append('--resume')
+        override = int(self.micro_batch_override)
         if status.batches_reusable and status.batches is not None:
-            micro_b, val_b, leg_b = status.batches
+            receipt_micro, val_b, leg_b = status.batches
+            micro_b = override if override > 0 else receipt_micro
             cmd.extend([
                 '--micro-batch', str(micro_b),
                 '--val-batch', str(val_b),
@@ -1360,7 +1419,12 @@ class EttinLaunch:
                 '--no-auto-batch',
                 '--vram-receipt', str(receipt_path or self.preflight_receipt_path),
             ])
+            if micro_b != receipt_micro:
+                cmd.append('--micro-batch-overrides-receipt')
         else:
+            if override > 0:
+                # An explicit --micro-batch is excluded from live tuning; only val/legality are auto-tuned.
+                cmd.extend(['--micro-batch', str(override)])
             cmd.extend(['--auto-batch', '--target-vram-frac', str(float(self.config.target_vram_frac))])
         return cmd
 

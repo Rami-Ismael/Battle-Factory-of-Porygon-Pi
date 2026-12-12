@@ -885,10 +885,31 @@ def _monitor_training_loop(
             return False, last_synced_ep
 
 
+def _build_train_cmd(
+    launch: EttinLaunch,
+    receipt: dict[str, Any],
+    gpu_name: str,
+    remote_receipt: str,
+    bundle_sha256: str | None,
+) -> list[str]:
+    if launch.micro_batch_override > 0:
+        status = launch.check_receipt(receipt, gpu_name=gpu_name, bundle_sha256=bundle_sha256)
+        log(f'[{launch.arm}] {status.batch_summary}')
+    return launch.train_cmd(
+        preflight_receipt=receipt,
+        live_gpu_name=gpu_name,
+        receipt_path=remote_receipt,
+        bundle_sha256=bundle_sha256,
+        require_valid_receipt=True,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
     profile_tokens = parse_profile_args(args.profile_args) if args.profile_args is not None else None
-    launch = EttinLaunch.for_colab_vm(TrainConfig.from_args(args), wandb_group=args.wandb_group)
+    launch = EttinLaunch.for_colab_vm(
+        TrainConfig.from_args(args), wandb_group=args.wandb_group, micro_batch_override=args.micro_batch,
+    )
     launch, local_init_checkpoint = resolve_init_checkpoint(launch)
     arm = launch.arm
     runs_root = Path(args.runs_root)
@@ -929,13 +950,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             if state == 'unknown':
                 raise RuntimeError(f'[{arm}] refusing to launch trainer on unknown heartbeat: {hb_line}')
             if state == 'stopped':
-                cmd = launch.train_cmd(
-                    preflight_receipt=receipt,
-                    live_gpu_name=gpu_name,
-                    receipt_path=remote_receipt,
-                    bundle_sha256=bundle_sha256,
-                    require_valid_receipt=True,
-                )
+                cmd = _build_train_cmd(launch, receipt, gpu_name, remote_receipt, bundle_sha256)
                 launched = vm.launch_detached(
                     cmd, log_path=launch.log_path(), cwd=_REMOTE_CODE_DIR,
                     env=launch.cuda_env(wandb_mode='offline'),
