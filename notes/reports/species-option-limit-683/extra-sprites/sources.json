@@ -1,0 +1,198 @@
+{
+ "clawitzer": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/693.png",
+  "sha256": "77e392ecbe94e265c4f499ae23f3dfe478d27c3e83033f29b590bb6b99248fbc"
+ },
+ "pangoro": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/675.png",
+  "sha256": "fbbc650da9b87d0594d57db7279100ca7ddbd5b24097d3445cb8680443c48f1c"
+ },
+ "palafinhero": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10256.png",
+  "sha256": "5c3861b394639eb88f3884fb852cb6bdd12d745eca47ca250367c45f98121ec4"
+ },
+ "gyaradosmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10041.png",
+  "sha256": "45b13d14e572ebe7a9bcd35f81bb2580ad31ecf477ccaa011a63442d3720dfb8"
+ },
+ "abomasnowmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10060.png",
+  "sha256": "14387c16268c70fb75dc5544d4b6059887e2d9e80149b3d7b9451f0521483721"
+ },
+ "alakazammega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10037.png",
+  "sha256": "e76b98794b6d2cff8e96d1c2f797776169fa20c9922cb269ff2e9cb68426f031"
+ },
+ "appletun": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/842.png",
+  "sha256": "48328eda48b6fe3d29275ce6bf348724e55c4d159aac2a501a4a19e6050a43c3"
+ },
+ "ariados": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/168.png",
+  "sha256": "c88765fb65246405c2bf0b0eefaba4aadaec9fa5dfb6e64af5a54c4f8667c2b0"
+ },
+ "audinomega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10069.png",
+  "sha256": "718ce74e21c279bd2479040fa8cb7b8d5f2365097d661a7fe346af44e87692e8"
+ },
+ "avalugg": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/713.png",
+  "sha256": "dfaed7e79c45a8d2486948191e5d9be6c73a0c7603681584ea30709b7ffad7e6"
+ },
+ "bastiodon": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/411.png",
+  "sha256": "5b558d7b16f0b4670d5946f3fc3edd3ad980159f3833c9ae044126a72c17722a"
+ },
+ "beartic": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/614.png",
+  "sha256": "34a1509d482689833bbac5d957a7659ebeed14bfabe666aa2abc1cb2a726ca48"
+ },
+ "castformsunny": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10013.png",
+  "sha256": "8e03470ab427c5c05055bac3c89abc8198e3e67143b83ab726c79b081212a2e5"
+ },
+ "chandeluremega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10291.png",
+  "sha256": "5c7b68623045f342ec513f2b867f724cf5f8c0d0c164a4de5733c79d88020f3f"
+ },
+ "chesnaughtmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10292.png",
+  "sha256": "10d3746ce94226f7a723b9aac8390b21d4c20e541b44f14da3dda47800bd7167"
+ },
+ "clefablemega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10278.png",
+  "sha256": "97231e5bcbb76d22f2e466ca8109dac16bee36afa7470b8d9296301076f8bb4b"
+ },
+ "dedenne": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/702.png",
+  "sha256": "84d27ba9c597c89c16e1606b630ac7dfd834bae5c08a8aa15720d0079d083aaf"
+ },
+ "emboarmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10286.png",
+  "sha256": "5fe2cbfb344ed4ad95a95d72769a1bc34bbf0b163e65b2320747aac21460dadd"
+ },
+ "falinksmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10303.png",
+  "sha256": "2c58d76943010ab1546cdef54dd2876207335d22bd5c11abdefa48ddab52a99b"
+ },
+ "feraligatrmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10283.png",
+  "sha256": "fb70c0614b03674154c852c2253abfb9ab211fcdcaf6da84e9cc178d5f69ca2b"
+ },
+ "garbodor": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/569.png",
+  "sha256": "48477f0b138b440dd5bfd7146b6a99c4b37f7c07ded1bfbbe9c11f3fa0238284"
+ },
+ "gardevoirmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10051.png",
+  "sha256": "bc13da056580b9179d66fef4761b28111cb4f0ad4096e44d76ba7e6bcbb73a63"
+ },
+ "glalie": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/362.png",
+  "sha256": "5a081f3038788c6698a5a31d8653b40987fbe5ceaa5540d3b873b577fbf4a002"
+ },
+ "glaliemega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10074.png",
+  "sha256": "856ecdf9eefbde8cb5504d21d5ec9b9aa30111e17b60f7c30e4cadd1b03d4955"
+ },
+ "gourgeistsmall": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10030.png",
+  "sha256": "611af3323289c1fb1b9beae2a26f0ae85e4a88bab55ef3f13c719a5511ef6faa"
+ },
+ "gourgeistsuper": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10032.png",
+  "sha256": "611af3323289c1fb1b9beae2a26f0ae85e4a88bab55ef3f13c719a5511ef6faa"
+ },
+ "hawluchamega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10300.png",
+  "sha256": "6de16623b3b9f9e070931b4f605307f5752ae77ac72558c3c07db4ef3b9a4964"
+ },
+ "heracrossmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10047.png",
+  "sha256": "c042550696cd16fd590479bb22e10eb7ece93d18d8b9136dd27a74cc89607c9a"
+ },
+ "houndoommega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10048.png",
+  "sha256": "c68db98874b4c5ad1978c6dd29f878835f92dba4d2227f501b3707d38c3ee679"
+ },
+ "lopunnymega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10088.png",
+  "sha256": "ec8ed4f3a4c5823d711960cbe8fc578d575b4aa7d6159b35355fdda04db7ffb5"
+ },
+ "lucariomega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10059.png",
+  "sha256": "3b68b24a79dbe07e091e1415dfa47a50ba3be30858f0a6a699620d294f8ea394"
+ },
+ "luxray": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/405.png",
+  "sha256": "37c047405d80fa40c877785fe6047cb3335ddd651eb8e1c875f639215f76befc"
+ },
+ "malamarmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10297.png",
+  "sha256": "a68022ff62cea0307b446049ddde961afd2958caa5ff270cdd0b391a5764939f"
+ },
+ "manectricmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10055.png",
+  "sha256": "79a5c0ed9334ed4822dba7622fee49b89670441ef09852cce74b22f0912a6a79"
+ },
+ "medichammega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10054.png",
+  "sha256": "c77a5560970329fea6e3d68b6321ee3aadaa3e3166481c583f71027b3a5e25a2"
+ },
+ "morpekohangry": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10187.png",
+  "sha256": "8fa8cf3b261b1d645996dcf1154daabcede2043f576bd4d8f526c22893113b34"
+ },
+ "pikachu": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/25.png",
+  "sha256": "80d30eb1b9f2a05eb4a216d53034e2a0bb16f2619ec43d281f36d601e5819c2c"
+ },
+ "pinsirmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10040.png",
+  "sha256": "99a3deee3ae47e5264913a7b081b85ab9ea528765ade72a2bb886c2b05b0729d"
+ },
+ "polteageist": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/855.png",
+  "sha256": "fb668a8304238c120fc468754c7d12c4bb263fa42a8be8f114c10da618739a31"
+ },
+ "rotomfan": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10011.png",
+  "sha256": "450179913f587a2bdae37148cfe9732dee514c7f0c561251182638e75284f2f0"
+ },
+ "sableyemega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10066.png",
+  "sha256": "a950012cf9a49f16257dae73651ec03c8dcd3c1c6f18ec91cd4ad32ce332133d"
+ },
+ "scolipedemega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10288.png",
+  "sha256": "5d9fe3be17edcebd519004f66b597c9ed518d5155b807af2f752699d33029140"
+ },
+ "scraftymega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10289.png",
+  "sha256": "d16d5a62936b8d0b545cba722e7a2e7087223b7f625fc5efcdcda2009fce8355"
+ },
+ "skarmorymega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10284.png",
+  "sha256": "7daf1e929601496844ef44a92b73a3c30c659f59644a53020d8e1f67f3fac759"
+ },
+ "stunfisk": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/618.png",
+  "sha256": "e156bbb19d4dcbf926bec7dd6a69be58276fb362575939138f11aa754a51852d"
+ },
+ "typhlosion": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/157.png",
+  "sha256": "7be01ad9ddd3cce31c242347af8d9d3bb683cab44ae5fc153a02421348257918"
+ },
+ "venusaurmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10033.png",
+  "sha256": "b161f109d5b70357f535f5b5b76da333256f841ae89bf59e215175d5382d1e5f"
+ },
+ "victreebelmega": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10279.png",
+  "sha256": "0f27bf1fe2026b1d4b370a5c1679590629efbb8c24da694d289e32d77cdf058a"
+ },
+ "zoroark": {
+  "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/571.png",
+  "sha256": "87bd86cfb37036ba1df374be526049c05c58bb68461c8e3c0369216047384017"
+ }
+}

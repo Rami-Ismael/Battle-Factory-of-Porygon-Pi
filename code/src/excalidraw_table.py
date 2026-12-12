@@ -152,10 +152,10 @@ try {
   const elements = convertToExcalidrawElements(skeleton, { regenerateIds: false });
   elements.forEach((element, index) => { element.seed = 7919 + 104729 * index; element.versionNonce = 1 + index; });    // fixed seeds, so the hand-drawn lines are the same on every run
   for (const [theme, dark] of [["light", false], ["dark", true]]) {
-    const svg = await exportToSvg({ elements, appState: { exportBackground: spec.background !== false, viewBackgroundColor: "#ffffff", exportWithDarkMode: dark }, files: {}, exportPadding: 12 });
+    const svg = await exportToSvg({ elements, appState: { exportBackground: spec.background !== false, viewBackgroundColor: "#ffffff", exportWithDarkMode: dark }, files: spec.files || {}, exportPadding: 12 });
     const box = document.createElement("div"); box.id = theme; box.appendChild(svg); document.body.appendChild(box);
   }
-  const scene = { type: "excalidraw", version: 2, source: "excalidraw_table.py", elements, appState: { viewBackgroundColor: "#ffffff", gridSize: null }, files: {} };
+  const scene = { type: "excalidraw", version: 2, source: "excalidraw_table.py", elements, appState: { viewBackgroundColor: "#ffffff", gridSize: null }, files: spec.files || {} };
   const bytes = new TextEncoder().encode(JSON.stringify(scene));
   let binary = ""; bytes.forEach(byte => { binary += String.fromCharCode(byte); });
   document.body.insertAdjacentHTML("beforeend", `<pre id="scene">${btoa(binary)}</pre>`);
@@ -236,10 +236,13 @@ def render_once(spec, folder, name, scale=2, wait=120):
     return written
 
 
-def render_scene(skeleton, folder, name, scale=2, background=True):
+def render_scene(skeleton, folder, name, scale=2, background=True, images=None):
     """Draw a free-form scene. `skeleton` is a list of element skeletons as `convertToExcalidrawElements` takes them:
-    rectangle, ellipse, diamond, text, line and arrow dicts, where a shape's `label` is text bound inside it."""
-    return render(dict(skeleton=skeleton, background=background), folder, name, scale)
+    rectangle, ellipse, diamond, text, line and arrow dicts, where a shape's `label` is text bound inside it.
+    `images` maps a file id to a PNG path; an element `dict(type="image", fileId=<id>, x=..., y=..., width=..., height=...)` draws it."""
+    files = {file_id: dict(id=file_id, mimeType="image/png", created=0, dataURL="data:image/png;base64," + base64.b64encode(Path(path).read_bytes()).decode())
+             for file_id, path in (images or {}).items()}
+    return render(dict(skeleton=skeleton, background=background, files=files), folder, name, scale)
 
 
 def texts_of(scene_path):
