@@ -35,6 +35,10 @@ class MatchupFixture(unittest.TestCase):
     """A temporary database with six test teams, a policy, and the first four teams as 'top50'."""
     def setUp(self):
         self.d = tempfile.TemporaryDirectory()
+        # The synthetic pool has no held-out teams. Keep the real database lookup.
+        heldout = mock.patch.object(M.H, "identities", return_value=frozenset())
+        heldout.start()
+        self.addCleanup(heldout.stop)
         M.PASTES = Path(self.d.name) / "pastes"
         self.con = M.connect(Path(self.d.name) / "t.sqlite")
         self.pid = M.get_policy(self.con, "p", "p", "sim")
