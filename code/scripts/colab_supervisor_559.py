@@ -459,7 +459,7 @@ def main() -> None:
     ap.add_argument('--best-metric', default='val_unweighted_ce')
     ap.add_argument('--global-attn-every-n-layers', type=int, default=1)
     ap.add_argument('--mask-mix', default='0.5,0.2,0.3')
-    ap.add_argument('--loss-weighting', default='inv_t')
+    ap.add_argument('--loss-weighting', default='weighted_ce')
     ap.add_argument('--matched-epochs', default=DEFAULT_MATCHED_EPOCHS)
     ap.add_argument('--legality-steps', type=int, default=128)
     ap.add_argument('--init-from-checkpoint', default=None)

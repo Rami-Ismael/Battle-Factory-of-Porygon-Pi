@@ -101,7 +101,7 @@ class ProfileConfig:
     auto_batch: bool | None = None
     target_vram_frac: float = vram_tune.DEFAULT_TARGET_VRAM_FRAC
     mask_mix: tuple[float, float, float] = eobj.DEFAULT_MASK_MIX
-    loss_weighting: str = 'inv_t'
+    loss_weighting: str = 'weighted_ce'
     shuffle_slots: bool = True
     shuffle_moves: bool = True
     val_shuffle_slots: bool = True
@@ -2497,7 +2497,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--legality-batch', type=int, default=0)
     p.add_argument('--auto-batch', action=argparse.BooleanOptionalAction, default=None)
     p.add_argument('--target-vram-frac', type=float, default=vram_tune.DEFAULT_TARGET_VRAM_FRAC)
-    p.add_argument('--loss-weighting', choices=eobj.LOSS_WEIGHTINGS, default='inv_t')
+    p.add_argument('--loss-weighting', choices=eobj.LOSS_WEIGHTING_CHOICES, default='weighted_ce')
     p.add_argument('--shuffle-slots', action=argparse.BooleanOptionalAction, default=True)
     p.add_argument('--shuffle-moves', action=argparse.BooleanOptionalAction, default=True)
     p.add_argument('--val-shuffle-slots', action=argparse.BooleanOptionalAction, default=True)

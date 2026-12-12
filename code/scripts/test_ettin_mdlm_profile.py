@@ -432,7 +432,7 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
                 m_timed = copy.deepcopy(m_plain)
                 obj = eobj.EttinMdlmObjective(
                     batcher, device=torch.device('cpu'), use_amp_bf16=False,
-                    loss_weighting='inv_t', ce_chunk_tokens=ce_chunk_tokens,
+                    loss_weighting='weighted_ce', ce_chunk_tokens=ce_chunk_tokens,
                 )
                 acc_plain = eobj.LossAccumulator()
                 acc_timed = eobj.LossAccumulator()
@@ -485,7 +485,7 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
         # Zero-masked micro-batch (fixed_t=0.0) under chunked CE with timer attached stays finite with zero grads.
         m_zero = TinyModernBertForMaskedLM(vocab_size=len(tok), dim=16, pad_id=tok.pad_token_id)
         obj_zero = eobj.EttinMdlmObjective(
-            batcher, device=torch.device('cpu'), use_amp_bf16=False, loss_weighting='inv_t', ce_chunk_tokens=8,
+            batcher, device=torch.device('cpu'), use_amp_bf16=False, loss_weighting='weighted_ce', ce_chunk_tokens=8,
         )
         zero_timer = _RecordingPhaseTimer()
         res_zero = obj_zero.accumulate_step(

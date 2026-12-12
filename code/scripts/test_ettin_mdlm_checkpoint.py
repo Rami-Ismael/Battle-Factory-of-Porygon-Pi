@@ -363,7 +363,7 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             'best_metric': 'val_loss',
             'global_attn_every_n_layers': None,
             'mask_mix': [0.0, 0.0, 1.0],
-            'loss_weighting': 'inv_t',
+            'loss_weighting': 'weighted_ce',
             'init_from_checkpoint': None,
             'shuffle_slots': True,
             'shuffle_moves': True,
@@ -390,6 +390,15 @@ class EttinCheckpointCodecTest(unittest.TestCase):
             self.assertEqual(state.curves, [{'epoch': 1}])
             self.assertIsNone(state.terminal_stop_reason)
             self.assertAlmostEqual(stopper2.best, 0.50)
+
+            # A resume file saved before the 2026-12-12 rename says `inv_t`; it must resume under `weighted_ce`.
+            old_name_ck = ckpt_io.load_checkpoint(res_path, trusted_objects=True, map_location='cpu')
+            old_name_ck['provenance']['loss_weighting'] = 'inv_t'
+            eckpt.atomic_save_torch(res_path, old_name_ck)
+            state_old_name = eckpt.load_resume_state(
+                res_path, m2, ema2, opt2, stopper2, device='cpu', expected_provenance=prov
+            )
+            self.assertEqual(state_old_name.epoch, 5)
 
             # Changed epoch horizon on gidd_cosine must fail loudly.
             with self.assertRaises(ValueError):
