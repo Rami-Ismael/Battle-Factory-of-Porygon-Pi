@@ -69,6 +69,14 @@ _Avoid_: legality check (for anything before a team is complete)
 Showdown's validator checks every generated team and any it rejects is drawn again, so every battled team is legal. The model's target is first-try legality above 50%, averaged over a grid's masks, not 100% (set 2026-11-07).
 _Avoid_: 100% legal model
 
+**Mega card**:
+A species card in the random-search sampler's species pool that stands for a Mega Evolution: the base Pokémon dealt with its own Mega Stone already fixed as its item.
+_Avoid_: Mega species (the battle-only forme itself)
+
+**Batch deck**:
+The random-search sampler's default way of dealing categorical fields: every option is a card in a shuffled deck shared by the whole batch, so each option appears about equally often across the batch, and a card is skipped only when it would break Species Clause or Item Clause.
+_Avoid_: uniform sampling (for draws made independently per team)
+
 **Legal Pokémon construction tables**:
 How a Pokémon may be built in Regulation M-B, as the model's lookup tables: each species' abilities, items and moves, plus Species Clause and Item Clause. For a masked field they list the values the filled fields still allow. Stricter than the validator on Mega Stones (#258).
 _Avoid_: rule tables, legality tables
