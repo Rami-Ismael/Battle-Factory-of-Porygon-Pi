@@ -441,7 +441,7 @@ def _parse_slot_lines(lines: list[str]) -> dict[str, Any]:
 
 
 def _parse_ev_line(ev_text: str, evs: dict[str, int]) -> None:
-    stat_lookup = {s.lower(): s for s in STATS}
+    stat_lookup: dict[str, str] = {s.lower(): s for s in STATS}
     for part in ev_text.split("/"):
         toks = part.strip().split()
         if len(toks) == 2 and toks[1].lower() in stat_lookup:

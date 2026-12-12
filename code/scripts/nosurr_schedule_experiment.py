@@ -407,7 +407,7 @@ def load_pilot_dataset(con, pilot_dir: Path = PILOT_DIR) -> dict[str, Any]:
         for r in con.execute("SELECT team_id, weight FROM team_set WHERE set_name = 'top50' ORDER BY team_id")
     }
     wsum = float(sum(top50.values()))
-    games: dict[tuple[int, int], dict[int, tuple[float, int]]] = defaultdict(dict)
+    games: dict[tuple[int, int], dict[tuple[int, int], tuple[float, int]]] = defaultdict(dict)
     for pid in policy_ids:  # game indices are per policy, so keep the policies' games apart
         for cell, g in _read_evidence_games(pilot_dir / "evidence", pid, set(team_ids), set(top50)).items():
             games[cell].update({(pid, k): v for k, v in g.items()})
@@ -1233,9 +1233,9 @@ def _run_battle_arm_seed(
         archive = _deserialize_archive(saved["archive"])
         seen_hashes = set(saved["seen_hashes"])
         state.adapt_mean_k = float(saved["state"]["adapt_mean_k"])
-        state.cell_failures = {
-            tuple(int(x) for x in k.split(",")): int(v) for k, v in saved["state"]["cell_failures"].items()
-        }
+        for key, failures in saved["state"]["cell_failures"].items():
+            row, col = key.split(",")
+            state.cell_failures[(int(row), int(col))] = int(failures)
         mutator.set_rng_state(base64.b64decode(saved["mutator_rng_state"]))
         rounds_log = saved["rounds"]
         discovered_teams = saved["discovered_teams"]

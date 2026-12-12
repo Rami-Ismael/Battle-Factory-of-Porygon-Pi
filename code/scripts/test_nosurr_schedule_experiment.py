@@ -71,7 +71,7 @@ class BattleRecordTests(unittest.TestCase):
         self.assertEqual(dict(games), {(5, 9): {0: (1.0, 7)}})
 
     def test_non_finite_measure_is_rejected(self) -> None:
-        edges = {"ratio": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7], "turns": [1, 2, 3, 4, 5, 6, 7]}
+        edges: dict[str, list[float]] = {"ratio": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7], "turns": [1, 2, 3, 4, 5, 6, 7]}
         self.assertEqual(E.team_cell(0.0, 0.0, edges), (0, 0))
         with self.assertRaises(ValueError):
             E.team_cell(float("nan"), 3.0, edges)
