@@ -119,7 +119,7 @@ class ModalRunSpec:
     stop_metric: str = 'val_loss'
     global_attn_every_n_layers: int = 1
     mask_mix: str = '0.0,0.0,1.0'
-    loss_weighting: str = 'inv_t'
+    loss_weighting: str = 'weighted_ce'
     shuffle_moves: bool = True
     val_shuffle_slots: bool = True
     seed: int = 0
@@ -572,7 +572,7 @@ if modal is not None:
         patience: int = 0,
         global_attn_every_n_layers: int = 1,
         mask_mix: str = '0.0,0.0,1.0',
-        loss_weighting: str = 'inv_t',
+        loss_weighting: str = 'weighted_ce',
         seed: int = 0,
         weights_mode: str = 'fp32',
         compile_model: bool = True,

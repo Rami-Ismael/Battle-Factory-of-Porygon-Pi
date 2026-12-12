@@ -32,8 +32,18 @@ import ettin_mdlm_checkpoint as eckpt
 import ettin_mdlm_data as edata
 from phase_timer import PhaseTimer
 
-# MDLM's 1/t ELBO weighting only; the flat `uniform` w(t) = 2.0 option from #559 was removed 2026-12-11.
-LOSS_WEIGHTINGS: tuple[str, ...] = ('inv_t',)
+# MDLM's 1/t ELBO weighting only (`-alpha'/(1-alpha)` with alpha_t = 1 - t, SDDC's `weighted_ce`); the flat
+# `uniform` w(t) = 2.0 option from #559 was removed 2026-12-11. `inv_t` is the pre-2026-12-12 name, still accepted.
+LOSS_WEIGHTINGS: tuple[str, ...] = ('weighted_ce',)
+LOSS_WEIGHTING_CHOICES: tuple[str, ...] = LOSS_WEIGHTINGS + tuple(edata.LEGACY_LOSS_WEIGHTING_ALIASES)
+
+
+def canonical_loss_weighting(name: str) -> str:
+    """Return the current name for `name`, mapping a legacy alias such as `inv_t`; raise if unknown."""
+    canonical = edata.LEGACY_LOSS_WEIGHTING_ALIASES.get(str(name), str(name))
+    if canonical not in LOSS_WEIGHTINGS:
+        raise ValueError(f'loss_weighting must be one of {LOSS_WEIGHTING_CHOICES}, got {name!r}')
+    return canonical
 DEFAULT_MASK_MIX: tuple[float, float, float] = (0.0, 0.0, 1.0)
 PHASE_BUNDLE_MASK_MIX: tuple[float, float, float] = (0.5, 0.2, 0.3)
 HIGH_T_THRESHOLD = 0.8125
@@ -385,9 +395,9 @@ def _sample_mixed_u_mask(
 
 
 def _row_loss_weights(t: torch.Tensor, loss_weighting: str) -> torch.Tensor:
-    if loss_weighting == 'inv_t':
+    if canonical_loss_weighting(loss_weighting) == 'weighted_ce':
         return 1.0 / (t + edata.WEIGHT_EPS)
-    raise ValueError(f'Unknown loss_weighting {loss_weighting!r}; choose from {LOSS_WEIGHTINGS}')
+    raise AssertionError(f'unhandled loss_weighting {loss_weighting!r}')
 
 
 def _loss_weights_grid(
@@ -725,7 +735,7 @@ def _compute_mdlm_loss_device(
     generator: torch.Generator | None = None,
     use_amp_bf16: bool = False,
     track_strata: bool = False,
-    loss_weighting: str = 'inv_t',
+    loss_weighting: str = 'weighted_ce',
     field_type_ids: torch.Tensor | None = None,
     strata_t: Sequence[float] = edata.VAL_STRATA_T,
     ce_chunk_tokens: int = 0,
@@ -917,7 +927,7 @@ def compute_mdlm_loss(
     generator: torch.Generator | None = None,
     use_amp_bf16: bool = False,
     track_strata: bool = False,
-    loss_weighting: str = 'inv_t',
+    loss_weighting: str = 'weighted_ce',
     field_type_ids: torch.Tensor | None = None,
     ce_chunk_tokens: int = 0,
 ) -> EttinLossOutput:
@@ -1291,13 +1301,12 @@ class EttinMdlmObjective:
         *,
         device: str | torch.device,
         mask_mix: Sequence[float] = DEFAULT_MASK_MIX,
-        loss_weighting: str = 'inv_t',
+        loss_weighting: str = 'weighted_ce',
         use_amp_bf16: bool = False,
         ce_chunk_tokens: int = DEFAULT_CE_CHUNK_TOKENS,
         masked_token_selection: str = DEFAULT_MASKED_TOKEN_SELECTION,
     ) -> None:
-        if loss_weighting not in LOSS_WEIGHTINGS:
-            raise ValueError(f'loss_weighting must be one of {LOSS_WEIGHTINGS}, got {loss_weighting!r}')
+        loss_weighting = canonical_loss_weighting(loss_weighting)
         if int(ce_chunk_tokens) < 0:
             raise ValueError(f'ce_chunk_tokens must be >= 0, got {ce_chunk_tokens}')
         if masked_token_selection not in MASKED_TOKEN_SELECTIONS:
@@ -1735,7 +1744,7 @@ class EttinMdlmObjective:
             stratum_masked_counts.append(int(stratum.row_offsets[n_rows]) if n_rows > 0 else 0)
             # Validation always scores the canonical 1/t ELBO bound (matching uncached evaluate_val).
             w_scalar = _row_loss_weights(
-                torch.tensor([stratum.t_val], device=device, dtype=torch.float32), 'inv_t',
+                torch.tensor([stratum.t_val], device=device, dtype=torch.float32), 'weighted_ce',
             )
             for batch_idx, start in enumerate(range(0, n_rows, int(batch_size))):
                 end = min(start + int(batch_size), n_rows)

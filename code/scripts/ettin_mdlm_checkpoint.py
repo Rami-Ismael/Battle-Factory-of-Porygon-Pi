@@ -46,7 +46,7 @@ _LEGACY_PROVENANCE_DEFAULTS: dict[str, Any] = {
     'stop_metric': 'val_loss',
     'global_attn_every_n_layers': None,
     'mask_mix': [0.0, 0.0, 1.0],
-    'loss_weighting': 'inv_t',
+    'loss_weighting': 'weighted_ce',
     'init_from_checkpoint': None,
     'guided_decoding_order': 'confidence',
     'unguided_decoding_order': 'confidence',
@@ -999,6 +999,8 @@ def peek_checkpoint_epoch(path: str | Path) -> int | None:
 
 
 def _saved_provenance_value(key: str, saved: dict[str, Any]) -> Any:
+    if key == 'loss_weighting' and key in saved:
+        return edata.LEGACY_LOSS_WEIGHTING_ALIASES.get(saved[key], saved[key])
     if key in saved:
         return saved[key]
     if key == 'stop_metric':

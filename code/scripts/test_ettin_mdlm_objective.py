@@ -189,7 +189,15 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         self.assertGreater(abs(float(out.loss.item()) - float(buggy_loss.item())), 1e-2)
 
         # Flat weighting w(t) = 2.0 was removed (2026-12-11); only MDLM's 1/t weighting is accepted.
-        self.assertEqual(eobj.LOSS_WEIGHTINGS, ('inv_t',))
+        self.assertEqual(eobj.LOSS_WEIGHTINGS, ('weighted_ce',))
+        # `inv_t` is the pre-2026-12-12 name for the same weighting: accepted, mapped, and numerically identical.
+        self.assertEqual(eobj.canonical_loss_weighting('inv_t'), 'weighted_ce')
+        self.assertIn('inv_t', eobj.LOSS_WEIGHTING_CHOICES)
+        self.assertEqual(
+            eobj.EttinMdlmObjective(self.batcher, device='cpu', loss_weighting='inv_t').loss_weighting, 'weighted_ce',
+        )
+        out_alias = eobj.compute_mdlm_loss(m1, batch, mask_id=1, t_values=t, u_mask=u, loss_weighting='inv_t')
+        self.assertEqual(float(out_alias.loss.item()), float(out.loss.item()))
         with self.assertRaisesRegex(ValueError, 'uniform'):
             eobj.compute_mdlm_loss(m1, batch, mask_id=1, t_values=t, u_mask=u, loss_weighting='uniform')
         with self.assertRaisesRegex(ValueError, 'uniform'):
@@ -302,8 +310,8 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         base_state = {k: v.clone() for k, v in base.state_dict().items()}
 
         for mask_mix, weighting in (
-            (eobj.DEFAULT_MASK_MIX, 'inv_t'),
-            (eobj.PHASE_BUNDLE_MASK_MIX, 'inv_t'),
+            (eobj.DEFAULT_MASK_MIX, 'weighted_ce'),
+            (eobj.PHASE_BUNDLE_MASK_MIX, 'weighted_ce'),
         ):
             objective = eobj.EttinMdlmObjective(
                 self.batcher, device='cpu', mask_mix=mask_mix, loss_weighting=weighting
@@ -520,7 +528,7 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
                 logits_m.float().index_fill(-1, torch.tensor([self.batcher.mask_id], device=logits_m.device), float('-inf')),
                 ch.labels[masked], reduction='none',
             )
-            w = 1.0 / (t_c + edata.WEIGHT_EPS) if weighting == 'inv_t' else torch.full_like(t_c, 2.0)
+            w = 1.0 / (t_c + edata.WEIGHT_EPS) if weighting == 'weighted_ce' else torch.full_like(t_c, 2.0)
             wnll = ce * w.unsqueeze(1).expand_as(masked)[masked]
             elig = int(maskable.sum().item())
             loss = wnll.sum() / float(max(elig, 1))
@@ -802,10 +810,10 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         self.assertTrue(comp_info['compiled'])
         self.assertIsNotNone(eckpt.get_compiled_chunk_head_ce(m_comp))
         obj_full = eobj.EttinMdlmObjective(
-            self.batcher, device=torch.device('cpu'), loss_weighting='inv_t', ce_chunk_tokens=0,
+            self.batcher, device=torch.device('cpu'), loss_weighting='weighted_ce', ce_chunk_tokens=0,
         )
         obj_comp = eobj.EttinMdlmObjective(
-            self.batcher, device=torch.device('cpu'), loss_weighting='inv_t', ce_chunk_tokens=32,
+            self.batcher, device=torch.device('cpu'), loss_weighting='weighted_ce', ce_chunk_tokens=32,
         )
         try:
             m_full.zero_grad(set_to_none=True)
@@ -849,10 +857,10 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         m_chunk.load_state_dict(m_full.state_dict())
 
         obj_full = eobj.EttinMdlmObjective(
-            self.batcher, device=dev, loss_weighting='inv_t', use_amp_bf16=True, ce_chunk_tokens=0,
+            self.batcher, device=dev, loss_weighting='weighted_ce', use_amp_bf16=True, ce_chunk_tokens=0,
         )
         obj_chunk = eobj.EttinMdlmObjective(
-            self.batcher, device=dev, loss_weighting='inv_t', use_amp_bf16=True, ce_chunk_tokens=37,
+            self.batcher, device=dev, loss_weighting='weighted_ce', use_amp_bf16=True, ce_chunk_tokens=37,
         )
         res_full = obj_full.accumulate_step(
             m_full, step_batch, micro_batch=6, generator=torch.Generator(device=dev).manual_seed(77),

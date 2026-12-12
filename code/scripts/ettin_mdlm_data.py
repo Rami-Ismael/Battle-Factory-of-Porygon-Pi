@@ -53,6 +53,9 @@ NULL_ASK = 'n/a'
 TEXT_LIMIT = 1024
 TIME_EPSILON = 1e-3
 WEIGHT_EPS = 1e-6
+# Old `--loss-weighting` names still accepted, mapped to the current name. `inv_t` became `weighted_ce` on
+# 2026-12-12 to match SDDC's objective selector; checkpoints and resume files saved before then say `inv_t`.
+LEGACY_LOSS_WEIGHTING_ALIASES: dict[str, str] = {'inv_t': 'weighted_ce'}
 LABEL_NOISE_DEFAULT = 1.0 / 48.0
 ASK_DROPOUT_DEFAULT = 0.15
 NATS_CHECK_1024_FILE = Path(__file__).resolve().parents[1] / 'data/nats_check_1024.npz'

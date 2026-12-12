@@ -316,7 +316,7 @@ _TRAIN_KNOBS: tuple[_KnobSpec, ...] = (
     ),
     _KnobSpec(
         field='loss_weighting', flag='--loss-weighting', scopes=frozenset({'train', 'supervisor'}),
-        choices=eobj.LOSS_WEIGHTINGS, default='inv_t', render_policy='if_non_default',
+        choices=eobj.LOSS_WEIGHTING_CHOICES, default='weighted_ce', render_policy='if_non_default',
     ),
     _KnobSpec(
         field='init_from_checkpoint', flag='--init-from-checkpoint', scopes=frozenset({'train', 'supervisor'}),
@@ -642,8 +642,7 @@ def _validate_recipe_and_selection(cfg: TrainConfig) -> None:
     if cfg.global_attn_every_n_layers is not None and int(cfg.global_attn_every_n_layers) < 1:
         raise ValueError(f'global_attn_every_n_layers must be >= 1 or None, got {cfg.global_attn_every_n_layers}')
     eobj.validate_mask_mix(cfg.mask_mix)
-    if cfg.loss_weighting not in eobj.LOSS_WEIGHTINGS:
-        raise ValueError(f'loss_weighting must be one of {eobj.LOSS_WEIGHTINGS}, got {cfg.loss_weighting!r}')
+    eobj.canonical_loss_weighting(cfg.loss_weighting)
     if int(cfg.constraint_probe_teams) < 0:
         raise ValueError(f'constraint_probe_teams must be >= 0, got {cfg.constraint_probe_teams}')
 
@@ -775,7 +774,7 @@ class TrainConfig:
     stop_metric: str | None = None
     global_attn_every_n_layers: int | None = None
     mask_mix: tuple[float, float, float] = eobj.DEFAULT_MASK_MIX
-    loss_weighting: str = 'inv_t'
+    loss_weighting: str = 'weighted_ce'
     init_from_checkpoint: str | None = None
     cooldown_epochs: int = 0
     cooldown_beta2: float = DEFAULT_COOLDOWN_BETA2

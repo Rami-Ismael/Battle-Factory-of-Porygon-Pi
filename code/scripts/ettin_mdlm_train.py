@@ -885,7 +885,7 @@ def _resume_provenance(cfg: TrainConfig, spec: edata.EttinScaleSpec, table_sha25
         'stop_metric': cfg.stop_metric,
         'global_attn_every_n_layers': cfg.global_attn_every_n_layers,
         'mask_mix': [float(x) for x in cfg.mask_mix],
-        'loss_weighting': cfg.loss_weighting,
+        'loss_weighting': eobj.canonical_loss_weighting(cfg.loss_weighting),
         'init_from_checkpoint': Path(cfg.init_from_checkpoint).name if cfg.init_from_checkpoint else None,
         'seed': int(cfg.seed),
         'val_strata_t': [float(t) for t in cfg.val_strata_t],
