@@ -6,7 +6,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import matchup_db as M
 
-POOL = sorted(M.POOL_DIR.glob("MB*.txt"))[:6]
+# Each team omits a different species so the opponent-grouping tests start with distinct keys.
+SPECIES = ("Garchomp", "Gyarados", "Tyranitar", "Gengar", "Dragonite", "Arcanine", "Raichu")
+TEAM_PASTES = [
+    "\n\n".join(f"{species}\n- Protect\n- Substitute" for species in SPECIES if species != omitted)
+    for omitted in SPECIES[:6]
+]
 
 def reorder(paste):
     blocks = paste.strip().split("\n\n")[::-1]
@@ -27,13 +32,13 @@ def fake_runner(con, jobs, seed=None):
     return res, 0, 0.0
 
 class MatchupFixture(unittest.TestCase):
-    """A temporary database with six pool teams, a policy, and the first four teams as 'top50'."""
+    """A temporary database with six test teams, a policy, and the first four teams as 'top50'."""
     def setUp(self):
         self.d = tempfile.TemporaryDirectory()
         M.PASTES = Path(self.d.name) / "pastes"
         self.con = M.connect(Path(self.d.name) / "t.sqlite")
         self.pid = M.get_policy(self.con, "p", "p", "sim")
-        self.ids = [M.add_team(self.con, f.read_text(), "test")[0] for f in POOL]
+        self.ids = [M.add_team(self.con, paste, "test")[0] for paste in TEAM_PASTES]
         with self.con:
             for t in self.ids[:4]: self.con.execute("INSERT INTO team_set VALUES ('top50', ?, 1)", (t,))
     def tearDown(self):
@@ -43,7 +48,7 @@ class MatchupFixture(unittest.TestCase):
 class MatchupDBTest(MatchupFixture):
 
     def test_canonical_form_ignores_order_nicknames_and_neutral_spelling(self):
-        p = POOL[0].read_text()
+        p = TEAM_PASTES[0]
         self.assertEqual(M.canonical_paste(p), M.canonical_paste(reorder(p)))
         first_move = p.split("\n- ", 1)[1].splitlines()[0]
         changed = p.replace(f"- {first_move}", "- Helping Hand", 1)
@@ -51,7 +56,7 @@ class MatchupDBTest(MatchupFixture):
         self.assertNotEqual(M.canon_hash(M.canonical_paste(p)), M.canon_hash(M.canonical_paste(changed)))
 
     def test_duplicate_paste_maps_to_the_same_team(self):
-        tid, created = M.add_team(self.con, reorder(POOL[0].read_text()), "test")
+        tid, created = M.add_team(self.con, reorder(TEAM_PASTES[0]), "test")
         self.assertEqual((tid, created), (self.ids[0], False))
 
     def test_cells_store_one_pair_and_read_both_directions(self):
