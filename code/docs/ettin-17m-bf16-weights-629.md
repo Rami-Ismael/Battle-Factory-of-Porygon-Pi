@@ -307,4 +307,6 @@ The first pair (`enc_mdlm_full_17m_bf16w_b512_lr300`, `enc_mdlm_full_17m_bf16w_b
 - Learning rate: multiplying by 1.41 brings validation loss back to the batch size 256 value. Legality is the same at both rates.
 - Time and memory: 512 in one step takes 172 to 174 seconds per pass, the same as batch size 256 (174.2), and uses 82% of the L4's memory.
 
-Reading: batch size 512 is safe for legality in this cooldown but buys neither quality nor speed. Limits: one seed per run, a 5-pass cooldown from a trained checkpoint and not a full training run, and no float32 control at batch size 512.
+Owner decision, 2026-12-11: train at batch size 512 in one step, no gradient accumulation. The owner's reasons: it is slightly faster (172.0 against 174.2 seconds per pass at 3e-4, about 1%) and it reaches a lower validation loss (0.36001 against 0.36194). The illegal share is 2.1 to 2.3 points higher than at batch size 256, inside the ±3 point noise between two runs. A batch size 512 run on the L4 needs `--global-batch 512 --micro-batch 512 --weights-mode bf16_master`; without `--micro-batch 512` the memory tuner falls back to gradient accumulation.
+
+Reading: batch size 512 is safe for legality in this cooldown; the speed and validation loss gains are small. Limits: one seed per run, a 5-pass cooldown from a trained checkpoint and not a full training run, and no float32 control at batch size 512.
