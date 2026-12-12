@@ -35,3 +35,31 @@ Both runs trail the reference on epoch-20 validation loss, because they take hal
 - The reference ran on Modal with float32 weights. `#629` showed master weights match float32 in a 5-epoch cooldown, not in a run from the pretrained encoder.
 - One seed, 20 epochs, no cooldown. A 320-team difference in legal share has a 95% interval of about ±7 points.
 - AdamW beta2 stays at 0.98. Two papers suggest lowering it when the batch size doubles; that is not tested here.
+
+## Result (2026-12-11, both runs finished 21:30)
+
+Both runs trained 512 in one step (`micro_batch = 512` on every epoch, 82.3% peak reserved GPU memory), with no non-finite loss.
+
+| Run | Epoch-20 validation loss (difference from reference) | Legal teams, epochs 16 to 20 | Difference in legal share from reference, 95% interval | Lowest illegal share (epoch) | Unreadable teams, epochs 16 to 20 | Training seconds per epoch | Eligible |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Reference: 4.24e-4, batch size 256 (Modal, float32 weights) | 0.36556 | 97/320 (30.3%) | | 62.5% (19) | 5 | 465 | |
+| Unchanged 4.24e-4, batch size 512 | 0.36946 (+0.00391) | 74/320 (23.1%) | −7.2 (−14.0 to −0.3) | 71.9% (19) | 6 | 451 | No: legal share clearly below the reference |
+| Scaled 6.0e-4, batch size 512 | 0.36713 (+0.00157) | 90/320 (28.1%) | −2.2 (−9.2 to +4.8) | 62.5% (19) | 5 | 443 | Yes |
+
+Winner by the pre-registered rule: **Scaled 6.0e-4, batch size 512**, the only eligible run.
+
+Validation loss and unguided illegal share at epochs 1, 5, 10, 15 and 20 (64 teams per epoch):
+
+| Run | Epoch 1 | Epoch 5 | Epoch 10 | Epoch 15 | Epoch 20 |
+|---|---|---|---|---|---|
+| Reference: 4.24e-4, batch size 256 | 0.5022 / 100% | 0.3945 / 87.5% | 0.3772 / 82.8% | 0.3708 / 82.8% | 0.3656 / 68.8% |
+| Unchanged 4.24e-4, batch size 512 | 0.5524 / 100% | 0.4076 / 96.9% | 0.3834 / 81.2% | 0.3750 / 79.7% | 0.3695 / 81.2% |
+| Scaled 6.0e-4, batch size 512 | 0.5228 / 100% | 0.3994 / 90.6% | 0.3799 / 81.2% | 0.3727 / 73.4% | 0.3671 / 70.3% |
+
+Against the prediction:
+
+- Both runs trail the reference on validation loss, and 6.0e-4 trails by less: **confirmed**. The 6.0e-4 gap (+0.0016) is the same size as the gap `#625` found when going from batch size 128 to 256 (+0.0018).
+- Legality within 5 points of the reference for both: **refuted for 4.24e-4**, which is 7.2 points lower with an interval that excludes 0. 6.0e-4 is 2.2 points lower, inside noise.
+- 6.0e-4 hurting legality, as 5e-4 did at batch size 128: **not seen**. 6.0e-4 is 5.0 points above 4.24e-4 (interval −1.8 to +11.7).
+
+Limits: the reference ran on a different machine (Modal) with float32 weights, so the 5% per-epoch speed difference is not a clean batch-size effect. One seed. At equal epochs batch size 512 takes half as many optimizer steps and is still about 1.5 epochs behind batch size 256 on validation loss at epoch 20.
