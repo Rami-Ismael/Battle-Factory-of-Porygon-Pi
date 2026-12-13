@@ -103,6 +103,16 @@ BOILERPLATE_LINES: frozenset[str] = frozenset(
     }
 )
 
+GENERIC_SHOWDOWN_MOVES: frozenset[str] = frozenset(
+    {
+        "protect",
+        "detect",
+        "substitute",
+        "rest",
+        "sleep talk",
+    }
+)
+
 
 def _git_head() -> str:
     try:
@@ -1113,6 +1123,154 @@ def run_summarize_command(args: argparse.Namespace) -> None:
     print(f"[summarize] wrote {out_dir / 'summary_522.json'} and {art_dir / 'summary_522.json'}", flush=True)
 
 
+def _build_move_ladder_queries(
+    *,
+    species: str,
+    item: str,
+    anchor_label: str,
+    sig_moves: list[str],
+    gen_moves: list[str],
+) -> list[dict[str, Any]]:
+    queries: list[dict[str, Any]] = [
+        {"label": f"{anchor_label} AND - {mv}", "kind": "cnf", "clauses": [[anchor_label], [f"- {mv}"]]}
+        for mv in sig_moves
+    ]
+    for k in range(2, min(len(sig_moves), 3) + 1):
+        sub_moves = sig_moves[:k]
+        queries.append(
+            {
+                "label": " AND ".join([anchor_label, *(f"- {m}" for m in sub_moves)]),
+                "kind": "cnf",
+                "clauses": [[anchor_label], *([f"- {m}"] for m in sub_moves)],
+            }
+        )
+    if item and anchor_label != item and sig_moves:
+        pair = sig_moves[:2]
+        queries.append(
+            {
+                "label": " AND ".join([species, item, *(f"- {m}" for m in pair)]),
+                "kind": "cnf",
+                "clauses": [[species], [item], *([f"- {m}"] for m in pair)],
+            }
+        )
+    if sig_moves and gen_moves:
+        # Infini-gram caps count_cnf at 4 clauses (anchor + at most 3 moves)
+        selected = [*sig_moves[:2], gen_moves[0]]
+        queries.append(
+            {
+                "label": " AND ".join([anchor_label, *(f"- {m}" for m in selected)]) + " (incl. generic)",
+                "kind": "cnf",
+                "clauses": [[anchor_label], *([f"- {m}"] for m in selected)],
+            }
+        )
+    return queries
+
+
+def build_single_set_queries(mon: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build an order-invariant Showdown-anchored Infini-gram query ladder for one Pokémon set.
+
+    Moves are prefixed with `"- "` so they match Showdown paste lines instead of generic English
+    words, and ultra-common moves like `- Protect` are tested last/separately to avoid Infini-gram
+    `max_clause_freq` subsampling on core set combinations.
+    """
+    species = str(mon.get("species") or "").strip()
+    item = str(mon.get("item") or "").strip()
+    ability = str(mon.get("ability") or "").strip()
+    moves = [str(m).strip() for m in (mon.get("moves") or []) if str(m).strip()]
+    if not species:
+        raise ValueError("Pokémon set must include a non-empty species name.")
+
+    queries: list[dict[str, Any]] = [{"label": f"{species} (solo)", "kind": "single", "term": species}]
+    if item:
+        queries.append({"label": f"{item} (solo)", "kind": "single", "term": item})
+        queries.append({"label": f"{species} @ {item} (exact header)", "kind": "single", "term": f"{species} @ {item}"})
+    if ability:
+        queries.append({"label": f"{species} AND Ability: {ability}", "kind": "cnf", "clauses": [[species], [f"Ability: {ability}"]]})
+
+    # Prefer species-specific Mega Stone / item as anchor when present; otherwise use species (+ item if set)
+    anchor_label = item if (item and item.lower().startswith(species.lower().split("-")[0][:4])) else species
+    if item and anchor_label != item:
+        queries.append({"label": f"{species} AND {item}", "kind": "cnf", "clauses": [[species], [item]]})
+
+    sig_moves = [m for m in moves if m.lower() not in GENERIC_SHOWDOWN_MOVES]
+    gen_moves = [m for m in moves if m.lower() in GENERIC_SHOWDOWN_MOVES]
+    queries.extend(
+        _build_move_ladder_queries(
+            species=species,
+            item=item,
+            anchor_label=anchor_label,
+            sig_moves=sig_moves,
+            gen_moves=gen_moves,
+        )
+    )
+    return queries
+
+
+def _load_single_set_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    from olmo_sweep_521_benchmark import parse_showdown_blocks
+
+    paste_text = ""
+    if args.file:
+        paste_text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+    elif args.paste:
+        paste_text = args.paste.replace("\\n", "\n")
+
+    if paste_text.strip():
+        blocks = parse_showdown_blocks(paste_text)
+        if not blocks:
+            raise SystemExit("Could not parse a Showdown Pokémon block from the provided paste.")
+        return blocks[0]
+
+    if not args.species:
+        raise SystemExit("Provide either --paste, --file, or --species.")
+    return {
+        "species": args.species,
+        "item": args.item or "",
+        "ability": args.ability or "",
+        "moves": list(args.moves or ()),
+    }
+
+
+def run_check_set_command(args: argparse.Namespace) -> None:
+    out_dir = Path(args.out_dir).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    mon = _load_single_set_from_args(args)
+    queries = build_single_set_queries(mon)
+    indexes = tuple(args.indexes)
+
+    cache = SQLiteQueryCache(out_dir / "olmotrace_cache.sqlite")
+    client = InfiniGramClient(cache=cache, timeout=args.timeout, max_retries=4, min_interval_sec=0.05)
+
+    results: list[dict[str, Any]] = []
+    try:
+        for q in queries:
+            row: dict[str, Any] = {"label": q["label"], "kind": q["kind"], "counts": {}}
+            for idx in indexes:
+                if q["kind"] == "single":
+                    res = client.count_term(idx, q["term"])
+                else:
+                    res = client.count_cnf_clauses(idx, q["clauses"])
+                row["counts"][idx] = {"count": int(res["count"]), "approx": bool(res["approx"])}
+            results.append(row)
+    finally:
+        cache.close()
+
+    if args.json:
+        print(json.dumps({"pokemon": mon, "indexes": list(indexes), "results": results}, indent=2))
+        return
+
+    headers = ["Single-Pokémon Showdown Query", *indexes]
+    print("| " + " | ".join(headers) + " |")
+    print("| " + " | ".join(["---"] + ["---:" for _ in indexes]) + " |")
+    for row in results:
+        cells = [row["label"]]
+        for idx in indexes:
+            c = row["counts"][idx]
+            tag = "approx" if c["approx"] else "exact"
+            cells.append(f"`{c['count']:,}` *({tag})*")
+        print("| " + " | ".join(cells) + " |")
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--sweep-dir", default=str(DEFAULT_SWEEP_DIR))
@@ -1143,6 +1301,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_sum = sub.add_parser("summarize", help="Export reconciled JSON/CSV tables for #527, #528, #529")
     p_sum.add_argument("--regmb-policy-id", type=int, default=None)
     p_sum.add_argument("--regf-policy-id", type=int, default=None)
+
+    p_cs = sub.add_parser(
+        "check-set",
+        help="Order-invariant Infini-gram pretraining count ladder for a single Pokémon Showdown paste",
+    )
+    p_cs.add_argument("--paste", help="Single Pokémon Showdown paste string")
+    p_cs.add_argument("--file", help="Path to a single Pokémon paste file (or '-' for stdin)")
+    p_cs.add_argument("--species", help="Species name (alternative to --paste)")
+    p_cs.add_argument("--item", help="Held item (with --species)")
+    p_cs.add_argument("--ability", help="Ability (with --species)")
+    p_cs.add_argument("--moves", nargs="*", help="Moves (with --species)")
+    p_cs.add_argument("--indexes", nargs="+", default=list(OLMOTRACE_INDEXES))
+    p_cs.add_argument("--timeout", type=float, default=30.0)
+    p_cs.add_argument("--json", action="store_true")
     return ap
 
 
@@ -1154,6 +1326,8 @@ def main(argv: list[str] | None = None) -> None:
         run_battle_command(args)
     elif args.cmd == "summarize":
         run_summarize_command(args)
+    elif args.cmd == "check-set":
+        run_check_set_command(args)
 
 
 if __name__ == "__main__":

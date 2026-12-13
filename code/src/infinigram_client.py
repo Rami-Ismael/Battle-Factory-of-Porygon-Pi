@@ -382,6 +382,32 @@ class InfiniGramClient:
             "tokens": res.get("tokens", []),
         }
 
+    MAX_CNF_CLAUSES = 4
+
+    def count_cnf_clauses(
+        self,
+        index_id: str,
+        clauses: list[list[str]],
+    ) -> dict[str, Any]:
+        """Count multi-clause CNF `AND` co-occurrences on one index (2 to 4 clauses)."""
+        if len(clauses) < 2 or len(clauses) > self.MAX_CNF_CLAUSES or any(not c for c in clauses):
+            raise ValueError(f"clauses must contain 2 to {self.MAX_CNF_CLAUSES} non-empty term lists.")
+        spec = INDEX_SPECS[index_id]
+        if spec.tokenizer_family == "llama2":
+            parts = [" OR ".join(t.strip() for t in c) for c in clauses]
+        else:
+            parts = [_dolma2_clause(c) for c in clauses]
+        query_text = " AND ".join(parts)
+        res = self._raw_query(spec, "count_cnf", query_text)
+        if "count" not in res:
+            raise InfiniGramError(f"{index_id} count_cnf returned no count for {query_text!r}: {res}")
+        return {
+            "query": query_text,
+            "count": int(res["count"]),
+            "approx": bool(res.get("approx", False)),
+            "tokens": res.get("tokens", []),
+        }
+
     def attribute_spans(
         self,
         index_id: str,

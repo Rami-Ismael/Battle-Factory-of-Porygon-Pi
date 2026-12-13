@@ -157,6 +157,46 @@ class TestOLMoTraceClientAndMetrics(unittest.TestCase):
         self.assertEqual(len(R522.select_legal_rows_for_battles(rows, "finals+transitions")), 2)
         self.assertEqual(len(R522.select_legal_rows_for_battles(rows, "all")), 3)
 
+    def test_count_cnf_clauses_and_single_set_ladder(self) -> None:
+        calls: list[tuple[str, dict]] = []
+
+        def fake_transport(url: str, payload: dict, timeout: float) -> TransportResponse:
+            calls.append((url, payload))
+            return TransportResponse(status=200, body=json.dumps({"count": 42, "approx": False, "tokens": []}))
+
+        client = InfiniGramClient(transport=fake_transport)
+        res_o2 = client.count_cnf_clauses("olmo-2-0325-32b", [["Charizardite Y"], ["- Heat Wave"], ["- Solar Beam"]])
+        res_o3 = client.count_cnf_clauses(
+            "olmo-3-0625-32b-instruct", [["Charizardite Y"], ["- Heat Wave"], ["- Solar Beam"]]
+        )
+        self.assertEqual(res_o2["count"], 42)
+        self.assertEqual(res_o2["query"], "Charizardite Y AND - Heat Wave AND - Solar Beam")
+        self.assertEqual(
+            res_o3["query"],
+            "Charizardite Y OR  Charizardite Y AND - Heat Wave OR  - Heat Wave AND - Solar Beam OR  - Solar Beam",
+        )
+
+        qs = R522.build_single_set_queries(
+            {
+                "species": "Charizard",
+                "item": "Charizardite Y",
+                "ability": "Drought",
+                "moves": ["Heat Wave", "Solar Beam", "Protect", "Air Slash"],
+            }
+        )
+        labels = [q["label"] for q in qs]
+        self.assertIn("Charizard @ Charizardite Y (exact header)", labels)
+        self.assertIn("Charizardite Y AND - Heat Wave AND - Solar Beam", labels)
+        # Protect is separated into the final `(incl. generic)` query so core move combos stay exact
+        self.assertTrue(labels[-1].endswith("(incl. generic)"))
+        self.assertIn("- Protect", labels[-1])
+        # Every CNF query must stay within Infini-gram's 4-clause cap
+        for q in qs:
+            if q["kind"] == "cnf":
+                self.assertLessEqual(len(q["clauses"]), InfiniGramClient.MAX_CNF_CLAUSES)
+        with self.assertRaises(ValueError):
+            client.count_cnf_clauses("olmo-2-0325-32b", [["A"], ["B"], ["C"], ["D"], ["E"]])
+
 
 if __name__ == "__main__":
     unittest.main()
