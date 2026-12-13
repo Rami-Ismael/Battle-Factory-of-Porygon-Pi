@@ -381,3 +381,49 @@ class InfiniGramClient:
             "approx": bool(res.get("approx", False)),
             "tokens": res.get("tokens", []),
         }
+
+    def attribute_spans(
+        self,
+        index_id: str,
+        response: str,
+        *,
+        prompt: str = "",
+        delimiters: list[str] | tuple[str, ...] = ("\n",),
+        mode_tag: str = "line",
+        allow_spans_with_partial_words: bool = False,
+        minimum_span_length: int = 8,
+        maximum_frequency: int = 1_000_000,
+        maximum_span_density: float = 1.0,
+        span_ranking_method: str = "length",
+        maximum_context_length: int = 250,
+        maximum_documents_per_span: int = 3,
+    ) -> dict[str, Any]:
+        """Run OLMoTrace verbatim span attribution (`/attribution`) on a Skiff index."""
+        spec = INDEX_SPECS[index_id]
+        if spec.protocol != "skiff":
+            raise ValueError(f"OLMoTrace /attribution requires a Skiff index, not {spec.index_id!r}")
+        cache_kind = f"attribution:{mode_tag}:min{minimum_span_length}:f{maximum_frequency}:d{maximum_documents_per_span}"
+        cache_key = response if not prompt else f"{prompt}\u0000{response}"
+        if self.cache is not None:
+            cached = self.cache.get(spec.index_id, cache_kind, cache_key)
+            if cached is not None:
+                with self._stats_lock:
+                    self.cache_hits += 1
+                return cached
+        url = f"{spec.endpoint.rstrip('/')}/attribution"
+        payload = {
+            "prompt": prompt,
+            "response": response,
+            "delimiters": list(delimiters),
+            "allow_spans_with_partial_words": bool(allow_spans_with_partial_words),
+            "minimum_span_length": int(minimum_span_length),
+            "maximum_frequency": int(maximum_frequency),
+            "maximum_span_density": float(maximum_span_density),
+            "span_ranking_method": str(span_ranking_method),
+            "maximum_context_length": int(maximum_context_length),
+            "maximum_documents_per_span": int(maximum_documents_per_span),
+        }
+        data = self._send_with_retries(spec, url, payload)
+        if self.cache is not None:
+            self.cache.put(spec.index_id, cache_kind, cache_key, 200, data)
+        return data

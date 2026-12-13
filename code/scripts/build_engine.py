@@ -96,7 +96,10 @@ def training_requests():
 
 def flags_env(extra):
     env = dict(os.environ)
-    env["RUSTFLAGS"] = " ".join(f for f in (os.environ.get("RUSTFLAGS", ""), extra) if f)
+    existing = env.pop("CARGO_ENCODED_RUSTFLAGS", "")
+    parts = [p for p in existing.split("\x1f") if p] if existing else env.pop("RUSTFLAGS", "").split()
+    parts.append(extra)
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(parts)
     return env
 
 
