@@ -23,6 +23,7 @@ import argparse
 import csv
 import json
 import math
+import re
 import statistics
 import subprocess
 import sys
@@ -1176,7 +1177,11 @@ def build_single_set_queries(mon: dict[str, Any]) -> list[dict[str, Any]]:
     species = str(mon.get("species") or "").strip()
     item = str(mon.get("item") or "").strip()
     ability = str(mon.get("ability") or "").strip()
-    moves = [str(m).strip() for m in (mon.get("moves") or []) if str(m).strip()]
+    moves = [
+        cleaned
+        for m in (mon.get("moves") or [])
+        if (cleaned := re.sub(r"\s*\([^)]*\)\s*$", "", str(m)).strip())
+    ]
     if not species:
         raise ValueError("Pokémon set must include a non-empty species name.")
 
@@ -1206,7 +1211,23 @@ def build_single_set_queries(mon: dict[str, Any]) -> list[dict[str, Any]]:
     return queries
 
 
-def _load_single_set_from_args(args: argparse.Namespace) -> dict[str, Any]:
+def _synthesize_showdown_block(mon: dict[str, Any]) -> str:
+    species = str(mon.get("species") or "").strip()
+    item = str(mon.get("item") or "").strip()
+    ability = str(mon.get("ability") or "").strip()
+    moves = [
+        cleaned
+        for m in (mon.get("moves") or [])
+        if (cleaned := re.sub(r"\s*\([^)]*\)\s*$", "", str(m)).strip())
+    ]
+    lines = [f"{species} @ {item}" if item else species]
+    if ability:
+        lines.append(f"Ability: {ability}")
+    lines.extend(f"- {mv}" for mv in moves)
+    return "\n".join(lines)
+
+
+def _load_single_set_from_args(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
     from olmo_sweep_521_benchmark import parse_showdown_blocks
 
     paste_text = ""
@@ -1219,22 +1240,100 @@ def _load_single_set_from_args(args: argparse.Namespace) -> dict[str, Any]:
         blocks = parse_showdown_blocks(paste_text)
         if not blocks:
             raise SystemExit("Could not parse a Showdown Pokémon block from the provided paste.")
-        return blocks[0]
+        first_raw = paste_text.strip().split("\n\n")[0].strip()
+        return blocks[0], first_raw
 
     if not args.species:
         raise SystemExit("Provide either --paste, --file, or --species.")
-    return {
+    mon = {
         "species": args.species,
         "item": args.item or "",
         "ability": args.ability or "",
         "moves": list(args.moves or ()),
     }
+    return mon, _synthesize_showdown_block(mon)
+
+
+def trace_single_block(
+    client: InfiniGramClient,
+    raw_block_text: str,
+    indexes: tuple[str, ...] | list[str],
+) -> dict[str, dict[str, Any]]:
+    """Run exact full-block `/count` and whole-block OLMoTrace (`delimiters=[]`) per index."""
+    out: dict[str, dict[str, Any]] = {}
+    for idx in indexes:
+        spec = INDEX_SPECS[idx]
+        exact = client.count_term(idx, raw_block_text)
+        supports_attribution = spec.protocol == "skiff"
+        entry: dict[str, Any] = {
+            "exact_block_count": int(exact["count"]),
+            "exact_block_approx": bool(exact["approx"]),
+            "attribution_supported": supports_attribution,
+            "span_count": 0,
+            "longest_span_tokens": 0,
+            "longest_span_chars": 0,
+            "spans": [],
+        }
+        if supports_attribution:
+            att = client.attribute_spans(idx, raw_block_text, delimiters=[], mode_tag="block")
+            spans = att.get("spans", [])
+            parsed_spans: list[dict[str, Any]] = []
+            for sp in spans:
+                sp_text = str(sp.get("text") or "")
+                docs = sp.get("documents") or []
+                urls = [u for d in docs if (u := _extract_doc_provenance(d)["url"])]
+                parsed_spans.append(
+                    {
+                        "length_tokens": int(sp.get("length") or 0),
+                        "length_chars": len(sp_text),
+                        "doc_count": len(docs),
+                        "urls": urls[:3],
+                        "text": sp_text,
+                    }
+                )
+            parsed_spans.sort(key=lambda s: (s["length_tokens"], s["length_chars"]), reverse=True)
+            entry["span_count"] = len(parsed_spans)
+            if parsed_spans:
+                entry["longest_span_tokens"] = parsed_spans[0]["length_tokens"]
+                entry["longest_span_chars"] = parsed_spans[0]["length_chars"]
+            entry["spans"] = parsed_spans
+        out[idx] = entry
+    return out
+
+
+def _print_trace_block_report(
+    raw_block_text: str,
+    indexes: tuple[str, ...] | list[str],
+    trace: dict[str, dict[str, Any]],
+) -> None:
+    print(f"\n### Whole-Block Verbatim OLMoTrace (`delimiters=[]`, {len(raw_block_text)} chars)\n")
+    print("| Index | Exact Full-Block `/count` | Spans | Longest Span | Top Source URL |")
+    print("| --- | ---: | ---: | ---: | --- |")
+    for idx in indexes:
+        t = trace[idx]
+        cnt_tag = "approx" if t["exact_block_approx"] else "exact"
+        cnt_str = f"`{t['exact_block_count']:,}` *({cnt_tag})*"
+        if not t["attribution_supported"]:
+            print(f"| {idx} | {cnt_str} | — | *(no `/attribution` endpoint)* | — |")
+            continue
+        top_url = t["spans"][0]["urls"][0] if (t["spans"] and t["spans"][0]["urls"]) else "—"
+        long_str = f"`{t['longest_span_tokens']}` tok (`{t['longest_span_chars']}` ch)" if t["spans"] else "`0`"
+        print(f"| {idx} | {cnt_str} | `{t['span_count']}` | {long_str} | {top_url} |")
+    for idx in indexes:
+        spans = trace[idx]["spans"]
+        if spans:
+            print(f"\nTop spans on `{idx}`:")
+            for i, sp in enumerate(spans[:5]):
+                preview = sp["text"].replace("\n", "\\n")
+                if len(preview) > 140:
+                    preview = preview[:137] + "..."
+                print(f"- `span[{i}]` ({sp['length_tokens']} tok, {sp['doc_count']} docs): `{preview}`")
 
 
 def run_check_set_command(args: argparse.Namespace) -> None:
     out_dir = Path(args.out_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
-    mon = _load_single_set_from_args(args)
+    mon, raw_block_text = _load_single_set_from_args(args)
     queries = build_single_set_queries(mon)
     indexes = tuple(args.indexes)
 
@@ -1242,21 +1341,24 @@ def run_check_set_command(args: argparse.Namespace) -> None:
     client = InfiniGramClient(cache=cache, timeout=args.timeout, max_retries=4, min_interval_sec=0.05)
 
     results: list[dict[str, Any]] = []
+    trace_results: dict[str, dict[str, Any]] | None = None
     try:
         for q in queries:
             row: dict[str, Any] = {"label": q["label"], "kind": q["kind"], "counts": {}}
             for idx in indexes:
-                if q["kind"] == "single":
-                    res = client.count_term(idx, q["term"])
-                else:
-                    res = client.count_cnf_clauses(idx, q["clauses"])
+                res = client.count_term(idx, q["term"]) if q["kind"] == "single" else client.count_cnf_clauses(idx, q["clauses"])
                 row["counts"][idx] = {"count": int(res["count"]), "approx": bool(res["approx"])}
             results.append(row)
+        if args.trace_block:
+            trace_results = trace_single_block(client, raw_block_text, indexes)
     finally:
         cache.close()
 
     if args.json:
-        print(json.dumps({"pokemon": mon, "indexes": list(indexes), "results": results}, indent=2))
+        payload: dict[str, Any] = {"pokemon": mon, "raw_block": raw_block_text, "indexes": list(indexes), "results": results}
+        if trace_results is not None:
+            payload["trace_block"] = trace_results
+        print(json.dumps(payload, indent=2))
         return
 
     headers = ["Single-Pokémon Showdown Query", *indexes]
@@ -1269,6 +1371,8 @@ def run_check_set_command(args: argparse.Namespace) -> None:
             tag = "approx" if c["approx"] else "exact"
             cells.append(f"`{c['count']:,}` *({tag})*")
         print("| " + " | ".join(cells) + " |")
+    if trace_results is not None:
+        _print_trace_block_report(raw_block_text, indexes, trace_results)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1313,6 +1417,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cs.add_argument("--ability", help="Ability (with --species)")
     p_cs.add_argument("--moves", nargs="*", help="Moves (with --species)")
     p_cs.add_argument("--indexes", nargs="+", default=list(OLMOTRACE_INDEXES))
+    p_cs.add_argument(
+        "--trace-block",
+        action="store_true",
+        help="Also run whole-block verbatim OLMoTrace (delimiters=[]) and exact full-block /count",
+    )
     p_cs.add_argument("--timeout", type=float, default=30.0)
     p_cs.add_argument("--json", action="store_true")
     return ap

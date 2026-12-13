@@ -181,7 +181,7 @@ class TestOLMoTraceClientAndMetrics(unittest.TestCase):
                 "species": "Charizard",
                 "item": "Charizardite Y",
                 "ability": "Drought",
-                "moves": ["Heat Wave", "Solar Beam", "Protect", "Air Slash"],
+                "moves": ["Heat Wave (STAB)", "Solar Beam", "Protect", "Air Slash"],
             }
         )
         labels = [q["label"] for q in qs]
@@ -196,6 +196,44 @@ class TestOLMoTraceClientAndMetrics(unittest.TestCase):
                 self.assertLessEqual(len(q["clauses"]), InfiniGramClient.MAX_CNF_CLAUSES)
         with self.assertRaises(ValueError):
             client.count_cnf_clauses("olmo-2-0325-32b", [["A"], ["B"], ["C"], ["D"], ["E"]])
+
+    def test_trace_single_block_combines_exact_count_and_attribution(self) -> None:
+        def fake_transport(url: str, payload: dict, timeout: float) -> TransportResponse:
+            if url.endswith("/attribution"):
+                body = {
+                    "spans": [
+                        {
+                            "text": " @ Grassy Seed\nAbility: Grassy Surge\n- Grassy Glide\n- Fake Out",
+                            "length": 24,
+                            "documents": [
+                                {"metadata": {"metadata": {"metadata": {"WARC-Target-URI": "https://pokemondb.net/pokebase/rmt/55941"}}}}
+                            ],
+                        }
+                    ]
+                }
+                return TransportResponse(status=200, body=json.dumps(body))
+            q = str(payload.get("query") or "")
+            cnt = 0 if q.startswith(" ") else 1
+            return TransportResponse(status=200, body=json.dumps({"count": cnt, "approx": False, "tokens": []}))
+
+        client = InfiniGramClient(transport=fake_transport)
+        block = "Rillaboom-Gmax @ Grassy Seed\nAbility: Grassy Surge\n- Grassy Glide\n- Fake Out"
+        res = R522.trace_single_block(client, block, ["olmo-3-0625-32b-instruct", "v4_olmo-mix-1124_llama"])
+        o3 = res["olmo-3-0625-32b-instruct"]
+        self.assertEqual(o3["exact_block_count"], 1)
+        self.assertTrue(o3["attribution_supported"])
+        self.assertEqual(o3["span_count"], 1)
+        self.assertEqual(o3["longest_span_tokens"], 24)
+        self.assertEqual(o3["spans"][0]["urls"], ["https://pokemondb.net/pokebase/rmt/55941"])
+        o2_old = res["v4_olmo-mix-1124_llama"]
+        self.assertEqual(o2_old["exact_block_count"], 1)
+        self.assertFalse(o2_old["attribution_supported"])
+
+        args = R522.build_parser().parse_args(["check-set", "--paste", block, "--trace-block"])
+        self.assertTrue(args.trace_block)
+        mon, raw = R522._load_single_set_from_args(args)
+        self.assertEqual(mon["species"], "Rillaboom-Gmax")
+        self.assertEqual(raw, block)
 
 
 if __name__ == "__main__":
