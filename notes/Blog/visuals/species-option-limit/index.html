@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>347 species, 255 seats: five ways to ask the species question</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink: var(--foreground, #1c2330);
+  --soft: var(--muted-foreground, #5d6675);
+  --line: var(--border, #d5dae2);
+  --panel: var(--card, #f3f5f8);
+  --seat: var(--chart-1, #3a64d8);
+  --pick: var(--chart-2, #e0a21b);
+  --out: color-mix(in oklab, var(--ink) 18%, transparent);
+  --good: var(--success, #2e8b57);
+  --mid: var(--warning, #c68a12);
+  --bad: var(--destructive, #c2413a);
+  --r: var(--radius, 10px);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-t3]){ --ink:#e6e9ef; --soft:#9aa3b2; --line:#333a46; --panel:#1b1f27; }
+  html:not([data-t3]) body{ background:#12151b; }
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Atkinson Hyperlegible",var(--font-sans,system-ui),sans-serif;color:var(--ink);line-height:1.5;font-size:15px}
+.wrap{max-width:728px;margin:0 auto}
+h1,h2,h3,.cond{font-family:"Barlow Semi Condensed",var(--font-sans,system-ui),sans-serif;letter-spacing:.005em}
+h1{font-size:30px;line-height:1.1;margin:4px 0 6px;font-weight:700}
+h2{font-size:21px;margin:28px 0 6px;font-weight:600}
+p{margin:0 0 10px;max-width:68ch}
+.lede{color:var(--soft)}
+svg{display:block;width:100%;height:auto}
+.box{background:var(--panel);border-radius:var(--r);padding:16px}
+
+/* hero dot field */
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--soft);margin-top:8px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+
+/* tabs */
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 12px}
+.tab{font:600 15px "Barlow Semi Condensed",sans-serif;border:1.5px solid var(--line);background:transparent;color:var(--ink);padding:6px 12px;border-radius:999px;cursor:pointer}
+.tab[aria-selected="true"]{background:var(--seat);border-color:var(--seat);color:#fff}
+.tab:focus-visible,.btn:focus-visible{outline:2px solid var(--ring,var(--seat));outline-offset:2px}
+.tab small{font-weight:500;opacity:.8}
+.how{font-size:14px;margin:8px 0 4px}
+.scores{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:12px}
+.score{border-top:3px solid var(--line);padding-top:6px;font-size:13px}
+.score b{display:block;font:700 17px "Barlow Semi Condensed",sans-serif}
+.score.g{border-color:var(--good)} .score.m{border-color:var(--mid)} .score.b{border-color:var(--bad)}
+.score span{color:var(--soft)}
+.btn{font:600 14px "Barlow Semi Condensed",sans-serif;border:0;background:var(--pick);color:#1c1400;padding:7px 14px;border-radius:999px;cursor:pointer}
+.tally{font-size:13px;color:var(--soft);margin-left:10px}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:10px}
+
+/* matrix */
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font:600 14px "Barlow Semi Condensed",sans-serif;color:var(--soft)}
+td:first-child{font-weight:700;white-space:nowrap}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.g .dot,.dot.g{background:var(--good)} .m .dot,.dot.m{background:var(--mid)} .b .dot,.dot.b{background:var(--bad)}
+
+/* models strip */
+.models{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.model{border:1.5px solid var(--line);border-radius:8px;padding:8px;font-size:13px}
+.model b{display:block;font:600 15px "Barlow Semi Condensed",sans-serif}
+.model.known{border-color:var(--seat)}
+.tagp{font-size:12px;color:var(--soft)}
+.note{font-size:13px;color:var(--soft);border-left:3px solid var(--mid);padding-left:10px;margin-top:14px}
+a{color:var(--seat)}
+@media (max-width:560px){
+  .scores{grid-template-columns:repeat(2,1fr)}
+  .models{grid-template-columns:repeat(2,1fr)}
+  h1{font-size:25px}
+  table{font-size:12.5px}
+}
+@media (prefers-reduced-motion: reduce){ *{transition:none!important;animation:none!important} }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>347 species, 255 seats per question</h1>
+<p class="lede">The benchmark asks a decision model to pick one species from every legal one: 347. Jev and PPLX Decider accept at most 255 options per question, and Jev's 32k-token budget cuts that further. Something has to shrink the question. Issue <a href="https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/683">#683</a> asks which way.</p>
+
+<div class="box">
+  <svg id="hero" viewBox="0 0 696 150" role="img" aria-label="347 dots, 255 fit under the option limit, 92 do not"></svg>
+  <div class="legend">
+    <span><i class="sw" style="background:var(--seat)"></i>255 fit in one Jev or PPLX question</span>
+    <span><i class="sw" style="background:var(--out)"></i>92 left over</span>
+    <span><i class="sw" style="background:var(--pick)"></i>with option facts attached, Jev's token budget fits only about 116 at once</span>
+  </div>
+</div>
+
+<h2>Pick a method to see how the 347 reach one pick</h2>
+<div class="tabs" role="tablist" id="tabs"></div>
+<div class="box" id="panel" role="tabpanel">
+  <svg id="flow" viewBox="0 0 696 250" aria-hidden="true"></svg>
+  <p class="how" id="how"></p>
+  <div id="extra"></div>
+  <div class="scores" id="scores"></div>
+</div>
+
+<h2>All five side by side</h2>
+<div style="overflow-x:auto"><table id="matrix" style="min-width:600px"></table></div>
+
+<h2>Which models hit the limit</h2>
+<p class="lede">Only two limits are documented. The other six are measured by smoke calls at 50, 100 and 255 options (<a href="https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/682">#682</a>). Through OpenRouter a model returns its pick only, with no probability per option (<a href="https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/675">#675</a>), so a method that needs probabilities works only for Jev and locally served models.</p>
+<div class="models" id="models"></div>
+
+<p class="note">The ratings are my first reading from the method definitions, not the research file #683 asks for. The call counts assume Jev's three groups (2.3 characters per token, from the Jev baseline spec) and n − 1 matches for a knockout; the Swiss count assumes 9 rounds (log₂ 347 ≈ 8.4).</p>
+</div>
+
+<script>
+const NS="http://www.w3.org/2000/svg";
+const el=(t,a={},p)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(p)p.appendChild(e);return e};
+const css=v=>`var(${v})`;
+
+/* hero: 347 dots in a 29-column-ish grid, 255 blue then 92 grey */
+(function(){
+  const s=document.getElementById("hero"),cols=58,gap=11.9;
+  for(let i=0;i<347;i++){
+    const x=8+(i%cols)*gap,y=10+Math.floor(i/cols)*gap*1.05;
+    el("circle",{cx:x,cy:y,r:4.2,fill:i<255?css("--seat"):css("--out")},s);
+  }
+  // 255 cut line
+  const r=Math.floor(255/cols), c=255%cols;
+  el("path",{d:`M${8+c*gap-6} ${10+r*gap*1.05-7} v${gap*1.05} M${8+c*gap-6} ${10+(r)*gap*1.05-7}`,stroke:css("--ink"),"stroke-width":2},s);
+  el("text",{x:8+c*gap-2,y:10+(r+1)*gap*1.05+16,"font-size":13,fill:css("--ink"),"font-family":"Barlow Semi Condensed"},s).textContent="option limit: 255";
+  // 116 token bracket
+  const r2=Math.floor(116/cols),c2=116%cols;
+  el("rect",{x:2,y:2,width:cols*gap,height:gap*1.05*2+2,fill:"none",stroke:css("--pick"),"stroke-width":2,rx:6,"stroke-dasharray":"5 4"},s);
+  el("text",{x:cols*gap-150,y:10+7*gap*1.05+14,"font-size":13,fill:css("--soft"),"font-family":"Barlow Semi Condensed"},s).textContent="347 legal species (Reg M-B)";
+})();
+
+/* method data */
+const M=[
+ {id:"tour",name:"Group tournament",tag:"Jev baseline",
+  how:"Shuffle the 347 into three random groups of about 116, ask the model to pick one from each, then ask a final among the three winners. This is what the Jev baseline spec built.",
+  s:[["4","calls","g"],["Yes","winner can change with the split","b"],["No","only the 3 finalists get a final-round probability","b"],["Works","pick-only models are fine","g"],["Over 3","final confidence is out of 3, so it reads high","b"]]},
+ {id:"ko",name:"Pairwise knockout",tag:"bracket",
+  how:"A tennis bracket: two species per question, the winner moves on. Nine rounds take 347 down to one.",
+  s:[["346","calls (n − 1 matches)","b"],["Yes","the draw decides who meets whom","b"],["No","one loss ends a species","b"],["Works","each match is a 2-way pick","g"],["Over 2","the last match is a coin-flip scale","b"]]},
+ {id:"swiss",name:"Swiss rounds",tag:"pairwise, re-paired",
+  how:"Every species plays every round against one with the same record, like a VGC tournament's Swiss stage. After about 9 rounds, rank by wins, or fit a Bradley–Terry strength score per species.",
+  s:[["≈1,560","calls (173 × 9 rounds)","b"],["Less","pairings follow results, so luck evens out","m"],["Fitted","a Bradley–Terry score over all 347, not the model's own probability","m"],["Works","built for pick-only answers","g"],["None","no single confidence for the final pick","b"]]},
+ {id:"short",name:"Shortlist first",tag:"by usage or surrogate",
+  how:"Cut the list to one question's worth before asking: the most used species, or the ones the surrogate rates highest. One question.",
+  s:[["1","call","g"],["No split","but the filter decides who can win","m"],["Shortlist only","dropped species get 0, never asked","b"],["Works","one ordinary question","g"],["Over the shortlist","comparable to a normal question","m"]]},
+ {id:"type",name:"Type, then species",tag:"two-step",
+  how:"Ask which of the 18 types it wants, then ask for a species among that type's list. 234 of the 347 have two types and sit in two lists, so either assign a primary type or ask both and add.",
+  s:[["2","calls (more if both types are asked)","g"],["No split","the type chart groups them, not chance","g"],["Yes","P(type) × P(species | type), if probabilities come back","g"],["Works","for the pick, not the product","m"],["Product","two confidences multiplied","m"]]}
+];
+const crit=["Calls per species question","Depends on a random split?","Probability over all 347?","Pick-only models (OpenRouter)","What the calibration reads"];
+
+/* tabs */
+const tabs=document.getElementById("tabs");
+M.forEach((m,i)=>{const b=document.createElement("button");b.className="tab";b.role="tab";b.id="t-"+m.id;
+ b.innerHTML=`${m.name} <small>${m.tag}</small>`;b.onclick=()=>show(i);tabs.appendChild(b)});
+
+/* deterministic rng */
+let seed=7;const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647};
+// hidden "taste" for each species: model's preference. The noise models context effects.
+const taste=[...Array(347)].map((_,i)=>Math.exp(-i/40)); // species 0 = model's favourite
+const pickFrom=ids=>{ // softmax-like noisy choice, context-dependent
+  const w=ids.map(i=>taste[i]*(0.55+rnd()*0.9));let t=w.reduce((a,b)=>a+b,0),u=rnd()*t;
+  for(let k=0;k<ids.length;k++){u-=w[k];if(u<=0)return ids[k]}return ids[ids.length-1]};
+let tally={runs:0,fav:0,winners:new Set()};
+
+function drawTour(s){
+  const ids=[...Array(347).keys()].sort(()=>rnd()-.5);
+  const G=[ids.slice(0,116),ids.slice(116,232),ids.slice(232)];
+  const winners=G.map(pickFrom);const champ=pickFrom(winners);
+  tally.runs++;if(champ===0)tally.fav++;tally.winners.add(champ);
+  G.forEach((g,gi)=>{
+    const x0=12+gi*150;
+    el("text",{x:x0,y:14,"font-size":13,fill:css("--soft"),"font-family":"Barlow Semi Condensed"},s).textContent=`group ${gi+1} · ${g.length}`;
+    g.forEach((id,k)=>{const x=x0+(k%12)*11,y=26+Math.floor(k/12)*11;
+      el("circle",{cx:x,cy:y,r:3.8,fill:id===winners[gi]?css("--pick"):id===0?css("--ink"):css("--seat"),opacity:id===winners[gi]?1:.55},s)});
+    el("path",{d:`M${x0+60} ${140} C ${x0+60} 190, 500 ${100+gi*25}, 570 ${100+gi*25}`,fill:"none",stroke:css("--line"),"stroke-width":1.5},s);
+  });
+  el("text",{x:560,y:80,"font-size":13,fill:css("--soft"),"font-family":"Barlow Semi Condensed"},s).textContent="final · 3";
+  winners.forEach((w,k)=>el("circle",{cx:580,cy:100+k*25,r:7,fill:w===champ?css("--pick"):css("--seat")},s));
+  el("path",{d:"M592 125 H640",stroke:css("--ink"),"stroke-width":2,"marker-end":"url(#ar)"},s);
+  el("circle",{cx:662,cy:125,r:12,fill:css("--pick")},s);
+  el("text",{x:662,y:156,"text-anchor":"middle","font-size":13,fill:css("--ink"),"font-family":"Barlow Semi Condensed"},s).textContent="pick";
+  el("circle",{cx:20,cy:215,r:4,fill:css("--ink")},s);
+  el("text",{x:30,y:219,"font-size":13,fill:css("--soft")},s).textContent="the model's favourite in a one-question world (a toy preference, for illustration)";
+  el("circle",{cx:20,cy:236,r:4,fill:css("--pick")},s);
+  el("text",{x:30,y:240,"font-size":13,fill:css("--soft")},s).textContent="this split's group winners and champion";
+}
+function drawKO(s){
+  let n=347,x=14;const rounds=[];while(n>1){rounds.push(n);n=Math.ceil(n/2)}rounds.push(1);
+  const w=650/rounds.length;
+  rounds.forEach((c,i)=>{const h=Math.max(6,c/347*200);
+    el("rect",{x:x+i*w,y:120-h/2,width:w*.55,height:h,rx:3,fill:i===rounds.length-1?css("--pick"):css("--seat"),opacity:.35+.65*i/rounds.length},s);
+    el("text",{x:x+i*w+w*.27,y:120+h/2+16,"text-anchor":"middle","font-size":12,fill:css("--soft"),"font-family":"Barlow Semi Condensed"},s).textContent=c;
+  });
+  el("text",{x:14,y:14,"font-size":13,fill:css("--soft"),"font-family":"Barlow Semi Condensed"},s).textContent="species left after each round of 2-way questions";
+  el("text",{x:14,y:244,"font-size":13,fill:css("--soft")},s).textContent="346 questions; one bad draw knocks the model's favourite out in round 1";
+}
+function drawSwiss(s){
+  el("text",{x:14,y:14,"font-size":13,fill:css("--soft"),"font-family":"Barlow Semi Condensed"},s).textContent="wins after 9 rounds: everyone plays every round";
+  const bins=[1,9,36,84,126,126,84,36,9,1];const tot=512;
+  bins.forEach((b,i)=>{const h=b/126*170;const x=30+i*64;
+    el("rect",{x,y:210-h,width:46,height:h,rx:3,fill:i===9?css("--pick"):css("--seat"),opacity:.4+.06*i},s);
+    el("text",{x:x+23,y:228,"text-anchor":"middle","font-size":12,fill:css("--soft"),"font-family":"Barlow Semi Condensed"},s).textContent=i+"–"+(9-i);
+    el("text",{x:x+23,y:205-h,"text-anchor":"middle","font-size":11,fill:css("--soft")},s).textContent=Math.round(b/tot*347);
+  });
+  el("text",{x:14,y:246,"font-size":13,fill:css("--soft")},s).textContent="species count per win–loss record (binomial shape for illustration); ties at the top need tie-breaks";
+}
+function drawShort(s){
+  el("text",{x:14,y:14,"font-size":13,fill:css("--soft"),"font-family":"Barlow Semi Condensed"},s).textContent="347 species sorted by usage → keep the top 100";
+  for(let i=0;i<347;i++){const x=14+(i%35)*12,y=30+Math.floor(i/35)*12;
+    el("circle",{cx:x,cy:y,r:4,fill:i<100?css("--seat"):css("--out")},s)}
+  el("path",{d:"M440 85 H560",stroke:css("--ink"),"stroke-width":2,"marker-end":"url(#ar)"},s);
+  el("text",{x:500,y:76,"text-anchor":"middle","font-size":13,fill:css("--ink"),"font-family":"Barlow Semi Condensed"},s).textContent="1 question";
+  el("circle",{cx:590,cy:85,r:12,fill:css("--pick")},s);
+  el("text",{x:14,y:170,"font-size":13,fill:css("--bad")},s).textContent="Grey species can never be picked: no novel line-ups from outside the filter.";
+  el("text",{x:14,y:192,"font-size":13,fill:css("--bad")},s).textContent="Filter by the surrogate, and the evaluation function is also choosing the species it will score.";
+}
+function drawType(s){
+  const types=["Normal","Fire","Water","Grass","Electric","Ice","Fighting","Poison","Ground","Flying","Psychic","Bug","Rock","Ghost","Dragon","Dark","Steel","Fairy"];
+  el("text",{x:14,y:14,"font-size":13,fill:css("--soft"),"font-family":"Barlow Semi Condensed"},s).textContent="question 1: which type? (18 options)";
+  types.forEach((t,i)=>{const x=14+(i%9)*50,y=26+Math.floor(i/9)*30;
+    el("rect",{x,y,width:46,height:24,rx:5,fill:t==="Water"?css("--pick"):css("--seat"),opacity:t==="Water"?1:.5},s);
+    el("text",{x:x+23,y:y+16,"text-anchor":"middle","font-size":11,fill:"#fff","font-family":"Barlow Semi Condensed"},s).textContent=t});
+  el("path",{d:"M240 92 V128",stroke:css("--ink"),"stroke-width":2,"marker-end":"url(#ar)"},s);
+  el("text",{x:14,y:150,"font-size":13,fill:css("--soft"),"font-family":"Barlow Semi Condensed"},s).textContent="question 2: which Water species? (40 of them; the largest list, Flying, has 46)";
+  for(let i=0;i<40;i++)el("circle",{cx:20+i*11,cy:168,r:4,fill:i===5?css("--pick"):css("--seat"),opacity:i===5?1:.6},s);
+  el("text",{x:14,y:200,"font-size":13,fill:css("--soft")},s).textContent="P(Pelipper) = P(Water) × P(Pelipper | Water) + P(Flying) × P(Pelipper | Flying)";
+  el("text",{x:14,y:222,"font-size":13,fill:css("--soft")},s).textContent="234 of the 347 are dual types and sit in two lists; the full probability needs both paths asked.";
+}
+const draws={tour:drawTour,ko:drawKO,swiss:drawSwiss,short:drawShort,type:drawType};
+
+function show(i){
+  const m=M[i];
+  document.querySelectorAll(".tab").forEach((b,k)=>b.setAttribute("aria-selected",k===i));
+  const s=document.getElementById("flow");s.innerHTML="";
+  const d=el("defs",{},s),mk=el("marker",{id:"ar",viewBox:"0 0 10 10",refX:8,refY:5,markerWidth:7,markerHeight:7,orient:"auto"},d);
+  el("path",{d:"M0 0 L10 5 L0 10 z",fill:css("--ink")},mk);
+  draws[m.id](s);
+  document.getElementById("how").textContent=m.how;
+  const ex=document.getElementById("extra");ex.innerHTML="";
+  if(m.id==="tour"){
+    ex.innerHTML=`<div class="row"><button class="btn" id="redraw">Re-draw the split</button><span class="tally" id="tal"></span></div>`;
+    const upd=()=>document.getElementById("tal").textContent=`${tally.runs} split${tally.runs>1?"s":""} so far: the favourite won ${tally.fav}; ${tally.winners.size} different champion${tally.winners.size>1?"s":""}. This is the species-tournament experiment the Jev page planned and never ran.`;
+    document.getElementById("redraw").onclick=()=>{show(0)};upd();
+  }
+  document.getElementById("scores").innerHTML=m.s.map((x,k)=>`<div class="score ${x[2]}"><span>${crit[k]}</span><b>${x[0]}</b><span>${x[1]}</span></div>`).join("");
+}
+
+/* matrix */
+document.getElementById("matrix").innerHTML=
+ `<tr><th>Method</th>${crit.map(c=>`<th>${c}</th>`).join("")}</tr>`+
+ M.map(m=>`<tr><td>${m.name}</td>${m.s.map(x=>`<td class="${x[2]}"><span class="dot"></span>${x[0]}</td>`).join("")}</tr>`).join("");
+
+/* models */
+const models=[["Typesafe Jev 1.14","255 options",1,"probabilities: yes"],["PPLX Decider v1.2","255 options",1,"OpenRouter: pick only"],["Liquid d1.3 Ultra","limit not found",0,"OpenRouter: pick only"],["Mammoth 1","limit not found",0,"local weights"],["Cloudflare Clef","limit not found",0,"local weights"],["GPT-6 Luna","limit not found",0,"OpenRouter: pick only"],["Gemini Decision 1","limit not found",0,"OpenRouter: pick only"],["MS Decision 1.1","limit not found",0,"OpenRouter: pick only"]];
+document.getElementById("models").innerHTML=models.map(m=>`<div class="model ${m[2]?"known":""}"><b>${m[0]}</b>${m[1]}<div class="tagp">${m[3]}</div></div>`).join("");
+
+show(0);
+</script>
+</body>
+</html>
