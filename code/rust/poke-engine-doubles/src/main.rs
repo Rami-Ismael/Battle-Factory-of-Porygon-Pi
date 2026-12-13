@@ -127,6 +127,10 @@ struct Request {
     /// Off by default: the choice stays the same, but reported visits and iterations shrink.
     #[serde(default, rename = "earlyStop")]
     early_stop: bool,
+    /// Build a search node's option lists on its first revisit instead of at creation (faster).
+    /// Off by default: it changes choices, because the revisit state can offer different options.
+    #[serde(default, rename = "lazyExpand")]
+    lazy_expand: bool,
     /// Team Preview: search lead pairs first, then back pairs (run_preview_leads_first). Applies to the
     /// modes scored by 3 greedy turns; FlatMonteCarlo and UctRollout keep run_preview_search.
     #[serde(default, rename = "previewLeadsFirst")]
@@ -424,7 +428,7 @@ fn main() {
                         v1.iter().map(|s| parse_slot_action(s)).collect(),
                     ]
                 });
-                let res = run_search(&st, &dex, mode, req.ms.max(1), req.iterations, req.seed, ov, req.early_stop);
+                let res = run_search(&st, &dex, mode, req.ms.max(1), req.iterations, req.seed, ov, req.early_stop, req.lazy_expand);
                 let map_v = |v: Vec<(String, f32, u32, f32)>| {
                     v.into_iter()
                         .map(|(choice, share, n, w)| OptOut { choice, share, n, w })
@@ -459,10 +463,10 @@ fn main() {
             }
             "bench" => {
                 let ms = req.ms.max(200);
-                let r_mcts = run_search(&st, &dex, SearchMode::FoulPlayDoubles, ms, 0, 1, None, false);
-                let r_joint = run_search(&st, &dex, SearchMode::FoulPlayJoint, ms, 0, 2, None, false);
-                let r_uct = run_search(&st, &dex, SearchMode::UctRollout, ms, 0, 3, None, false);
-                let r_mc = run_search(&st, &dex, SearchMode::FlatMonteCarlo, ms, 0, 4, None, false);
+                let r_mcts = run_search(&st, &dex, SearchMode::FoulPlayDoubles, ms, 0, 1, None, false, false);
+                let r_joint = run_search(&st, &dex, SearchMode::FoulPlayJoint, ms, 0, 2, None, false, false);
+                let r_uct = run_search(&st, &dex, SearchMode::UctRollout, ms, 0, 3, None, false, false);
+                let r_mc = run_search(&st, &dex, SearchMode::FlatMonteCarlo, ms, 0, 4, None, false, false);
                 let scale = 1000.0 / (ms as f64);
                 writeln!(
                     stdout,
@@ -1457,6 +1461,77 @@ mod tests {
                 assert!(aff[4] == hi && aff[4] > 0.8, "{mode:?} seed {seed}: foe leaves its strongest Pokémon, affinity {aff:?}");
                 assert!(!res.choice.contains('6'), "{mode:?} seed {seed}: we bring our fainting Pokémon: {}", res.choice);
             }
+        }
+    }
+
+    /// Request 89 of the 117 recorded `foulplay_det` turn searches (2026-12-10 simulator-speed hand-off,
+    /// `req.jsonl`): 30,000 iterations, our options fixed by `myOptions`. Lazy expansion changes its choice.
+    fn recorded_search() -> (BattleState, Dex, Request) {
+        let req: Request = serde_json::from_str(include_str!("testdata/search_request_89.json")).expect("fixture parses");
+        let mb = load_regmb_dex();
+        let st = from_wire(req.state.as_ref().expect("fixture has a state"), &mb);
+        (st, mb, req)
+    }
+
+    fn recorded_options(req: &Request) -> [Vec<SlotAction>; 2] {
+        let o = req.my_options.as_ref().expect("fixture has myOptions");
+        [o[0].iter().map(|s| parse_slot_action(s)).collect(), o[1].iter().map(|s| parse_slot_action(s)).collect()]
+    }
+
+    fn visit_counts(res: &SearchResult) -> [Vec<u32>; 2] {
+        [0, 1].map(|sl| res.slot_shares[sl].iter().map(|o| o.2).collect())
+    }
+
+    #[test]
+    fn lazy_expand_off_matches_main_on_a_recorded_search() {
+        // Expected values are main's output (a279e37) for this request; the replay of all 117 requests
+        // is byte-identical too, but this pins the default path inside `cargo test`.
+        let (st, mb, req) = recorded_search();
+        assert!(!req.lazy_expand, "a request without lazyExpand must leave it off");
+        let res = run_search(&st, &mb, SearchMode::FoulPlayDet, 1000, 30_000, req.seed, Some(recorded_options(&req)), false, false);
+        assert_eq!(res.choice, "move 1, move 3 2");
+        assert_eq!(res.iterations, 30_000);
+        assert_eq!(
+            visit_counts(&res),
+            [vec![15025, 1075, 1137, 2222, 7871, 1924, 746], vec![4504, 2798, 3816, 4275, 4865, 5013, 2157, 2572]]
+        );
+    }
+
+    #[test]
+    fn lazy_expand_on_finishes_legal_and_deterministic() {
+        let (st, mb, req) = recorded_search();
+        let opts = recorded_options(&req);
+        let off = run_search(&st, &mb, SearchMode::FoulPlayDet, 1000, 30_000, req.seed, Some(opts.clone()), false, false);
+        for early_stop in [false, true] {
+            let run = || run_search(&st, &mb, SearchMode::FoulPlayDet, 1000, 30_000, req.seed, Some(opts.clone()), early_stop, true);
+            let (a, b) = (run(), run());
+            assert_eq!(a.choice, b.choice, "early stop {early_stop}: same seed, same choice");
+            assert_eq!(a.iterations, b.iterations);
+            assert_eq!(visit_counts(&a), visit_counts(&b), "early stop {early_stop}: same seed, same visits");
+            assert!(a.iterations == 30_000 || (early_stop && a.iterations < 30_000 && a.iterations % 256 == 0));
+            let picked: Vec<SlotAction> = a.choice.split(", ").map(parse_slot_action).collect();
+            assert_eq!(picked.len(), 2);
+            assert!(opts[0].contains(&picked[0]) && opts[1].contains(&picked[1]), "illegal choice {}", a.choice);
+            assert!(SlotAction::compatible(picked[1], picked[0]), "incompatible pair {}", a.choice);
+            if !early_stop {
+                // The flag reaches the search: this request's visits, and here its choice, move.
+                assert_ne!(visit_counts(&a), visit_counts(&off));
+                assert_eq!(a.choice, "move 1, move 3 1");
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_expand_runs_in_every_slot_mcts_mode() {
+        let (st, mb, req) = recorded_search();
+        let opts = recorded_options(&req);
+        for mode in [SearchMode::FoulPlay, SearchMode::FoulPlayDoubles, SearchMode::FoulPlayHybrid, SearchMode::UctRollout] {
+            let run = || run_search(&st, &mb, mode, 1000, 2_000, 9, Some(opts.clone()), false, true);
+            let (a, b) = (run(), run());
+            assert_eq!(a.iterations, 2_000, "{mode:?}");
+            assert_eq!((&a.choice, visit_counts(&a)), (&b.choice, visit_counts(&b)), "{mode:?}: deterministic");
+            let total: u32 = visit_counts(&a)[0].iter().sum();
+            assert_eq!(total, 2_000, "{mode:?}: every iteration visits root slot 0 once");
         }
     }
 }
