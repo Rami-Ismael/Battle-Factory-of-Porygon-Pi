@@ -1,0 +1,1549 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visuals &amp; Figures — Battle Factory of Porygon-Pi</title>
+<meta name="description" content="Search, filter, and preview every interactive animation, experiment chart, and figure in Battle Factory of Porygon-Pi.">
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<script>/*__RICH_INPUT_BUNDLE__*/</script>
+<style>
+:root {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --ink: #14161b;
+  --ink-2: #474d59;
+  --ink-3: #6b7382;
+  --rule: #dadee6;
+  --wash: #eef1f6;
+  --same: #2f9e6b;
+  --same-bg: #e7f6ee;
+  --ahead: #2a78d6;
+  --ahead-bg: #e8f1fc;
+  --lost: #d4551f;
+  --lost-bg: #fceee8;
+  --warn: #a66c00;
+  --warn-bg: #fdf5e2;
+  --focus: #2a78d6;
+  --shadow: 0 10px 30px rgba(20, 22, 27, 0.08);
+  --font-body: "Literata", Georgia, "Times New Roman", serif;
+  --font-ui: "IBM Plex Sans", -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --radius: 10px;
+
+  /* <rich-input> light theme tokens */
+  --ri-input-bg: var(--panel);
+  --ri-input-border: var(--rule);
+  --ri-input-radius: 8px;
+  --ri-input-color: var(--ink);
+  --ri-placeholder-color: var(--ink-3);
+  --ri-primary: var(--ahead);
+  --ri-focus-ring: rgba(42, 120, 214, 0.22);
+  --ri-icon-color: var(--ink-3);
+  --ri-clear-bg: var(--wash);
+  --ri-clear-color: var(--ink-2);
+  --ri-clear-hover-bg: var(--rule);
+  --ri-clear-hover-color: var(--ink);
+  --ri-popover-bg: var(--panel);
+  --ri-popover-border: var(--rule);
+  --ri-popover-radius: 10px;
+  --ri-popover-shadow: var(--shadow);
+  --ri-header-bg: var(--wash);
+  --ri-header-color: var(--ink-3);
+  --ri-item-title-color: var(--ink);
+  --ri-item-desc-color: var(--ink-3);
+  --ri-item-active-bg: var(--wash);
+  --ri-item-selected-bg: var(--ahead-bg);
+  --ri-keyword-color: var(--ink-3);
+  --ri-operator-color: #d4551f;
+  --ri-combinator-color: #7c3aed;
+  --ri-delimiter-color: #2a78d6;
+  --ri-invalid-color: #d4551f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111318;
+    --panel: #191c23;
+    --ink: #eceef2;
+    --ink-2: #b6bcc8;
+    --ink-3: #98a0ae;
+    --rule: #2b303a;
+    --wash: #1d2129;
+    --same: #3fb17f;
+    --same-bg: rgba(63, 177, 127, 0.14);
+    --ahead: #4b94ee;
+    --ahead-bg: rgba(75, 148, 238, 0.14);
+    --lost: #ef7340;
+    --lost-bg: rgba(239, 115, 64, 0.15);
+    --warn: #e0a738;
+    --warn-bg: rgba(224, 167, 56, 0.14);
+    --focus: #6da7ec;
+    --shadow: 0 12px 34px rgba(0, 0, 0, 0.45);
+    --ri-focus-ring: rgba(75, 148, 238, 0.28);
+    --ri-operator-color: #ef7340;
+    --ri-combinator-color: #a78bfa;
+    --ri-delimiter-color: #6da7ec;
+    --ri-invalid-color: #ef7340;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #111318;
+  --panel: #191c23;
+  --ink: #eceef2;
+  --ink-2: #b6bcc8;
+  --ink-3: #98a0ae;
+  --rule: #2b303a;
+  --wash: #1d2129;
+  --same: #3fb17f;
+  --same-bg: rgba(63, 177, 127, 0.14);
+  --ahead: #4b94ee;
+  --ahead-bg: rgba(75, 148, 238, 0.14);
+  --lost: #ef7340;
+  --lost-bg: rgba(239, 115, 64, 0.15);
+  --warn: #e0a738;
+  --warn-bg: rgba(224, 167, 56, 0.14);
+  --focus: #6da7ec;
+  --shadow: 0 12px 34px rgba(0, 0, 0, 0.45);
+  --ri-focus-ring: rgba(75, 148, 238, 0.28);
+  --ri-operator-color: #ef7340;
+  --ri-combinator-color: #a78bfa;
+  --ri-delimiter-color: #6da7ec;
+  --ri-invalid-color: #ef7340;
+  color-scheme: dark;
+}
+
+/* CSS Custom Highlight API token colors inside <rich-input> */
+::highlight(section) {
+  background-color: rgba(42, 120, 214, 0.18);
+  color: var(--ahead);
+}
+::highlight(source) {
+  background-color: rgba(47, 158, 107, 0.18);
+  color: var(--same);
+}
+::highlight(status) {
+  background-color: rgba(166, 108, 0, 0.18);
+  color: var(--warn);
+}
+::highlight(kind) {
+  background-color: rgba(124, 58, 237, 0.16);
+  color: var(--ri-combinator-color);
+}
+::highlight(confidence) {
+  background-color: rgba(212, 85, 31, 0.16);
+  color: var(--lost);
+}
+::highlight(rich-input-operator) { color: var(--ri-operator-color); }
+::highlight(rich-input-combinator) { color: var(--ri-combinator-color); }
+::highlight(rich-input-delimiter) { color: var(--ri-delimiter-color); }
+::highlight(rich-input-keyword) { color: var(--ri-keyword-color); }
+::highlight(rich-input-invalid) { text-decoration: underline wavy var(--ri-invalid-color); }
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 1rem/1.55 var(--font-ui);
+}
+
+a { color: var(--ahead); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button, input, select { font: inherit; color: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.wrap {
+  max-width: 82rem;
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+/* Header */
+header.top {
+  padding: 2.2rem 0 1.35rem;
+  border-bottom: 1px solid var(--rule);
+}
+.top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.eyebrow {
+  font: 600 0.74rem/1 var(--font-ui);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  margin: 0 0 0.45rem;
+}
+h1 {
+  font: 600 2rem/1.15 var(--font-body);
+  letter-spacing: -0.015em;
+  margin: 0 0 0.45rem;
+}
+.dek {
+  margin: 0;
+  color: var(--ink-2);
+  max-width: 54rem;
+  font-size: 0.96rem;
+}
+.top-actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.42rem 0.75rem;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--wash); text-decoration: none; }
+.btn-primary {
+  background: var(--ahead);
+  border-color: var(--ahead);
+  color: #ffffff;
+}
+.btn-primary:hover { opacity: 0.92; background: var(--ahead); }
+
+/* Stats strip */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 0.65rem;
+  margin-top: 1.25rem;
+}
+.stat {
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  padding: 0.65rem 0.85rem;
+}
+.stat-n {
+  font: 600 1.35rem/1.1 var(--font-mono);
+  letter-spacing: -0.02em;
+}
+.stat-l {
+  font-size: 0.78rem;
+  color: var(--ink-3);
+  margin-top: 0.18rem;
+}
+
+/* Sticky filter bar */
+.controls {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: color-mix(in srgb, var(--bg) 93%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--rule);
+  padding: 0.9rem 0;
+}
+.search-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+.rich-wrap {
+  position: relative;
+  flex: 1 1 380px;
+  min-width: 0;
+}
+rich-input {
+  display: block;
+  width: 100%;
+  font-family: var(--font-ui);
+  font-size: 0.94rem;
+}
+rich-input:not(:defined) {
+  display: block;
+  min-height: 2.55rem;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--panel);
+}
+rich-input::part(control) {
+  min-height: 2.55rem;
+  padding-right: 2.4rem;
+}
+rich-input::part(popover) {
+  z-index: 60;
+}
+.shortcut-kbd {
+  position: absolute;
+  right: 0.55rem;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  border: 1px solid var(--rule);
+  background: var(--wash);
+  color: var(--ink-3);
+  border-radius: 4px;
+  padding: 0.12rem 0.38rem;
+  font: 500 0.72rem/1 var(--font-mono);
+}
+
+select.section-select {
+  flex: 1 1 240px;
+  min-width: 0;
+  width: 100%;
+  max-width: min(24rem, 100%);
+  padding: 0.56rem 0.75rem;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 0.86rem;
+  text-overflow: ellipsis;
+}
+.view-toggle {
+  display: inline-flex;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--panel);
+}
+.view-toggle button {
+  border: 0;
+  background: transparent;
+  padding: 0.52rem 0.75rem;
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.view-toggle button.active {
+  background: var(--ahead);
+  color: #ffffff;
+}
+
+.chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.42rem;
+  align-items: center;
+  margin-top: 0.58rem;
+}
+.chip-group-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-3);
+  margin-right: 0.15rem;
+}
+.chip {
+  border: 1px solid var(--rule);
+  background: var(--panel);
+  color: var(--ink-2);
+  border-radius: 999px;
+  padding: 0.22rem 0.64rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.chip:hover { background: var(--wash); }
+.chip.active {
+  background: var(--ahead-bg);
+  border-color: var(--ahead);
+  color: var(--ahead);
+}
+.chip-query {
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+}
+
+.result-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 1rem 0 0.6rem;
+  font-size: 0.86rem;
+  color: var(--ink-3);
+}
+.result-bar strong { color: var(--ink); }
+.token-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+}
+.tok {
+  font: 500 0.72rem/1.2 var(--font-mono);
+  padding: 0.16rem 0.45rem;
+  border-radius: 6px;
+  background: var(--wash);
+  color: var(--ink-2);
+  border: 1px solid var(--rule);
+}
+.tok-neg { background: var(--lost-bg); color: var(--lost); border-color: transparent; }
+.tok-comb { background: rgba(124, 58, 237, 0.12); color: var(--ri-combinator-color); border-color: transparent; }
+
+/* Main layout */
+main.workspace {
+  padding-bottom: 4rem;
+}
+
+.sec-block {
+  margin-bottom: 2rem;
+}
+.sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.45rem;
+  margin: 1.4rem 0 0.85rem;
+  border-bottom: 1px solid var(--rule);
+}
+.sec-head h2 {
+  font: 600 1.18rem/1.3 var(--font-body);
+  margin: 0;
+}
+.sec-count {
+  font: 500 0.78rem/1 var(--font-mono);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 0.85rem;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  padding: 0.9rem 1rem;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.card:hover {
+  border-color: var(--ahead);
+  box-shadow: 0 4px 16px rgba(20, 22, 27, 0.06);
+}
+.card.selected {
+  border-color: var(--ahead);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ahead) 24%, transparent);
+}
+.card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+  margin-bottom: 0.45rem;
+}
+.badge {
+  display: inline-block;
+  font: 500 0.71rem/1.2 var(--font-ui);
+  padding: 0.16rem 0.48rem;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+.b-source { background: var(--wash); color: var(--ink-2); border-color: var(--rule); }
+.b-ready { background: var(--same-bg); color: var(--same); }
+.b-external { background: var(--ahead-bg); color: var(--ahead); }
+.b-prototype { background: var(--warn-bg); color: var(--warn); }
+.b-closed-research { background: var(--wash); color: var(--ink-3); }
+.b-broken { background: var(--lost-bg); color: var(--lost); }
+
+.card-title {
+  font: 600 0.99rem/1.3 var(--font-body);
+  margin: 0 0 0.35rem;
+  color: var(--ink);
+}
+.card-title button {
+  all: unset;
+  cursor: pointer;
+}
+.card-title button:hover {
+  color: var(--ahead);
+  text-decoration: underline;
+}
+.card-title button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.drawer-btns button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.drawer-banner {
+  padding: 0.55rem 1.1rem;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-bottom: 1px solid var(--rule);
+  font-size: 0.82rem;
+  display: none;
+}
+.drawer-banner.show { display: block; }
+.drawer-banner code {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  background: rgba(0, 0, 0, 0.08);
+  padding: 0.1rem 0.3rem;
+  border-radius: 4px;
+}
+.card-summary {
+  margin: 0 0 0.55rem;
+  font-size: 0.86rem;
+  line-height: 1.48;
+  color: var(--ink-2);
+  flex: 1;
+}
+.card-place {
+  font-size: 0.78rem;
+  color: var(--ink-3);
+  margin: 0 0 0.45rem;
+}
+.card-place strong { color: var(--ink-2); font-weight: 500; }
+.card-path {
+  font: 400 0.74rem/1.35 var(--font-mono);
+  color: var(--ink-3);
+  background: var(--wash);
+  border-radius: 6px;
+  padding: 0.25rem 0.45rem;
+  word-break: break-all;
+  margin-bottom: 0.65rem;
+}
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: auto;
+}
+.card-actions .btn {
+  padding: 0.32rem 0.6rem;
+  font-size: 0.78rem;
+}
+
+/* Preview Drawer */
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(12, 14, 20, 0.56);
+  display: none;
+  justify-content: flex-end;
+}
+.drawer-backdrop.open { display: flex; }
+.drawer {
+  width: min(94vw, 68rem);
+  height: 100%;
+  background: var(--panel);
+  border-left: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow);
+}
+.drawer-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.9rem 1.1rem;
+  border-bottom: 1px solid var(--rule);
+}
+.drawer-head h3 {
+  font: 600 1.1rem/1.25 var(--font-body);
+  margin: 0 0 0.2rem;
+}
+.drawer-sub {
+  font: 400 0.78rem/1.35 var(--font-mono);
+  color: var(--ink-3);
+  word-break: break-all;
+}
+.drawer-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+.drawer-info {
+  padding: 0.65rem 1.1rem;
+  background: var(--wash);
+  border-bottom: 1px solid var(--rule);
+  font-size: 0.84rem;
+  color: var(--ink-2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.4rem;
+}
+.drawer-stage {
+  flex: 1;
+  min-height: 0;
+  background: var(--bg);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}
+.drawer-stage iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #ffffff;
+}
+.drawer-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  padding: 1rem;
+}
+.drawer-notice {
+  max-width: 34rem;
+  padding: 1.4rem;
+  margin: 1.5rem;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  text-align: center;
+}
+
+.empty-state {
+  text-align: center;
+  padding: 3rem 1rem;
+  color: var(--ink-3);
+  border: 1px dashed var(--rule);
+  border-radius: var(--radius);
+  margin-top: 1rem;
+}
+
+.toast {
+  position: fixed;
+  bottom: 1.25rem;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--ink);
+  color: var(--bg);
+  padding: 0.5rem 0.9rem;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  z-index: 90;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+.toast.show { opacity: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  .card, .toast { transition: none; }
+}
+@media (max-width: 640px) {
+  h1 { font-size: 1.55rem; }
+  .controls { position: static; backdrop-filter: none; }
+  .grid { grid-template-columns: 1fr; }
+  .drawer { width: 100vw; }
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <div class="top-row">
+      <div>
+        <p class="eyebrow">Battle Factory of Porygon-Pi · Visual Directory</p>
+        <h1>All Visuals, Animations &amp; Experiment Charts</h1>
+        <p class="dek">Structured keyword search powered by <code>&lt;rich-input&gt;</code>: type <code>section:</code>, <code>source:</code>, <code>status:</code>, <code>kind:</code>, <code>confidence:</code>, negation (<code>-status:prototype</code>), or <code>AND</code>/<code>OR</code> with free text, then preview any HTML figure or image in place.</p>
+      </div>
+      <div class="top-actions">
+        <a class="btn" href="../beating-the-meta-pokemon-vgc/index.html">Main blog draft</a>
+        <button class="btn" id="theme-btn" type="button" title="Toggle light/dark theme">Theme</button>
+      </div>
+    </div>
+    <div class="stats" id="stats"></div>
+  </div>
+</header>
+
+<section class="controls" aria-label="Search and filters">
+  <div class="wrap">
+    <div class="search-row">
+      <div class="rich-wrap" id="rich-wrap">
+        <rich-input
+          id="rich-q"
+          operators="-"
+          combinators="AND OR"
+          delimiters="()"
+          placeholder='Search or filter: status:ready source:"Interactive visuals" -status:prototype foul-play'
+          aria-label="Search visuals with structured filters">
+          <datalist id="section" label="Blog Section"></datalist>
+          <datalist id="source" label="Source"></datalist>
+          <datalist id="status" label="Status"></datalist>
+          <datalist id="kind" label="Kind"></datalist>
+          <datalist id="confidence" label="Confidence"></datalist>
+        </rich-input>
+        <span class="shortcut-kbd" aria-hidden="true">/</span>
+      </div>
+      <select class="section-select" id="section-select" aria-label="Jump to blog section"></select>
+      <div class="view-toggle" role="group" aria-label="Layout view">
+        <button type="button" id="view-sections" class="active" aria-pressed="true">By section</button>
+        <button type="button" id="view-grid" aria-pressed="false">Flat grid</button>
+      </div>
+    </div>
+    <div class="chips-row" id="preset-chips"></div>
+    <div class="chips-row" id="source-chips"></div>
+    <div class="chips-row" id="status-chips"></div>
+  </div>
+</section>
+
+<main class="wrap workspace">
+  <div class="result-bar">
+    <div style="display:flex;flex-wrap:wrap;gap:0.65rem;align-items:center">
+      <div id="result-count" aria-live="polite"></div>
+      <div class="token-summary" id="token-summary"></div>
+    </div>
+    <div>
+      <button class="btn" id="reset-filters" type="button" style="padding:0.25rem 0.6rem;font-size:0.78rem">Reset filters</button>
+    </div>
+  </div>
+  <div id="results"></div>
+</main>
+
+<div class="drawer-backdrop" id="drawer-backdrop" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+  <div class="drawer">
+    <div class="drawer-head">
+      <div style="min-width:0;flex:1">
+        <h3 id="drawer-title"></h3>
+        <div class="drawer-sub" id="drawer-path"></div>
+      </div>
+      <div class="drawer-btns">
+        <button class="btn" id="prev-btn" type="button" title="Previous visual (k)">← Prev</button>
+        <button class="btn" id="next-btn" type="button" title="Next visual (j)">Next →</button>
+        <button class="btn" id="copy-path-btn" type="button">Copy path</button>
+        <button class="btn" id="copy-embed-btn" type="button">Copy embed</button>
+        <a class="btn btn-primary" id="open-tab-btn" target="_blank" rel="noopener noreferrer">Open full ↗</a>
+        <button class="btn" id="close-drawer-btn" type="button" title="Close (Esc)">✕</button>
+      </div>
+    </div>
+    <div class="drawer-info" id="drawer-info"></div>
+    <div class="drawer-banner" id="drawer-banner"></div>
+    <div class="drawer-stage" id="drawer-stage"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+const CATALOG = /*__CATALOG_DATA__*/null;
+
+const SOURCES = [
+  "All",
+  "Interactive visuals",
+  "Experiment charts",
+  "Blog pages",
+  "Screenshots",
+  "Vault artifacts",
+  "Claude Artifact URLs",
+];
+
+const STATUSES = [
+  { id: "all", label: "All statuses" },
+  { id: "ready", label: "Ready" },
+  { id: "external", label: "External URLs" },
+  { id: "prototype", label: "Prototypes & mockups" },
+  { id: "closed-research", label: "Closed research" },
+  { id: "broken", label: "Broken" },
+];
+
+const PRESETS = [
+  { label: "Ready interactive", query: 'status:ready (source:"Interactive visuals" OR source:"Blog pages")' },
+  { label: "Exclude prototypes", query: "-status:prototype -status:broken -status:closed-research" },
+  { label: "Foul Play", query: "foul-play status:ready" },
+  { label: "Ettin & BPE", query: "(ettin OR bpe) status:ready" },
+  { label: "OLMo exposure", query: "olmo status:ready" },
+  { label: "Fits no section", query: 'section:"fits no section"' },
+];
+
+const state = {
+  q: "",
+  section: "ALL",
+  source: "All",
+  status: "all",
+  view: "sections",
+  activeId: null,
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/* Populate <datalist> options inside <rich-input> before/after upgrade */
+function populateDatalists() {
+  const fill = (id, values) => {
+    const dl = $(id);
+    if (!dl) return;
+    dl.replaceChildren();
+    for (const v of values) {
+      const opt = document.createElement("option");
+      opt.value = v;
+      dl.appendChild(opt);
+    }
+  };
+  fill("section", CATALOG.section_order);
+  fill("source", SOURCES.filter((s) => s !== "All"));
+  fill("status", STATUSES.filter((s) => s.id !== "all").map((s) => s.id));
+  fill("kind", ["interactive", "chart", "image", "svg", "external-url"]);
+  fill("confidence", ["high", "medium", "low"]);
+}
+
+function getLiveSearchValue() {
+  const ri = $("rich-q");
+  if (!ri) return state.q;
+  return typeof ri.value === "string" ? ri.value : state.q;
+}
+
+/* Normalize rich-input parser tokens: handle unary -(…), bare '-', quoted phrases, and lowercase AND/OR */
+function normalizeTokens(rawTokens) {
+  const out = [];
+  const nextNonWs = (from) => {
+    for (let j = from; j < rawTokens.length; j++) {
+      if (rawTokens[j].type !== "whitespace") return rawTokens[j];
+    }
+    return null;
+  };
+
+  for (let i = 0; i < rawTokens.length; i++) {
+    const t = rawTokens[i];
+    if (t.type === "whitespace") continue;
+
+    if (t.type === "text") {
+      const raw = (t.raw ?? t.value ?? "").trim();
+      if (!raw) continue;
+
+      if (raw === "-") {
+        const nxt = nextNonWs(i + 1);
+        if (nxt && nxt.type === "delimiter" && nxt.delimiter === "(") {
+          out.push({ type: "negate" });
+        }
+        continue;
+      }
+
+      const startsNeg = t.operator === "-" || raw.startsWith("-");
+      const body = raw.startsWith("-") ? raw.slice(1) : raw;
+      const firstCh = body[0];
+      if (firstCh === '"' || firstCh === "'") {
+        let joined = body;
+        if (!(body.length >= 2 && body.endsWith(firstCh))) {
+          while (i + 1 < rawTokens.length) {
+            i++;
+            const part = rawTokens[i].raw ?? rawTokens[i].value ?? "";
+            joined += part;
+            if (part.endsWith(firstCh)) break;
+          }
+        }
+        const stripped = joined.slice(1, joined.endsWith(firstCh) && joined.length >= 2 ? -1 : undefined).trim();
+        if (stripped) {
+          out.push({ type: "text", operator: startsNeg ? "-" : "", value: stripped, quoted: true });
+        }
+        continue;
+      }
+
+      if (!startsNeg && (raw.toUpperCase() === "AND" || raw.toUpperCase() === "OR")) {
+        out.push({ type: "combinator", combinator: raw.toUpperCase() });
+        continue;
+      }
+
+      out.push({ type: "text", operator: startsNeg ? "-" : "", value: body });
+      continue;
+    }
+
+    out.push(t);
+  }
+  return out;
+}
+
+function getQueryTokens() {
+  const ri = $("rich-q");
+  if (ri && typeof ri.getParsedQuery === "function") {
+    try {
+      const parsed = ri.getParsedQuery();
+      if (parsed && Array.isArray(parsed.tokens)) {
+        return normalizeTokens(parsed.tokens);
+      }
+    } catch (e) {}
+  }
+  return [];
+}
+
+/* Evaluate a single token predicate against a catalog item */
+function matchLeaf(item, tok) {
+  const neg = tok.operator === "-";
+  let hit = true;
+  if (tok.type === "keyword") {
+    const key = (tok.keyword || "").toLowerCase();
+    const val = (tok.innerValue ?? tok.value ?? "").replace(/^["']|["']$/g, "").trim().toLowerCase();
+    if (!val) return true; // incomplete keyword: while typing
+    if (key === "section") hit = item.section.toLowerCase().includes(val);
+    else if (key === "source") hit = item.source.toLowerCase().includes(val);
+    else if (key === "status") hit = item.status.toLowerCase() === val || item.status.toLowerCase().includes(val);
+    else if (key === "kind") hit = item.kind.toLowerCase() === val || item.kind.toLowerCase().includes(val);
+    else if (key === "confidence") hit = item.confidence.toLowerCase() === val;
+    else {
+      const hay = `${item.title} ${item.summary} ${item.path} ${item.section} ${item.where} ${item.source} ${item.status}`.toLowerCase();
+      hit = hay.includes(`${key}:${val}`) || hay.includes(val);
+    }
+  } else {
+    const clean = (tok.value ?? tok.innerValue ?? tok.raw ?? "").replace(/^["']|["']$/g, "").trim().toLowerCase();
+    if (!clean) return true;
+    const hay = `${item.title} ${item.summary} ${item.path} ${item.section} ${item.where} ${item.source} ${item.status} ${item.kind}`.toLowerCase();
+    hit = hay.includes(clean);
+  }
+  return neg ? !hit : hit;
+}
+
+/* Recursive-descent boolean evaluator: OR (lowest), implicit/explicit AND, unary -, () grouping */
+function evalTokens(item, tokens) {
+  if (!tokens.length) return true;
+  let pos = 0;
+
+  function peek() { return tokens[pos]; }
+  function parseOr() {
+    let left = parseAnd();
+    while (peek() && peek().type === "combinator" && (peek().combinator || "").toUpperCase() === "OR") {
+      pos++;
+      if (!peek() || (peek().type === "delimiter" && peek().delimiter === ")")) break;
+      const right = parseAnd();
+      left = left || right;
+    }
+    return left;
+  }
+  function parseAnd() {
+    let left = parsePrimary();
+    while (peek()) {
+      const t = peek();
+      if (t.type === "delimiter" && t.delimiter === ")") break;
+      if (t.type === "combinator" && (t.combinator || "").toUpperCase() === "OR") break;
+      if (t.type === "combinator" && (t.combinator || "").toUpperCase() === "AND") {
+        pos++;
+        if (!peek() || (peek().type === "delimiter" && peek().delimiter === ")") || peek().type === "combinator") break;
+      }
+      const right = parsePrimary();
+      left = left && right;
+    }
+    return left;
+  }
+  function parsePrimary() {
+    const t = peek();
+    if (!t) return true;
+    if (t.type === "negate") {
+      pos++;
+      return !parsePrimary();
+    }
+    if (t.type === "delimiter" && t.delimiter === "(") {
+      pos++;
+      const val = parseOr();
+      if (peek() && peek().type === "delimiter" && peek().delimiter === ")") pos++;
+      return val;
+    }
+    if (t.type === "delimiter" || t.type === "combinator") {
+      pos++;
+      return true;
+    }
+    pos++;
+    return matchLeaf(item, t);
+  }
+
+  let result = parseOr();
+  while (pos < tokens.length) {
+    const prevPos = pos;
+    const t = peek();
+    if (t.type === "delimiter" && t.delimiter === ")") {
+      pos++;
+      continue;
+    }
+    if (t.type === "combinator" && (t.combinator || "").toUpperCase() === "OR") {
+      pos++;
+      if (pos < tokens.length) {
+        const rhs = parseOr();
+        result = result || rhs;
+      }
+      continue;
+    }
+    if (t.type === "combinator") pos++;
+    if (pos < tokens.length) {
+      const rhs = parseOr();
+      result = result && rhs;
+    }
+    if (pos === prevPos) pos++;
+  }
+  return result;
+}
+
+function setSearchValue(val) {
+  state.q = val;
+  const ri = $("rich-q");
+  if (ri) ri.value = val;
+}
+
+let initialOpenId = null;
+function readUrlState() {
+  const p = new URLSearchParams(location.search);
+  const q = p.get("q");
+  if (q) state.q = q;
+  const sec = p.get("section");
+  if (sec && CATALOG.section_order.includes(sec)) state.section = sec;
+  const src = p.get("source");
+  if (src && SOURCES.includes(src)) state.source = src;
+  const st = p.get("status");
+  if (st && STATUSES.some((s) => s.id === st)) state.status = st;
+  if (p.get("view") === "grid") state.view = "grid";
+  const openId = p.get("open");
+  if (openId && CATALOG.items.some((x) => x.id === openId)) initialOpenId = openId;
+}
+
+function writeUrlState() {
+  const p = new URLSearchParams();
+  if (state.q) p.set("q", state.q);
+  if (state.section !== "ALL") p.set("section", state.section);
+  if (state.source !== "All") p.set("source", state.source);
+  if (state.status !== "all") p.set("status", state.status);
+  if (state.view !== "sections") p.set("view", state.view);
+  if (state.activeId) p.set("open", state.activeId);
+  const qs = p.toString();
+  try { history.replaceState(null, "", qs ? "?" + qs : location.pathname); } catch (e) {}
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 1800);
+}
+
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("Copied " + label);
+  } catch (e) {
+    prompt("Copy " + label + ":", text);
+  }
+}
+
+function articleRelPath(item) {
+  if (item.path.startsWith("http")) return item.path;
+  if (item.path.startsWith("blog/")) return "../" + item.path.slice(5);
+  return "../../" + item.path;
+}
+
+function embedSnippet(item) {
+  const src = esc(articleRelPath(item));
+  const title = esc(item.title);
+  const summary = esc(item.summary);
+  if (item.kind === "external-url") {
+    return `<p><a href="${src}" target="_blank" rel="noopener noreferrer">${title}</a> — ${summary}</p>`;
+  }
+  if (item.kind === "image" || item.kind === "svg") {
+    return `<figure>\n  <img src="${src}" alt="${title}" loading="lazy" style="width:100%;border-radius:10px">\n  <figcaption>${summary}</figcaption>\n</figure>`;
+  }
+  return `<figure>\n  <iframe src="${src}" title="${title}" loading="lazy" style="height:640px"></iframe>\n  <figcaption>${summary}</figcaption>\n</figure>`;
+}
+
+function buildStats() {
+  const items = CATALOG.items;
+  const ready = items.filter((i) => i.status === "ready").length;
+  const interactive = items.filter((i) => i.source === "Interactive visuals" || i.source === "Blog pages").length;
+  const charts = items.filter((i) => i.source === "Experiment charts").length;
+  const usedSections = new Set(items.filter((i) => i.section !== "fits no section" && i.section !== "Unassigned (new)").map((i) => i.section));
+  const totalSections = CATALOG.section_order.filter((s) => s !== "fits no section" && s !== "Unassigned (new)").length;
+  const boxes = [
+    [items.length, "Total indexed visuals"],
+    [ready, "Ready local visuals"],
+    [interactive, "Interactive pages"],
+    [charts, "Experiment charts"],
+    [`${usedSections.size} / ${totalSections}`, "Blog sections covered"],
+    [CATALOG.built_on, "Catalog built"],
+  ];
+  $("stats").innerHTML = boxes
+    .map(([n, l]) => `<div class="stat"><div class="stat-n">${esc(n)}</div><div class="stat-l">${esc(l)}</div></div>`)
+    .join("");
+}
+
+function buildSectionDropdown() {
+  const counts = {};
+  for (const it of CATALOG.items) counts[it.section] = (counts[it.section] || 0) + 1;
+  const opts = [`<option value="ALL">All sections (${CATALOG.items.length})</option>`];
+  for (const sec of CATALOG.section_order) {
+    const c = counts[sec] || 0;
+    const shortSec = sec.length > 74 ? sec.slice(0, 71) + "…" : sec;
+    opts.push(`<option value="${esc(sec)}">${esc(shortSec)} (${c})</option>`);
+  }
+  $("section-select").innerHTML = opts.join("");
+  $("section-select").value = state.section;
+}
+
+function buildChips() {
+  $("preset-chips").innerHTML =
+    `<span class="chip-group-label">Try query</span>` +
+    PRESETS.map(
+      (p) => {
+        const active = state.q.trim() === p.query;
+        return `<button type="button" class="chip chip-query ${active ? "active" : ""}" aria-pressed="${active}" data-preset="${esc(p.query)}" title="${esc(p.query)}">${esc(p.label)}</button>`;
+      }
+    ).join("");
+
+  const srcCounts = { All: CATALOG.items.length };
+  const stCounts = { all: CATALOG.items.length };
+  for (const it of CATALOG.items) {
+    srcCounts[it.source] = (srcCounts[it.source] || 0) + 1;
+    stCounts[it.status] = (stCounts[it.status] || 0) + 1;
+  }
+  $("source-chips").innerHTML =
+    `<span class="chip-group-label">Source</span>` +
+    SOURCES.map(
+      (s) => {
+        const active = state.source === s;
+        return `<button type="button" class="chip ${active ? "active" : ""}" aria-pressed="${active}" data-source="${esc(s)}">${esc(s)} (${srcCounts[s] || 0})</button>`;
+      }
+    ).join("");
+
+  $("status-chips").innerHTML =
+    `<span class="chip-group-label">Status</span>` +
+    STATUSES.map(
+      (s) => {
+        const active = state.status === s.id;
+        return `<button type="button" class="chip ${active ? "active" : ""}" aria-pressed="${active}" data-status="${esc(s.id)}">${esc(s.label)} (${stCounts[s.id] || 0})</button>`;
+      }
+    ).join("");
+}
+
+function renderTokenSummary(tokens) {
+  const el = $("token-summary");
+  if (!tokens.length) {
+    el.innerHTML = "";
+    return;
+  }
+  el.innerHTML = tokens
+    .map((t) => {
+      if (t.type === "negate") return `<span class="tok tok-neg">-</span>`;
+      if (t.type === "keyword") {
+        const cls = t.operator === "-" ? "tok tok-neg" : "tok";
+        return `<span class="${cls}">${esc(t.operator || "")}${esc(t.keyword)}:${esc(t.innerValue || "…")}</span>`;
+      }
+      if (t.type === "combinator") return `<span class="tok tok-comb">${esc(t.combinator)}</span>`;
+      if (t.type === "delimiter") return `<span class="tok">${esc(t.delimiter)}</span>`;
+      const v = (t.value ?? t.innerValue ?? t.raw ?? "").trim();
+      if (!v) return "";
+      const cls = t.operator === "-" ? "tok tok-neg" : "tok";
+      const display = (t.operator || "") + (t.quoted ? `"${v}"` : v);
+      return `<span class="${cls}">${esc(display)}</span>`;
+    })
+    .join("");
+}
+
+function getFiltered(tokens) {
+  return CATALOG.items.filter((it) => {
+    if (state.section !== "ALL" && it.section !== state.section) return false;
+    if (state.source !== "All" && it.source !== state.source) return false;
+    if (state.status !== "all" && it.status !== state.status) return false;
+    if (tokens.length && !evalTokens(it, tokens)) return false;
+    return true;
+  });
+}
+
+function statusBadge(status) {
+  const labels = {
+    ready: "Ready",
+    external: "Private URL",
+    prototype: "Prototype / Draft",
+    "closed-research": "Closed research",
+    broken: "Broken",
+  };
+  return `<span class="badge b-${esc(status)}">${esc(labels[status] || status)}</span>`;
+}
+
+function cardHtml(it, showSection) {
+  const canPreview = it.status !== "broken";
+  return `
+    <article class="card ${state.activeId === it.id ? "selected" : ""}" data-id="${esc(it.id)}">
+      <div class="card-meta">
+        <span class="badge b-source">${esc(it.source)}</span>
+        ${statusBadge(it.status)}
+      </div>
+      <h3 class="card-title">${canPreview ? `<button type="button" data-action="preview" data-id="${esc(it.id)}">${esc(it.title)}</button>` : esc(it.title)}</h3>
+      <p class="card-summary">${esc(it.summary)}</p>
+      ${showSection ? `<p class="card-place"><strong>Section:</strong> ${esc(it.section)}</p>` : ""}
+      <p class="card-place"><strong>Placement:</strong> ${esc(it.where)}</p>
+      <div class="card-path">${esc(it.path)}</div>
+      <div class="card-actions">
+        ${canPreview ? `<button type="button" class="btn btn-primary" data-action="preview" data-id="${esc(it.id)}">${it.kind === "external-url" ? "Details" : "Preview"}</button>` : ""}
+        <a class="btn" href="${esc(it.href)}" target="_blank" rel="noopener noreferrer">Open ↗</a>
+        <button type="button" class="btn" data-action="copy-path" data-id="${esc(it.id)}">Copy path</button>
+      </div>
+    </article>`;
+}
+
+let currentFiltered = [];
+
+function render() {
+  const tokens = getQueryTokens();
+  currentFiltered = getFiltered(tokens);
+  $("section-select").value = state.section;
+  $("view-sections").classList.toggle("active", state.view === "sections");
+  $("view-sections").setAttribute("aria-pressed", String(state.view === "sections"));
+  $("view-grid").classList.toggle("active", state.view === "grid");
+  $("view-grid").setAttribute("aria-pressed", String(state.view === "grid"));
+  buildChips();
+  renderTokenSummary(tokens);
+
+  $("result-count").innerHTML = `Showing <strong>${currentFiltered.length}</strong> of ${CATALOG.items.length} visuals`;
+
+  const container = $("results");
+  if (!currentFiltered.length) {
+    container.innerHTML = `<div class="empty-state">No visuals match your query. Try clearing a filter or clicking a preset like <code>status:ready</code> or <code>foul-play</code>.</div>`;
+    updateDrawerNavButtons();
+    writeUrlState();
+    return;
+  }
+
+  if (state.view === "grid") {
+    container.innerHTML = `<div class="grid">${currentFiltered.map((it) => cardHtml(it, true)).join("")}</div>`;
+  } else {
+    const bySec = new Map();
+    for (const sec of CATALOG.section_order) bySec.set(sec, []);
+    for (const it of currentFiltered) {
+      if (!bySec.has(it.section)) bySec.set(it.section, []);
+      bySec.get(it.section).push(it);
+    }
+    const blocks = [];
+    for (const [sec, list] of bySec.entries()) {
+      if (!list.length) continue;
+      blocks.push(`
+        <section class="sec-block">
+          <div class="sec-head">
+            <h2>${esc(sec)}</h2>
+            <span class="sec-count">${list.length} ${list.length === 1 ? "visual" : "visuals"}</span>
+          </div>
+          <div class="grid">${list.map((it) => cardHtml(it, false)).join("")}</div>
+        </section>`);
+    }
+    container.innerHTML = blocks.join("");
+  }
+  updateDrawerNavButtons();
+  writeUrlState();
+}
+
+let drawerOpenSeq = 0;
+let drawerAbort = null;
+let lastOpenerId = null;
+let lastOpenerEl = null;
+
+function syncSelectedCard(activeId) {
+  document.querySelectorAll(".card.selected").forEach((el) => el.classList.remove("selected"));
+  if (!activeId) return;
+  const card = document.querySelector(`.card[data-id="${CSS.escape(activeId)}"]`);
+  if (card) card.classList.add("selected");
+}
+
+function setBackgroundInert(isInert) {
+  document.querySelectorAll("header.top, section.controls, main.workspace").forEach((el) => {
+    el.inert = isInert;
+  });
+}
+
+function updateDrawerNavButtons() {
+  const idx = state.activeId ? currentFiltered.findIndex((x) => x.id === state.activeId) : -1;
+  const disabled = idx < 0 || currentFiltered.length <= 1;
+  $("prev-btn").disabled = disabled;
+  $("next-btn").disabled = disabled;
+}
+
+function getDrawerFocusable() {
+  const drawer = document.querySelector(".drawer");
+  if (!drawer) return [];
+  return Array.from(
+    drawer.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')
+  ).filter((el) => !el.hidden && el.offsetParent !== null);
+}
+
+function openDrawer(id, openerEl = null) {
+  const it = CATALOG.items.find((x) => x.id === id);
+  if (!it) return;
+
+  const wasOpen = Boolean(state.activeId);
+  if (!wasOpen) {
+    lastOpenerId = id;
+    lastOpenerEl = openerEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  }
+
+  if (drawerAbort) drawerAbort.abort();
+  drawerAbort = new AbortController();
+  const seq = ++drawerOpenSeq;
+
+  const ri = $("rich-q");
+  if (ri && typeof ri.hideSuggestions === "function") {
+    try { ri.hideSuggestions(); } catch (e) {}
+  }
+
+  state.activeId = id;
+  $("drawer-title").textContent = it.title;
+  $("drawer-path").textContent = it.path;
+  $("open-tab-btn").href = it.href;
+  $("copy-embed-btn").hidden = it.status === "broken";
+  $("copy-embed-btn").disabled = it.status === "broken";
+  $("drawer-info").innerHTML = `
+    <span><strong>Section:</strong> ${esc(it.section)}</span>
+    <span><strong>Where:</strong> ${esc(it.where)}</span>
+    <span><strong>Source:</strong> ${esc(it.source)}</span>
+    <span><strong>Status:</strong> ${esc(it.status)}</span>
+  `;
+
+  const banner = $("drawer-banner");
+  banner.classList.remove("show");
+  banner.innerHTML = "";
+
+  const stage = $("drawer-stage");
+  const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+  const showBanner = (html) => {
+    if (seq !== drawerOpenSeq || state.activeId !== id) return;
+    banner.innerHTML = html;
+    banner.classList.add("show");
+  };
+
+  if (it.status === "broken") {
+    stage.innerHTML = `<div class="drawer-notice"><h4>Broken visual file</h4><p>${esc(it.summary)}</p><p><code>${esc(it.path)}</code></p></div>`;
+  } else if (it.kind === "external-url") {
+    stage.innerHTML = `<div class="drawer-notice"><h4>Recorded Claude Artifact URL</h4><p>${esc(it.summary)}</p><p style="color:var(--ink-3);font-size:0.86rem">Private claude.ai artifacts cannot be embedded in an iframe. Open it in a new tab while signed in.</p><p><a class="btn btn-primary" href="${esc(it.href)}" target="_blank" rel="noopener noreferrer">Open on claude.ai ↗</a></p></div>`;
+  } else if (it.kind === "image" || it.kind === "svg") {
+    const img = document.createElement("img");
+    img.src = it.href;
+    img.alt = it.title;
+    img.onerror = () => {
+      showBanner(`Could not load <code>${esc(it.href)}</code>. If you opened this page over <code>file://</code> in Safari or served only <code>blog/visuals/</code>, run <code>python3 blog/visuals/build.py --serve</code> from the repository root.`);
+    };
+    stage.replaceChildren(img);
+  } else {
+    if (location.protocol === "file:" && isSafari) {
+      showBanner(`Safari blocks local <code>file://</code> iframes in parent folders (<code>../</code>). Run <code>python3 blog/visuals/build.py --serve</code> from the repo root for live previews, or click <strong>Open full ↗</strong>.`);
+    } else if (location.protocol === "http:" || location.protocol === "https:") {
+      fetch(it.href, { method: "HEAD", signal: drawerAbort.signal })
+        .then((res) => {
+          if (!res.ok) {
+            showBanner(`Preview returned HTTP ${res.status} for <code>${esc(it.href)}</code>. Your server must serve the <strong>repository root</strong> (run <code>python3 blog/visuals/build.py --serve</code>).`);
+          }
+        })
+        .catch(() => {});
+    } else if (location.protocol !== "file:") {
+      showBanner(`This viewer (${esc(location.protocol)}) cannot resolve relative repo paths like <code>${esc(it.href)}</code>. Run <code>python3 blog/visuals/build.py --serve</code> from the repo root and open <code>http://127.0.0.1:8765/blog/visuals/</code>.`);
+    }
+    const ifr = document.createElement("iframe");
+    ifr.src = it.href;
+    ifr.title = it.title;
+    ifr.addEventListener("load", () => {
+      if (seq !== drawerOpenSeq || state.activeId !== id) return;
+      try {
+        ifr.contentDocument?.addEventListener("keydown", (ev) => {
+          if (ev.key === "Escape" && state.activeId) {
+            ev.preventDefault();
+            closeDrawer();
+          }
+        });
+      } catch (e) {}
+    });
+    stage.replaceChildren(ifr);
+  }
+
+  $("drawer-backdrop").classList.add("open");
+  document.body.style.overflow = "hidden";
+  setBackgroundInert(true);
+  syncSelectedCard(id);
+  updateDrawerNavButtons();
+  writeUrlState();
+  if (!wasOpen) {
+    $("close-drawer-btn").focus();
+  }
+}
+
+function closeDrawer() {
+  if (drawerAbort) {
+    drawerAbort.abort();
+    drawerAbort = null;
+  }
+  drawerOpenSeq++;
+  const restoreId = lastOpenerId || state.activeId;
+  const restoreEl = lastOpenerEl;
+  lastOpenerId = null;
+  lastOpenerEl = null;
+
+  state.activeId = null;
+  $("drawer-backdrop").classList.remove("open");
+  $("drawer-stage").innerHTML = "";
+  document.body.style.overflow = "";
+  setBackgroundInert(false);
+  syncSelectedCard(null);
+  updateDrawerNavButtons();
+  writeUrlState();
+
+  if (restoreEl && restoreEl.isConnected) {
+    restoreEl.focus();
+  } else if (restoreId) {
+    const btn = document.querySelector(`.card[data-id="${CSS.escape(restoreId)}"] [data-action="preview"]`);
+    if (btn) btn.focus();
+  }
+}
+
+function stepDrawer(delta) {
+  if (!state.activeId || currentFiltered.length <= 1) return;
+  const idx = currentFiltered.findIndex((x) => x.id === state.activeId);
+  if (idx < 0) return;
+  const nextIdx = (idx + delta + currentFiltered.length) % currentFiltered.length;
+  openDrawer(currentFiltered[nextIdx].id);
+}
+
+function wireRichInput() {
+  const ri = $("rich-q");
+  const onUpdate = () => {
+    const next = getLiveSearchValue();
+    if (next === state.q) return;
+    state.q = next;
+    render();
+  };
+  ri.addEventListener("input", onUpdate);
+  ri.addEventListener("change", onUpdate);
+  ri.addEventListener("search", onUpdate);
+  ri.addEventListener("rich-input-select", () => setTimeout(onUpdate, 0));
+}
+
+/* Events */
+$("section-select").addEventListener("change", (e) => { state.section = e.target.value; render(); });
+$("view-sections").addEventListener("click", () => { state.view = "sections"; render(); });
+$("view-grid").addEventListener("click", () => { state.view = "grid"; render(); });
+$("reset-filters").addEventListener("click", () => {
+  setSearchValue("");
+  state.section = "ALL";
+  state.source = "All";
+  state.status = "all";
+  render();
+});
+
+$("preset-chips").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-preset]");
+  if (!btn) return;
+  const q = btn.dataset.preset;
+  setSearchValue(state.q.trim() === q ? "" : q);
+  render();
+});
+
+$("source-chips").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-source]");
+  if (!btn) return;
+  state.source = btn.dataset.source;
+  render();
+});
+$("status-chips").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-status]");
+  if (!btn) return;
+  state.status = btn.dataset.status;
+  render();
+});
+
+$("results").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-action]");
+  if (!btn) return;
+  const it = CATALOG.items.find((x) => x.id === btn.dataset.id);
+  if (!it) return;
+  if (btn.dataset.action === "preview") openDrawer(it.id, btn);
+  if (btn.dataset.action === "copy-path") copyText(it.path, "path");
+});
+
+$("close-drawer-btn").addEventListener("click", closeDrawer);
+$("drawer-backdrop").addEventListener("click", (e) => {
+  if (e.target === $("drawer-backdrop")) closeDrawer();
+});
+$("prev-btn").addEventListener("click", () => stepDrawer(-1));
+$("next-btn").addEventListener("click", () => stepDrawer(1));
+$("copy-path-btn").addEventListener("click", () => {
+  const it = CATALOG.items.find((x) => x.id === state.activeId);
+  if (it) copyText(it.path, "path");
+});
+$("copy-embed-btn").addEventListener("click", () => {
+  const it = CATALOG.items.find((x) => x.id === state.activeId);
+  if (it && it.status !== "broken") copyText(embedSnippet(it), "figure embed HTML");
+});
+
+$("theme-btn").addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme");
+  const prefersDark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const next = cur ? (cur === "dark" ? "light" : "dark") : (prefersDark ? "light" : "dark");
+  document.documentElement.setAttribute("data-theme", next);
+  try { localStorage.setItem("bfpp-visuals-theme", next); } catch (e) {}
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const active = document.activeElement;
+  const inInput = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT" || active.tagName === "RICH-INPUT" || active.isContentEditable);
+
+  if (state.activeId && e.key === "Tab") {
+    const focusable = getDrawerFocusable();
+    if (focusable.length) {
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && (active === first || !document.querySelector(".drawer").contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !document.querySelector(".drawer").contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+    return;
+  }
+
+  if (e.key === "/" && !inInput && !state.activeId) {
+    e.preventDefault();
+    const target = $("rich-q");
+    if (target && typeof target.focus === "function") target.focus();
+  } else if (e.key === "Escape" && state.activeId) {
+    closeDrawer();
+  } else if (state.activeId && !inInput && (e.key === "ArrowRight" || e.key === "j")) {
+    stepDrawer(1);
+  } else if (state.activeId && !inInput && (e.key === "ArrowLeft" || e.key === "k")) {
+    stepDrawer(-1);
+  }
+});
+
+/* Init */
+try {
+  const savedTheme = localStorage.getItem("bfpp-visuals-theme");
+  if (savedTheme) document.documentElement.setAttribute("data-theme", savedTheme);
+} catch (e) {}
+populateDatalists();
+readUrlState();
+wireRichInput();
+buildStats();
+buildSectionDropdown();
+if (state.q) setSearchValue(state.q);
+render();
+if (initialOpenId) openDrawer(initialOpenId);
+</script>
+</body>
+</html>
