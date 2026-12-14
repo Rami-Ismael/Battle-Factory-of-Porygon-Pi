@@ -81,6 +81,7 @@ def input_hash():
         h.update(str(p.relative_to(CODE)).encode() + b"\0" + sha256_file(p).encode())
     h.update(json.dumps(rustc_version(), sort_keys=True).encode())
     h.update(os.environ.get("RUSTFLAGS", "").encode())
+    h.update(b"\0" + os.environ.get("CARGO_ENCODED_RUSTFLAGS", "").encode())
     return h.hexdigest()
 
 
@@ -96,7 +97,12 @@ def training_requests():
 
 def flags_env(extra):
     env = dict(os.environ)
-    env["RUSTFLAGS"] = " ".join(f for f in (os.environ.get("RUSTFLAGS", ""), extra) if f)
+    existing = env.pop("RUSTFLAGS", "").split()
+    encoded = env.get("CARGO_ENCODED_RUSTFLAGS", "")
+    parts = [p for p in (encoded.split("\x1f") if encoded else existing) if p]
+    if extra:
+        parts.append(extra)
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(parts)
     return env
 
 

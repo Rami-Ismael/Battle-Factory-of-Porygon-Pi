@@ -1,7 +1,8 @@
 """Run: /tmp/vgc-pilot/.venv/bin/python scripts/test_rust_matchup_live.py   (laptop only: real battles).
 
 One live tracer batch for the Rust search labeler (issue #418): 4 VGCPastes teams x 4 top-50 meta
-teams x 2 games = 32 battles of Foul Play deterministic argmax (30,000 iterations, 1 sample) on a
+teams x 2 games = 32 battles of Foul Play deterministic argmax (default 10,000 turn iterations, leads-first Team Preview
+2,500 + 500, lazy node expansion, early stop, 1 sample) on a
 temporary database that holds copies of those teams. The real matchup_regmb.sqlite is only read.
 Needs the built engine (python3 scripts/build_engine.py), the Showdown runtime,
 the pinned validator and the VGCPastes pool under /tmp/vgc-pilot. Battle evidence stays under
@@ -42,7 +43,7 @@ class LiveTracer(unittest.TestCase):
             cls.con.executemany("INSERT INTO team_set VALUES ('top50', ?, 1)", [(c,) for c in cols])
         src.close()
         cls.rows, cls.cols, cls.heldout = rows, cols, heldout
-        cls.runner = R.RustMatchupRunner("rust_foulplay_det", samples=1, iterations=30000, workers=8, concurrency=1)
+        cls.runner = R.RustMatchupRunner("rust_foulplay_det", samples=1, workers=8, concurrency=1)
         cls.pid = cls.runner.register(cls.con)
         cls.first = M.ensure(cls.con, cls.pid, rows, cols, 2, seed=418, runner=cls.runner, note="tracer #418")
         cls.stats = dict(cls.runner.last)
@@ -71,8 +72,8 @@ class LiveTracer(unittest.TestCase):
     def test_policy_is_new_and_carries_provenance(self):
         self.assertGreater(self.pid, 8)
         row, sim, note = self.con.execute("SELECT row_policy, simulator, note FROM policy WHERE policy_id=?", (self.pid,)).fetchone()
-        self.assertTrue(row.startswith("rust_foulplay_det:iterations=30000:samples=1:engine="))
-        self.assertTrue(row.endswith("+slots-shuffled"))
+        self.assertTrue(row.startswith("rust_foulplay_det:iterations=10000:samples=1:engine="))
+        self.assertTrue(row.endswith("+slots-shuffled:preview=leadsfirst:lead=2500:back=500:lazy_expand=1"))
         self.assertTrue(sim.startswith("showdown-runtime:"))
         self.assertIn('"engine"', note)
 

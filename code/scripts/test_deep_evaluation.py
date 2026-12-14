@@ -252,7 +252,7 @@ class FoulPlay(unittest.TestCase):
     def test_shallow_and_deep_rows_refuse_behaviour_cloning_and_other_foul_play_policies(self):
         L = load(LY_POLICY="foulplay", LY_PER_CELL="16")
         team = "Pikachu @ Light Ball\nAbility: Static\n- Protect"
-        good = dict(per_cell=16, seed=L.SEED, policy="foulplay", reference_policy_id=11,
+        good = dict(per_cell=16, seed=L.SEED, policy="foulplay", reference_policy_id=15,
                     fresh=[dict(paste=team, fresh=0.5, battles=16 * 49)])
         self.assertEqual(len(L.deep_rows("m", good)), 1)
         for bad in (dict(policy="bc"), dict(seed=L.DEEP_SEED), dict(reference_policy_id=10), dict(reference_policy_id=None)):
@@ -298,7 +298,7 @@ class FoulPlay(unittest.TestCase):
         blk = {**Comment.block(None, 0.22, 0.17, 0.27, "16"), "reference_policy_id": 10,
                "at_bc_cut": dict(flips=50, flip_share=0.18, flip_share_interval=[0.14, 0.23],
                                  predicted=0.2, held_at_4=90, held_at_16=88)}
-        # Even under default LY_FP_REFERENCE_POLICY=11, comment reports the stored policy 10 from the results.
+        # Even under default LY_FP_REFERENCE_POLICY=15, comment reports the stored policy 10 from the results.
         text = P.comment([(2, blk)])
         self.assertTrue(text.startswith("**Foul Play deep evaluation, guidance 2:"))
         self.assertIn("elite cut 0.500", text); self.assertIn("Foul Play deterministic argmax", text)
@@ -310,8 +310,16 @@ class FoulPlay(unittest.TestCase):
         blk11 = {**blk, "reference_policy_id": 11}
         with self.assertRaises(SystemExit):
             P.comment([(2, blk), (4, blk11)])
+        # Scorer description follows policy_row rather than policy_id integer comparisons.
+        row15 = ("rust_foulplay_det:iterations=10000:samples=1:engine=d7ec59ba4bc7b5eb"
+                 ":agent=282c4029588966ee+slots-shuffled:preview=leadsfirst:lead=2500:back=500:lazy_expand=1")
+        row30 = "rust_foulplay_det:iterations=30000:samples=1:engine=deadbeef:agent=282c4029588966ee+slots-shuffled"
+        self.assertIn("10,000 turn iterations, leads-first Team Preview 2,500 + 500, lazy node expansion, early stop, 1 sample",
+                      P.comment([(2, {**blk, "reference_policy_id": 1, "policy_row": row15})]))
+        self.assertIn("30,000 turn iterations, early stop, 1 sample",
+                      P.comment([(2, {**blk, "reference_policy_id": 20, "policy_row": row30})]))
 
-    def test_reference_policy_defaults_to_11_and_accepts_env_override(self):
+    def test_reference_policy_defaults_to_15_and_accepts_env_override(self):
         with tempfile.TemporaryDirectory() as td:
             labels_db = Path(td) / "labels.sqlite"
             lcon = sqlite3.connect(labels_db)
@@ -319,11 +327,12 @@ class FoulPlay(unittest.TestCase):
                 "CREATE TABLE policy (policy_id INTEGER PRIMARY KEY, row_policy TEXT, col_policy TEXT, simulator TEXT);"
             )
             row10 = "rust_foulplay_det:iterations=30000:samples=1:engine=619d926f17ebb229:agent=ea97a60ca833992e+slots-shuffled"
-            row11 = "rust_foulplay_det:iterations=30000:samples=1:engine=546db4ef237ee712:agent=4d3a784a139a0a7a+slots-shuffled"
+            row15 = ("rust_foulplay_det:iterations=10000:samples=1:engine=d7ec59ba4bc7b5eb:agent=282c4029588966ee"
+                     "+slots-shuffled:preview=leadsfirst:lead=2500:back=500:lazy_expand=1")
             sim = "showdown-runtime:test"
             lcon.executemany(
                 "INSERT INTO policy VALUES (?, ?, ?, ?)",
-                [(10, row10, row10, sim), (11, row11, row11, sim)],
+                [(10, row10, row10, sim), (15, row15, row15, sim)],
             )
             lcon.commit()
             lcon.close()
@@ -340,8 +349,8 @@ class FoulPlay(unittest.TestCase):
             work.execute("CREATE TABLE policy (policy_id INTEGER PRIMARY KEY, row_policy TEXT, col_policy TEXT, simulator TEXT)")
 
             L = load(LY_POLICY="foulplay", LY_LABELS_DB=str(labels_db))
-            self.assertEqual(L.FP_REFERENCE_POLICY, 11)
-            self.assertEqual(L.check_foul_play_policy(work, FakeRunner(row11)), (1, row11))
+            self.assertEqual(L.FP_REFERENCE_POLICY, 15)
+            self.assertEqual(L.check_foul_play_policy(work, FakeRunner(row15)), (1, row15))
             with self.assertRaises(SystemExit):
                 L.check_foul_play_policy(work, FakeRunner(row10))
 
@@ -364,7 +373,7 @@ class FoulPlay(unittest.TestCase):
                 [
                     (8, 1, 2, 4, 4), (8, 1, 3, 4, 4), (8, 2, 3, 4, 4),
                     (10, 1, 2, 5, 3), (10, 1, 3, 4, 4), (10, 2, 3, 3, 5),
-                    (11, 1, 2, 4, 4),  # incomplete under policy 11
+                    (15, 1, 2, 4, 4),  # incomplete under policy 15
                 ],
             )
             lcon.commit()
@@ -374,15 +383,15 @@ class FoulPlay(unittest.TestCase):
             import deep_evaluation_preflight as PF
             PF = importlib.reload(PF)
             res = PF.fp_cut()
-            self.assertEqual(res["reference_policy_id"], 11)
+            self.assertEqual(res["reference_policy_id"], 15)
             self.assertEqual(res["cut_policy_id"], 10)
             self.assertTrue(res["used_historical_fallback"])
             self.assertAlmostEqual(res["foul_play_cut"], 0.5)
 
-            # Policy 11 with all pairs present but < 8 battles/pair still falls back to historical policy 10.
+            # Policy 15 with all pairs present but < 8 battles/pair still falls back to historical policy 10.
             lcon = sqlite3.connect(labels_db)
             lcon.executemany(
-                "INSERT INTO cell VALUES (11, ?, ?, ?, ?, 0, 2)",
+                "INSERT INTO cell VALUES (15, ?, ?, ?, ?, 0, 2)",
                 [(1, 3, 1, 1), (2, 3, 1, 1)],
             )
             lcon.commit()
@@ -391,15 +400,15 @@ class FoulPlay(unittest.TestCase):
             self.assertEqual(res_low["cut_policy_id"], 10)
             self.assertTrue(res_low["used_historical_fallback"])
 
-            # Once policy 11 has all meta x meta pairs at >= 8 battles, fp_cut uses policy 11 directly.
+            # Once policy 15 has all meta x meta pairs at >= 8 battles, fp_cut uses policy 15 directly.
             lcon = sqlite3.connect(labels_db)
-            lcon.execute("UPDATE cell SET lo_wins=4, hi_wins=4, battles=8 WHERE policy_id=11")
+            lcon.execute("UPDATE cell SET lo_wins=4, hi_wins=4, battles=8 WHERE policy_id=15")
             lcon.commit()
             lcon.close()
-            res11 = PF.fp_cut()
-            self.assertEqual(res11["cut_policy_id"], 11)
-            self.assertFalse(res11["used_historical_fallback"])
-            self.assertAlmostEqual(res11["foul_play_cut"], 0.5)
+            res15 = PF.fp_cut()
+            self.assertEqual(res15["cut_policy_id"], 15)
+            self.assertFalse(res15["used_historical_fallback"])
+            self.assertAlmostEqual(res15["foul_play_cut"], 0.5)
 
             # Incomplete historical policy 10 re-raises when explicitly requested via LY_FP_REFERENCE_POLICY=10.
             lcon = sqlite3.connect(labels_db)

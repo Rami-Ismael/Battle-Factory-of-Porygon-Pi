@@ -165,21 +165,34 @@ class Pilot(unittest.TestCase):
         self.assertEqual(L65.shuffled_policy(self.con), 8)
 
 
-TODAYS_SPEC = {"policy": "rust_foulplay_det", "samples": 1, "ms": 1000, "previewMs": 1000, "iterations": 30000}
-JOB_SCRIPT_ARMS = {                     # the #653 job script's re-label arms, flag for flag
-    "fp_det_30k": ["--iterations", "30000"],
-    "fp_det_10k": ["--iterations", "10000", "--preview-iterations", "30000"],
+LEGACY_30K_SPEC = {"policy": "rust_foulplay_det", "samples": 1, "ms": 1000, "previewMs": 1000, "iterations": 30000}
+DEFAULT_SPEC = {
+    "policy": "rust_foulplay_det",
+    "samples": 1,
+    "ms": 1000,
+    "previewMs": 1000,
+    "iterations": 10000,
+    "previewLeadsFirst": True,
+    "previewLeadIters": 2500,
+    "previewBackIters": 500,
+    "lazyExpand": True,
+}
+JOB_SCRIPT_ARMS = {                     # the #653 / #710 re-label arms, flag for flag
+    "fp_det_30k": ["--iterations", "30000", "--no-preview-leads-first", "--no-lazy-expand"],
+    "fp_det_10k": ["--iterations", "10000", "--preview-iterations", "30000", "--no-lazy-expand"],
     "fp_det_leadsfirst": ["--iterations", "30000", "--preview-leads-first", "--preview-lead-iters", "2500",
-                          "--preview-back-iters", "500"],
-    "fp_det_preview10k": ["--iterations", "30000", "--preview-iterations", "10000"],
-    "fp_det_lazy": ["--iterations", "30000", "--lazy-expand"],
+                          "--preview-back-iters", "500", "--no-lazy-expand"],
+    "fp_det_preview10k": ["--iterations", "30000", "--preview-iterations", "10000", "--no-lazy-expand"],
+    "fp_det_lazy": ["--iterations", "30000", "--no-preview-leads-first", "--lazy-expand"],
+    "fp_det_10k_leadsfirst_lazy": [],
 }
 JOB_SCRIPT_SPECS = {
-    "fp_det_30k": TODAYS_SPEC,
-    "fp_det_10k": {**TODAYS_SPEC, "iterations": 10000, "previewIterations": 30000},
-    "fp_det_leadsfirst": {**TODAYS_SPEC, "previewLeadsFirst": True, "previewLeadIters": 2500, "previewBackIters": 500},
-    "fp_det_preview10k": {**TODAYS_SPEC, "previewIterations": 10000},
-    "fp_det_lazy": {**TODAYS_SPEC, "lazyExpand": True},
+    "fp_det_30k": LEGACY_30K_SPEC,
+    "fp_det_10k": {**LEGACY_30K_SPEC, "iterations": 10000, "previewIterations": 30000},
+    "fp_det_leadsfirst": {**LEGACY_30K_SPEC, "previewLeadsFirst": True, "previewLeadIters": 2500, "previewBackIters": 500},
+    "fp_det_preview10k": {**LEGACY_30K_SPEC, "previewIterations": 10000},
+    "fp_det_lazy": {**LEGACY_30K_SPEC, "lazyExpand": True},
+    "fp_det_10k_leadsfirst_lazy": DEFAULT_SPEC,
 }
 
 
@@ -237,25 +250,27 @@ class SearchOptions(unittest.TestCase):
         with mock.patch("builtins.print"):
             P.main(argv)
 
-    def test_default_runner_is_todays(self):
+    def test_default_runner_uses_verified_fast_stack(self):
         runner = P.rust_runner()
-        self.assertEqual(runner.spec(), TODAYS_SPEC)
-        self.assertEqual((runner.workers, runner.samples, runner.iterations), (8, 1, 30000))
-        todays_row = R.policy_strings("rust_foulplay_det", 30000, 1, PROV)[0]
+        self.assertEqual(runner.spec(), DEFAULT_SPEC)
+        self.assertEqual((runner.workers, runner.samples, runner.iterations), (8, 1, 10000))
+        expected_row = R.policy_strings("rust_foulplay_det", 10000, 1, PROV,
+                                        preview_leads_first=True, lazy_expand=True)[0]
         self.assertEqual(R.policy_strings("rust_foulplay_det", runner.iterations, runner.samples, PROV,
-                                          **runner.search)[0], todays_row)
+                                          **runner.search)[0], expected_row)
 
-    def test_default_flags_keep_todays_runner_row_and_seed(self):
+    def test_default_flags_use_verified_fast_runner_row_and_seed(self):
         self.run_main("smoke")
         self.run_main("battle-pilot")
-        self.assertEqual([r.spec() for r in self.runners], [TODAYS_SPEC, TODAYS_SPEC])
+        self.assertEqual([r.spec() for r in self.runners], [DEFAULT_SPEC, DEFAULT_SPEC])
         self.assertEqual([r.workers for r in self.runners], [2, 2])
         self.assertEqual([call["seed"] for call in self.ensure_calls], [447, 447])
         con = sqlite3.connect(self.db)
         pid = int((self.root / "out" / "policy_id").read_text())
         row = con.execute("SELECT row_policy FROM policy WHERE policy_id=?", (pid,)).fetchone()[0]
         con.close()
-        self.assertEqual(row, R.policy_strings("rust_foulplay_det", 30000, 1, PROV)[0])
+        self.assertEqual(row, R.policy_strings("rust_foulplay_det", 10000, 1, PROV,
+                                               preview_leads_first=True, lazy_expand=True)[0])
 
     def test_each_job_script_arm_reaches_the_runner_in_smoke_and_battles(self):
         rows = set()
@@ -285,7 +300,7 @@ class SearchOptions(unittest.TestCase):
 
     def test_bad_combination_fails_before_any_battle_or_database_write(self):
         bad = [["--preview-iterations", "10000", "--preview-leads-first"],
-               ["--preview-lead-iters", "2500"],
+               ["--no-preview-leads-first", "--preview-lead-iters", "2500"],
                ["--preview-leads-first", "--preview-back-iters", "0"]]
         for flags in bad:
             for command in ("smoke", "battle-pilot"):

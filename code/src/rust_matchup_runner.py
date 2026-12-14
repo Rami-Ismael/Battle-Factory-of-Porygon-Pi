@@ -3,9 +3,10 @@
 A drop-in battle runner for matchup_db.ensure and matchup_db.score_pastes. Both sides play the
 same Rust search policy (code/rust/poke-engine-doubles, driven by src/foul_play_doubles_runner.cjs)
 on the pinned Showdown runtime, so a cell's win rate is a property of the two teams, not of a
-behaviour-cloning checkpoint. The labeler (#417) is Foul Play deterministic argmax
-(`rust_foulplay_det`, 30,000 iterations, 1 sample); UCT with random playouts (`rust_uct_rollout`)
-is the other finalist from PR #415 and stays available.
+behaviour-cloning checkpoint. The labeler (#417, defaults updated in #712 after #653 and #710) is Foul Play deterministic argmax
+(`rust_foulplay_det`, 10,000 turn iterations, leads-first Team Preview 2,500 + 500, lazy node expansion,
+early stop, 1 sample); UCT with random playouts (`rust_uct_rollout`) is the other finalist from PR #415
+and stays available.
 
 Cells land under their own policy row (get_rust_policy): the policy name, iterations and samples,
 and SHA-256 hashes of the engine binary, regmb-dex.json, the Stat Points dataset and the agent
@@ -98,10 +99,35 @@ def provenance(bin=None, dex=None, spreads=None, runtime=None, format_id=None):
             "agent": sha256_files(AGENT_JS), "runtime": runtime_hash(runtime)}
 
 
-# Team Preview and turn-search options (issue #653), as foul_play_doubles_battles.side_budget checks them.
+# Team Preview and turn-search options (issue #653, defaults adopted in #712 after #710), as
+# foul_play_doubles_battles.side_budget checks them. Early stop is sent automatically by
+# foul_play_doubles.cjs whenever iterations > 0 and samples == 1 (PR #651).
+DEFAULT_ITERATIONS = 10000
+DEFAULT_PREVIEW_LEADS_FIRST = True
+DEFAULT_LAZY_EXPAND = True
 LEADS_FIRST_POLICIES = ("rust_foulplay_det",)        # of POLICIES, the one whose Team Preview runs leads-first
 PREVIEW_LEAD_ITERS, PREVIEW_BACK_ITERS = 2500, 500   # the engine's defaults (search.rs)
 PREVIEW_STAGE_ITERS_MAX = 1_000_000                  # the engine's per-stage cap
+
+
+def resolve_search_options(policy_name, preview_iterations=None, preview_leads_first=None,
+                           preview_lead_iters=None, preview_back_iters=None, lazy_expand=None):
+    """Fill in the verified #712 defaults for unset (None) search options without breaking explicit overrides:
+    leads-first Team Preview defaults on only for policies that support it when preview_iterations is unset;
+    lazy_expand defaults on; passing False reproduces legacy eager runs."""
+    if preview_leads_first is None:
+        preview_leads_first = (DEFAULT_PREVIEW_LEADS_FIRST
+                               and preview_iterations is None
+                               and policy_name in LEADS_FIRST_POLICIES)
+    if lazy_expand is None:
+        lazy_expand = DEFAULT_LAZY_EXPAND
+    return {
+        "preview_iterations": preview_iterations,
+        "preview_leads_first": bool(preview_leads_first),
+        "preview_lead_iters": preview_lead_iters,
+        "preview_back_iters": preview_back_iters,
+        "lazy_expand": bool(lazy_expand),
+    }
 
 
 def check_search_options(policy_name, preview_iterations, preview_leads_first, preview_lead_iters, preview_back_iters):
@@ -173,29 +199,36 @@ def policy_strings(policy_name, iterations, samples, prov, **options):
     return row, f"showdown-runtime:{prov['runtime']}"
 
 
-def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=30000, samples=1, slot_order=SLOT_ORDER, prov=None,
-                    format_id=None, **options):
+def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=DEFAULT_ITERATIONS, samples=1, slot_order=SLOT_ORDER,
+                    prov=None, format_id=None, preview_iterations=None, preview_leads_first=None,
+                    preview_lead_iters=None, preview_back_iters=None, lazy_expand=None):
     """The policy_id of one Rust search configuration, registered on first use. Distinct from every
     behaviour-cloning row: row_policy names the search and hashes its inputs. Raises on a slot order
-    other than shuffled, the only order matchup cells take (src/slot_order.py). options: search_options
-    keywords (Team Preview, lazy expansion); each one set goes into the row string and the note."""
+    other than shuffled, the only order matchup cells take (src/slot_order.py). Search options default
+    to the verified #712 settings (10,000 turn iterations, leads-first Team Preview 2,500 + 500, lazy
+    expansion); pass explicit values (e.g. iterations=30000, preview_leads_first=False, lazy_expand=False)
+    to reproduce historical policies."""
     if policy_name not in POLICIES: raise ValueError(f"policy must be one of {POLICIES}, not {policy_name!r}")
     if slot_order != "shuffled":
         raise ValueError(f"Rust policies are battled with shuffled slots only, not {slot_order!r}")
     if iterations <= 0 or samples <= 0: raise ValueError("iterations and samples must be positive")
+    options = resolve_search_options(policy_name, preview_iterations=preview_iterations,
+                                     preview_leads_first=preview_leads_first, preview_lead_iters=preview_lead_iters,
+                                     preview_back_iters=preview_back_iters, lazy_expand=lazy_expand)
     import matchup_db as M
     db_fmt = M.db_format(con)
     fmt = format_id or db_fmt
     if fmt != db_fmt:
         raise ValueError(f"Rust policy format {fmt!r} does not match database format {db_fmt!r}; refusing to mix regulations")
     prov = prov or provenance(format_id=fmt)
+    opts_row = search_options(policy_name, iterations, **options)["row"]
     row, sim = policy_strings(policy_name, iterations, samples, prov, **options)
     meta = {"labeler": policy_name, "iterations": iterations, "samples": samples, "sha256": prov}
     if fmt == REGMB_FORMAT:
         meta["issue"] = 418
     else:
         meta["format"] = fmt
-    meta.update(search_options(policy_name, iterations, **options)["row"])
+    meta.update(opts_row)
     note = json.dumps(meta)
     pid = M.get_policy(con, row, row, sim, note, format_id=fmt)
     got = con.execute("SELECT row_policy, col_policy FROM policy WHERE policy_id=?", (pid,)).fetchone()
@@ -365,15 +398,16 @@ class RustMatchupRunner:
     slot_order = "shuffled"
     streams = True
 
-    def __init__(self, policy=DEFAULT_POLICY, samples=1, iterations=30000, workers=8, concurrency=1,
+    def __init__(self, policy=DEFAULT_POLICY, samples=1, iterations=DEFAULT_ITERATIONS, workers=8, concurrency=1,
                  ms=1000, preview_ms=1000, flush_every=100, timeout=1800, evidence=None, evidence_root=None,
                  allow_errors=False, check_spreads=None, play=None, prov=None, format_id=REGMB_FORMAT,
-                 dex=None, spreads=None, preview_iterations=None, preview_leads_first=False,
-                 preview_lead_iters=None, preview_back_iters=None, lazy_expand=False):
+                 dex=None, spreads=None, preview_iterations=None, preview_leads_first=None,
+                 preview_lead_iters=None, preview_back_iters=None, lazy_expand=None):
         if policy not in POLICIES: raise ValueError(f"policy must be one of {POLICIES}, not {policy!r}")
-        self.search = {"preview_iterations": preview_iterations, "preview_leads_first": preview_leads_first,
-                       "preview_lead_iters": preview_lead_iters, "preview_back_iters": preview_back_iters,
-                       "lazy_expand": lazy_expand}
+        self.search = resolve_search_options(policy, preview_iterations=preview_iterations,
+                                             preview_leads_first=preview_leads_first,
+                                             preview_lead_iters=preview_lead_iters,
+                                             preview_back_iters=preview_back_iters, lazy_expand=lazy_expand)
         search_options(policy, iterations, **self.search)      # refuse a bad combination before any battle
         if evidence is not None and evidence_root is not None:
             raise ValueError("pass either evidence or evidence_root, not both")
@@ -398,6 +432,10 @@ class RustMatchupRunner:
     def spec(self):
         return {"policy": self.policy, "samples": self.samples, "ms": self.ms, "previewMs": self.preview_ms,
                 "iterations": self.iterations, **search_options(self.policy, self.iterations, **self.search)["spec"]}
+
+    def policy_strings(self, inputs=None):
+        """(row_policy, simulator) for this runner's search configuration and live (or snapshotted) inputs."""
+        return policy_strings(self.policy, self.iterations, self.samples, self.preflight(inputs), **self.search)
 
     def register(self, con, inputs=None):
         """This runner's policy_id for the inputs as they are now (created on first use). inputs: the

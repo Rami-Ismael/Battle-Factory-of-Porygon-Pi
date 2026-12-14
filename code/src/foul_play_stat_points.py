@@ -2,7 +2,7 @@
 
 Four Stat-Point arms on 20 human-constructed top-50 meta teams, holding all 48 non-Stat-Point fields
 (including Stat Alignment) fixed, battled against the 48 other distinct top-50 meta teams at 4 battles
-per opponent under both Foul Play deterministic argmax (`rust_foulplay_det`, 30,000 iterations, 1 sample)
+per opponent under both Foul Play deterministic argmax (`rust_foulplay_det`, default verified search settings, 1 sample)
 and behaviour cloning (`bc_100.zip`), both sides with Pokémon order shuffled every battle.
 
 Protocol and pre-registered storyboard: code/docs/foul-play-stat-points.md.
@@ -281,7 +281,7 @@ def sample(con, out=OUT, n=N_BASE, seed=SEED, per_cell=PER_CELL, spreads_path=SP
 # ---------------------------------------------------------------- battles
 def rust_runner(out=OUT, workers=8):
     import rust_matchup_runner as R
-    return R.RustMatchupRunner("rust_foulplay_det", samples=1, iterations=30000, workers=workers,
+    return R.RustMatchupRunner("rust_foulplay_det", samples=1, workers=workers,
                                evidence=Path(out) / "evidence")
 
 
