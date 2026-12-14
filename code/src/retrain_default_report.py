@@ -29,7 +29,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 
 import numpy as np
@@ -87,8 +87,9 @@ PERCENT_AXIS = "js:v => Math.round(v * 100) + '%'"
 PERCENT_TOOLTIP = "js:v => v == null ? '' : (v * 100).toFixed(1) + '%'"
 
 
-@dataclass(frozen=True)
-class GridComparison:
+class GridComparison(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     issue: str
     new_row: str
     ref_row: str
@@ -103,8 +104,17 @@ class GridComparison:
 
 
 DEFAULT_COMPARISON = GridComparison(
-    ISSUE, NEW_ROW, REF_ROW, NEW_CK, REF_CK, NEW_LABEL, REF_LABEL, NEW_SHORT, REF_SHORT,
-    REF_REDRAW_BASES, BASES_FILE,
+    issue=ISSUE,
+    new_row=NEW_ROW,
+    ref_row=REF_ROW,
+    new_checkpoint=NEW_CK,
+    ref_checkpoint=REF_CK,
+    new_label=NEW_LABEL,
+    ref_label=REF_LABEL,
+    new_short=NEW_SHORT,
+    ref_short=REF_SHORT,
+    ref_redraw_bases=REF_REDRAW_BASES,
+    bases_file=BASES_FILE,
 )
 
 

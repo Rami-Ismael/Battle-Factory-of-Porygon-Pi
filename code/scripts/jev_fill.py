@@ -17,11 +17,12 @@ import copy
 import json
 import random
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType
-from typing import Any, NotRequired, Protocol, TypedDict
+from typing import Any, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from mask_paste import FORMAT_NAME, RULES, SLOT_ORDER, FieldPath, Slot, Team, blank_slot, parse_path, path_text, paste
 from mask_paste import STATS, team_paste  # noqa: F401 -- the Jev tests reach these through jev_fill
@@ -38,17 +39,27 @@ Criteria = dict[str, Any]       # option name -> its description (a JSON-able va
 Task = dict[str, Any]           # one row of a grid's eval2.tasks.json
 
 
-class Question(TypedDict):
+class Question(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     type: str
     instructions: str
     criteria: Criteria
 
 
-class Answer(TypedDict):
+class Answer(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     choice: str
     confidence: float
     probabilities: dict[str, float]
-    score: NotRequired[float]       # a Score question's expected level
+    score: float | None = None      # a Score question's expected level
+
+
+def json_default(obj: Any) -> Any:
+    if isinstance(obj, BaseModel):
+        return obj.model_dump(exclude_none=True)
+    raise TypeError(f'Object of type {type(obj).__name__} is not JSON serializable')
 
 
 class Chooser(Protocol):
@@ -68,10 +79,13 @@ class FakeChooser:
         self.requests.append({'state': state, 'questions': questions})
         answers: dict[str, Answer] = {}
         for name, question in questions.items():
-            names = list(question['criteria'])
+            names = list(question.criteria)
             p = 1 / len(names)
-            answers[name] = {'choice': self.rng.choice(names), 'confidence': p,
-                             'probabilities': dict.fromkeys(names, p)}
+            answers[name] = Answer(
+                choice=self.rng.choice(names),
+                confidence=p,
+                probabilities=dict.fromkeys(names, p),
+            )
         return answers
 
 
@@ -83,15 +97,17 @@ class TransportError(RuntimeError):
     """The decision model could not be reached or refused the request; the pair is worth retrying."""
 
 
-@dataclass
-class Fill:
+class Fill(BaseModel):
     """One mask being filled in one run."""
+
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
+
     task: Task
     team: Team
     meta: list[str]
     run: str = 'top'
-    rng: random.Random = field(default_factory=random.Random)
-    records: list[dict[str, Any]] = field(default_factory=list)
+    rng: random.Random = Field(default_factory=random.Random)
+    records: list[dict[str, Any]] = Field(default_factory=list)
 
 
 Builder = Callable[[Chooser, Fill, FieldPath], Any]
@@ -139,7 +155,7 @@ def state_for(fill: Fill, path: FieldPath) -> dict[str, Any]:
 
 
 def estimate_tokens(obj: Any) -> int:
-    return int(len(json.dumps(obj, ensure_ascii=False)) / CHARS_PER_TOKEN)
+    return int(len(json.dumps(obj, ensure_ascii=False, default=json_default)) / CHARS_PER_TOKEN)
 
 
 def request_for(fill: Fill, path: FieldPath, instructions: str,
@@ -149,7 +165,7 @@ def request_for(fill: Fill, path: FieldPath, instructions: str,
         raise ValueError(f'{path_text(path)}: no legal option to offer')
     if len(criteria) > OPTION_LIMIT:
         raise QuestionTooLarge(f'{path_text(path)}: {len(criteria)} options, over {OPTION_LIMIT}')
-    question: Question = {'type': 'choice', 'instructions': instructions, 'criteria': criteria}
+    question = Question(type='choice', instructions=instructions, criteria=criteria)
     state, questions = state_for(fill, path), {path_text(path): question}
     tokens = estimate_tokens({'state': state, 'questions': questions})
     if tokens > TOKEN_LIMIT:
@@ -166,12 +182,12 @@ def ask_choice(chooser: Chooser, fill: Fill, path: FieldPath, instructions: str,
     """Ask one Choice question, record the answer, and return the value this run takes."""
     state, questions, tokens = request_for(fill, path, instructions, criteria)
     answer = chooser.choose(copy.deepcopy(state), questions)[path_text(path)]
-    if answer['choice'] not in criteria or not set(answer['probabilities']) <= set(criteria):
+    if answer.choice not in criteria or not set(answer.probabilities) <= set(criteria):
         raise ValueError(f'{path_text(path)}: the answer names an option that was not offered')
-    value = answer['choice'] if fill.run == 'top' else draw(answer['probabilities'], fill.rng)
+    value = answer.choice if fill.run == 'top' else draw(answer.probabilities, fill.rng)
     fill.records.append({'path': path_text(path), 'options': len(criteria), 'tokens': tokens,
-                         'choice': answer['choice'], 'confidence': answer['confidence'],
-                         'probabilities': answer['probabilities'], 'value': value})
+                         'choice': answer.choice, 'confidence': answer.confidence,
+                         'probabilities': answer.probabilities, 'value': value})
     return value
 
 

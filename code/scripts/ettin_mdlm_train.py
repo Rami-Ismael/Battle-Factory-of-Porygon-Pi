@@ -26,7 +26,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -564,8 +564,9 @@ def make_cuda_vram_knobs(
     ]
 
 
-@dataclass(frozen=True)
-class _RunContext:
+class _RunContext(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
+
     cfg: TrainConfig
     spec: edata.EttinScaleSpec
     run_name: str
@@ -597,7 +598,7 @@ class _RunContext:
     lr_at: Callable[[int], float]
     provenance: dict[str, Any]
     nats_excluded: int
-    tracker: wandb_track.WandbTracker | None
+    tracker: Any
     wandb_run_id: str | None
     t_start: float
     vram_autotune: dict[str, Any] | None = None
@@ -608,9 +609,10 @@ class _RunContext:
         return self.precision.optimizer
 
 
-@dataclass
-class _GradNormTracker:
+class _GradNormTracker(BaseModel):
     """Device-resident pre-clip gradient-norm sum and max over an epoch (no per-step host sync)."""
+
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
 
     last: torch.Tensor | None = None
     total: torch.Tensor | None = None
@@ -922,7 +924,7 @@ def _open_validator(cfg: TrainConfig, custom_validate: Callable[[str], str | Non
 
 
 def _log_entry(
-    tracker: wandb_track.WandbTracker | None,
+    tracker: Any,
     entry: dict[str, Any],
     *,
     lr: float | None,
@@ -1076,7 +1078,7 @@ def _build_run_record(
         'minutes': round(float(minutes), 3),
         'wandb': ctx.tracker.metadata() if ctx.tracker is not None else None,
         'vram_autotune': ctx.vram_autotune,
-        'config': asdict(cfg),
+        'config': cfg.model_dump(),
         'train_name_lengths': ctx.train_name_lengths,
         'curves': curves,
     }
@@ -1120,7 +1122,7 @@ def _save_run_ema_checkpoint(
         best_errors_per_team=sel['best_errors_per_team'],
         guided_decoding_order=cfg.guided_decoding_order,
         unguided_decoding_order=cfg.unguided_decoding_order,
-        config=asdict(cfg),
+        config=cfg.model_dump(),
         global_attn_every_n_layers=cfg.global_attn_every_n_layers,
     )
 
@@ -1205,7 +1207,7 @@ def _finalize_already_stopped(
     vram_autotune = (existing or {}).get('vram_autotune') or vram_tune.load_vram_receipt(
         cfg.vram_receipt_path, strict=False
     )
-    ctx_final = replace(ctx, vram_autotune=vram_autotune)
+    ctx_final = ctx.model_copy(update={'vram_autotune': vram_autotune})
     final_record = _build_run_record(
         ctx_final,
         stopped_epoch=start_epoch,
@@ -1237,7 +1239,7 @@ def _build_or_load_model(
         )
         eff_attn = meta.get('global_attn_every_n_layers')
         effective_cfg = (
-            replace(cfg, global_attn_every_n_layers=int(eff_attn))
+            cfg.with_updates(global_attn_every_n_layers=int(eff_attn))
             if (cfg.global_attn_every_n_layers is None and eff_attn is not None)
             else cfg
         )
@@ -1517,7 +1519,7 @@ def _build_run_context(
     model: torch.nn.Module | None,
     tokenizer: Any,
     dataset: dict[str, Any] | None,
-    tracker: wandb_track.WandbTracker | None,
+    tracker: Any,
     t_start: float,
 ) -> _RunContext:
     spec = edata.ETTIN_SCALES[cfg.scale]
@@ -1534,7 +1536,7 @@ def _build_run_context(
     data = edata.load_214k_npz(Path(cfg.table_path)) if dataset is None else dataset
     train_x, train_w, val_x, val_w = _slice_dataset(data, cfg)
     net, cfg = _build_or_load_model(cfg, model, device=device)
-    assert cfg.peak_lr is not None  # Resolved by TrainConfig.__post_init__.
+    assert cfg.peak_lr is not None  # Resolved by TrainConfig validator.
     precision = eprec.build_weight_precision(
         net, mode=weights_mode, lr=cfg.peak_lr, weight_decay=cfg.weight_decay, beta2=cfg.adam_beta2, seed=cfg.seed,
     )
@@ -1677,7 +1679,7 @@ def _finalize_run(
 
 
 def _sync_autotune_wandb_config(
-    tracker: wandb_track.WandbTracker | None,
+    tracker: Any,
     cfg: TrainConfig,
     tuned: dict[str, Any] | None,
 ) -> None:
@@ -1746,8 +1748,7 @@ def _maybe_autotune_cuda_batches(ctx: _RunContext) -> tuple[TrainConfig, dict[st
     )
     tuned = report.to_receipt_dict()
     tuned['source'] = 'live_autotune'
-    updated = replace(
-        cfg,
+    updated = cfg.with_updates(
         micro_batch=report.batch_for('micro_batch'),
         val_batch=report.batch_for('val_batch'),
         legality_batch=report.batch_for('legality_batch'),
@@ -1827,8 +1828,7 @@ def build_wsd_cooldown_config(
         cd_reader = ''
     cd_epochs = int(trunk_cfg.cooldown_epochs)
     matched = tuple(sorted({e for e in (1, 5, 10, cd_epochs) if 1 <= e <= cd_epochs}))
-    return replace(
-        trunk_cfg,
+    return trunk_cfg.with_updates(
         out_dir=str(trunk_cfg.out_dir if out_dir is None else out_dir),
         run_name=cd_name,
         reader_name=cd_reader,
@@ -2014,7 +2014,7 @@ def train_ettin_mdlm(
     tokenizer: Any = None,
     dataset: dict[str, Any] | None = None,
     validate_fn: Callable[[str], str | None] | None = None,
-    tracker: wandb_track.WandbTracker | None = None,
+    tracker: Any = None,
     cooldown_tracker_factory: Callable[[TrainConfig], Any] | None = None,
 ) -> dict[str, Any]:
     """Train one Ettin MDLM arm (`pretrained` or `random`) with deterministic validation & `rule_shares`."""
@@ -2046,7 +2046,7 @@ def train_ettin_mdlm(
         if cfg.vram_receipt_path:
             receipt = _load_active_vram_receipt(cfg, strict=False)
             if receipt is not None:
-                ctx = replace(ctx, vram_autotune=receipt)
+                ctx = ctx.model_copy(update={'vram_autotune': receipt})
                 _sync_autotune_wandb_config(ctx.tracker, cfg, receipt)
         trunk_rec = _finalize_already_stopped(
             ctx, start_epoch=start_epoch, step=step, curves=curves, stop_reason=resume_stop,
@@ -2057,7 +2057,7 @@ def train_ettin_mdlm(
         )
 
     cfg, vram_autotune = _maybe_autotune_cuda_batches(ctx)
-    ctx = replace(ctx, cfg=cfg, vram_autotune=vram_autotune)
+    ctx = ctx.model_copy(update={'cfg': cfg, 'vram_autotune': vram_autotune})
     _maybe_compile_run_models(ctx)
     end_epoch = cfg.effective_end_epoch()
     owned_validator = None
@@ -2116,7 +2116,7 @@ def _open_run_tracker(args: argparse.Namespace, cfg: TrainConfig, *, extra_tags:
         name=display_name,
         job_type='train',
         tags=['ettin', f'ettin-{cfg.scale}', cfg.init_mode, 'mdlm', *extra_tags],
-        config=asdict(cfg),
+        config=cfg.model_dump(),
         smoke=cfg.smoke,
         run_id=saved_run_id or None,
         resume='allow' if saved_run_id else None,

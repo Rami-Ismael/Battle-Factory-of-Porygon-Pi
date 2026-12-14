@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import dataclasses
 import hashlib
 import json
 import re
@@ -233,8 +232,8 @@ def resolve_init_checkpoint(launch: EttinLaunch) -> tuple[EttinLaunch, Path | No
         return launch, None  # already a VM path: pass it to the trainer unchanged, as before
     if not local_path.is_file():
         raise FatalSupervisorError(f'--init-from-checkpoint {init_path!r} is not a local file to upload')
-    remote_cfg = dataclasses.replace(launch.config, init_from_checkpoint=launch.remote_init_checkpoint_path(local_path))
-    return dataclasses.replace(launch, config=remote_cfg), local_path
+    remote_cfg = launch.config.with_updates(init_from_checkpoint=launch.remote_init_checkpoint_path(local_path))
+    return launch.with_updates(config=remote_cfg), local_path
 
 
 def _local_stop_reason(json_local: Path) -> str:

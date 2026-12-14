@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import argparse
 import collections
-import dataclasses
+from pydantic import BaseModel, ConfigDict
 import math
 import re
 import sys
@@ -65,9 +65,10 @@ _SLOT_PATH_RE = re.compile(r'^team\[(\d+)\]\.([a-zA-Z]+)(?:\[(\d+)\]|\.([a-zA-Z]
 FIELD_ORDER: tuple[str, ...] = ('species', 'item', 'ability', 'nature', 'moves', 'statPoints')
 
 
-@dataclasses.dataclass(frozen=True)
-class EttinArmSpec:
+class EttinArmSpec(BaseModel):
     """One sampling arm in the Pretrained Ettin 17M three-stream + sensitivity matrix."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     arm_id: str
     reader_name: str
@@ -77,9 +78,10 @@ class EttinArmSpec:
     group: str = 'core'
 
 
-@dataclasses.dataclass(frozen=True)
-class ClsBpeArmSpec:
+class ClsBpeArmSpec(BaseModel):
     """One sampling arm in the `[CLS]`-anchored free-text BPE comparative check."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     arm_id: str
     reader_name: str
@@ -88,23 +90,23 @@ class ClsBpeArmSpec:
 
 
 DEFAULT_ETTIN_ARMS: tuple[EttinArmSpec, ...] = (
-    EttinArmSpec('uncond_g1_conf', 'True unconditional (n/a, g=1.0), confidence order', None, 1.0, 'guided', 'stream1_uncond'),
-    EttinArmSpec('cond_a50_g1_conf', 'Conditional unguided (12/24, g=1.0), confidence order', 0.50, 1.0, 'guided', 'stream2_cond_g1'),
-    EttinArmSpec('cond_a53_g1_conf', 'Conditional unguided (0.531, g=1.0), confidence order', 0.531, 1.0, 'guided', 'stream2_cond_g1'),
-    EttinArmSpec('guided_a50_g2_conf', 'Guided CFG (12/24, g=2.0), confidence order', 0.50, 2.0, 'guided', 'stream3_guided_g2'),
-    EttinArmSpec('guided_a53_g2_conf', 'Guided CFG (0.531, g=2.0), confidence order', 0.531, 2.0, 'guided', 'stream3_guided_g2'),
-    EttinArmSpec('decoupled_cond_conf_a53_g2', 'Cond-confidence decoupled (0.531, g=2.0 draw)', 0.531, 2.0, 'cond', 'probe_decoupled'),
-    EttinArmSpec('decoupled_uncond_conf_a53_g2', 'Uncond-confidence decoupled (0.531, g=2.0 draw)', 0.531, 2.0, 'uncond', 'probe_decoupled'),
-    EttinArmSpec('cond_a53_g1_rand', 'Random-order conditional (0.531, g=1.0)', 0.531, 1.0, 'random', 'probe_random'),
-    EttinArmSpec('uncond_g1_rand', 'Random-order unconditional (n/a, g=1.0)', None, 1.0, 'random', 'probe_random'),
+    EttinArmSpec(arm_id='uncond_g1_conf', reader_name='True unconditional (n/a, g=1.0), confidence order', ask=None, guidance=1.0, confidence_source='guided', group='stream1_uncond'),
+    EttinArmSpec(arm_id='cond_a50_g1_conf', reader_name='Conditional unguided (12/24, g=1.0), confidence order', ask=0.50, guidance=1.0, confidence_source='guided', group='stream2_cond_g1'),
+    EttinArmSpec(arm_id='cond_a53_g1_conf', reader_name='Conditional unguided (0.531, g=1.0), confidence order', ask=0.531, guidance=1.0, confidence_source='guided', group='stream2_cond_g1'),
+    EttinArmSpec(arm_id='guided_a50_g2_conf', reader_name='Guided CFG (12/24, g=2.0), confidence order', ask=0.50, guidance=2.0, confidence_source='guided', group='stream3_guided_g2'),
+    EttinArmSpec(arm_id='guided_a53_g2_conf', reader_name='Guided CFG (0.531, g=2.0), confidence order', ask=0.531, guidance=2.0, confidence_source='guided', group='stream3_guided_g2'),
+    EttinArmSpec(arm_id='decoupled_cond_conf_a53_g2', reader_name='Cond-confidence decoupled (0.531, g=2.0 draw)', ask=0.531, guidance=2.0, confidence_source='cond', group='probe_decoupled'),
+    EttinArmSpec(arm_id='decoupled_uncond_conf_a53_g2', reader_name='Uncond-confidence decoupled (0.531, g=2.0 draw)', ask=0.531, guidance=2.0, confidence_source='uncond', group='probe_decoupled'),
+    EttinArmSpec(arm_id='cond_a53_g1_rand', reader_name='Random-order conditional (0.531, g=1.0)', ask=0.531, guidance=1.0, confidence_source='random', group='probe_random'),
+    EttinArmSpec(arm_id='uncond_g1_rand', reader_name='Random-order unconditional (n/a, g=1.0)', ask=None, guidance=1.0, confidence_source='random', group='probe_random'),
 )
 
 DEFAULT_BPE_ARMS: tuple[ClsBpeArmSpec, ...] = (
-    ClsBpeArmSpec('uncond_g1_conf', 'True unconditional (n/a, g=1.0), confidence order', None, 1.0),
-    ClsBpeArmSpec('cond_a50_g1_conf', 'Conditional unguided (12/24, g=1.0), confidence order', 0.50, 1.0),
-    ClsBpeArmSpec('cond_a53_g1_conf', 'Conditional unguided (0.531, g=1.0), confidence order', 0.531, 1.0),
-    ClsBpeArmSpec('guided_a50_g2_conf', 'Guided CFG (12/24, g=2.0), confidence order', 0.50, 2.0),
-    ClsBpeArmSpec('guided_a53_g2_conf', 'Guided CFG (0.531, g=2.0), confidence order', 0.531, 2.0),
+    ClsBpeArmSpec(arm_id='uncond_g1_conf', reader_name='True unconditional (n/a, g=1.0), confidence order', ask=None, guidance=1.0),
+    ClsBpeArmSpec(arm_id='cond_a50_g1_conf', reader_name='Conditional unguided (12/24, g=1.0), confidence order', ask=0.50, guidance=1.0),
+    ClsBpeArmSpec(arm_id='cond_a53_g1_conf', reader_name='Conditional unguided (0.531, g=1.0), confidence order', ask=0.531, guidance=1.0),
+    ClsBpeArmSpec(arm_id='guided_a50_g2_conf', reader_name='Guided CFG (12/24, g=2.0), confidence order', ask=0.50, guidance=2.0),
+    ClsBpeArmSpec(arm_id='guided_a53_g2_conf', reader_name='Guided CFG (0.531, g=2.0), confidence order', ask=0.531, guidance=2.0),
 )
 
 _ETTIN_ARM_MAP = {a.arm_id: a for a in DEFAULT_ETTIN_ARMS}

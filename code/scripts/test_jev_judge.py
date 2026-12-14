@@ -43,15 +43,15 @@ class JudgeTest(unittest.TestCase):
 
     def test_the_two_questions_fit_jev(self):
         qs = G.questions()
-        self.assertEqual(qs['band']['type'], 'score')
-        self.assertEqual(len(qs['band']['criteria']), 10)
+        self.assertEqual(qs['band'].type, 'score')
+        self.assertEqual(len(qs['band'].criteria), 10)
         self.assertEqual(len(G.MIDPOINTS), 10)
-        self.assertEqual(list(qs['percent']['criteria'])[:2], ['0', '1'])
-        self.assertLessEqual(len(qs['percent']['criteria']), J.OPTION_LIMIT)
+        self.assertEqual(list(qs['percent'].criteria)[:2], ['0', '1'])
+        self.assertLessEqual(len(qs['percent'].criteria), J.OPTION_LIMIT)
 
     def test_predictions_are_probability_weighted(self):
-        answers = {'band': {'choice': '9', 'confidence': 1.0, 'probabilities': {'0': 0.5, '9': 0.5}},
-                   'percent': {'choice': '40', 'confidence': 0.5, 'probabilities': {'40': 0.5, '60': 0.5}}}
+        answers = {'band': J.Answer(choice='9', confidence=1.0, probabilities={'0': 0.5, '9': 0.5}),
+                   'percent': J.Answer(choice='40', confidence=0.5, probabilities={'40': 0.5, '60': 0.5})}
         p = G.predict(answers)
         self.assertAlmostEqual(p['band'], (0.05 + 0.65) / 2)
         self.assertAlmostEqual(p['percent'], 0.5)

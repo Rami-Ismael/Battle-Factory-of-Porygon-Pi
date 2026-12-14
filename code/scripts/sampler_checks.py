@@ -45,7 +45,6 @@ import re
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -187,7 +186,7 @@ def dllm_fill(canvas: dict[str, Any], steps: int, block_size: int | None) -> dic
 def ours_fill(canvas: dict[str, Any], scope: str, steps: int) -> dict[str, Any]:
     """The benchmark's fill on the canvas, CPU float32, temperature 0, every canvas kept."""
     info, family = canvas['candidate'], canvas['family']
-    setting = replace(B.canvas_sampler(canvas), steps=steps, temperature=0.0)
+    setting = B.canvas_sampler(canvas).with_updates(steps=steps, temperature=0.0)
     tokenizer = B.load_tokenizer(info)
     model = B.load_model(info, family, 'native', 'cpu').float()
     x, slots = torch.tensor([canvas['ids']]), torch.tensor(canvas['slots'])
@@ -241,7 +240,7 @@ def copy_cases(team: list[dict[str, Any]], tokenizer: Any, mask_id: int,
 
 def copy_setting(shift: bool, start_token: bool = False) -> SamplerSetting:
     """The greedy one-step-per-mask shared setting used by check 2's shift and no-shift arms."""
-    return replace(SHARED_SAMPLER, steps=PER_MASK_STEPS, temperature=0.0, right_shift=shift, start_token=start_token)
+    return SHARED_SAMPLER.with_updates(steps=PER_MASK_STEPS, temperature=0.0, right_shift=shift, start_token=start_token)
 
 
 def fill_case(full_logits: B.Forward, case: dict[str, Any], mask_id: int, shift: bool,

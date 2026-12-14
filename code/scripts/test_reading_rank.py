@@ -12,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import jev_client
+import jev_fill
 import reading_rank as rr
 
 
@@ -47,13 +48,13 @@ class FakeChooser:
         self.seen_questions.append(questions)
         out = {}
         for name, q in questions.items():
-            if q['type'] == 'score':
-                out[name] = {'choice': '2', 'confidence': 0.8, 'probabilities': {'2': 0.8}, 'score': 2.0}
+            if q.type == 'score':
+                out[name] = jev_fill.Answer(choice='2', confidence=0.8, probabilities={'2': 0.8}, score=2.0)
             else:
-                a_text, b_text = q['criteria']['A'], q['criteria']['B']
+                a_text, b_text = q.criteria['A'], q.criteria['B']
                 p_a = 0.8 if a_text < b_text else 0.2
-                out[name] = {'choice': 'A' if p_a >= 0.5 else 'B', 'confidence': max(p_a, 1 - p_a),
-                             'probabilities': {'A': p_a, 'B': 1 - p_a}}
+                out[name] = jev_fill.Answer(choice='A' if p_a >= 0.5 else 'B', confidence=max(p_a, 1 - p_a),
+                                            probabilities={'A': p_a, 'B': 1 - p_a})
         return out
 
     def dollars(self) -> float:
@@ -164,8 +165,8 @@ class ReadingRankTest(unittest.TestCase):
         c = jev_client.JevChooser.__new__(jev_client.JevChooser)
         c.log = log
         c._write({'asking_about': 'reading-list ranking', 'project': 'brief text', 'run_id': 'rank-test'},
-                 {'p0': {'type': 'choice', 'instructions': 'Which?', 'criteria': {'A': 'Card A', 'B': 'Card B'}}},
-                 {'p0': {'choice': 'A', 'confidence': 0.8, 'probabilities': {'A': 0.8, 'B': 0.2}}},
+                 {'p0': jev_fill.Question(type='choice', instructions='Which?', criteria={'A': 'Card A', 'B': 'Card B'})},
+                 {'p0': jev_fill.Answer(choice='A', confidence=0.8, probabilities={'A': 0.8, 'B': 0.2})},
                  'jev-latest', {}, 0.1)
         rec = json.loads(log.read_text().splitlines()[0])
         self.assertEqual(rec['run_id'], 'rank-test')

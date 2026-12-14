@@ -16,7 +16,7 @@ import json
 import math
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -43,26 +43,27 @@ VRAM_CEILING_PCT = 85.0
 PALETTE: tuple[str, ...] = ('#4f46e5', '#059669', '#d97706', '#dc2626', '#0891b2', '#7c3aed')
 
 
-@dataclass(frozen=True)
-class ArmStyle:
+class ArmStyle(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     label: str
     color: str
     is_control: bool = False
 
 
 KNOWN_STYLES: dict[str, ArmStyle] = {
-    'enc_mdlm_full_17m_b128_lr3e4': ArmStyle('Control 3e-4, batch 128', '#4f46e5', is_control=True),
-    'enc_mdlm_full_17m_b256_lr3e4': ArmStyle('Matched 3e-4, batch 256', '#d97706'),
-    'enc_mdlm_full_17m_b256_lr424e4': ArmStyle('Sqrt-scaled 4.24e-4, batch 256', '#059669'),
+    'enc_mdlm_full_17m_b128_lr3e4': ArmStyle(label='Control 3e-4, batch 128', color='#4f46e5', is_control=True),
+    'enc_mdlm_full_17m_b256_lr3e4': ArmStyle(label='Matched 3e-4, batch 256', color='#d97706'),
+    'enc_mdlm_full_17m_b256_lr424e4': ArmStyle(label='Sqrt-scaled 4.24e-4, batch 256', color='#059669'),
 }
 
 
 def _arm_style(run_name: str, fallback: str, idx: int, *, is_control: bool = False) -> ArmStyle:
     if run_name in KNOWN_STYLES:
         known = KNOWN_STYLES[run_name]
-        return ArmStyle(known.label, known.color, is_control or known.is_control)
+        return ArmStyle(label=known.label, color=known.color, is_control=is_control or known.is_control)
     clean_label = fallback.split(' (')[0].strip() if fallback else run_name
-    return ArmStyle(clean_label or run_name, PALETTE[idx % len(PALETTE)], is_control=is_control)
+    return ArmStyle(label=clean_label or run_name, color=PALETTE[idx % len(PALETTE)], is_control=is_control)
 
 
 def _curve_map(run_data: dict[str, Any]) -> dict[int, dict[str, Any]]:

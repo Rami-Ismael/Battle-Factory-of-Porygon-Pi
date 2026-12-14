@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, fields
+from pydantic import BaseModel, ConfigDict, model_validator
 from pathlib import Path
 from typing import Any
 
@@ -97,8 +97,9 @@ PACKAGES: tuple[str, ...] = (
 )
 
 
-@dataclass(frozen=True)
-class ModalRunSpec:
+class ModalRunSpec(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     run_name: str
     reader_name: str = ''
     scale: str = '17m'
@@ -145,14 +146,16 @@ class ModalRunSpec:
     reprobe: bool = False
     preflight_only: bool = False
 
-    def __post_init__(self) -> None:
+    @model_validator(mode='after')
+    def _validate_spec(self) -> ModalRunSpec:
         if self.masked_token_selection not in MASKED_TOKEN_SELECTIONS:
             raise ValueError(
                 f'Unknown masked_token_selection {self.masked_token_selection!r}; choose from {MASKED_TOKEN_SELECTIONS}'
             )
+        return self
 
 
-_SPEC_FIELD_NAMES = frozenset(f.name for f in fields(ModalRunSpec))
+_SPEC_FIELD_NAMES = frozenset(ModalRunSpec.model_fields)
 
 
 # Mirrors `ettin_mdlm_objective.MASKED_TOKEN_SELECTIONS` (this launcher does not import torch); a test keeps them equal.
@@ -625,7 +628,7 @@ if modal is not None:
             preflight_only=preflight_only,
         )
         print(f'[ettin_mdlm_modal] Launching {spec.run_name} on Modal {GPU}...', flush=True)
-        out = run_arm_remote.remote(asdict(spec))
+        out = run_arm_remote.remote(spec.model_dump())
         print(json.dumps(out, indent=2), flush=True)
 
     @app.local_entrypoint()
@@ -638,7 +641,7 @@ if modal is not None:
         _check_local_assets()
         specs = load_specs_file(Path(specs_file))
         overrides = {'preflight_only': preflight_only, 'smoke': smoke, 'reprobe': reprobe}
-        payloads = [{**asdict(s), **{k: v for k, v in overrides.items() if v}} for s in specs]
+        payloads = [{**s.model_dump(), **{k: v for k, v in overrides.items() if v}} for s in specs]
         names = [p['run_name'] for p in payloads]
         print(f'[ettin_mdlm_modal] Spawning {len(payloads)} arm(s) in parallel on Modal {GPU}: {names}', flush=True)
         handles = [run_arm_remote.spawn(p) for p in payloads]

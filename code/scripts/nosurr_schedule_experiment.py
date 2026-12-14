@@ -28,7 +28,7 @@ import os
 import sys
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -71,8 +71,9 @@ NATURE_MODS = {
 }
 
 
-@dataclass(frozen=True)
-class PrescreenArm:
+class PrescreenArm(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     arm_id: str
     schedule_id: str
     reader_name: str
@@ -81,19 +82,19 @@ class PrescreenArm:
 
 
 PRESCREEN_ARMS: tuple[PrescreenArm, ...] = (
-    PrescreenArm("nosurr_sched_fixed1", "nosurr_sched_fixed1", "Fixed single atomic edit (k=1)", {}, "#2563eb"),
-    PrescreenArm("nosurr_sched_geom05", "nosurr_sched_geom05", "Geometric-k atomic edits (mean 2.0)", {"mean_k": 2.0}, "#0f766e"),
-    PrescreenArm("nosurr_sched_frac_p005", "nosurr_sched_frac", "Per-field masking fraction (p=0.05)", {"mask_prob": 0.05}, "#7c3aed"),
-    PrescreenArm("nosurr_sched_frac_p015", "nosurr_sched_frac", "Per-field masking fraction (p=0.15)", {"mask_prob": 0.15}, "#9333ea"),
-    PrescreenArm("nosurr_sched_frac_p030", "nosurr_sched_frac", "Per-field masking fraction (p=0.30)", {"mask_prob": 0.30}, "#c026d3"),
-    PrescreenArm("nosurr_sched_anneal_geom", "nosurr_sched_anneal", "Annealed coarse-to-fine (Geom 4.0->1.0)", {"mode": "geom", "start_mean_k": 4.0, "end_mean_k": 1.0}, "#ea580c"),
-    PrescreenArm("nosurr_sched_anneal_frac", "nosurr_sched_anneal", "Annealed coarse-to-fine (Mask 0.30->0.05)", {"mode": "frac", "start_prob": 0.30, "end_prob": 0.05}, "#f97316"),
-    PrescreenArm("nosurr_sched_adapt_r10", "nosurr_sched_adapt", "Global archive-adaptive (target 10%)", {"target_rate": 0.10}, "#dc2626"),
-    PrescreenArm("nosurr_sched_adapt_r20", "nosurr_sched_adapt", "Global archive-adaptive (target 20%)", {"target_rate": 0.20}, "#ef4444"),
-    PrescreenArm("nosurr_sched_cell_age_det", "nosurr_sched_cell_age", "Per-cell stagnation (det k=1->4)", {"mode": "deterministic", "step_threshold": 2, "max_k": 4}, "#ca8a04"),
-    PrescreenArm("nosurr_sched_cell_age_geom", "nosurr_sched_cell_age", "Per-cell stagnation (Geom 1->4)", {"mode": "geom", "step_threshold": 2, "max_k": 4}, "#eab308"),
-    PrescreenArm("nosurr_sched_macro_micro_k1", "nosurr_sched_macro_micro", "Macro-to-micro operator weights (k=1)", {"step_mode": "fixed1"}, "#16a34a"),
-    PrescreenArm("nosurr_sched_macro_micro_geom", "nosurr_sched_macro_micro", "Macro-to-micro operator weights (Geom 2.0)", {"step_mode": "geom", "mean_k": 2.0}, "#15803d"),
+    PrescreenArm(arm_id="nosurr_sched_fixed1", schedule_id="nosurr_sched_fixed1", reader_name="Fixed single atomic edit (k=1)", params={}, color="#2563eb"),
+    PrescreenArm(arm_id="nosurr_sched_geom05", schedule_id="nosurr_sched_geom05", reader_name="Geometric-k atomic edits (mean 2.0)", params={"mean_k": 2.0}, color="#0f766e"),
+    PrescreenArm(arm_id="nosurr_sched_frac_p005", schedule_id="nosurr_sched_frac", reader_name="Per-field masking fraction (p=0.05)", params={"mask_prob": 0.05}, color="#7c3aed"),
+    PrescreenArm(arm_id="nosurr_sched_frac_p015", schedule_id="nosurr_sched_frac", reader_name="Per-field masking fraction (p=0.15)", params={"mask_prob": 0.15}, color="#9333ea"),
+    PrescreenArm(arm_id="nosurr_sched_frac_p030", schedule_id="nosurr_sched_frac", reader_name="Per-field masking fraction (p=0.30)", params={"mask_prob": 0.30}, color="#c026d3"),
+    PrescreenArm(arm_id="nosurr_sched_anneal_geom", schedule_id="nosurr_sched_anneal", reader_name="Annealed coarse-to-fine (Geom 4.0->1.0)", params={"mode": "geom", "start_mean_k": 4.0, "end_mean_k": 1.0}, color="#ea580c"),
+    PrescreenArm(arm_id="nosurr_sched_anneal_frac", schedule_id="nosurr_sched_anneal", reader_name="Annealed coarse-to-fine (Mask 0.30->0.05)", params={"mode": "frac", "start_prob": 0.30, "end_prob": 0.05}, color="#f97316"),
+    PrescreenArm(arm_id="nosurr_sched_adapt_r10", schedule_id="nosurr_sched_adapt", reader_name="Global archive-adaptive (target 10%)", params={"target_rate": 0.10}, color="#dc2626"),
+    PrescreenArm(arm_id="nosurr_sched_adapt_r20", schedule_id="nosurr_sched_adapt", reader_name="Global archive-adaptive (target 20%)", params={"target_rate": 0.20}, color="#ef4444"),
+    PrescreenArm(arm_id="nosurr_sched_cell_age_det", schedule_id="nosurr_sched_cell_age", reader_name="Per-cell stagnation (det k=1->4)", params={"mode": "deterministic", "step_threshold": 2, "max_k": 4}, color="#ca8a04"),
+    PrescreenArm(arm_id="nosurr_sched_cell_age_geom", schedule_id="nosurr_sched_cell_age", reader_name="Per-cell stagnation (Geom 1->4)", params={"mode": "geom", "step_threshold": 2, "max_k": 4}, color="#eab308"),
+    PrescreenArm(arm_id="nosurr_sched_macro_micro_k1", schedule_id="nosurr_sched_macro_micro", reader_name="Macro-to-micro operator weights (k=1)", params={"step_mode": "fixed1"}, color="#16a34a"),
+    PrescreenArm(arm_id="nosurr_sched_macro_micro_geom", schedule_id="nosurr_sched_macro_micro", reader_name="Macro-to-micro operator weights (Geom 2.0)", params={"step_mode": "geom", "mean_k": 2.0}, color="#15803d"),
 )
 ARM_BY_ID = {a.arm_id: a for a in PRESCREEN_ARMS}
 

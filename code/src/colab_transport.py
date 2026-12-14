@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -75,8 +75,9 @@ def resolve_wandb_bin(env: Mapping[str, str] | None = None) -> str | None:
     return shutil.which('wandb', path=mapping.get('PATH'))
 
 
-@dataclass(frozen=True)
-class CliResult:
+class CliResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     argv: tuple[str, ...]
     returncode: int
     stdout: str
@@ -202,8 +203,9 @@ class SubprocessColabCli:
         )
 
 
-@dataclass(frozen=True)
-class FakeCall:
+class FakeCall(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     argv: tuple[str, ...]
     stdin_text: str | None
     timeout: float
@@ -283,14 +285,16 @@ def wait_for_free_slot(
         sleep(poll_sec)
 
 
-@dataclass(frozen=True)
-class ProvisionResult:
+class ProvisionResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     gpu: str | None
     reused: bool
 
 
-@dataclass(frozen=True)
-class LaunchResult:
+class LaunchResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     pid: str | None
     already_running: str | None
     stdout: str

@@ -20,7 +20,6 @@ import tempfile
 import time
 import types
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -559,10 +558,10 @@ class TrainerAndResumeTest(unittest.TestCase):
             # One W&B log call per epoch (never a duplicate second log call at the same epoch)
             self.assertEqual(len(logged_steps), 2)
 
-            cfg2 = replace(cfg, stop_after_epoch=2, resume=True)
+            cfg2 = cfg.with_updates(stop_after_epoch=2, resume=True)
             # Resuming with changed init_mode or epochs must be refused (no silent splicing)
             other_init = 'pretrained' if cfg2.init_mode == 'random' else 'random'
-            bad_cfg_init = replace(cfg2, init_mode=other_init)
+            bad_cfg_init = cfg2.with_updates(init_mode=other_init)
             with self.assertRaises(ValueError):
                 etrain.train_ettin_mdlm(
                     bad_cfg_init,
@@ -571,7 +570,7 @@ class TrainerAndResumeTest(unittest.TestCase):
                     dataset=dataset,
                     validate_fn=lambda _p: None,
                 )
-            bad_cfg_ep = replace(cfg2, epochs=3)
+            bad_cfg_ep = cfg2.with_updates(epochs=3)
             with self.assertRaises(ValueError):
                 etrain.train_ettin_mdlm(
                     bad_cfg_ep,
@@ -981,7 +980,7 @@ class RegressionSafetyTest(unittest.TestCase):
         )
         for bad_kw in invalid_configs:
             with self.assertRaises(ValueError):
-                etrain.TrainConfig(**bad_kw)
+                etrain.TrainConfig.model_validate(bad_kw)
         # patience=0 disables early stopping on WSD stable trunks (#559)
         self.assertEqual(etrain.TrainConfig(patience=0).patience, 0)
 
@@ -1762,7 +1761,7 @@ class LrSweepControlsTest(unittest.TestCase):
             self.assertNotAlmostEqual(rec1['curves'][-1]['learning_rate'], wrong_2ep, places=6)
 
             # Seamless continuation to epoch 4 with the same provenance (only stop_after_epoch changed)
-            cfg_cont = replace(cfg_screen, stop_after_epoch=4)
+            cfg_cont = cfg_screen.with_updates(stop_after_epoch=4)
             m2 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
             rec2 = etrain.train_ettin_mdlm(cfg_cont, model=m2, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             self.assertEqual(rec2['stop_reason'], 'scheduled_stop')
@@ -1879,7 +1878,7 @@ class LrSweepControlsTest(unittest.TestCase):
             etrain.train_ettin_mdlm(cfg1, model=m1, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             # Save the epoch-1 _final.pt bytes, then continue to epoch 2 and restore stale epoch-1 _final.pt
             stale_final_bytes = (out_dir / 'cont_crash_final.pt').read_bytes()
-            cfg2 = replace(cfg1, stop_after_epoch=2)
+            cfg2 = cfg1.with_updates(stop_after_epoch=2)
             m2 = TinyModernBertForMaskedLM(vocab_size=2048, dim=16, pad_id=tok.pad_token_id)
             etrain.train_ettin_mdlm(cfg2, model=m2, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             (out_dir / 'cont_crash_final.pt').write_bytes(stale_final_bytes)
@@ -2287,9 +2286,11 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
                 best_metric='val_loss', legality_teams=2, legality_steps=4, legality_batch=2,
                 unguided_legality_teams=2, guided_legality_mode='off', val_strata_t=(0.5,), matched_epochs=(1,),
             )
-            cfg_on = replace(
-                cfg_off, out_dir=tmp2, run_name='iso_on',
-                unguided_legality_teams=4, guided_legality_mode='every',
+            cfg_on = cfg_off.with_updates(
+                out_dir=tmp2,
+                run_name='iso_on',
+                unguided_legality_teams=4,
+                guided_legality_mode='every',
             )
             rec_off = etrain.train_ettin_mdlm(cfg_off, model=m_off, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             rec_on = etrain.train_ettin_mdlm(cfg_on, model=m_on, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
@@ -2301,7 +2302,12 @@ class TestEttinDiversityAndNovelLineupValidation(unittest.TestCase):
                 self.assertTrue(torch.allclose(v, m_on.state_dict()[k], atol=1e-6), k)
 
             # Resume tmp1 (originally guided_legality_mode='off', unguided_legality_teams=2) with different legality cadence for epoch 2
-            cfg_res = replace(cfg_off, stop_after_epoch=2, resume=True, unguided_legality_teams=4, guided_legality_mode='every')
+            cfg_res = cfg_off.with_updates(
+                stop_after_epoch=2,
+                resume=True,
+                unguided_legality_teams=4,
+                guided_legality_mode='every',
+            )
             m_res = copy.deepcopy(base_model)
             rec_res = etrain.train_ettin_mdlm(cfg_res, model=m_res, tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None)
             self.assertEqual([c['epoch'] for c in rec_res['curves']], [0, 1, 2])
@@ -2551,7 +2557,7 @@ class CheckpointSelectionIllegalShareTest(unittest.TestCase):
             return v_it, _leg
 
         with tempfile.TemporaryDirectory() as tmp_full, tempfile.TemporaryDirectory() as tmp_res:
-            base_kw: dict[str, Any] = dict(
+            base_cfg = etrain.TrainConfig(
                 scale='17m', init_mode='random', table_path='in_memory', run_name='res_sel',
                 epochs=3, global_batch=4, micro_batch=4, val_batch=2, patience=5, seed=0, device='cpu',
                 legality_teams=2, unguided_legality_teams=2, legality_steps=4, legality_batch=2,
@@ -2563,7 +2569,7 @@ class CheckpointSelectionIllegalShareTest(unittest.TestCase):
                 mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_full),
             ):
                 rec_full = etrain.train_ettin_mdlm(
-                    etrain.TrainConfig(out_dir=tmp_full, **base_kw),
+                    base_cfg.with_updates(out_dir=tmp_full),
                     model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
                 )
 
@@ -2573,18 +2579,18 @@ class CheckpointSelectionIllegalShareTest(unittest.TestCase):
                 mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_p1),
             ):
                 etrain.train_ettin_mdlm(
-                    etrain.TrainConfig(out_dir=tmp_res, stop_after_epoch=1, **base_kw),
+                    base_cfg.with_updates(out_dir=tmp_res, stop_after_epoch=1),
                     model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
                 )
 
             with self.assertRaisesRegex(ValueError, 'provenance mismatch'):
                 etrain.train_ettin_mdlm(
-                    etrain.TrainConfig(out_dir=tmp_res, resume=True, best_metric='val_loss', **base_kw),
+                    base_cfg.with_updates(out_dir=tmp_res, resume=True, best_metric='val_loss'),
                     model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
                 )
             with self.assertRaisesRegex(ValueError, 'provenance mismatch'):
                 etrain.train_ettin_mdlm(
-                    etrain.TrainConfig(out_dir=tmp_res, resume=True, **{**base_kw, 'unguided_legality_teams': 4}),
+                    base_cfg.with_updates(out_dir=tmp_res, resume=True, unguided_legality_teams=4),
                     model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
                 )
 
@@ -2594,7 +2600,7 @@ class CheckpointSelectionIllegalShareTest(unittest.TestCase):
                 mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_p2),
             ):
                 rec_res = etrain.train_ettin_mdlm(
-                    etrain.TrainConfig(out_dir=tmp_res, resume=True, **base_kw),
+                    base_cfg.with_updates(out_dir=tmp_res, resume=True),
                     model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
                 )
 
@@ -2771,7 +2777,7 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
             return v_it, _leg
 
         with tempfile.TemporaryDirectory() as tmp_full, tempfile.TemporaryDirectory() as tmp_res:
-            base_kw: dict[str, Any] = dict(
+            base_cfg = etrain.TrainConfig(
                 scale='17m', init_mode='random', table_path='in_memory', run_name='wsd_auto',
                 epochs=8, global_batch=4, micro_batch=4, val_batch=2,
                 peak_lr=3e-4, min_lr=3e-4, lr_schedule='wsd_constant', warmup_steps=1,
@@ -2788,7 +2794,7 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
                 mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_full),
             ):
                 rec_full = etrain.train_ettin_mdlm(
-                    etrain.TrainConfig(out_dir=tmp_full, **base_kw),
+                    base_cfg.with_updates(out_dir=tmp_full),
                     model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
                 )
 
@@ -2827,7 +2833,7 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
                 mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_p1),
             ):
                 rec_p1 = etrain.train_ettin_mdlm(
-                    etrain.TrainConfig(out_dir=tmp_res, cooldown_stop_after_epoch=1, **base_kw),
+                    base_cfg.with_updates(out_dir=tmp_res, cooldown_stop_after_epoch=1),
                     model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
                 )
             self.assertEqual(rec_p1['stop_reason'], 'early_stopping')
@@ -2841,7 +2847,7 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
                 trunk_ckpt_path.write_bytes(orig_bytes + b'tamper')
                 with self.assertRaisesRegex(ValueError, 'init_from_checkpoint_sha256'):
                     etrain.train_ettin_mdlm(
-                        etrain.TrainConfig(out_dir=tmp_res, resume=True, **base_kw),
+                        base_cfg.with_updates(out_dir=tmp_res, resume=True),
                         model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
                     )
             finally:
@@ -2853,7 +2859,7 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
                 mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_p2),
             ):
                 rec_res = etrain.train_ettin_mdlm(
-                    etrain.TrainConfig(out_dir=tmp_res, resume=True, **base_kw),
+                    base_cfg.with_updates(out_dir=tmp_res, resume=True),
                     model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
                 )
 
@@ -2875,7 +2881,7 @@ class WsdCooldownAnd324PassTest(unittest.TestCase):
                     mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=leg_s),
                 ):
                     rec_sched = etrain.train_ettin_mdlm(
-                        etrain.TrainConfig(out_dir=tmp_sched, stop_after_epoch=1, **base_kw),
+                        base_cfg.with_updates(out_dir=tmp_sched, stop_after_epoch=1),
                         model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset, validate_fn=lambda _p: None,
                     )
                 self.assertEqual(rec_sched['stop_reason'], 'scheduled_stop')
@@ -3176,7 +3182,7 @@ class RandomOrderUnguided619Test(unittest.TestCase):
             return real_eval(*a, **kw)
 
         with tempfile.TemporaryDirectory() as tmp:
-            base_kw: dict[str, Any] = dict(
+            base_cfg = etrain.TrainConfig(
                 scale='17m', init_mode='random', table_path='in_memory',
                 run_name='rand619', epochs=2, global_batch=4, micro_batch=4, val_batch=2,
                 peak_lr=1e-3, min_lr=1e-4, warmup_steps=0, patience=0,
@@ -3187,7 +3193,7 @@ class RandomOrderUnguided619Test(unittest.TestCase):
             full_dir = Path(tmp) / 'full'
             with mock.patch.object(esample, 'evaluate_epoch_legality', side_effect=_spy_eval):
                 rec_full = etrain.train_ettin_mdlm(
-                    etrain.TrainConfig(out_dir=str(full_dir), **base_kw),
+                    base_cfg.with_updates(out_dir=str(full_dir)),
                     model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
                     validate_fn=lambda _p: None,
                 )
@@ -3206,12 +3212,12 @@ class RandomOrderUnguided619Test(unittest.TestCase):
             # Interrupt after epoch 1 and resume to epoch 2 under default random order -> exact parity.
             res_dir = Path(tmp) / 'resumed'
             etrain.train_ettin_mdlm(
-                etrain.TrainConfig(out_dir=str(res_dir), stop_after_epoch=1, **base_kw),
+                base_cfg.with_updates(out_dir=str(res_dir), stop_after_epoch=1),
                 model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
                 validate_fn=lambda _p: None,
             )
             rec_res = etrain.train_ettin_mdlm(
-                etrain.TrainConfig(out_dir=str(res_dir), resume=True, **base_kw),
+                base_cfg.with_updates(out_dir=str(res_dir), resume=True),
                 model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
                 validate_fn=lambda _p: None,
             )
@@ -3226,9 +3232,7 @@ class RandomOrderUnguided619Test(unittest.TestCase):
             # Resuming a 'random' run with --unguided-decoding-order confidence MUST raise ValueError.
             with self.assertRaisesRegex(ValueError, 'unguided_decoding_order'):
                 etrain.train_ettin_mdlm(
-                    etrain.TrainConfig(
-                        out_dir=str(res_dir), resume=True, unguided_decoding_order='confidence', **base_kw,
-                    ),
+                    base_cfg.with_updates(out_dir=str(res_dir), resume=True, unguided_decoding_order='confidence'),
                     model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
                     validate_fn=lambda _p: None,
                 )
@@ -3244,14 +3248,12 @@ class RandomOrderUnguided619Test(unittest.TestCase):
             etrain.eckpt.atomic_save_torch(res_pt, raw_res)
             with self.assertRaisesRegex(ValueError, 'unguided_decoding_order'):
                 etrain.train_ettin_mdlm(
-                    etrain.TrainConfig(out_dir=str(res_dir), resume=True, **base_kw),
+                    base_cfg.with_updates(out_dir=str(res_dir), resume=True),
                     model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
                     validate_fn=lambda _p: None,
                 )
             rec_leg = etrain.train_ettin_mdlm(
-                etrain.TrainConfig(
-                    out_dir=str(res_dir), resume=True, unguided_decoding_order='confidence', **base_kw,
-                ),
+                base_cfg.with_updates(out_dir=str(res_dir), resume=True, unguided_decoding_order='confidence'),
                 model=copy.deepcopy(base_model), tokenizer=tok, dataset=dataset,
                 validate_fn=lambda _p: None,
             )
@@ -3313,14 +3315,13 @@ class WeightsMode629Test(unittest.TestCase):
 
     @staticmethod
     def _cfg(out_dir: str, mode: str, **overrides: Any) -> etrain.TrainConfig:
-        base: dict[str, Any] = dict(
+        base_cfg = etrain.TrainConfig(
             scale='17m', init_mode='random', table_path='in_memory', out_dir=out_dir, run_name='wm629',
             epochs=2, global_batch=4, micro_batch=4, val_batch=2, peak_lr=1e-3, min_lr=1e-4, warmup_steps=1,
             patience=0, seed=3, device='cpu', legality_teams=2, legality_steps=4, legality_batch=2,
             val_strata_t=(0.5,), matched_epochs=(1,), constraint_probe_teams=0, weights_mode=mode,
         )
-        base.update(overrides)
-        return etrain.TrainConfig(**base)
+        return base_cfg.with_updates(**overrides) if overrides else base_cfg
 
     @staticmethod
     def _model(tok: FakeEttinTokenizer) -> TinyModernBertForMaskedLM:
