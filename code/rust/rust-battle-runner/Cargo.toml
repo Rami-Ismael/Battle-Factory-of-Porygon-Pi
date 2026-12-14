@@ -1,0 +1,17 @@
+[package]
+name = "rust-battle-runner"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-Rust Pokémon Showdown battle referee and Foul Play runner using showdown-core and poke-engine-doubles"
+
+[dependencies]
+poke-engine-doubles = { path = "../poke-engine-doubles" }
+showdown-core = { git = "https://github.com/Rami-Ismael/showdown-rs.git", branch = "main" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
