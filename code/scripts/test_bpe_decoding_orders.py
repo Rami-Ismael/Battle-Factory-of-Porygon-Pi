@@ -1,10 +1,13 @@
 """Unit tests for all 11 BPE decoding orders in `ettin_mdlm_sample.py` and 8 orders in `net84_bpe_train.py` (#588)."""
 from __future__ import annotations
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, cast
+from unittest import mock
 
 import torch
 import torch.nn as nn
@@ -15,6 +18,8 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
+import bpe_infill_decoding_orders_probe as iprobe
+import ettin_mdlm_eval as eeval
 import ettin_mdlm_sample as esamp
 import net84_bpe_models as bmodels
 import net84_bpe_train as btrain
@@ -367,6 +372,239 @@ class TestBpeDecodingOrders(unittest.TestCase):
             )
             self.assertEqual(int((ids_real == mask_id).sum().item()), 0)
             self.assertEqual(sorted(rk_real[0].tolist()), list(range(seq_len)))
+
+
+def _sample_six_mon_team(items: tuple[str, ...]) -> iprobe.TeamSlots:
+    species = ('Annihilape', 'Dragonite', 'Mamoswine', 'Whimsicott', 'Charizard', 'Glimmora')
+    abilities = ('Defiant', 'Inner Focus', 'Oblivious', 'Prankster', 'Blaze', 'Toxic Debris')
+    moves = (
+        ['Close Combat', 'Phantom Force', 'Rock Tomb', 'Taunt'],
+        ['Dragon Claw', 'Extreme Speed', 'Low Kick', 'Protect'],
+        ['Earthquake', 'High Horsepower', 'Ice Shard', 'Protect'],
+        ['Encore', 'Light Screen', 'Moonblast', 'Tailwind'],
+        ['Heat Wave', 'Protect', 'Solar Beam', 'Weather Ball'],
+        ['Earth Power', 'Power Gem', 'Sludge Bomb', 'Spiky Shield'],
+    )
+    out: iprobe.TeamSlots = []
+    for i in range(6):
+        out.append({
+            'slot': i + 1,
+            'species': species[i],
+            'ability': abilities[i],
+            'item': items[i],
+            'moves': list(moves[i]),
+            'nature': 'Adamant',
+            'statPoints': {'hp': 4, 'atk': 32, 'def': 0, 'spa': 0, 'spd': 0, 'spe': 30},
+        })
+    return out
+
+
+class TestStage3DecodingOrderWiring(unittest.TestCase):
+    def test_stage3_order_kwargs_populates_field_structured_hooks(self) -> None:
+        class _FakeBatcher:
+            slot_indices = torch.tensor([10, 11, 20, 21, 30, 31], dtype=torch.long)
+
+            def slot_positions(self, *, field: str) -> list[int]:
+                table = {
+                    'species': [10, 11],
+                    'ability': [20],
+                    'item': [21],
+                    'moves': [30],
+                    'nature': [31],
+                    'statPoints': [],
+                }
+                return table[field]
+
+        batcher = cast(Any, _FakeBatcher())
+        kw_conf = eeval._stage3_order_kwargs(batcher, 'confidence')
+        self.assertEqual(kw_conf, {'decoding_order': 'confidence', 'fixed_order': None, 'stage1_local_indices': None})
+
+        kw_sf = eeval._stage3_order_kwargs(batcher, 'species_first')
+        self.assertEqual(kw_sf['decoding_order'], 'species_first')
+        self.assertEqual(kw_sf['fixed_order'], [0, 1, 2, 3, 4, 5])
+        self.assertIsNone(kw_sf['stage1_local_indices'])
+
+        kw_stm = eeval._stage3_order_kwargs(batcher, 'species_then_margin')
+        self.assertEqual(kw_stm['decoding_order'], 'species_then_margin')
+        self.assertIsNone(kw_stm['fixed_order'])
+        self.assertEqual(kw_stm['stage1_local_indices'], [0, 1])
+
+        with self.assertRaises(ValueError):
+            eeval._stage3_order_kwargs(batcher, 'not_a_real_order')
+
+    def test_stage3_meta_resume_guard_is_symmetric_and_legacy_compatible(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            meta_path = Path(tmp) / 'mask_lab_meta.json'
+            base = {
+                'checkpoint_sha256': 'abc123',
+                'steps': 324,
+                'temperature': 1.0,
+                'seed': 2026,
+                'canvas_layout': 'fixed_644_pad',
+                'sort_moves': True,
+            }
+            # 1) Legacy meta without 'decoding_order' resumes cleanly under default 'confidence'
+            meta_path.write_text(json.dumps(base))
+            eeval._check_or_write_stage3_meta(
+                meta_path,
+                {**base, 'decoding_order': 'confidence'},
+                legacy_defaults={'decoding_order': 'confidence'},
+            )
+            # 2) Legacy meta rejects resuming under a non-default order ('margin')
+            with self.assertRaises(ValueError):
+                eeval._check_or_write_stage3_meta(
+                    meta_path,
+                    {**base, 'decoding_order': 'margin'},
+                    legacy_defaults={'decoding_order': 'confidence'},
+                )
+            # 3) New meta with 'margin' rejects resuming under default 'confidence' (symmetric guard!)
+            meta_path.unlink()
+            eeval._check_or_write_stage3_meta(
+                meta_path,
+                {**base, 'decoding_order': 'margin'},
+                legacy_defaults={'decoding_order': 'confidence'},
+            )
+            self.assertEqual(json.loads(meta_path.read_text())['decoding_order'], 'margin')
+            with self.assertRaises(ValueError):
+                eeval._check_or_write_stage3_meta(
+                    meta_path,
+                    {**base, 'decoding_order': 'confidence'},
+                    legacy_defaults={'decoding_order': 'confidence'},
+                )
+            # 4) Matching 'margin' resumes cleanly
+            eeval._check_or_write_stage3_meta(
+                meta_path,
+                {**base, 'decoding_order': 'margin'},
+                legacy_defaults={'decoding_order': 'confidence'},
+            )
+
+    def test_stage3_cli_and_return_payloads_record_decoding_order(self) -> None:
+        parser = eeval.build_arg_parser()
+        parsed = parser.parse_args([
+            'stage3', '--checkpoint', '/tmp/ckpt.pt', '--out-dir', '/tmp/out', '--decoding-order', 'margin',
+        ])
+        self.assertEqual(parsed.decoding_order, 'margin')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            fake_tok = type('_Tok', (), {'mask_token_id': 99})()
+            fake_model = nn.Identity()
+            with (
+                mock.patch.object(eeval.edata, 'EttinFastBatcher', return_value=object()),
+                mock.patch.object(eeval.ipg, 'vocabulary', return_value={}),
+                mock.patch.object(eeval.ipg, 'dex', return_value=({}, {})),
+            ):
+                ml_res = eeval.run_stage3_mask_lab(
+                    fake_model, fake_tok, out_dir=out_dir, device=torch.device('cpu'),
+                    use_amp_bf16=False, decoding_order='entropy', tasks=[], validate_fn=lambda _: None,
+                )
+                dup_res = eeval.run_stage3_duplicate_probe(
+                    fake_model, fake_tok, out_dir=out_dir, device=torch.device('cpu'),
+                    use_amp_bf16=False, decoding_order='entropy', base_teams={}, validate_fn=lambda _: None,
+                )
+            self.assertEqual(ml_res['decoding_order'], 'entropy')
+            self.assertEqual(dup_res['decoding_order'], 'entropy')
+            self.assertEqual(json.loads((out_dir / 'mask_lab_meta.json').read_text())['decoding_order'], 'entropy')
+            self.assertEqual(json.loads((out_dir / 'duplicate_probe_meta.json').read_text())['decoding_order'], 'entropy')
+
+
+class TestBpeInfillDecodingOrdersProbe(unittest.TestCase):
+    def test_is_mega_stone_uses_authoritative_regmb_dex(self) -> None:
+        for mega in ('Charizardite Y', 'Glimmoranite', 'Delphoxite', 'Staraptite', 'Charizardite X'):
+            self.assertTrue(iprobe._is_mega_stone(mega), f'Expected Mega Stone: {mega}')
+        for non_mega in ('Eviolite', 'White Herb', 'Bright Powder', 'Focus Sash', 'Choice Scarf', '', None):
+            self.assertFalse(iprobe._is_mega_stone(non_mega), f'Unexpected Mega Stone: {non_mega}')
+
+    def test_permute_mega_late_places_up_to_two_megas_at_slots_4_5(self) -> None:
+        # 1 Mega Stone -> sits at slot 5
+        t1 = _sample_six_mon_team(('Charizardite Y', 'Focus Sash', 'Life Orb', 'Choice Scarf', 'Leftovers', 'Sitrus Berry'))
+        p1 = iprobe._permute_mega_late(t1)
+        self.assertEqual([m['slot'] for m in p1], [1, 2, 3, 4, 5, 6])
+        self.assertEqual(p1[5]['item'], 'Charizardite Y')
+        self.assertEqual(t1[0]['item'], 'Charizardite Y')  # input not mutated
+
+        # 2 Mega Stones -> sit at slots 4 and 5
+        t2 = _sample_six_mon_team(('Charizardite Y', 'Focus Sash', 'Glimmoranite', 'Choice Scarf', 'Leftovers', 'Sitrus Berry'))
+        p2 = iprobe._permute_mega_late(t2)
+        self.assertEqual([p2[4]['item'], p2[5]['item']], ['Charizardite Y', 'Glimmoranite'])
+
+        # 3 Mega Stones -> first two sit at slots 4 and 5, third stays in 0..3
+        t3 = _sample_six_mon_team(('Charizardite Y', 'Delphoxite', 'Glimmoranite', 'Choice Scarf', 'Leftovers', 'Sitrus Berry'))
+        p3 = iprobe._permute_mega_late(t3)
+        self.assertEqual([p3[4]['item'], p3[5]['item']], ['Charizardite Y', 'Delphoxite'])
+        self.assertEqual(p3[0]['item'], 'Glimmoranite')
+
+    def test_build_sudoku_tasks_and_scoring_helpers(self) -> None:
+        team = _sample_six_mon_team(('Charizardite Y', 'Focus Sash', 'Glimmoranite', 'Choice Scarf', 'Leftovers', 'Sitrus Berry'))
+        tasks = iprobe.build_sudoku_tasks([iprobe.HeldoutTeamEntry(source_id='H99', team=team)])
+        by_fam = {t['task']: t for t in tasks}
+        self.assertEqual(set(by_fam.keys()), set(iprobe.SUDOKU_FAMILY_LABELS.keys()))
+
+        # Late-forced trap: slots 4-5 keep Mega Stones visible while slots 0-3 mask item+species+ability
+        trap = by_fam['late_forced_trap']
+        self.assertEqual(trap['masked_team'][4]['item'], 'Charizardite Y')
+        self.assertEqual(trap['masked_team'][5]['item'], 'Glimmoranite')
+        self.assertIsNone(trap['masked_team'][4]['species'])
+        self.assertIsNone(trap['masked_team'][0]['item'])
+        self.assertIsNone(trap['masked_team'][0]['species'])
+
+        # Scattered 3 whole Pokémon: 0, 2, 4 masked; 1, 3, 5 visible
+        scat = by_fam['scattered_3mon']
+        self.assertEqual([scat['masked_team'][i] is None for i in range(6)], [True, False, True, False, True, False])
+
+        # Exact slot rate across species, moves, and statPoints
+        fake_built = cast(Any, type('_Built', (), {
+            'slots': [
+                type('_S', (), {'path': 'team[0].species'})(),
+                type('_S', (), {'path': 'team[0].moves[1]'})(),
+                type('_S', (), {'path': 'team[0].statPoints.atk'})(),
+            ],
+        })())
+        rate = iprobe._exact_slot_rate({'original': team}, fake_built, ['Annihilape', 'Wrong Move', '32'])
+        self.assertAlmostEqual(rate, 2.0 / 3.0, places=6)
+
+        # Split commit ranks: early positions committed at ranks [10, 12] -> passes [11, 13] (mean 12.0);
+        # late positions at ranks [0, 2] -> passes [1, 3] (mean 2.0)
+        early_m, late_m = iprobe._split_commit_ranks(
+            spans=[[100, 101], [200, 201]],
+            row_ranks=[10, 12, 0, 2],
+            pos_to_local={100: 0, 101: 1, 200: 2, 201: 3},
+            early_pos=frozenset({100, 101}),
+            late_pos=frozenset({200, 201}),
+        )
+        self.assertEqual(early_m, 12.0)
+        self.assertEqual(late_m, 2.0)
+
+    def test_probe_payload_cache_guard_rejects_mismatched_config(self) -> None:
+        cfg_a: iprobe.InfillProbeConfig = {
+            'checkpoint': '/tmp/a.pt',
+            'checkpoint_sha256': 'sha_aaa',
+            'device': 'cpu',
+            'batch_size': 8,
+            'n_sudoku_teams': 32,
+            'seed': 2026,
+            'orders': ['confidence'],
+            'suites': ['sudoku'],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'probe_results.json'
+            path.write_text(json.dumps({'config': cfg_a, 'suites': {'sudoku': {'confidence': {'order': 'confidence'}}}}))
+
+            # Matching config preserves cached arms and merges newly requested orders
+            cfg_same: iprobe.InfillProbeConfig = {**cfg_a, 'orders': ['margin']}
+            loaded = iprobe._check_or_init_probe_payload(path, cfg_same, force=False)
+            self.assertIn('confidence', loaded['suites']['sudoku'])
+            self.assertEqual(loaded['config']['orders'], ['confidence', 'margin'])
+
+            # Different checkpoint hash without --force raises ValueError
+            cfg_diff: iprobe.InfillProbeConfig = {**cfg_a, 'checkpoint_sha256': 'sha_bbb'}
+            with self.assertRaises(ValueError):
+                iprobe._check_or_init_probe_payload(path, cfg_diff, force=False)
+
+            # With --force resets cleanly
+            forced = iprobe._check_or_init_probe_payload(path, cfg_diff, force=True)
+            self.assertEqual(forced['suites'], {})
+            self.assertEqual(forced['config']['checkpoint_sha256'], 'sha_bbb')
 
 
 if __name__ == '__main__':
