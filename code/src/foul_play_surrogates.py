@@ -23,6 +23,7 @@ import sys
 import time
 from collections import Counter
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -407,6 +408,22 @@ class SpeciesBoundFeatureMap:
 
 
 # ---------------------------------------------------------------- ridge heads (with posterior SD)
+def _extra_bc_var(
+    bc_wr: np.ndarray | None,
+    bc_slope: float,
+    bc_battles: np.ndarray | None,
+    bc_opponents: np.ndarray | None,
+) -> np.ndarray:
+    if bc_wr is None or bc_battles is None or bc_opponents is None:
+        return np.zeros(0 if bc_wr is None else len(bc_wr), dtype=np.float64)
+    p = np.clip(np.asarray(bc_wr, dtype=np.float64), 0.0, 1.0)
+    b = np.maximum(np.asarray(bc_battles, dtype=np.float64), 1.0)
+    k = np.maximum(np.asarray(bc_opponents, dtype=np.float64), 1.0)
+    var_obs = p * (1.0 - p) / b
+    var_train = p * (1.0 - p) / (2.0 * k)
+    return (float(bc_slope) ** 2) * np.maximum(var_obs - var_train, 0.0)
+
+
 @dataclass
 class _DualTargetRidgeHead:
     w_unpen: np.ndarray
@@ -417,23 +434,66 @@ class _DualTargetRidgeHead:
     loocv_mse: float
     cov_factor: np.ndarray
     sigma_resid: float
+    use_bc: bool = False
+    sigma_true_resid: float = 0.0
+    df: float = 0.0
+    target_noise_var: float = 0.0
 
-    def predict(self, X_pen: np.ndarray) -> np.ndarray:
-        U = np.ones((len(X_pen), 1), dtype=np.float64)
+    def predict(self, X_pen: np.ndarray, bc_wr: np.ndarray | None = None) -> np.ndarray:
+        U = MP._unpenalized_matrix(len(X_pen), bc_wr, self.use_bc)
         return U @ self.w_unpen + X_pen @ self.w_pen
 
-    def predict_with_std(self, X_pen: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        U = np.ones((len(X_pen), 1), dtype=np.float64)
+    def predict_with_decomp(
+        self,
+        X_pen: np.ndarray,
+        bc_wr: np.ndarray | None = None,
+        *,
+        bc_battles: np.ndarray | None = None,
+        bc_opponents: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Return (pred, obs_std, true_std, epistemic_std)."""
+        U = MP._unpenalized_matrix(len(X_pen), bc_wr, self.use_bc)
         X = np.hstack([U, X_pen])
-        pred = self.predict(X_pen)
+        pred = self.predict(X_pen, bc_wr=bc_wr)
         proj = X @ self.cov_factor
-        std = self.sigma_resid * np.sqrt(1.0 + np.sum(proj * proj, axis=1))
-        return pred, std
+        ep_var = (self.sigma_resid**2) * np.sum(proj * proj, axis=1)
+        ep_std = np.sqrt(np.maximum(ep_var, 0.0))
+        extra = (
+            _extra_bc_var(bc_wr, float(self.w_unpen[1]), bc_battles, bc_opponents)
+            if self.use_bc and bc_battles is not None and bc_opponents is not None
+            else np.zeros(len(X_pen), dtype=np.float64)
+        )
+        obs_std = np.sqrt(self.sigma_resid**2 + ep_var + extra)
+        true_base = self.sigma_true_resid if self.sigma_true_resid > 0.0 else self.sigma_resid
+        true_std = np.sqrt(true_base**2 + ep_var + extra)
+        return pred, obs_std, true_std, ep_std
+
+    def predict_with_std(
+        self,
+        X_pen: np.ndarray,
+        bc_wr: np.ndarray | None = None,
+        *,
+        bc_battles: np.ndarray | None = None,
+        bc_opponents: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        pred, obs_std, _, _ = self.predict_with_decomp(
+            X_pen, bc_wr=bc_wr, bc_battles=bc_battles, bc_opponents=bc_opponents
+        )
+        return pred, obs_std
 
 
-def _fit_ridge_head(X_pen: np.ndarray, y: np.ndarray, pen_fn, grid: list[tuple[float, float, float]]) -> _DualTargetRidgeHead:
+def _fit_ridge_head(
+    X_pen: np.ndarray,
+    y: np.ndarray,
+    pen_fn,
+    grid: list[tuple[float, float, float]],
+    *,
+    bc_wr: np.ndarray | None = None,
+    use_bc: bool = False,
+    target_noise_var: float = 0.0,
+) -> _DualTargetRidgeHead:
     n = len(y)
-    U = np.ones((n, 1), dtype=np.float64)
+    U = MP._unpenalized_matrix(n, bc_wr, use_bc)
     best = None
     for lam_s, lam_b, lam_f in grid:
         pen = pen_fn(lam_s, lam_b, lam_f)
@@ -442,7 +502,7 @@ def _fit_ridge_head(X_pen: np.ndarray, y: np.ndarray, pen_fn, grid: list[tuple[f
             best = (mse, lam_s, lam_b, lam_f, w_u, w_p, pen)
     mse, lam_s, lam_b, lam_f, w_u, w_p, pen = best
     X = np.hstack([U, X_pen])
-    full_pen = np.concatenate([np.zeros(1, dtype=np.float64), pen])
+    full_pen = np.concatenate([np.zeros(U.shape[1], dtype=np.float64), pen])
     A = X.T @ X + np.diag(full_pen)
     L_a = np.linalg.cholesky(A)
     cov_factor = np.linalg.solve(L_a, np.eye(A.shape[0], dtype=np.float64)).T
@@ -451,7 +511,11 @@ def _fit_ridge_head(X_pen: np.ndarray, y: np.ndarray, pen_fn, grid: list[tuple[f
     w = np.concatenate([w_u, w_p])
     resid = y - X @ w
     sigma_resid = float(np.sqrt(np.sum(resid**2) / max(n - df, 1.0)))
-    return _DualTargetRidgeHead(w_u, w_p, lam_s, lam_b, lam_f, mse, cov_factor, sigma_resid)
+    sigma_true_resid = float(np.sqrt(max(sigma_resid**2 - float(target_noise_var), 0.0)))
+    return _DualTargetRidgeHead(
+        w_u, w_p, lam_s, lam_b, lam_f, mse, cov_factor, sigma_resid,
+        use_bc=use_bc, sigma_true_resid=sigma_true_resid, df=df, target_noise_var=float(target_noise_var),
+    )
 
 
 @dataclass
@@ -466,8 +530,17 @@ class TrainMeanSurrogate:
     meta: dict[str, Any]
 
     @classmethod
-    def fit(cls, teams: list[list[dict[str, Any]]], wr: np.ndarray, turns: np.ndarray, *, seed: int = 419) -> TrainMeanSurrogate:
-        _ = (teams, seed)
+    def fit(
+        cls,
+        teams: list[list[dict[str, Any]]],
+        wr: np.ndarray,
+        turns: np.ndarray,
+        *,
+        seed: int = 419,
+        bc_wr: np.ndarray | None = None,
+        target_noise_var: float = 0.0,
+    ) -> TrainMeanSurrogate:
+        _ = (teams, seed, bc_wr, target_noise_var)
         t0 = time.perf_counter()
         w, tu = np.asarray(wr, dtype=np.float64), np.asarray(turns, dtype=np.float64)
         return cls(
@@ -476,16 +549,148 @@ class TrainMeanSurrogate:
             sd_wr=float(w.std()),
             sd_turns=float(tu.std()),
             fit_seconds=time.perf_counter() - t0,
-            meta={"family": "train_mean"},
+            meta={"family": "train_mean", "use_bc": False},
         )
 
-    def predict(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray]:
+    def predict(self, teams: list[list[dict[str, Any]]], bc_wr: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        _ = bc_wr
         n = len(teams)
         return np.full(n, self.mean_wr, dtype=np.float64), np.full(n, self.mean_turns, dtype=np.float64)
 
-    def predict_with_std(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        p_w, p_t = self.predict(teams)
+    def predict_with_std(
+        self,
+        teams: list[list[dict[str, Any]]],
+        bc_wr: np.ndarray | None = None,
+        *,
+        bc_battles: np.ndarray | None = None,
+        bc_opponents: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        _ = (bc_battles, bc_opponents)
+        p_w, p_t = self.predict(teams, bc_wr=bc_wr)
         return p_w, np.full(len(teams), self.sd_wr, dtype=np.float64), p_t, np.full(len(teams), self.sd_turns, dtype=np.float64)
+
+
+@dataclass
+class BcIdentitySurrogate:
+    """No-training control predicting the behaviour-cloning win rate directly."""
+
+    mean_turns: float
+    sd_wr: float
+    sd_turns: float
+    fit_seconds: float
+    meta: dict[str, Any]
+
+    @classmethod
+    def fit(
+        cls,
+        teams: list[list[dict[str, Any]]],
+        wr: np.ndarray,
+        turns: np.ndarray,
+        *,
+        seed: int = 419,
+        bc_wr: np.ndarray | None = None,
+        target_noise_var: float = 0.0,
+    ) -> BcIdentitySurrogate:
+        _ = (teams, seed, target_noise_var)
+        if bc_wr is None:
+            raise ValueError("BcIdentitySurrogate requires bc_wr")
+        t0 = time.perf_counter()
+        w = np.asarray(wr, dtype=np.float64)
+        b = np.asarray(bc_wr, dtype=np.float64)
+        tu = np.asarray(turns, dtype=np.float64)
+        return cls(
+            mean_turns=float(tu.mean()),
+            sd_wr=float(np.sqrt(np.mean((w - b) ** 2))),
+            sd_turns=float(tu.std()),
+            fit_seconds=time.perf_counter() - t0,
+            meta={"family": "bc_identity", "use_bc": True},
+        )
+
+    def predict(self, teams: list[list[dict[str, Any]]], bc_wr: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        if bc_wr is None:
+            raise ValueError("BcIdentitySurrogate.predict requires bc_wr")
+        b = np.clip(np.asarray(bc_wr, dtype=np.float64), 0.0, 1.0)
+        return b, np.full(len(teams), self.mean_turns, dtype=np.float64)
+
+    def predict_with_std(
+        self,
+        teams: list[list[dict[str, Any]]],
+        bc_wr: np.ndarray | None = None,
+        *,
+        bc_battles: np.ndarray | None = None,
+        bc_opponents: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        _ = (bc_battles, bc_opponents)
+        p_w, p_t = self.predict(teams, bc_wr=bc_wr)
+        return p_w, np.full(len(teams), self.sd_wr, dtype=np.float64), p_t, np.full(len(teams), self.sd_turns, dtype=np.float64)
+
+
+@dataclass
+class BcLinearCalibrationSurrogate:
+    """Linear calibration a + b * bc_wr fit by OLS inside each fold (no team features)."""
+
+    intercept: float
+    slope: float
+    mean_turns: float
+    sigma_resid: float
+    sd_turns: float
+    fit_seconds: float
+    meta: dict[str, Any]
+
+    @classmethod
+    def fit(
+        cls,
+        teams: list[list[dict[str, Any]]],
+        wr: np.ndarray,
+        turns: np.ndarray,
+        *,
+        seed: int = 419,
+        bc_wr: np.ndarray | None = None,
+        target_noise_var: float = 0.0,
+    ) -> BcLinearCalibrationSurrogate:
+        _ = (teams, seed, target_noise_var)
+        if bc_wr is None:
+            raise ValueError("BcLinearCalibrationSurrogate requires bc_wr")
+        t0 = time.perf_counter()
+        w = np.asarray(wr, dtype=np.float64)
+        b = np.asarray(bc_wr, dtype=np.float64)
+        tu = np.asarray(turns, dtype=np.float64)
+        U = np.column_stack([np.ones(len(w), dtype=np.float64), b])
+        coef, *_ = np.linalg.lstsq(U, w, rcond=None)
+        resid = w - U @ coef
+        sigma = float(np.sqrt(np.sum(resid**2) / max(len(w) - 2, 1)))
+        return cls(
+            intercept=float(coef[0]),
+            slope=float(coef[1]),
+            mean_turns=float(tu.mean()),
+            sigma_resid=sigma,
+            sd_turns=float(tu.std()),
+            fit_seconds=time.perf_counter() - t0,
+            meta={"family": "bc_linear_calibration", "use_bc": True, "intercept": float(coef[0]), "bc_slope": float(coef[1])},
+        )
+
+    def predict(self, teams: list[list[dict[str, Any]]], bc_wr: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        if bc_wr is None:
+            raise ValueError("BcLinearCalibrationSurrogate.predict requires bc_wr")
+        b = np.asarray(bc_wr, dtype=np.float64)
+        return np.clip(self.intercept + self.slope * b, 0.0, 1.0), np.full(len(teams), self.mean_turns, dtype=np.float64)
+
+    def predict_with_std(
+        self,
+        teams: list[list[dict[str, Any]]],
+        bc_wr: np.ndarray | None = None,
+        *,
+        bc_battles: np.ndarray | None = None,
+        bc_opponents: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        p_w, p_t = self.predict(teams, bc_wr=bc_wr)
+        extra = (
+            _extra_bc_var(bc_wr, self.slope, bc_battles, bc_opponents)
+            if bc_battles is not None and bc_opponents is not None
+            else np.zeros(len(teams), dtype=np.float64)
+        )
+        sd_w = np.sqrt(self.sigma_resid**2 + extra)
+        return p_w, sd_w, p_t, np.full(len(teams), self.sd_turns, dtype=np.float64)
 
 
 class _RidgeSurrogateMixin:
@@ -493,15 +698,41 @@ class _RidgeSurrogateMixin:
     wr_head: _DualTargetRidgeHead
     turns_head: _DualTargetRidgeHead
 
-    def predict(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray]:
-        X = self.fmap.transform(teams)
-        return np.clip(self.wr_head.predict(X), 0.0, 1.0), np.maximum(self.turns_head.predict(X), 1.0)
+    @property
+    def use_bc(self) -> bool:
+        return bool(self.wr_head.use_bc)
 
-    def predict_with_std(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    def predict(self, teams: list[list[dict[str, Any]]], bc_wr: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
         X = self.fmap.transform(teams)
-        p_wr, s_wr = self.wr_head.predict_with_std(X)
+        return np.clip(self.wr_head.predict(X, bc_wr=bc_wr), 0.0, 1.0), np.maximum(self.turns_head.predict(X), 1.0)
+
+    def predict_with_std(
+        self,
+        teams: list[list[dict[str, Any]]],
+        bc_wr: np.ndarray | None = None,
+        *,
+        bc_battles: np.ndarray | None = None,
+        bc_opponents: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        X = self.fmap.transform(teams)
+        p_wr, s_wr = self.wr_head.predict_with_std(X, bc_wr=bc_wr, bc_battles=bc_battles, bc_opponents=bc_opponents)
         p_tu, s_tu = self.turns_head.predict_with_std(X)
         return np.clip(p_wr, 0.0, 1.0), s_wr, np.maximum(p_tu, 1.0), s_tu
+
+    def predict_wr_decomp(
+        self,
+        teams: list[list[dict[str, Any]]],
+        bc_wr: np.ndarray | None = None,
+        *,
+        bc_battles: np.ndarray | None = None,
+        bc_opponents: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return (pred_wr, true_pred_std, epistemic_std) matching team_predicted_score semantics."""
+        X = self.fmap.transform(teams)
+        p_wr, _, true_std, ep_std = self.wr_head.predict_with_decomp(
+            X, bc_wr=bc_wr, bc_battles=bc_battles, bc_opponents=bc_opponents
+        )
+        return np.clip(p_wr, 0.0, 1.0), true_std, ep_std
 
 
 @dataclass
@@ -524,6 +755,9 @@ class BagOfFieldsRidgeSurrogate(_RidgeSurrogateMixin):
         seed: int = 419,
         min_pair: int = MIN_PAIR,
         lam_grid: tuple[float, ...] = LAM_GRID,
+        use_bc: bool = False,
+        bc_wr: np.ndarray | None = None,
+        target_noise_var: float = 0.0,
     ) -> BagOfFieldsRidgeSurrogate:
         _ = seed
         t0 = time.perf_counter()
@@ -531,14 +765,20 @@ class BagOfFieldsRidgeSurrogate(_RidgeSurrogateMixin):
         X = fmap.transform(teams)
         grid = [(lam, lam * PAIR_MULT, lam) for lam in lam_grid]
         pen_fn = lambda ls, lp, _lf: fmap.penalty_vector(ls, lp)
-        wr_head = _fit_ridge_head(X, np.asarray(wr, dtype=np.float64), pen_fn, grid)
+        wr_head = _fit_ridge_head(
+            X, np.asarray(wr, dtype=np.float64), pen_fn, grid,
+            bc_wr=bc_wr, use_bc=use_bc, target_noise_var=target_noise_var,
+        )
         turns_head = _fit_ridge_head(X, np.asarray(turns, dtype=np.float64), pen_fn, grid)
         dt = time.perf_counter() - t0
         meta = {
-            "family": "ridge_bag49",
-            "n_features": fmap.dim,
+            "family": "ridge_bag49_bc" if use_bc else "ridge_bag49",
+            "use_bc": use_bc,
+            "n_features": fmap.dim + len(wr_head.w_unpen),
             "wr_lam_s": wr_head.lam_s,
             "turns_lam_s": turns_head.lam_s,
+            "intercept": float(wr_head.w_unpen[0]),
+            "bc_slope": float(wr_head.w_unpen[1]) if use_bc else 0.0,
             "wr_loocv_rmse": float(np.sqrt(wr_head.loocv_mse)),
             "turns_loocv_rmse": float(np.sqrt(turns_head.loocv_mse)),
         }
@@ -569,6 +809,9 @@ class SpeciesBoundRidgeSurrogate(_RidgeSurrogateMixin):
         use_functional_indicators: bool = True,
         func_lam_grid: tuple[float, ...] = FUNC_LAM_GRID,
         lam_grid: tuple[float, ...] = LAM_GRID,
+        use_bc: bool = False,
+        bc_wr: np.ndarray | None = None,
+        target_noise_var: float = 0.0,
     ) -> SpeciesBoundRidgeSurrogate:
         _ = seed
         t0 = time.perf_counter()
@@ -583,13 +826,17 @@ class SpeciesBoundRidgeSurrogate(_RidgeSurrogateMixin):
         f_opts = func_lam_grid if use_functional_indicators else (1.0,)
         grid = [(ls, ls * bm, lf) for ls in lam_grid for bm in BOUND_MULTS for lf in f_opts if not use_functional_indicators or lf <= ls]
         pen_fn = lambda ls, lb, lf: fmap.penalty_vector(ls, ls * PAIR_MULT, lb, lf)
-        wr_head = _fit_ridge_head(X, np.asarray(wr, dtype=np.float64), pen_fn, grid)
+        wr_head = _fit_ridge_head(
+            X, np.asarray(wr, dtype=np.float64), pen_fn, grid,
+            bc_wr=bc_wr, use_bc=use_bc, target_noise_var=target_noise_var,
+        )
         turns_head = _fit_ridge_head(X, np.asarray(turns, dtype=np.float64), pen_fn, grid)
         dt = time.perf_counter() - t0
         meta = {
-            "family": "ridge_species_bound",
+            "family": "ridge_species_bound_bc" if use_bc else "ridge_species_bound",
+            "use_bc": use_bc,
             "use_functional_indicators": use_functional_indicators,
-            "n_features": fmap.dim,
+            "n_features": fmap.dim + len(wr_head.w_unpen),
             "n_bound": fmap.n_bound,
             "n_sp_block": fmap.n_sp_block,
             "n_func": fmap.n_func,
@@ -599,6 +846,8 @@ class SpeciesBoundRidgeSurrogate(_RidgeSurrogateMixin):
             "turns_lam_s": turns_head.lam_s,
             "turns_lam_b": turns_head.lam_b,
             "turns_lam_f": turns_head.lam_f,
+            "intercept": float(wr_head.w_unpen[0]),
+            "bc_slope": float(wr_head.w_unpen[1]) if use_bc else 0.0,
             "wr_loocv_rmse": float(np.sqrt(wr_head.loocv_mse)),
             "turns_loocv_rmse": float(np.sqrt(turns_head.loocv_mse)),
         }
@@ -786,6 +1035,7 @@ class SpeciesBoundXGBSurrogate:
     turns_models: list[bytes]
     fit_seconds: float
     meta: dict[str, Any]
+    use_bc: bool = False
 
     @classmethod
     def fit(
@@ -801,7 +1051,13 @@ class SpeciesBoundXGBSurrogate:
         use_functional_indicators: bool = True,
         grid: tuple[tuple[int, float, float], ...] = XGB_GRID,
         n_bag: int = 3,
+        use_bc: bool = False,
+        bc_wr: np.ndarray | None = None,
+        target_noise_var: float = 0.0,
     ) -> SpeciesBoundXGBSurrogate:
+        _ = target_noise_var
+        if use_bc and bc_wr is None:
+            raise ValueError("SpeciesBoundXGBSurrogate(use_bc=True) requires bc_wr")
         t_feat0 = time.perf_counter()
         fmap = SpeciesBoundFeatureMap.fit(
             teams,
@@ -811,27 +1067,44 @@ class SpeciesBoundXGBSurrogate:
             use_functional_indicators=use_functional_indicators,
         )
         X = fmap.transform(teams).astype(np.float32)
+        X_wr = (
+            np.column_stack([np.asarray(bc_wr, dtype=np.float32), X])
+            if use_bc
+            else X
+        )
         t_feat = time.perf_counter() - t_feat0
         wr_models, wr_info, dt_wr = _fit_xgb_single_target(
-            X, np.asarray(wr, dtype=np.float64), seed=seed, grid=grid, n_bag=n_bag
+            X_wr, np.asarray(wr, dtype=np.float64), seed=seed, grid=grid, n_bag=n_bag
         )
         turns_models, turns_info, dt_tu = _fit_xgb_single_target(
             X, np.asarray(turns, dtype=np.float64), seed=seed + 1000, grid=grid, n_bag=n_bag
         )
         dt = t_feat + dt_wr + dt_tu
         meta = {
-            "family": "xgb_species_bound",
+            "family": "xgb_species_bound_bc" if use_bc else "xgb_species_bound",
+            "use_bc": use_bc,
             "use_functional_indicators": use_functional_indicators,
-            "n_features": fmap.dim,
+            "n_features": int(X_wr.shape[1]),
             "n_bag": n_bag,
             "wr": wr_info,
             "turns": turns_info,
         }
-        return cls(fmap, wr_models, turns_models, dt, meta)
+        return cls(fmap, wr_models, turns_models, dt, meta, use_bc=use_bc)
 
-    def predict_with_std(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    def predict_with_std(
+        self,
+        teams: list[list[dict[str, Any]]],
+        bc_wr: np.ndarray | None = None,
+        *,
+        bc_battles: np.ndarray | None = None,
+        bc_opponents: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        _ = (bc_battles, bc_opponents)
+        if self.use_bc and bc_wr is None:
+            raise ValueError("SpeciesBoundXGBSurrogate(use_bc=True) requires bc_wr at predict time")
         X = self.fmap.transform(teams).astype(np.float32)
-        wr_stack = _predict_xgb_models(self.wr_models, X)
+        X_wr = np.column_stack([np.asarray(bc_wr, dtype=np.float32), X]) if self.use_bc else X
+        wr_stack = _predict_xgb_models(self.wr_models, X_wr)
         tu_stack = _predict_xgb_models(self.turns_models, X)
         return (
             np.clip(wr_stack.mean(axis=0), 0.0, 1.0),
@@ -840,8 +1113,10 @@ class SpeciesBoundXGBSurrogate:
             tu_stack.std(axis=0),
         )
 
-    def predict(self, teams: list[list[dict[str, Any]]]) -> tuple[np.ndarray, np.ndarray]:
-        p_wr, _, p_tu, _ = self.predict_with_std(teams)
+    def predict(
+        self, teams: list[list[dict[str, Any]]], bc_wr: np.ndarray | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        p_wr, _, p_tu, _ = self.predict_with_std(teams, bc_wr=bc_wr)
         return p_wr, p_tu
 
 
@@ -920,13 +1195,16 @@ class DeepSetsEncoder:
         return {"sp": sp_id, "ab": ab_id, "it": it_id, "na": na_id, "mv": mv_id, "cont": cont}
 
 
-def _build_deepsets_net(enc: DeepSetsEncoder, hidden: int = 96, embed_out: int = 64, dropout: float = 0.25):
+def _build_deepsets_net(
+    enc: DeepSetsEncoder, hidden: int = 96, embed_out: int = 64, dropout: float = 0.25, *, use_bc: bool = False
+):
     import torch
     import torch.nn as nn
 
     class _DeepSetsNet(nn.Module):
         def __init__(self):
             super().__init__()
+            self.use_bc = use_bc
             self.sp_emb = nn.Embedding(len(enc.species_vocab) + 1, 16, padding_idx=0)
             self.ab_emb = nn.Embedding(len(enc.ability_vocab) + 1, 8, padding_idx=0)
             self.it_emb = nn.Embedding(len(enc.item_vocab) + 1, 12, padding_idx=0)
@@ -942,15 +1220,16 @@ def _build_deepsets_net(enc: DeepSetsEncoder, hidden: int = 96, embed_out: int =
                 nn.LayerNorm(embed_out),
                 nn.SiLU(),
             )
+            rho_in = embed_out * 2 + (1 if use_bc else 0)
             self.rho = nn.Sequential(
-                nn.Linear(embed_out * 2, 64),
+                nn.Linear(rho_in, 64),
                 nn.LayerNorm(64),
                 nn.SiLU(),
                 nn.Dropout(dropout),
                 nn.Linear(64, 2),
             )
 
-        def forward(self, sp, ab, it, na, mv, cont):
+        def forward(self, sp, ab, it, na, mv, cont, bc=None):
             mv_sum = self.mv_emb(mv).sum(dim=2)
             slot_x = torch.cat(
                 [self.sp_emb(sp), self.ab_emb(ab), self.it_emb(it), self.na_emb(na), mv_sum, cont],
@@ -958,16 +1237,20 @@ def _build_deepsets_net(enc: DeepSetsEncoder, hidden: int = 96, embed_out: int =
             )
             h = self.phi(slot_x)
             pooled = torch.cat([h.mean(dim=1), h.max(dim=1).values], dim=-1)
+            if self.use_bc:
+                if bc is None:
+                    raise ValueError("DeepSetsNet(use_bc=True) requires bc tensor")
+                pooled = torch.cat([pooled, bc.unsqueeze(-1)], dim=-1)
             return self.rho(pooled)
 
     return _DeepSetsNet()
 
 
-def _to_tensors(batch: dict[str, np.ndarray], idx: np.ndarray | None = None):
+def _to_tensors(batch: dict[str, np.ndarray], idx: np.ndarray | None = None, bc_norm: np.ndarray | None = None):
     import torch
 
     sl = (lambda a: a[idx]) if idx is not None else (lambda a: a)
-    return (
+    base = (
         torch.from_numpy(sl(batch["sp"])),
         torch.from_numpy(sl(batch["ab"])),
         torch.from_numpy(sl(batch["it"])),
@@ -975,6 +1258,9 @@ def _to_tensors(batch: dict[str, np.ndarray], idx: np.ndarray | None = None):
         torch.from_numpy(sl(batch["mv"])),
         torch.from_numpy(sl(batch["cont"])),
     )
+    if bc_norm is None:
+        return base
+    return (*base, torch.from_numpy(sl(bc_norm).astype(np.float32)))
 
 
 def _train_deepsets_member(
@@ -990,15 +1276,16 @@ def _train_deepsets_member(
     batch_size: int = 64,
     lr: float = 2e-3,
     weight_decay: float = 3e-2,
+    bc_norm: np.ndarray | None = None,
 ):
     import torch
 
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    net = _build_deepsets_net(enc)
+    net = _build_deepsets_net(enc, use_bc=bc_norm is not None)
     opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=weight_decay)
     yv = torch.from_numpy(y_norm[va_idx].astype(np.float32))
-    va_tensors = _to_tensors(batch, va_idx)
+    va_tensors = _to_tensors(batch, va_idx, bc_norm=bc_norm)
 
     best_loss, best_state, best_ep, stale = float("inf"), None, 0, 0
     for ep in range(1, max_epochs + 1):
@@ -1007,7 +1294,7 @@ def _train_deepsets_member(
         for start in range(0, len(order), batch_size):
             mb = order[start : start + batch_size]
             opt.zero_grad()
-            pred = net(*_to_tensors(batch, mb))
+            pred = net(*_to_tensors(batch, mb, bc_norm=bc_norm))
             yt = torch.from_numpy(y_norm[mb].astype(np.float32))
             loss = torch.mean((pred - yt) ** 2)
             loss.backward()
@@ -1039,6 +1326,9 @@ class DeepSetsSurrogate:
     y_sd: np.ndarray
     fit_seconds: float
     meta: dict[str, Any]
+    use_bc: bool = False
+    bc_mean: float = 0.0
+    bc_sd: float = 1.0
 
     @classmethod
     def fit(
@@ -1052,7 +1342,13 @@ class DeepSetsSurrogate:
         use_functional_indicators: bool = True,
         max_epochs: int = 220,
         patience: int = 30,
+        use_bc: bool = False,
+        bc_wr: np.ndarray | None = None,
+        target_noise_var: float = 0.0,
     ) -> DeepSetsSurrogate:
+        _ = target_noise_var
+        if use_bc and bc_wr is None:
+            raise ValueError("DeepSetsSurrogate(use_bc=True) requires bc_wr")
         t0 = time.perf_counter()
         enc = DeepSetsEncoder.fit(teams, use_functional_indicators=use_functional_indicators)
         batch = enc.encode_batch(teams, canonicalize=True)
@@ -1060,6 +1356,12 @@ class DeepSetsSurrogate:
         y_mean = Y.mean(axis=0)
         y_sd = np.where(Y.std(axis=0) > 1e-8, Y.std(axis=0), 1.0)
         y_norm = (Y - y_mean) / y_sd
+        bc_mean, bc_sd, bc_norm = 0.0, 1.0, None
+        if use_bc:
+            b_arr = np.asarray(bc_wr, dtype=np.float64)
+            bc_mean = float(b_arr.mean())
+            bc_sd = float(b_arr.std()) if float(b_arr.std()) > 1e-8 else 1.0
+            bc_norm = ((b_arr - bc_mean) / bc_sd).astype(np.float32)
 
         n = len(teams)
         rng = np.random.default_rng(seed)
@@ -1082,25 +1384,36 @@ class DeepSetsSurrogate:
                 seed=seed + mi * 31,
                 max_epochs=max_epochs,
                 patience=patience,
+                bc_norm=bc_norm,
             )
             members.append(net)
             member_meta.append(info)
         dt = time.perf_counter() - t0
         n_params = sum(p.numel() for p in members[0].parameters())
         meta = {
-            "family": "deepsets_mlp",
+            "family": "deepsets_mlp_bc" if use_bc else "deepsets_mlp",
+            "use_bc": use_bc,
             "use_functional_indicators": use_functional_indicators,
             "n_members": n_members,
             "params_per_member": int(n_params),
             "members": member_meta,
         }
-        return cls(enc, members, y_mean, y_sd, dt, meta)
+        return cls(enc, members, y_mean, y_sd, dt, meta, use_bc=use_bc, bc_mean=bc_mean, bc_sd=bc_sd)
 
-    def _predict_raw(self, teams: list[list[dict[str, Any]]], *, canonicalize: bool = True) -> np.ndarray:
+    def _predict_raw(
+        self, teams: list[list[dict[str, Any]]], *, canonicalize: bool = True, bc_wr: np.ndarray | None = None
+    ) -> np.ndarray:
         import torch
 
+        if self.use_bc and bc_wr is None:
+            raise ValueError("DeepSetsSurrogate(use_bc=True) requires bc_wr at predict time")
         batch = self.encoder.encode_batch(teams, canonicalize=canonicalize)
-        tensors = _to_tensors(batch)
+        bc_norm = (
+            ((np.asarray(bc_wr, dtype=np.float64) - self.bc_mean) / self.bc_sd).astype(np.float32)
+            if self.use_bc
+            else None
+        )
+        tensors = _to_tensors(batch, bc_norm=bc_norm)
         outs = []
         with torch.no_grad():
             for net in self.members:
@@ -1110,16 +1423,251 @@ class DeepSetsSurrogate:
         return np.stack(outs, axis=0)
 
     def predict_with_std(
-        self, teams: list[list[dict[str, Any]]], *, canonicalize: bool = True
+        self,
+        teams: list[list[dict[str, Any]]],
+        bc_wr: np.ndarray | None = None,
+        *,
+        canonicalize: bool = True,
+        bc_battles: np.ndarray | None = None,
+        bc_opponents: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        stack = self._predict_raw(teams, canonicalize=canonicalize)
+        _ = (bc_battles, bc_opponents)
+        stack = self._predict_raw(teams, canonicalize=canonicalize, bc_wr=bc_wr)
         mean = stack.mean(axis=0)
         sd = stack.std(axis=0)
         return np.clip(mean[:, 0], 0.0, 1.0), sd[:, 0], np.maximum(mean[:, 1], 1.0), sd[:, 1]
 
-    def predict(self, teams: list[list[dict[str, Any]]], *, canonicalize: bool = True) -> tuple[np.ndarray, np.ndarray]:
-        p_wr, _, p_tu, _ = self.predict_with_std(teams, canonicalize=canonicalize)
+    def predict(
+        self, teams: list[list[dict[str, Any]]], bc_wr: np.ndarray | None = None, *, canonicalize: bool = True
+    ) -> tuple[np.ndarray, np.ndarray]:
+        p_wr, _, p_tu, _ = self.predict_with_std(teams, bc_wr=bc_wr, canonicalize=canonicalize)
         return p_wr, p_tu
+
+
+# ---------------------------------------------------------------- safe serialization (no pickle)
+def _pack_base_fmap(fmap: MP.FeatureMap) -> dict[str, Any]:
+    return {
+        "single_idx": [[k, v, int(i)] for (k, v), i in fmap.single_idx.items()],
+        "pair_idx": [[a, b, int(i)] for (a, b), i in fmap.pair_idx.items()],
+        "stat_mean": fmap.stat_mean.tolist(),
+        "stat_sd": fmap.stat_sd.tolist(),
+        "n_single": int(fmap.n_single),
+        "n_pair": int(fmap.n_pair),
+        "n_stat": int(fmap.n_stat),
+    }
+
+
+def _unpack_base_fmap(d: dict[str, Any]) -> MP.FeatureMap:
+    return MP.FeatureMap(
+        single_idx={(k, v): int(i) for k, v, i in d["single_idx"]},
+        pair_idx={(a, b): int(i) for a, b, i in d["pair_idx"]},
+        stat_mean=np.asarray(d["stat_mean"], dtype=np.float64),
+        stat_sd=np.asarray(d["stat_sd"], dtype=np.float64),
+        n_single=int(d["n_single"]),
+        n_pair=int(d["n_pair"]),
+        n_stat=int(d["n_stat"]),
+    )
+
+
+def _pack_sb_fmap(fmap: SpeciesBoundFeatureMap) -> dict[str, Any]:
+    return {
+        "base_map": _pack_base_fmap(fmap.base_map),
+        "bound_idx": [[k, sp, v, int(i)] for (k, sp, v), i in fmap.bound_idx.items()],
+        "species_stat_idx": {sp: int(i) for sp, i in fmap.species_stat_idx.items()},
+        "sp_mean": fmap.sp_mean.tolist(),
+        "sp_sd": fmap.sp_sd.tolist(),
+        "func_mean": fmap.func_mean.tolist(),
+        "func_sd": fmap.func_sd.tolist(),
+        "use_functional_indicators": bool(fmap.use_functional_indicators),
+    }
+
+
+def _unpack_sb_fmap(d: dict[str, Any]) -> SpeciesBoundFeatureMap:
+    return SpeciesBoundFeatureMap(
+        base_map=_unpack_base_fmap(d["base_map"]),
+        bound_idx={(k, sp, v): int(i) for k, sp, v, i in d["bound_idx"]},
+        species_stat_idx={sp: int(i) for sp, i in d["species_stat_idx"].items()},
+        sp_mean=np.asarray(d["sp_mean"], dtype=np.float64),
+        sp_sd=np.asarray(d["sp_sd"], dtype=np.float64),
+        func_mean=np.asarray(d["func_mean"], dtype=np.float64),
+        func_sd=np.asarray(d["func_sd"], dtype=np.float64),
+        use_functional_indicators=bool(d["use_functional_indicators"]),
+    )
+
+
+def _pack_ridge_head(head: _DualTargetRidgeHead) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    cfg = {
+        "lam_s": float(head.lam_s),
+        "lam_b": float(head.lam_b),
+        "lam_f": float(head.lam_f),
+        "loocv_mse": float(head.loocv_mse),
+        "sigma_resid": float(head.sigma_resid),
+        "use_bc": bool(head.use_bc),
+        "sigma_true_resid": float(head.sigma_true_resid),
+        "df": float(head.df),
+        "target_noise_var": float(head.target_noise_var),
+    }
+    arrs = {"w_unpen": head.w_unpen, "w_pen": head.w_pen, "cov_factor": head.cov_factor}
+    return cfg, arrs
+
+
+def _unpack_ridge_head(cfg: dict[str, Any], arrs: dict[str, np.ndarray], prefix: str) -> _DualTargetRidgeHead:
+    return _DualTargetRidgeHead(
+        w_unpen=np.asarray(arrs[f"{prefix}_w_unpen"], dtype=np.float64),
+        w_pen=np.asarray(arrs[f"{prefix}_w_pen"], dtype=np.float64),
+        lam_s=float(cfg["lam_s"]),
+        lam_b=float(cfg["lam_b"]),
+        lam_f=float(cfg["lam_f"]),
+        loocv_mse=float(cfg["loocv_mse"]),
+        cov_factor=np.asarray(arrs[f"{prefix}_cov_factor"], dtype=np.float64),
+        sigma_resid=float(cfg["sigma_resid"]),
+        use_bc=bool(cfg.get("use_bc", False)),
+        sigma_true_resid=float(cfg.get("sigma_true_resid", 0.0)),
+        df=float(cfg.get("df", 0.0)),
+        target_noise_var=float(cfg.get("target_noise_var", 0.0)),
+    )
+
+
+def save_surrogate(model: Any, out_dir: Path | str, *, version_stamp: dict[str, Any] | None = None) -> Path:
+    """Save any fitted surrogate to a self-contained directory (JSON + NPZ/UBJ/PT, zero pickle)."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    bundle: dict[str, Any] = {
+        "class": type(model).__name__,
+        "fit_seconds": float(model.fit_seconds),
+        "meta": model.meta,
+        "version_stamp": version_stamp or {},
+    }
+    if isinstance(model, (BagOfFieldsRidgeSurrogate, SpeciesBoundRidgeSurrogate)):
+        bundle["fmap"] = (
+            _pack_sb_fmap(model.fmap) if isinstance(model, SpeciesBoundRidgeSurrogate) else _pack_base_fmap(model.fmap)
+        )
+        wr_cfg, wr_arr = _pack_ridge_head(model.wr_head)
+        tu_cfg, tu_arr = _pack_ridge_head(model.turns_head)
+        bundle["wr_head"] = wr_cfg
+        bundle["turns_head"] = tu_cfg
+        np.savez(
+            out / "weights.npz",
+            allow_pickle=False,
+            wr_w_unpen=wr_arr["w_unpen"],
+            wr_w_pen=wr_arr["w_pen"],
+            wr_cov_factor=wr_arr["cov_factor"],
+            turns_w_unpen=tu_arr["w_unpen"],
+            turns_w_pen=tu_arr["w_pen"],
+            turns_cov_factor=tu_arr["cov_factor"],
+        )
+    elif isinstance(model, SpeciesBoundXGBSurrogate):
+        bundle["fmap"] = _pack_sb_fmap(model.fmap)
+        bundle["use_bc"] = bool(model.use_bc)
+        bundle["n_wr_models"] = len(model.wr_models)
+        bundle["n_turns_models"] = len(model.turns_models)
+        for i, raw in enumerate(model.wr_models):
+            (out / f"xgb_wr_{i}.ubj").write_bytes(raw)
+        for i, raw in enumerate(model.turns_models):
+            (out / f"xgb_turns_{i}.ubj").write_bytes(raw)
+    elif isinstance(model, DeepSetsSurrogate):
+        import torch
+
+        enc = model.encoder
+        bundle["encoder"] = {
+            "species_vocab": enc.species_vocab,
+            "ability_vocab": enc.ability_vocab,
+            "item_vocab": enc.item_vocab,
+            "nature_vocab": enc.nature_vocab,
+            "move_vocab": enc.move_vocab,
+            "cont_mean": enc.cont_mean.tolist(),
+            "cont_sd": enc.cont_sd.tolist(),
+            "use_functional_indicators": bool(enc.use_functional_indicators),
+        }
+        bundle["use_bc"] = bool(model.use_bc)
+        bundle["bc_mean"] = float(model.bc_mean)
+        bundle["bc_sd"] = float(model.bc_sd)
+        bundle["y_mean"] = model.y_mean.tolist()
+        bundle["y_sd"] = model.y_sd.tolist()
+        bundle["n_members"] = len(model.members)
+        torch.save([m.state_dict() for m in model.members], out / "deepsets_members.pt")
+    else:
+        raise TypeError(f"Unsupported surrogate class for serialization: {type(model).__name__}")
+    (out / "metadata.json").write_text(json.dumps(bundle, indent=1, sort_keys=True) + "\n")
+    return out
+
+
+def load_surrogate(model_dir: Path | str) -> tuple[Any, dict[str, Any]]:
+    """Load a surrogate saved by `save_surrogate`, returning `(model, version_stamp)`."""
+    root = Path(model_dir)
+    bundle = json.loads((root / "metadata.json").read_text())
+    cls_name = bundle["class"]
+    stamp = dict(bundle.get("version_stamp") or {})
+    if cls_name == "BagOfFieldsRidgeSurrogate":
+        with np.load(root / "weights.npz") as arrs:
+            wr_head = _unpack_ridge_head(bundle["wr_head"], arrs, "wr")
+            turns_head = _unpack_ridge_head(bundle["turns_head"], arrs, "turns")
+        model = BagOfFieldsRidgeSurrogate(
+            _unpack_base_fmap(bundle["fmap"]), wr_head, turns_head, float(bundle["fit_seconds"]), bundle["meta"]
+        )
+    elif cls_name == "SpeciesBoundRidgeSurrogate":
+        with np.load(root / "weights.npz") as arrs:
+            wr_head = _unpack_ridge_head(bundle["wr_head"], arrs, "wr")
+            turns_head = _unpack_ridge_head(bundle["turns_head"], arrs, "turns")
+        model = SpeciesBoundRidgeSurrogate(
+            _unpack_sb_fmap(bundle["fmap"]), wr_head, turns_head, float(bundle["fit_seconds"]), bundle["meta"]
+        )
+    elif cls_name == "SpeciesBoundXGBSurrogate":
+        wr_models = [(root / f"xgb_wr_{i}.ubj").read_bytes() for i in range(int(bundle["n_wr_models"]))]
+        turns_models = [(root / f"xgb_turns_{i}.ubj").read_bytes() for i in range(int(bundle["n_turns_models"]))]
+        model = SpeciesBoundXGBSurrogate(
+            _unpack_sb_fmap(bundle["fmap"]),
+            wr_models,
+            turns_models,
+            float(bundle["fit_seconds"]),
+            bundle["meta"],
+            use_bc=bool(bundle.get("use_bc", False)),
+        )
+    elif cls_name == "DeepSetsSurrogate":
+        from checkpoints import load_checkpoint
+
+        ed = bundle["encoder"]
+        enc = DeepSetsEncoder(
+            species_vocab=ed["species_vocab"],
+            ability_vocab=ed["ability_vocab"],
+            item_vocab=ed["item_vocab"],
+            nature_vocab=ed["nature_vocab"],
+            move_vocab=ed["move_vocab"],
+            cont_mean=np.asarray(ed["cont_mean"], dtype=np.float64),
+            cont_sd=np.asarray(ed["cont_sd"], dtype=np.float64),
+            use_functional_indicators=bool(ed["use_functional_indicators"]),
+        )
+        use_bc = bool(bundle.get("use_bc", False))
+        states = load_checkpoint(root / "deepsets_members.pt", map_location="cpu")
+        members = []
+        for st in states:
+            net = _build_deepsets_net(enc, use_bc=use_bc)
+            net.load_state_dict(st)
+            net.eval()
+            members.append(net)
+        model = DeepSetsSurrogate(
+            enc,
+            members,
+            np.asarray(bundle["y_mean"], dtype=np.float64),
+            np.asarray(bundle["y_sd"], dtype=np.float64),
+            float(bundle["fit_seconds"]),
+            bundle["meta"],
+            use_bc=use_bc,
+            bc_mean=float(bundle.get("bc_mean", 0.0)),
+            bc_sd=float(bundle.get("bc_sd", 1.0)),
+        )
+    else:
+        raise ValueError(f"Unknown surrogate class in {root / 'metadata.json'}: {cls_name!r}")
+    return model, stamp
+
+
+def score_pastes(
+    model: Any, pastes: list[str], *, bc_wr: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Score Showdown paste strings directly, returning `(pred_win_rate, pred_std)` (#677 interface)."""
+    parsed = [MP._parse_paste(p) for p in pastes]
+    p_wr, s_wr, _, _ = model.predict_with_std(parsed, bc_wr=bc_wr)
+    return p_wr, s_wr
 
 
 # ---------------------------------------------------------------- registry
@@ -1166,12 +1714,49 @@ ARM_SPECS: dict[str, ArmSpec] = {
         "No functional indicators, Deep Sets 3-MLP ensemble", "No indicators, Deep Sets 3-MLP", "#fb923c",
         DeepSetsSurrogate, {"use_functional_indicators": False},
     ),
+    "surr_ridge_bag49_bc": ArmSpec(
+        "Team + BC win rate, bag-of-fields ridge", "Team + BC, bag-of-fields ridge", "#6b7280",
+        BagOfFieldsRidgeSurrogate, {"use_bc": True},
+    ),
+    "surr_ridge_species_bound_bc": ArmSpec(
+        "Team + BC win rate, species-bound ridge", "Team + BC, species-bound ridge", "#1d4ed8",
+        SpeciesBoundRidgeSurrogate, {"use_functional_indicators": True, "use_bc": True},
+    ),
+    "surr_xgb_species_bound_bc": ArmSpec(
+        "Team + BC win rate, species-bound XGBoost", "Team + BC, species-bound XGBoost", "#115e59",
+        SpeciesBoundXGBSurrogate, {"use_functional_indicators": True, "use_bc": True},
+    ),
+    "surr_deepsets_mlp_bc": ArmSpec(
+        "Team + BC win rate, Deep Sets 3-MLP ensemble", "Team + BC, Deep Sets 3-MLP", "#9a3412",
+        DeepSetsSurrogate, {"use_functional_indicators": True, "use_bc": True},
+    ),
+    "surr_bc_identity": ArmSpec(
+        "No training, behaviour-cloning win rate as the guess", "No training (BC win rate)", "#a8a29e",
+        BcIdentitySurrogate, {},
+    ),
+    "surr_bc_calibrate": ArmSpec(
+        "No team features, linear behaviour-cloning calibration", "Linear BC calibration", "#78716c",
+        BcLinearCalibrationSurrogate, {},
+    ),
 }
 PRIMARY_ARMS = ("surr_ridge_bag49", "surr_ridge_species_bound", "surr_xgb_species_bound", "surr_deepsets_mlp")
+BC_PRIMARY_ARMS = ("surr_ridge_bag49_bc", "surr_ridge_species_bound_bc", "surr_xgb_species_bound_bc", "surr_deepsets_mlp_bc")
+BC_CONTROL_ARMS = ("surr_bc_identity", "surr_bc_calibrate")
 ABLATION_ARMS = ("surr_ridge_species_bound_raw", "surr_xgb_species_bound_raw", "surr_deepsets_mlp_raw")
 
 
-def fit_surrogate(arm_id: str, teams: list[list[dict[str, Any]]], wr: np.ndarray, turns: np.ndarray, *, seed: int = 419):
+def fit_surrogate(
+    arm_id: str,
+    teams: list[list[dict[str, Any]]],
+    wr: np.ndarray,
+    turns: np.ndarray,
+    *,
+    seed: int = 419,
+    bc_wr: np.ndarray | None = None,
+    target_noise_var: float = 0.0,
+):
     """Fit a registered surrogate arm by code ID."""
     spec = ARM_SPECS[arm_id]
-    return spec.model_cls.fit(teams, wr, turns, seed=seed, **spec.kwargs)
+    return spec.model_cls.fit(
+        teams, wr, turns, seed=seed, bc_wr=bc_wr, target_noise_var=target_noise_var, **spec.kwargs
+    )

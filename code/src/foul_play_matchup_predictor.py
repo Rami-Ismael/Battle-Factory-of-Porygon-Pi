@@ -1561,9 +1561,9 @@ def write_corpus_predictions(con, predictor_meta, scored_rows, *, held_ids=(), o
             (
                 name,
                 PREDICTOR_KIND,
-                PREDICTOR_MODEL_FAMILY,
+                str(predictor_meta.get("model_family", PREDICTOR_MODEL_FAMILY)),
                 int(predictor_meta["target_policy_id"]),
-                int(predictor_meta["input_policy_id"]),
+                None if predictor_meta.get("input_policy_id") is None else int(predictor_meta["input_policy_id"]),
                 predictor_meta["opponent_set"],
                 int(predictor_meta["training_n"]),
                 predictor_meta["training_source"],

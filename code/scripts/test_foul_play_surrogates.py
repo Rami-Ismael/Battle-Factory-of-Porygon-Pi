@@ -298,6 +298,69 @@ class TestSurrogateModelsAndBenchmark(unittest.TestCase):
         self.assertGreater(res2["noise_floor"]["wr49_rmse_floor"], 0.0)
         self.assertGreater(res2["noise_floor"]["turns49_rmse_floor"], 0.0)
 
+    def test_bc_arms_invariance_uncertainty_and_serialization_roundtrip(self):
+        team_ids, teams, wr49, turns49 = make_synthetic_dataset(36, seed=709)
+        t_list = [teams[t] for t in team_ids]
+        y_wr = np.array([wr49[t] for t in team_ids], dtype=np.float64)
+        y_tu = np.array([turns49[t] for t in team_ids], dtype=np.float64)
+        rng = np.random.default_rng(709)
+        bc_wr = np.clip(0.1 + 0.85 * y_wr + rng.normal(0.0, 0.03, len(y_wr)), 0.01, 0.99)
+        rng_py = random.Random(709)
+        shuffled = [rng_py.sample(copy.deepcopy(t), 6) for t in t_list[:10]]
+
+        # BC control arms
+        for ctrl in SR.BC_CONTROL_ARMS:
+            mc = SR.fit_surrogate(ctrl, t_list, y_wr, y_tu, seed=709, bc_wr=bc_wr)
+            pw, sw, pt, st = mc.predict_with_std(t_list[:10], bc_wr=bc_wr[:10])
+            self.assertTrue(np.all((pw >= 0.0) & (pw <= 1.0)))
+            self.assertTrue(np.all(sw >= 0.0) and np.all(pt >= 1.0) and np.all(st >= 0.0))
+
+        # All 4 BC surrogate families + serialization round-trip
+        models = {
+            "ridge_bag_bc": SR.BagOfFieldsRidgeSurrogate.fit(
+                t_list, y_wr, y_tu, use_bc=True, bc_wr=bc_wr, min_pair=2, lam_grid=(1.0, 10.0), target_noise_var=0.001
+            ),
+            "ridge_sb_bc": SR.SpeciesBoundRidgeSurrogate.fit(
+                t_list, y_wr, y_tu, use_bc=True, bc_wr=bc_wr, min_pair=2, min_bound=2, min_sp_species=2,
+                lam_grid=(1.0, 10.0), func_lam_grid=(1.0,), target_noise_var=0.001,
+            ),
+            "xgb_sb_bc": SR.SpeciesBoundXGBSurrogate.fit(
+                t_list, y_wr, y_tu, use_bc=True, bc_wr=bc_wr, seed=709, min_pair=2, min_bound=2, min_sp_species=2,
+                grid=((2, 5.0, 0.6),), n_bag=2,
+            ),
+            "ds_bc": SR.DeepSetsSurrogate.fit(
+                t_list, y_wr, y_tu, use_bc=True, bc_wr=bc_wr, seed=709, n_members=2, max_epochs=25, patience=10
+            ),
+            "ridge_sb_only": SR.SpeciesBoundRidgeSurrogate.fit(
+                t_list, y_wr, y_tu, use_bc=False, min_pair=2, min_bound=2, min_sp_species=2,
+                lam_grid=(1.0, 10.0), func_lam_grid=(1.0,), target_noise_var=0.001,
+            ),
+        }
+        stamp = {"predictor_name": "test_p15_v1", "target_policy_id": 15, "fit_date": "2026-12-14"}
+        with tempfile.TemporaryDirectory() as td:
+            for name, m in models.items():
+                bc_in = bc_wr[:10] if m.use_bc else None
+                pw0, sw0, pt0, _ = m.predict_with_std(t_list[:10], bc_wr=bc_in)
+                pw_sh, pt_sh = m.predict(shuffled, bc_wr=bc_in)
+                self.assertEqual(float(np.max(np.abs(pw0 - pw_sh))), 0.0, msg=f"{name} wr invariance")
+                self.assertEqual(float(np.max(np.abs(pt0 - pt_sh))), 0.0, msg=f"{name} turns invariance")
+                self.assertTrue(np.all((pw0 >= 0.0) & (pw0 <= 1.0)))
+
+                saved = SR.save_surrogate(m, Path(td) / name, version_stamp=stamp)
+                loaded, loaded_stamp = SR.load_surrogate(saved)
+                self.assertEqual(loaded_stamp, stamp)
+                pw1, sw1, pt1, _ = loaded.predict_with_std(t_list[:10], bc_wr=bc_in)
+                np.testing.assert_allclose(pw0, pw1, atol=1e-7)
+                np.testing.assert_allclose(sw0, sw1, atol=1e-7)
+                np.testing.assert_allclose(pt0, pt1, atol=1e-7)
+
+        # Extra 1-battle BC sampling variance strictly widens Ridge posterior SD vs 2-battle input
+        rm = models["ridge_sb_bc"]
+        _, sd2, ep2 = rm.predict_wr_decomp(t_list[:10], bc_wr=bc_wr[:10], bc_battles=np.full(10, 98), bc_opponents=np.full(10, 49))
+        _, sd1, ep1 = rm.predict_wr_decomp(t_list[:10], bc_wr=bc_wr[:10], bc_battles=np.full(10, 49), bc_opponents=np.full(10, 49))
+        np.testing.assert_allclose(ep2, ep1, atol=1e-12)
+        self.assertTrue(np.all(sd1 > sd2))
+
 
 if __name__ == "__main__":
     unittest.main()
