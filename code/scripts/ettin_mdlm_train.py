@@ -28,7 +28,7 @@ import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pydantic import BaseModel, ConfigDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 import torch
@@ -564,6 +564,29 @@ def make_cuda_vram_knobs(
     ]
 
 
+@runtime_checkable
+class RunTracker(Protocol):
+    """Minimal experiment-tracker contract satisfied by `WandbTracker` and test doubles."""
+
+    def metadata(self) -> dict[str, Any] | None: ...
+    def log_epoch(
+        self,
+        entry: Mapping[str, Any],
+        *,
+        lr: float | None = None,
+        step: int | None = None,
+        grad_norm: float | None = None,
+        best_val_loss: float | None = None,
+    ) -> Any: ...
+    def log_summary(
+        self,
+        info: Mapping[str, Any],
+        *,
+        stop_reason: str | None = None,
+        checkpoint_name: str | None = None,
+    ) -> Any: ...
+
+
 class _RunContext(BaseModel):
     model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
@@ -598,7 +621,7 @@ class _RunContext(BaseModel):
     lr_at: Callable[[int], float]
     provenance: dict[str, Any]
     nats_excluded: int
-    tracker: Any
+    tracker: RunTracker | None
     wandb_run_id: str | None
     t_start: float
     vram_autotune: dict[str, Any] | None = None
@@ -924,7 +947,7 @@ def _open_validator(cfg: TrainConfig, custom_validate: Callable[[str], str | Non
 
 
 def _log_entry(
-    tracker: Any,
+    tracker: RunTracker | None,
     entry: dict[str, Any],
     *,
     lr: float | None,
@@ -1519,7 +1542,7 @@ def _build_run_context(
     model: torch.nn.Module | None,
     tokenizer: Any,
     dataset: dict[str, Any] | None,
-    tracker: Any,
+    tracker: RunTracker | None,
     t_start: float,
 ) -> _RunContext:
     spec = edata.ETTIN_SCALES[cfg.scale]
@@ -1587,8 +1610,9 @@ def _build_run_context(
         'torch_compile_reason': compile_reason,
         'compile_lm_head_chunk': bool(want_compile and cfg.ce_chunk_tokens > 0),
     }
-    if tracker is not None and hasattr(tracker, 'start'):
-        tracker.start(config={f'accel_{k}': v for k, v in accelerator.items()})
+    start_fn = getattr(tracker, 'start', None)
+    if callable(start_fn):
+        start_fn(config={f'accel_{k}': v for k, v in accelerator.items()})
     selection = TrainingSelection(
         best_metric=cfg.best_metric,
         stop_metric=cfg.stop_metric,
@@ -1679,13 +1703,16 @@ def _finalize_run(
 
 
 def _sync_autotune_wandb_config(
-    tracker: Any,
+    tracker: RunTracker | None,
     cfg: TrainConfig,
     tuned: dict[str, Any] | None,
 ) -> None:
     if tracker is None or tuned is None:
         return
-    tracker.start(
+    start_fn = getattr(tracker, 'start', None)
+    if not callable(start_fn):
+        return
+    start_fn(
         config={
             'micro_batch': cfg.micro_batch,
             'val_batch': cfg.val_batch,
@@ -1949,7 +1976,9 @@ def _maybe_run_auto_wsd_cooldown(
     cd_model_shell = _float32_model_copy(ctx.net) if injected_model is not None else None
     cd_tok = ctx.batcher.tokenizer if tokenizer is None else tokenizer
     if ctx.tracker is not None and cooldown_tracker_factory is not None:
-        ctx.tracker.finish()
+        finish_fn = getattr(ctx.tracker, 'finish', None)
+        if callable(finish_fn):
+            finish_fn()
     tracker_cm = (
         cooldown_tracker_factory(cd_cfg)
         if cooldown_tracker_factory is not None
@@ -1990,8 +2019,9 @@ def _maybe_compile_run_models(ctx: _RunContext) -> None:
     ctx.accelerator['torch_compile'] = bool(compile_info['compiled'])
     ctx.accelerator['torch_compile_reason'] = str(compile_info['reason'])
     ctx.accelerator['compile_lm_head_chunk'] = bool(compile_info['compile_lm_head_chunk'])
-    if ctx.tracker is not None and hasattr(ctx.tracker, 'start'):
-        ctx.tracker.start(
+    start_fn = getattr(ctx.tracker, 'start', None)
+    if callable(start_fn):
+        start_fn(
             config={
                 'accel_torch_compile': bool(compile_info['compiled']),
                 'accel_torch_compile_reason': str(compile_info['reason']),
@@ -2014,7 +2044,7 @@ def train_ettin_mdlm(
     tokenizer: Any = None,
     dataset: dict[str, Any] | None = None,
     validate_fn: Callable[[str], str | None] | None = None,
-    tracker: Any = None,
+    tracker: RunTracker | None = None,
     cooldown_tracker_factory: Callable[[TrainConfig], Any] | None = None,
 ) -> dict[str, Any]:
     """Train one Ettin MDLM arm (`pretrained` or `random`) with deterministic validation & `rule_shares`."""

@@ -1895,12 +1895,19 @@ class LrSweepControlsTest(unittest.TestCase):
     def test_non_finite_validation_loss_still_logs_legality_to_wandb(self):
         tok, dataset = self._tiny_dataset()
         logged_entries: list[dict[str, Any]] = []
-        fake_tracker = types.SimpleNamespace(
-            run=None,
-            metadata=lambda: None,
-            log_epoch=lambda entry, **_kw: logged_entries.append(dict(entry)),
-            log_summary=lambda *_a, **_kw: None,
-        )
+        class _EpochRecordingTracker:
+            run = None
+
+            def metadata(self) -> dict[str, Any] | None:
+                return None
+
+            def log_epoch(self, entry: Any, **_kw: Any) -> None:
+                logged_entries.append(dict(entry))
+
+            def log_summary(self, *_a: Any, **_kw: Any) -> None:
+                return None
+
+        fake_tracker = _EpochRecordingTracker()
         with tempfile.TemporaryDirectory() as tmp:
             cfg = etrain.TrainConfig(
                 scale='17m', init_mode='random', table_path='in_memory', out_dir=tmp,

@@ -479,16 +479,40 @@ def _sample_stage2_streams(
     guided_decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER,
     unguided_decoding_order: str = esample.DEFAULT_UNGUIDED_DECODING_ORDER,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    common = dict(
-        device=device, temperature=temperature, steps=steps, seed=seed,
-        use_amp_bf16=use_amp, known_train_keys=known_train_keys,
-        known_train_lineups=known_train_lineups, train_name_lengths=train_name_lengths,
-        keep_samples=3,
-    )
-    guided_leg = esample.evaluate_epoch_legality(
-        model, batcher, validate_fn,
-        n_teams=n_teams, ask=ask, guidance=guidance, batch_size=sample_batch,
-        decoding_order=guided_decoding_order, **common,
+    def _eval_stream(
+        *,
+        stream_n: int,
+        stream_ask: float | None,
+        stream_guidance: float,
+        stream_batch: int,
+        decoding_order: str,
+    ) -> dict[str, Any]:
+        return esample.evaluate_epoch_legality(
+            model,
+            batcher,
+            validate_fn,
+            n_teams=stream_n,
+            ask=stream_ask,
+            guidance=stream_guidance,
+            batch_size=stream_batch,
+            decoding_order=decoding_order,
+            device=device,
+            temperature=temperature,
+            steps=steps,
+            seed=seed,
+            use_amp_bf16=use_amp,
+            known_train_keys=known_train_keys,
+            known_train_lineups=known_train_lineups,
+            train_name_lengths=train_name_lengths,
+            keep_samples=3,
+        )
+
+    guided_leg = _eval_stream(
+        stream_n=n_teams,
+        stream_ask=ask,
+        stream_guidance=guidance,
+        stream_batch=sample_batch,
+        decoding_order=guided_decoding_order,
     )
     if unguided_n_teams <= 0:
         return guided_leg, None
@@ -499,11 +523,12 @@ def _sample_stage2_streams(
         and guided_decoding_order == unguided_decoding_order
     ):
         return guided_leg, guided_leg
-    unguided_leg = esample.evaluate_epoch_legality(
-        model, batcher, validate_fn,
-        n_teams=int(unguided_n_teams), ask=None, guidance=1.0,
-        batch_size=min(sample_batch, int(unguided_n_teams)),
-        decoding_order=unguided_decoding_order, **common,
+    unguided_leg = _eval_stream(
+        stream_n=int(unguided_n_teams),
+        stream_ask=None,
+        stream_guidance=1.0,
+        stream_batch=min(sample_batch, int(unguided_n_teams)),
+        decoding_order=unguided_decoding_order,
     )
     return guided_leg, unguided_leg
 

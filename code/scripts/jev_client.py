@@ -113,15 +113,14 @@ class JevChooser:
             q_log[n] = entry
         record: dict[str, Any] = {'time': time.strftime('%Y-%m-%dT%H:%M:%S'), 'model': model, 'seconds': round(seconds, 3),
                                   'usage': usage, 'asking_about': state.get('asking_about'), 'team': state.get('team'),
-                                  'questions': q_log,
-                                  'answers': {n: a.model_dump(exclude_none=True) for n, a in answers.items()}}
+                                  'questions': q_log, 'answers': answers}
         if state.get('run_id'):
             record['run_id'] = state['run_id']
         if state.get('project'):
             record['project_sha1'] = hashlib.sha1(str(state['project']).encode()).hexdigest()[:12]
         self.log.parent.mkdir(parents=True, exist_ok=True)
         with self.log.open('a') as f:
-            f.write(json.dumps(record, ensure_ascii=False) + '\n')
+            f.write(json.dumps(record, ensure_ascii=False, default=jev_fill.json_default) + '\n')
 
     def dollars(self) -> float:
         return self.usage['input_tokens'] * PRICE_PER_MILLION_INPUT / 1_000_000

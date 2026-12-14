@@ -698,7 +698,7 @@ class TestNet84Bpe(unittest.TestCase):
                     mock.patch.object(bmodels, 'build_arm_model', side_effect=_tiny_build),
                     mock.patch.object(btrain.sv, 'Validator', _StubValidator),
                 ):
-                    doc_full = btrain.train_arm(common_cfg.model_copy(update={'out_dir': str(tmp_path / f'full_{tag}')}))
+                    doc_full = btrain.train_arm(common_cfg.with_updates(out_dir=str(tmp_path / f'full_{tag}')))
                     self.assertEqual(doc_full['guided_decoding_order'], 'confidence')
                     self.assertEqual(doc_full['unguided_decoding_order'], 'random')
                     self.assertEqual(doc_full['curves'][0]['decoding_order'], 'confidence')
@@ -714,8 +714,8 @@ class TestNet84Bpe(unittest.TestCase):
                         continue
                     # Resume parity + provenance mismatch + legacy confidence fallback on prepend_cls=True run.
                     res_dir = tmp_path / 'res_cls'
-                    btrain.train_arm(common_cfg.model_copy(update={'out_dir': str(res_dir), 'stop_after_epoch': 1}))
-                    doc_res = btrain.train_arm(common_cfg.model_copy(update={'out_dir': str(res_dir), 'resume': True}))
+                    btrain.train_arm(common_cfg.with_updates(out_dir=str(res_dir), stop_after_epoch=1))
+                    doc_res = btrain.train_arm(common_cfg.with_updates(out_dir=str(res_dir), resume=True))
                     self.assertEqual(doc_full['best_epoch'], doc_res['best_epoch'])
                     self.assertEqual(doc_full['best_selection_key'], doc_res['best_selection_key'])
                     self.assertAlmostEqual(
@@ -724,9 +724,9 @@ class TestNet84Bpe(unittest.TestCase):
                     )
 
                     with self.assertRaisesRegex(ValueError, 'unguided_decoding_order'):
-                        btrain.train_arm(common_cfg.model_copy(update={
-                            'out_dir': str(res_dir), 'resume': True, 'unguided_decoding_order': 'confidence',
-                        }))
+                        btrain.train_arm(common_cfg.with_updates(
+                            out_dir=str(res_dir), resume=True, unguided_decoding_order='confidence',
+                        ))
 
                     # Legacy provenance omitting unguided_decoding_order defaults to 'confidence'.
                     res_pt = res_dir / 'net84_bpe50k_endpad_shuffled_resume.pt'
@@ -736,10 +736,10 @@ class TestNet84Bpe(unittest.TestCase):
                     raw['curves'] = raw['curves'][:1]
                     torch.save(raw, res_pt)
                     with self.assertRaisesRegex(ValueError, 'unguided_decoding_order'):
-                        btrain.train_arm(common_cfg.model_copy(update={'out_dir': str(res_dir), 'resume': True}))
-                    doc_leg = btrain.train_arm(common_cfg.model_copy(update={
-                        'out_dir': str(res_dir), 'resume': True, 'unguided_decoding_order': 'confidence',
-                    }))
+                        btrain.train_arm(common_cfg.with_updates(out_dir=str(res_dir), resume=True))
+                    doc_leg = btrain.train_arm(common_cfg.with_updates(
+                        out_dir=str(res_dir), resume=True, unguided_decoding_order='confidence',
+                    ))
                     self.assertEqual(doc_leg['unguided_decoding_order'], 'confidence')
 
     def test_colab_net84_bpe_supervisor_decoding_order_flags(self) -> None:

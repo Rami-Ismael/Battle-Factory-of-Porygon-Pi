@@ -135,6 +135,10 @@ class ProfileConfig(BaseModel):
     smoke: bool = False
     seed: int = 0
 
+    def with_updates(self, **updates: Any) -> ProfileConfig:
+        """Return a new validated `ProfileConfig` with `updates` applied."""
+        return type(self).model_validate({**self.model_dump(), **updates})
+
 
 def _timed_block(device: torch.device, fn: Callable[[], Any]) -> tuple[Any, float, float | None]:
     """Run `fn()` returning `(result, wall_ms, cuda_event_ms_or_none)`."""
@@ -1962,7 +1966,7 @@ def _resolve_profile_batches(
         and ((explicit_auto is True) or (explicit_auto is None and device.type == 'cuda' and bool(omitted) and not cfg.smoke))
     )
     if not (should_auto and device.type == 'cuda'):
-        return cfg.model_copy(update={'micro_batch': base_micro, 'val_batch': base_val, 'legality_batch': base_leg}), None
+        return cfg.with_updates(micro_batch=base_micro, val_batch=base_val, legality_batch=base_leg), None
     tune_fields = tuple(omitted) if omitted else etrain.ALL_AUTOBATCH_FIELDS
     knobs = etrain.make_cuda_vram_knobs(
         model, batcher, train_x, train_w, val_x, val_w, objective=objective,
@@ -1975,12 +1979,10 @@ def _resolve_profile_batches(
         knobs, device=device, target_vram_frac=cfg.target_vram_frac, metadata={'global_batch': int(cfg.global_batch)},
     )
     tuned = report.to_receipt_dict()
-    updated = cfg.model_copy(
-        update={
-            'micro_batch': report.batch_for('micro_batch'),
-            'val_batch': report.batch_for('val_batch'),
-            'legality_batch': report.batch_for('legality_batch'),
-        }
+    updated = cfg.with_updates(
+        micro_batch=report.batch_for('micro_batch'),
+        val_batch=report.batch_for('val_batch'),
+        legality_batch=report.batch_for('legality_batch'),
     )
     return updated, tuned
 

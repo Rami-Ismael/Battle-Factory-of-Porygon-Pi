@@ -170,6 +170,10 @@ class RunConfig(BaseModel):
     def effective_run_name(self) -> str:
         return self.run_name.strip() or self.arm
 
+    def with_updates(self, **updates: Any) -> RunConfig:
+        """Return a new validated `RunConfig` with `updates` applied."""
+        return type(self).model_validate({**self.model_dump(), **updates})
+
     def effective_reader_name(self) -> str:
         if self.reader_name.strip():
             return self.reader_name.strip()
@@ -1600,7 +1604,7 @@ def _resolve_train_batches(
         )
     if cfg.global_batch % micro_batch != 0:
         raise ValueError(f'micro_batch={micro_batch} must divide global_batch={cfg.global_batch}')
-    return cfg.model_copy(update={'micro_batch': micro_batch, 'val_batch': val_batch, 'legality_batch': legality_batch}), vram_autotune
+    return cfg.with_updates(micro_batch=micro_batch, val_batch=val_batch, legality_batch=legality_batch), vram_autotune
 
 
 def _resume_provenance(cfg: RunConfig) -> dict[str, Any]:

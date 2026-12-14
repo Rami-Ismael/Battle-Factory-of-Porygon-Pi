@@ -841,12 +841,12 @@ def axes() -> None:
 
 
 def score_axes(chooser, its: list[dict], cs: dict, run_id: str | None = None, cont: dict | None = None) -> dict:
+    import jev_fill
+
     cont = cont or {}
     out = {}
     for i in range(0, len(its), 20):
         chunk = its[i:i + 20]
-        import jev_fill
-
         qs = {f'{ax}_{it["id"]}': jev_fill.Question(type='score',
                                                     instructions=f'{q} Item: {card(it, cs[it["id"]], cont.get(it["id"]))}',
                                                     criteria={str(n): lv for n, lv in enumerate(levels)})

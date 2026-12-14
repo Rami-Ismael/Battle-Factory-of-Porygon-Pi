@@ -112,10 +112,9 @@ def execute(grid: str, todo: list[dict[str, Any]], make: Callable[[], jev_fill.C
                 counts['transport'] += 1
             return
         row = {'id': t['id'], 'grid': grid, 'labels': t['labels'], 'win_rate': t['win_rate'],
-               'answers': {n: a.model_dump(exclude_none=True) for n, a in answers.items()},
-               'predicted': predict(answers)}
+               'answers': answers, 'predicted': predict(answers)}
         with lock, path.open('a') as f:
-            f.write(json.dumps(row) + '\n')
+            f.write(json.dumps(row, default=jev_fill.json_default) + '\n')
             counts['judged'] += 1
             if counts['judged'] % 100 == 0:
                 print(f"{grid}: {counts['judged']}/{len(todo)} judged", flush=True)
