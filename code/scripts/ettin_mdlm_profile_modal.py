@@ -91,6 +91,7 @@ PACKAGES: tuple[str, ...] = (
     'numpy==2.2.6',
     'transformers==5.27.0',
     'tokenizers>=0.23.1,<0.24.0',
+    'pydantic>=2.0',
     'wandb==0.19.11',
 )
 

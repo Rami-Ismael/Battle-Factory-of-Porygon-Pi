@@ -1,7 +1,7 @@
 """Round-trip contract tests for `ettin_mdlm_launch` (`TrainConfig`, `EttinLaunch`, `ReceiptStatus`).
 
 Tests cross the three-type public interface directly — verifying:
-  - Full `TrainConfig` `asdict` round-trip parity across all scales (`17m`, `68m`, `150m`) and non-default knobs
+  - Full `TrainConfig` `model_dump` round-trip parity across all scales (`17m`, `68m`, `150m`) and non-default knobs
   - Supervisor CLI -> `TrainConfig.from_args(...)` -> `EttinLaunch` -> trainer CLI parity and scope isolation
   - Preflight and Stage 2 rendered commands parse cleanly in `ettin_mdlm_preflight` and `ettin_mdlm_eval`
   - `ReceiptStatus` hard validity (`valid`) vs. GPU/scale/attention/grad-checkpointing/malformed batch checks
@@ -19,7 +19,6 @@ import json
 import sys
 import tempfile
 import unittest
-from dataclasses import asdict, fields, replace
 from unittest import mock
 from pathlib import Path
 from typing import Any
@@ -60,7 +59,7 @@ _EXPLICIT_NON_CLI_FIELDS = frozenset({
 
 
 def _recipe_dict(cfg: TrainConfig) -> dict[str, Any]:
-    return {k: v for k, v in asdict(cfg).items() if k not in _RUNTIME_LAYOUT_FIELDS}
+    return {k: v for k, v in cfg.model_dump().items() if k not in _RUNTIME_LAYOUT_FIELDS}
 
 
 def _valid_receipt(**overrides: Any) -> dict[str, Any]:
@@ -265,7 +264,7 @@ class EttinLaunchRoundTripTest(unittest.TestCase):
     def test_train_config_invariants_override_ordering_and_unrenderable_field_guard(self) -> None:
         # Non-CLI field allowlist stays explicit so new TrainConfig fields cannot silently drop off the CLI.
         knob_fields = {k.field for k in elaunch._TRAIN_KNOBS}
-        config_fields = {f.name for f in fields(TrainConfig)}
+        config_fields = set(TrainConfig.model_fields)
         self.assertEqual(config_fields - knob_fields, _EXPLICIT_NON_CLI_FIELDS)
 
         # Unknown overrides fail fast.
@@ -725,18 +724,18 @@ class MicroBatchOverrideTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'cuda_preflight_17m.json'
             path.write_text(json.dumps(receipt))
-            loaded = etrain._load_active_vram_receipt(replace(parsed, vram_receipt_path=str(path)), strict=True)
+            loaded = etrain._load_active_vram_receipt(parsed.with_updates(vram_receipt_path=str(path)), strict=True)
             assert loaded is not None
             self.assertEqual(loaded['source'], 'preflight_receipt')
             self.assertEqual(loaded['explicit_batch_overrides'], {'micro_batch': {'active': 512, 'receipt': 256}})
             # Without the override marker the strict receipt guard still rejects the mismatch.
             with self.assertRaises(ValueError):
                 etrain._load_active_vram_receipt(
-                    replace(parsed, vram_receipt_path=str(path), micro_batch_overrides_receipt=False), strict=True,
+                    parsed.with_updates(vram_receipt_path=str(path), micro_batch_overrides_receipt=False), strict=True,
                 )
             # A stale val batch is still caught with the override on.
             with self.assertRaises(ValueError):
-                etrain._load_active_vram_receipt(replace(parsed, vram_receipt_path=str(path), val_batch=32), strict=True)
+                etrain._load_active_vram_receipt(parsed.with_updates(vram_receipt_path=str(path), val_batch=32), strict=True)
 
         # Override equal to the receipt's recommendation is a plain receipt reuse.
         _, same = self._launch('--micro-batch', '256')

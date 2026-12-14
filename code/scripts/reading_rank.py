@@ -679,14 +679,17 @@ def continuity(top: int | None = None, refresh: bool = False) -> None:
 def ask(chooser, pairs: list[tuple[dict, dict]], cs: dict, run_id: str | None = None, cont: dict | None = None) -> list[float]:
     """P(first item preferred) per pair, from one Jev request holding every pair as its own question."""
     cont = cont or {}
-    questions = {f'p{i}': {'type': 'choice', 'instructions': QUESTION,
-                           'criteria': {'A': card(a, cs[a['id']], cont.get(a['id'])),
-                                        'B': card(b, cs[b['id']], cont.get(b['id']))}} for i, (a, b) in enumerate(pairs)}
+    import jev_fill
+
+    questions = {f'p{i}': jev_fill.Question(type='choice', instructions=QUESTION,
+                                            criteria={'A': card(a, cs[a['id']], cont.get(a['id'])),
+                                                      'B': card(b, cs[b['id']], cont.get(b['id']))})
+                 for i, (a, b) in enumerate(pairs)}
     state = {'asking_about': 'reading-list ranking', 'project': BRIEF}
     if run_id:
         state['run_id'] = run_id
     answers = chooser.choose(state, questions)
-    return [answers[f'p{i}']['probabilities'].get('A', 0.0) for i in range(len(pairs))]
+    return [answers[f'p{i}'].probabilities.get('A', 0.0) for i in range(len(pairs))]
 
 
 def pilot(n: int = 30) -> None:
@@ -838,19 +841,22 @@ def axes() -> None:
 
 
 def score_axes(chooser, its: list[dict], cs: dict, run_id: str | None = None, cont: dict | None = None) -> dict:
+    import jev_fill
+
     cont = cont or {}
     out = {}
     for i in range(0, len(its), 20):
         chunk = its[i:i + 20]
-        qs = {f'{ax}_{it["id"]}': {'type': 'score', 'instructions': f'{q} Item: {card(it, cs[it["id"]], cont.get(it["id"]))}',
-                                   'criteria': {str(n): lv for n, lv in enumerate(levels)}}
+        qs = {f'{ax}_{it["id"]}': jev_fill.Question(type='score',
+                                                    instructions=f'{q} Item: {card(it, cs[it["id"]], cont.get(it["id"]))}',
+                                                    criteria={str(n): lv for n, lv in enumerate(levels)})
               for it in chunk for ax, (q, levels) in AXES.items()}
         state = {'asking_about': 'reading-list decision matrix', 'project': BRIEF}
         if run_id:
             state['run_id'] = run_id
         ans = chooser.choose(state, qs)
         for it in chunk:
-            out[it['id']] = {ax: float(ans[f'{ax}_{it["id"]}']['score']) for ax in AXES}
+            out[it['id']] = {ax: float(ans[f'{ax}_{it["id"]}'].score) for ax in AXES}
     return out
 
 

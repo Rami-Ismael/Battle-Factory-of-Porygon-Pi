@@ -7,7 +7,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from dataclasses import FrozenInstanceError
+from pydantic import ValidationError
 from pathlib import Path
 from types import MappingProxyType
 
@@ -203,8 +203,12 @@ class TestIdentifierAndSlotModel(unittest.TestCase):
         self.assertEqual(hash(slot_a), hash(slot_b))
         self.assertEqual(len({slot_a, slot_b}), 1)
 
-        with self.assertRaises(FrozenInstanceError):
+        with self.assertRaises(ValidationError):
             slot_a.species = 'Rillaboom'  # type: ignore[misc]
+        dumped = slot_a.model_dump()
+        self.assertIsInstance(dumped['stats'], dict)
+        self.assertIsInstance(dumped['ivs'], dict)
+        self.assertEqual(json.loads(slot_a.model_dump_json())['stats']['Atk'], 4)
         with self.assertRaises(TypeError):
             slot_a.stats['HP'] = 99  # type: ignore[index]
         with self.assertRaises(TypeError):

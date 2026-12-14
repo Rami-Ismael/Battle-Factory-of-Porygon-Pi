@@ -62,10 +62,10 @@ def teams(grid: str) -> list[dict[str, Any]]:
 
 
 def questions() -> dict[str, jev_fill.Question]:
-    return {'band': {'type': 'score', 'instructions': WIN_RATE + ' Pick the band.',
-                     'criteria': {str(i): b for i, b in enumerate(BANDS)}},
-            'percent': {'type': 'choice', 'instructions': WIN_RATE + ' Answer in percent.',
-                        'criteria': {str(i): None for i in range(101)}}}
+    return {'band': jev_fill.Question(type='score', instructions=WIN_RATE + ' Pick the band.',
+                                      criteria={str(i): b for i, b in enumerate(BANDS)}),
+            'percent': jev_fill.Question(type='choice', instructions=WIN_RATE + ' Answer in percent.',
+                                         criteria={str(i): None for i in range(101)})}
 
 
 def state(team: jev_fill.Team, meta: list[str]) -> dict[str, Any]:
@@ -74,7 +74,7 @@ def state(team: jev_fill.Team, meta: list[str]) -> dict[str, Any]:
 
 
 def predict(answers: dict[str, jev_fill.Answer]) -> dict[str, float]:
-    band, percent = answers['band']['probabilities'], answers['percent']['probabilities']
+    band, percent = answers['band'].probabilities, answers['percent'].probabilities
     return {'band': sum(p * MIDPOINTS[int(k)] for k, p in band.items()) / sum(band.values()),
             'percent': sum(p * int(k) for k, p in percent.items()) / sum(percent.values()) / 100}
 
@@ -114,7 +114,7 @@ def execute(grid: str, todo: list[dict[str, Any]], make: Callable[[], jev_fill.C
         row = {'id': t['id'], 'grid': grid, 'labels': t['labels'], 'win_rate': t['win_rate'],
                'answers': answers, 'predicted': predict(answers)}
         with lock, path.open('a') as f:
-            f.write(json.dumps(row) + '\n')
+            f.write(json.dumps(row, default=jev_fill.json_default) + '\n')
             counts['judged'] += 1
             if counts['judged'] % 100 == 0:
                 print(f"{grid}: {counts['judged']}/{len(todo)} judged", flush=True)

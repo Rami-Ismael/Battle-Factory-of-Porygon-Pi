@@ -44,7 +44,7 @@ import json
 import re
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
@@ -95,9 +95,11 @@ class TextTooLong(ValueError):
     pass
 
 
-@dataclass(frozen=True)
-class SlotSpan:
+class SlotSpan(BaseModel):
     """One hidden value's mask tokens: text[start:end], tokens first_token to first_token + length."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     path: str           # 'team[3].item', 'team[4].moves[2]' or 'team[5].statPoints.HP'
     field: str          # its field type, which sets length
     start: int
@@ -106,8 +108,9 @@ class SlotSpan:
     length: int
 
 
-@dataclass(frozen=True)
-class InPlaceText:
+class InPlaceText(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     text: str
     slots: tuple[SlotSpan, ...]
     part_tokens: dict[str, int]     # format and rules, ask, team
@@ -118,12 +121,14 @@ class InPlaceText:
     answer_prefix: str = ''         # fixed answer-opening prefix (e.g. '[' for iLLaDA to bypass <think>)
 
 
-@dataclass(frozen=True)
-class ChatTemplate:
+class ChatTemplate(BaseModel):
     """A chat model's turn markers around the prompt text. In-place mode puts the header in the user turn and
     'Team: ' with the masked team in the assistant turn (closed with end). Free-text mode puts header + format +
     'Team: ' in the user turn, opens the assistant turn (plus optional freetext_prefix), and places all mask tokens
     in the assistant turn with no fixed end token."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     name: str           # stored in the text's version
     user: str           # before the header
     assistant: str      # between the user turn and the assistant turn
@@ -135,18 +140,28 @@ class ChatTemplate:
 # iLLaDA 8B Instruct's chat_template.jinja at revision 5769f049: bos_token + role + '\n' + content | trim + eos_token
 # for each turn, with bos <[BOS]> and eos <[EOS]> (special_tokens_map.json). No system turn.
 # In free-text mode, fixed '[' bypasses learned <think> prose (#240 diagnostic, 2026-11-27).
-ILLADA_CHAT = ChatTemplate('illada-chat-v1', '<[BOS]>user\n', '<[EOS]><[BOS]>assistant\n', '<[EOS]>',
-                           freetext_prefix='[')
+ILLADA_CHAT = ChatTemplate(
+    name='illada-chat-v1',
+    user='<[BOS]>user\n',
+    assistant='<[EOS]><[BOS]>assistant\n',
+    end='<[EOS]>',
+    freetext_prefix='[',
+)
 # Masked Qwen3 0.6B (dllm-hub/Qwen3-0.6B-diffusion-mdlm-v0.1, rev c8d24a3f): trained on chat-templated instruction
 # data with enable_thinking=False (<|im_start|>assistant\n<think>\n\n</think>\n\n), evaluated with --apply_chat_template.
-QWEN3_CHAT = ChatTemplate('qwen3-chat-v1', '<|im_start|>user\n',
-                          '<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n', '<|im_end|>\n')
+QWEN3_CHAT = ChatTemplate(
+    name='qwen3-chat-v1',
+    user='<|im_start|>user\n',
+    assistant='<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n',
+    end='<|im_end|>\n',
+)
 # Masked Qwen2.5 Coder 0.5B (dllm-hub/Qwen2.5-Coder-0.5B-Instruct-diffusion-mdlm-v0.1, rev a284e895): chat template
 # supplies the default system turn when omitted and opens <|im_start|>assistant\n.
 QWEN25C_CHAT = ChatTemplate(
-    'qwen25c-chat-v1',
-    '<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\n',
-    '<|im_end|>\n<|im_start|>assistant\n', '<|im_end|>\n',
+    name='qwen25c-chat-v1',
+    user='<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n<|im_start|>user\n',
+    assistant='<|im_end|>\n<|im_start|>assistant\n',
+    end='<|im_end|>\n',
 )
 CHAT_TEMPLATES = {
     'GSAI-ML/iLLaDA-8B-Instruct': ILLADA_CHAT,
@@ -357,9 +372,16 @@ def in_place_text(task: dict[str, Any], ask: float | None, tokenizer: Tokenizer,
         if len(inside) != lengths[path[1]]:
             raise ValueError(f'{value_label(path)}: {len(inside)} tokens, not {lengths[path[1]]}; '
                              f'{tokenizer.mask_token!r} is not one token')
-        slots.append(SlotSpan(value_label(path), path[1], start, end, inside[0], len(inside)))
-    return InPlaceText(text, tuple(slots), part_tokens, text_version(statement, example, rules, filler, chat),
-                       chat.end if chat is not None else '')
+        slots.append(SlotSpan(
+            path=value_label(path), field=path[1], start=start, end=end, first_token=inside[0], length=len(inside),
+        ))
+    return InPlaceText(
+        text=text,
+        slots=tuple(slots),
+        part_tokens=part_tokens,
+        version=text_version(statement, example, rules, filler, chat),
+        tail=chat.end if chat is not None else '',
+    )
 
 
 def team_text(text: str, tail: str = '') -> tuple[str, bool]:
@@ -414,11 +436,13 @@ def read_filled(text: str, pad: str, mask_token: str, tail: str = '') -> Team:
     return team_from_json(team.replace(pad, ''))
 
 
-@dataclass(frozen=True)
-class FilledCheck:
+class FilledCheck(BaseModel):
     """One filled text's legality, stored beside the generated team. A text fails at one of two steps, and
     the prompt-only test (#171) counts them apart: unreadable says why the filled JSON is not a team, and
     validator_errors holds each error Showdown's validator gave the team's paste."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     version: str                        # the in-place text's VERSION, so teams from later text versions stay apart
     team: Team | None                   # None when unreadable
     paste: str | None                   # the battle step's paste, written by the shared paste writer
@@ -453,10 +477,12 @@ def check_filled(text: str, pad: str, mask_token: str, validate: Callable[[str],
         team = read_filled(text, pad, mask_token, tail)
         _check_value_types(team)
     except ValueError as error:         # json.JSONDecodeError is a ValueError
-        return FilledCheck(VERSION, None, None, unreadable=str(error))
+        return FilledCheck(version=VERSION, team=None, paste=None, unreadable=str(error))
     paste = team_paste(team)
     errors = validate(paste)
-    return FilledCheck(VERSION, team, paste, validator_errors=tuple(errors.split('; ')) if errors else ())
+    return FilledCheck(
+        version=VERSION, team=team, paste=paste, validator_errors=tuple(errors.split('; ')) if errors else (),
+    )
 
 
 # ---------- #240: free-text answer layout ----------
@@ -641,9 +667,13 @@ def freetext_text(task: dict[str, Any], ask: float | None, tokenizer: Tokenizer,
     inside = tokens_within(spans, prefix_len, len(text), 'answer')
     if len(inside) != mask_len:
         raise ValueError(f'answer: {len(inside)} tokens, not {mask_len}; {tokenizer.mask_token!r} is not one token')
-    slot = SlotSpan('answer', 'answer', prefix_len, len(text), inside[0], len(inside))
-    return InPlaceText(text, (slot,), part_tokens, freetext_version(example, chat), tail='',
-                       mode='freetext', answer_length=mask_len, answer_prefix=answer_prefix)
+    slot = SlotSpan(
+        path='answer', field='answer', start=prefix_len, end=len(text), first_token=inside[0], length=len(inside),
+    )
+    return InPlaceText(
+        text=text, slots=(slot,), part_tokens=part_tokens, version=freetext_version(example, chat), tail='',
+        mode='freetext', answer_length=mask_len, answer_prefix=answer_prefix,
+    )
 
 
 def freetext_training_target(task: dict[str, Any], ask: float | None, tokenizer: Tokenizer, limit: int, pad: str,

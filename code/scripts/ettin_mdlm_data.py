@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -89,9 +89,10 @@ _NPZ_COL_MAP: tuple[tuple[str, int, str], ...] = (
 )
 
 
-@dataclass(frozen=True)
-class EttinScaleSpec:
+class EttinScaleSpec(BaseModel):
     """Pinned Hugging Face Hub revision and default training recipe for one Ettin encoder scale."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     scale: str
     repo: str
@@ -144,9 +145,10 @@ ETTIN_SCALES: dict[str, EttinScaleSpec] = {
 }
 
 
-@dataclass(frozen=True)
-class EttinBatch:
+class EttinBatch(BaseModel):
     """Fixed-width minibatch ready for Ettin MDLM loss."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     input_ids: torch.Tensor       # [B, L] int64 clean target token IDs
     labels: torch.Tensor          # [B, L] int64 (-100 outside the 324 slot tokens)
@@ -163,20 +165,20 @@ class EttinBatch:
         if self.input_ids.device.type != 'cpu' or not torch.cuda.is_available():
             return self
         return EttinBatch(
-            self.input_ids.pin_memory(),
-            self.labels.pin_memory(),
-            self.attention_mask.pin_memory(),
-            self.slot_pad_mask.pin_memory(),
+            input_ids=self.input_ids.pin_memory(),
+            labels=self.labels.pin_memory(),
+            attention_mask=self.attention_mask.pin_memory(),
+            slot_pad_mask=self.slot_pad_mask.pin_memory(),
             all_unpadded=self.all_unpadded,
         )
 
     def to(self, device: str | torch.device, *, non_blocking: bool = False) -> EttinBatch:
         nb = bool(non_blocking)
         return EttinBatch(
-            self.input_ids.to(device, non_blocking=nb),
-            self.labels.to(device, non_blocking=nb),
-            self.attention_mask.to(device, non_blocking=nb),
-            self.slot_pad_mask.to(device, non_blocking=nb),
+            input_ids=self.input_ids.to(device, non_blocking=nb),
+            labels=self.labels.to(device, non_blocking=nb),
+            attention_mask=self.attention_mask.to(device, non_blocking=nb),
+            slot_pad_mask=self.slot_pad_mask.to(device, non_blocking=nb),
             all_unpadded=self.all_unpadded,
         )
 
@@ -190,10 +192,10 @@ class EttinBatch:
     ) -> EttinBatch:
         """Return rows `[start:end]` of this batch, optionally moved to `device`."""
         sliced = EttinBatch(
-            self.input_ids[start:end],
-            self.labels[start:end],
-            self.attention_mask[start:end],
-            self.slot_pad_mask[start:end],
+            input_ids=self.input_ids[start:end],
+            labels=self.labels[start:end],
+            attention_mask=self.attention_mask[start:end],
+            slot_pad_mask=self.slot_pad_mask[start:end],
             all_unpadded=self.all_unpadded,
         )
         return sliced.to(device, non_blocking=non_blocking) if device is not None else sliced
@@ -299,9 +301,10 @@ def _verify_fixed_width_headers(
     return ref_built, ref_ids, ref_ids[:prefix_end].copy(), ask_prefixes, prefix_end
 
 
-@dataclass(frozen=True)
-class _SlotRecord:
+class _SlotRecord(BaseModel):
     """Parsed slot metadata built once per `EttinFastBatcher` so callers never parse slot-path strings."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     slot: diffusion_text.SlotSpan
     mon_idx: int
@@ -607,13 +610,25 @@ class EttinFastBatcher:
             attention_mask.fill_(1)
             slot_pad_mask = torch.empty((batch_size, self.seq_len), dtype=torch.bool, pin_memory=True)
             torch.logical_and(labels != -100, input_ids == self.pad_id, out=slot_pad_mask)
-            return EttinBatch(input_ids, labels, attention_mask, slot_pad_mask, all_unpadded=True)
+            return EttinBatch(
+                input_ids=input_ids,
+                labels=labels,
+                attention_mask=attention_mask,
+                slot_pad_mask=slot_pad_mask,
+                all_unpadded=True,
+            )
         input_ids = torch.from_numpy(ids)
         labels = torch.full((batch_size, self.seq_len), -100, dtype=torch.long)
         labels[:, slot_idx_t] = input_ids[:, slot_idx_t]
         attention_mask = torch.ones((batch_size, self.seq_len), dtype=torch.long)
         slot_pad_mask = (labels != -100) & (input_ids == self.pad_id)
-        return EttinBatch(input_ids, labels, attention_mask, slot_pad_mask, all_unpadded=True)
+        return EttinBatch(
+            input_ids=input_ids,
+            labels=labels,
+            attention_mask=attention_mask,
+            slot_pad_mask=slot_pad_mask,
+            all_unpadded=True,
+        )
 
     def assemble(
         self,

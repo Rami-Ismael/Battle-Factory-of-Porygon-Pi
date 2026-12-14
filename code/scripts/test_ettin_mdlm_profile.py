@@ -346,9 +346,11 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
             '--train-batch-sweep', '2,4,4:2',
         ])
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = eprof.config_from_args(args)
-            cfg = eprof.replace(
-                cfg, out_dir=tmp, global_attn_every_n_layers=None, train_warmup_steps=1, train_timing_steps=1,
+            cfg = eprof.config_from_args(args).with_updates(
+                out_dir=tmp,
+                global_attn_every_n_layers=None,
+                train_warmup_steps=1,
+                train_timing_steps=1,
             )
             receipt = eprof.run_profile(cfg, model=model, tokenizer=tok, dataset=ds)
             md = (Path(tmp) / 'profile_summary.md').read_text()
@@ -1152,7 +1154,7 @@ class DiagnosticProfilerCliTest(unittest.TestCase):
             '--legality-teams', '2', '--legality-steps', '2', '--profile-decode-steps', '2',
         ])
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = eprof.replace(eprof.config_from_args(args), out_dir=tmp, global_attn_every_n_layers=None)
+            cfg = eprof.config_from_args(args).with_updates(out_dir=tmp, global_attn_every_n_layers=None)
             receipt = eprof.run_profile(cfg, model=model, tokenizer=tok, dataset=ds, validate_fn=lambda _p: None)
         self.assertEqual(receipt['phases']['guided_legality']['decoding_order'], 'confidence')
         self.assertEqual(receipt['phases']['unguided_legality']['decoding_order'], 'random')
@@ -1168,7 +1170,7 @@ class WeightsModeSweepTest(unittest.TestCase):
             global_attn_every_n_layers=None, train_warmup_steps=1, train_timing_steps=1, train_profile_steps=1,
             ce_chunk_tokens=16, phases=(), auto_batch=False, smoke=True, top_n=5,
         )
-        return eprof.replace(base, **overrides)
+        return base.with_updates(**overrides)
 
     def _capture_variant_steps(self) -> tuple[list[dict[str, Any]], Any]:
         """Patch `_make_variant_step` to record the model, precision, EMA and objective each arm trains with."""

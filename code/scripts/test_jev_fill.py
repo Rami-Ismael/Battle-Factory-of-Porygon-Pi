@@ -45,8 +45,8 @@ class ItemMaskTest(unittest.TestCase):
         self.assertEqual(set(state), {'format', 'rules', 'meta', 'team', 'asking_about'})
         self.assertEqual(state['meta'], META)
         question = next(iter(chooser.requests[0]['questions'].values()))
-        self.assertEqual(question['type'], 'choice')
-        self.assertTrue(all(set(d) == {'effect'} and d['effect'] for d in question['criteria'].values()))
+        self.assertEqual(question.type, 'choice')
+        self.assertTrue(all(set(d) == {'effect'} and d['effect'] for d in question.criteria.values()))
 
     def test_no_two_slots_get_the_same_item(self):
         team, _ = J.fill_mask(item_mask(6), J.FakeChooser(3), META)

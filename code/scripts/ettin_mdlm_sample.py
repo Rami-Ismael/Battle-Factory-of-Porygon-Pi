@@ -24,7 +24,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -261,9 +261,10 @@ def _build_stage1_mask(
     return mask
 
 
-@dataclass(frozen=True)
-class SampleResult:
+class SampleResult(BaseModel):
     """Output of confidence-order sampling with per-slot commit-order diagnostics."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     ids: torch.Tensor             # [B, L] int64 filled token IDs
     slot_indices: torch.Tensor    # [S] int64 slot token positions

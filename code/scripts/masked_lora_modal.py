@@ -39,6 +39,7 @@ IMAGE_PACKAGES: tuple[str, ...] = (
     'safetensors==0.8.0',
     'numpy==2.4.6',
     'huggingface_hub==0.36.2',
+    'pydantic>=2.0',
     'wandb==0.31.2',
 )
 

@@ -13,7 +13,6 @@ import json
 import math
 import tempfile
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -172,7 +171,7 @@ class SamplerSettingTest(unittest.TestCase):
         slots = torch.tensor([1, 2])
         model = ContextModel()
         for kwargs in ({'masks_left': 'at_most_linear'}, {'block_length': 256}):
-            setting = replace(MS.SHARED_SAMPLER, **kwargs)
+            setting = MS.SHARED_SAMPLER.with_updates(**kwargs)
             with self.assertRaises(NotImplementedError, msg=str(kwargs)):
                 B.fill(model, x, slots, MASK_ID, setting=setting)
 
@@ -253,9 +252,9 @@ class TokenIdenticalDefaultTest(unittest.TestCase):
             self.assertTrue(torch.equal(got, ref), key)
             # Confirm 128 steps actually differs from 32 steps and per_mask on this 200-mask canvas.
             steps_32 = B.fill(forward, x, slots, MASK_ID, generator=torch.Generator().manual_seed(2026),
-                              setting=replace(c.sampler, steps=32))
+                              setting=c.sampler.with_updates(steps=32))
             steps_pm = B.fill(forward, x, slots, MASK_ID, generator=torch.Generator().manual_seed(2026),
-                              setting=replace(c.sampler, steps='per_mask'))
+                              setting=c.sampler.with_updates(steps='per_mask'))
             self.assertFalse(torch.equal(got, steps_32), key)
             self.assertFalse(torch.equal(got, steps_pm), key)
 
@@ -264,7 +263,7 @@ class TokenIdenticalDefaultTest(unittest.TestCase):
         x = torch.tensor([[3, MASK_ID, MASK_ID, 4, 5, MASK_ID, MASK_ID, MASK_ID, 6]])
         model = ContextModel(shifted=False)
         ref = reference_shared_fill(model, x, slots, MASK_ID, len(slots), 0.0)
-        got = B.fill(model, x, slots, MASK_ID, setting=replace(MS.SHARED_SAMPLER, steps='per_mask', temperature=0.0))
+        got = B.fill(model, x, slots, MASK_ID, setting=MS.SHARED_SAMPLER.with_updates(steps='per_mask', temperature=0.0))
         self.assertTrue(torch.equal(got, ref))
 
     def test_inplace_prompt_grid_fill_is_token_identical_under_default_sampler(self):
@@ -355,7 +354,7 @@ class RecordedSamplerSettingTest(unittest.TestCase):
     def test_sampler_checks_results_record_sampler_setting(self):
         candidate = C.candidate_by_key('qwen3')
         canvas = {'candidate': B.candidate_info(candidate), 'family': B.FAMILY[candidate.key], 'slots': [1, 2]}
-        setting = replace(candidate.sampler, steps=16, temperature=0.0)
+        setting = candidate.sampler.with_updates(steps=16, temperature=0.0)
         result = S._fill_result('ours, logits scored at all', canvas, 16, [[1, 2, 3]], lambda ids: str(ids), 0.1,
                                 sampler_setting=setting, scope='all')
         self.assertEqual(result['sampler_setting'], setting.to_dict())
@@ -392,7 +391,7 @@ class ResumeProvenanceGuardTest(unittest.TestCase):
                                       expected_sampler=qwen), {'slots': [1]})
             with self.assertRaises(ValueError):
                 B.ladder(Path(d), 'qwen3', lambda _: 0, batches=[1], scopes=['slots'],
-                         expected_sampler=replace(qwen, steps=64))
+                         expected_sampler=qwen.with_updates(steps=64))
             # Pre-#392 cached file without sampler_setting is checked by steps/temperature too.
             path.write_text(json.dumps({'status': 'fits', 'family': 'a2d', 'steps': 128, 'temperature': 1.0,
                                         'candidate': {'start_token': False}}))
@@ -400,7 +399,7 @@ class ResumeProvenanceGuardTest(unittest.TestCase):
                                       expected_sampler=qwen), {'slots': [1]})
             with self.assertRaises(ValueError):
                 B.ladder(Path(d), 'qwen3', lambda _: 0, batches=[1], scopes=['slots'],
-                         expected_sampler=replace(qwen, steps=64))
+                         expected_sampler=qwen.with_updates(steps=64))
             # DiffuLLaMA legacy redraw without candidate.start_token matches 806-token canvas and refuses 805-token one.
             llama = C.candidate_by_key('diffullama').sampler
             lpath = B.result_path(Path(d), 'diffullama', 'slots', 1)
@@ -422,28 +421,28 @@ class ResumeProvenanceGuardTest(unittest.TestCase):
             meta_path.write_text(json.dumps(G.run_meta(PROMPT, candidate, TASKS[:1], tasks_sha256='0' * 64)))
             G.check_run_meta(meta_path, candidate.sampler, candidate.sampler.right_shift)
             with self.assertRaises(ValueError):
-                G.check_run_meta(meta_path, replace(candidate.sampler, steps='per_mask'), candidate.sampler.right_shift)
+                G.check_run_meta(meta_path, candidate.sampler.with_updates(steps='per_mask'), candidate.sampler.right_shift)
             # Legacy run.json without sampler_setting also refuses a mismatched sampler.
             legacy = json.loads(meta_path.read_text())
             del legacy['sampler_setting']
             meta_path.write_text(json.dumps(legacy))
             G.check_run_meta(meta_path, candidate.sampler, candidate.sampler.right_shift)
             with self.assertRaises(ValueError):
-                G.check_run_meta(meta_path, replace(candidate.sampler, temperature=0.0), candidate.sampler.right_shift)
+                G.check_run_meta(meta_path, candidate.sampler.with_updates(temperature=0.0), candidate.sampler.right_shift)
             # Existing fills.jsonl rows without run.json are also checked.
             fills_path = Path(d) / 'fills.jsonl'
             fills_path.write_text(json.dumps({'id': 'a1', 'sampler_setting': candidate.sampler.to_dict()}) + '\n')
             G.check_existing_rows((fills_path,), candidate.sampler, candidate.sampler.right_shift,
                                   candidate.sampler.start_token)
             with self.assertRaises(ValueError):
-                G.check_existing_rows((fills_path,), replace(candidate.sampler, steps='per_mask'),
+                G.check_existing_rows((fills_path,), candidate.sampler.with_updates(steps='per_mask'),
                                       candidate.sampler.right_shift, candidate.sampler.start_token)
             # Legacy fills.jsonl row without sampler_setting refuses non-default sampler.
             fills_path.write_text(json.dumps({'id': 'a1'}) + '\n')
             G.check_existing_rows((fills_path,), candidate.sampler, candidate.sampler.right_shift,
                                   candidate.sampler.start_token)
             with self.assertRaises(ValueError):
-                G.check_existing_rows((fills_path,), replace(candidate.sampler, temperature=0.0),
+                G.check_existing_rows((fills_path,), candidate.sampler.with_updates(temperature=0.0),
                                       candidate.sampler.right_shift, candidate.sampler.start_token)
 
     def test_copy_and_dream_resume_refuse_mismatched_settings_and_do_not_mislabel(self):

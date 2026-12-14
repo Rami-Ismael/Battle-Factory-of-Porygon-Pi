@@ -19,8 +19,9 @@ Pure Python (no torch import), so count_masked_diffusion_text and CPU tests stay
 """
 import math
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, field_validator
 
 FILL_ORDERS = ('confidence',)
 MASKS_LEFT = ('exact_linear', 'at_most_linear')
@@ -49,8 +50,9 @@ def _normalize_temperature(temperature: Any) -> float:
     return value
 
 
-@dataclass(frozen=True)
-class SamplerSetting:
+class SamplerSetting(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     name: str = 'shared'
     fill_order: FillOrder = 'confidence'
     masks_left: MasksLeft = 'exact_linear'
@@ -61,21 +63,37 @@ class SamplerSetting:
     right_shift: bool = False
     start_token: bool = False
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError(f'name must be a non-empty string, got {self.name!r}')
-        if self.fill_order not in FILL_ORDERS:
-            raise ValueError(f'fill_order must be one of {FILL_ORDERS}, got {self.fill_order!r}')
-        if self.masks_left not in MASKS_LEFT:
-            raise ValueError(f'masks_left must be one of {MASKS_LEFT}, got {self.masks_left!r}')
-        _validate_steps(self.steps)
-        object.__setattr__(self, 'temperature', _normalize_temperature(self.temperature))
-        if self.top_p is not None:
-            raise ValueError(f'top_p must be None (off), got {self.top_p!r}')
-        if self.block_length is not None and not _is_positive_int(self.block_length):
-            raise ValueError(f'block_length must be None or a positive int, got {self.block_length!r}')
-        if not isinstance(self.right_shift, bool) or not isinstance(self.start_token, bool):
+    @field_validator('name', mode='after')
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError(f'name must be a non-empty string, got {value!r}')
+        return value
+
+    @field_validator('steps', mode='before')
+    @classmethod
+    def _validate_steps_field(cls, value: Any) -> Any:
+        _validate_steps(value)
+        return value
+
+    @field_validator('temperature', mode='before')
+    @classmethod
+    def _validate_temperature_field(cls, value: Any) -> float:
+        return _normalize_temperature(value)
+
+    @field_validator('block_length', mode='before')
+    @classmethod
+    def _validate_block_length_field(cls, value: Any) -> int | None:
+        if value is not None and not _is_positive_int(value):
+            raise ValueError(f'block_length must be None or a positive int, got {value!r}')
+        return value
+
+    @field_validator('right_shift', 'start_token', mode='before')
+    @classmethod
+    def _validate_bool_flags(cls, value: Any) -> bool:
+        if not isinstance(value, bool):
             raise ValueError('right_shift and start_token must be bool')
+        return value
 
     def step_count(self, mask_count: int) -> int:
         """Concrete step count for a canvas with mask_count masked positions."""
@@ -84,11 +102,15 @@ class SamplerSetting:
         return mask_count if self.steps == PER_MASK_STEPS else self.steps
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return self.model_dump()
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> 'SamplerSetting':
-        return cls(**data)
+        return cls.model_validate(data)
+
+    def with_updates(self, **updates: Any) -> 'SamplerSetting':
+        """Return a new validated `SamplerSetting` with `updates` applied."""
+        return type(self).model_validate({**self.model_dump(), **updates})
 
 
 SHARED_SAMPLER = SamplerSetting()
@@ -97,7 +119,7 @@ SAMPLERS: dict[str, SamplerSetting] = {'shared': SHARED_SAMPLER}
 
 def shared_sampler(*, right_shift: bool = False, start_token: bool = False) -> SamplerSetting:
     """Today's shared sampler with a candidate's own right-shift and start-token flags."""
-    return replace(SHARED_SAMPLER, right_shift=right_shift, start_token=start_token)
+    return SHARED_SAMPLER.with_updates(right_shift=right_shift, start_token=start_token)
 
 
 def resolve_sampler(base: SamplerSetting, name: str | None = None) -> SamplerSetting:
@@ -106,4 +128,4 @@ def resolve_sampler(base: SamplerSetting, name: str | None = None) -> SamplerSet
         return base
     if name not in SAMPLERS:
         raise ValueError(f'unknown sampler {name!r}; expected one of {sorted(SAMPLERS)}')
-    return replace(SAMPLERS[name], right_shift=base.right_shift, start_token=base.start_token)
+    return SAMPLERS[name].with_updates(right_shift=base.right_shift, start_token=base.start_token)

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from typing import Any
 
 BEST_METRICS: tuple[str, ...] = (
@@ -29,9 +29,10 @@ STOP_METRICS: tuple[str, ...] = ('val_loss', 'val_unweighted_ce')
 ILLEGAL_SHARE_METRICS: frozenset[str] = frozenset({'unguided_illegal_share', 'guided_illegal_share'})
 
 
-@dataclass(frozen=True)
-class StepDecision:
+class StepDecision(BaseModel):
     """Outcome of observing one epoch's validation and legality metrics."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     is_best: bool
     should_stop: bool

@@ -29,7 +29,7 @@ import math
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, replace
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -125,9 +125,10 @@ def _deterministic_order_permutations(
     return perms.to(device=device)
 
 
-@dataclass(frozen=True)
-class RunConfig:
+class RunConfig(BaseModel):
     """Full configuration for one `#566` training or preflight run."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     arm: str = 'net84_atomic_shuffled_moves'
     table_path: str = ''
@@ -180,6 +181,10 @@ class RunConfig:
 
     def effective_run_name(self) -> str:
         return self.run_name.strip() or self.arm
+
+    def with_updates(self, **updates: Any) -> RunConfig:
+        """Return a new validated `RunConfig` with `updates` applied."""
+        return type(self).model_validate({**self.model_dump(), **updates})
 
     def effective_reader_name(self) -> str:
         if self.reader_name.strip():
@@ -260,8 +265,9 @@ def prepare_noisy_asks(
 # Unified Loss (Atomic 6-Head, BPE 50k 1-Head, Atomic Union 1-Head)
 # ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class StepLossOut:
+class StepLossOut(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
+
     loss: torch.Tensor
     weighted_nll_sum: float
     eligible_count: int
@@ -292,7 +298,7 @@ def atomic6_elbo_loss(
     n_masked = int(masked.sum().item())
     if n_masked == 0:
         zero = torch.zeros((), device=device, dtype=torch.float32, requires_grad=True)
-        return StepLossOut(zero, 0.0, eligible, 0, 0.0)
+        return StepLossOut(loss=zero, weighted_nll_sum=0.0, eligible_count=eligible, masked_count=0, unweighted_ce_sum=0.0)
 
     x_in = x_clean.masked_fill(masked, 0)
     with _amp_ctx(device, use_amp_bf16):
@@ -346,7 +352,7 @@ def single_head_elbo_loss(
     n_masked = int(masked.sum().item())
     if n_masked == 0:
         zero = torch.zeros((), device=device, dtype=torch.float32, requires_grad=True)
-        return StepLossOut(zero, 0.0, eligible, 0, 0.0)
+        return StepLossOut(loss=zero, weighted_nll_sum=0.0, eligible_count=eligible, masked_count=0, unweighted_ce_sum=0.0)
 
     x_in = torch.where(masked, torch.full_like(x_clean, int(mask_id)), x_clean)
     with _amp_ctx(device, use_amp_bf16):
@@ -1524,7 +1530,7 @@ def run_preflight(cfg: RunConfig) -> dict[str, Any]:
         la = encoder.bpe_batcher.length_audit(all_rows)
         probes['coverage'] = {
             'passed': la.exceeding_max_seq_len == 0,
-            **asdict(la),
+            **la.model_dump(),
             'eos_token': encoder.bpe_batcher.eos_token,
             'eos_id': encoder.bpe_batcher.eos_id,
             'mask_id': encoder.bpe_batcher.mask_id,
@@ -1765,7 +1771,7 @@ def _resolve_train_batches(
         )
     if cfg.global_batch % micro_batch != 0:
         raise ValueError(f'micro_batch={micro_batch} must divide global_batch={cfg.global_batch}')
-    return replace(cfg, micro_batch=micro_batch, val_batch=val_batch, legality_batch=legality_batch), vram_autotune
+    return cfg.with_updates(micro_batch=micro_batch, val_batch=val_batch, legality_batch=legality_batch), vram_autotune
 
 
 def _resume_provenance(cfg: RunConfig) -> dict[str, Any]:
@@ -2043,7 +2049,7 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
     )
 
     run_config_dict = {
-        **asdict(cfg),
+        **cfg.model_dump(),
         'reader_name': reader_name,
         'model_meta': model_meta,
         'table_sha256': data['sha256'],
