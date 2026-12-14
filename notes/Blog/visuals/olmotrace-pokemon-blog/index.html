@@ -621,6 +621,50 @@
           <li>When <strong>OLMo 2 32B</strong> <em>did</em> break free of the prompt (<code>30</code> parsed non-exemplar attempts across its 80 tasks), <strong><code>29</code> of <code>30</code> (<code>96.7%</code>) failed legality</strong>. Its unprompted species picks skewed <strong><code>3.2×</code> higher</strong> in median OLMo 2 pretraining frequency (<code>149,421</code> vs. <code>46,982</code>), with <strong><code>57%</code> from Generation 1</strong> and <strong><code>0%</code> from Generations 8–9</strong>.</li>
         </ul>
       </div>
+
+      <div class="col-text" style="margin-top:28px">
+        <h3>Watching abilities emerge (and regress) across pretraining checkpoints</h3>
+        <p>Because OLMo releases intermediate pretraining checkpoints from <code>0B</code> to over <code>6,000B</code> tokens, we can watch how Showdown formatting, Pokémon factual knowledge, and team legality evolve over training rather than judging only the final weights:</p>
+        <ul>
+          <li><strong>Format syntax snaps on almost immediately:</strong> By just <code>21B–26B</code> tokens—less than <code>1%</code> of training—<code>OLMo 2 1B</code> and <code>OLMo 2 7B</code> jump from <code>0%</code> to <code>90%–95%</code> parseable Showdown pastes, even while their legality is still <code>0%</code>.</li>
+          <li><strong>Factual Pokémon knowledge climbs smoothly with scale and tokens:</strong> Multiple-choice Pokémon knowledge (species → type, ability, and move) rises steadily from <code>10%–14%</code> near-random baseline at step 0 up to <strong><code>73.9%</code></strong> for <code>OLMo 3 7B</code> at <code>5,930B</code> tokens (the end of Stage 1 web pretraining), outscoring even <code>OLMo 2 32B</code> (<code>68.7%</code>).</li>
+          <li><strong>Mid-training annealing trades Pokémon facts for prompt copying:</strong> Between <code>5,930B</code> (Stage 1 end) and <code>6,080B</code> (<code>main</code> final), <code>OLMo 3 7B</code>'s Pokémon factual accuracy drops <strong><code>−12.4</code> percentage points</strong> (<code>73.9% → 61.5%</code>) and Regulation F legality drops from <code>50.0%</code> to <code>30.0%</code>—while its Regulation M-B prompt-copying legality climbs from <code>55.0%</code> to <code>67.5%</code>.</li>
+        </ul>
+      </div>
+
+      <figure class="fig l-page" id="figTraj">
+        <div class="fig-frame">
+          <div class="fig-head">
+            <div>
+              <p class="fig-title"><span class="fig-n">Figure 2B</span>Performance across pretraining checkpoints (0B → 6,357B tokens)</p>
+              <p class="panel-sub" id="trajSub" style="margin:4px 0 0">Switch metric or format to trace how each OLMo model changes over pretraining. Drag the slider below to zoom into early checkpoints.</p>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+              <div class="seg" role="group" aria-label="Checkpoint trajectory metric">
+                <button type="button" data-tmetric="legal" aria-pressed="true">Legality</button>
+                <button type="button" data-tmetric="mc" aria-pressed="false">Pokémon facts</button>
+                <button type="button" data-tmetric="parse" aria-pressed="false">Parse rate</button>
+                <button type="button" data-tmetric="wr" aria-pressed="false">Win rate</button>
+              </div>
+              <div class="seg" role="group" aria-label="Checkpoint trajectory format" id="trajFmtSeg">
+                <button type="button" data-tfmt="regmb" aria-pressed="true">Reg M-B</button>
+                <button type="button" data-tfmt="regf" aria-pressed="false">Reg F</button>
+              </div>
+            </div>
+          </div>
+          <div class="fig-body">
+            <div class="keys" style="margin-bottom:10px">
+              <span><i class="sw" style="background:var(--muted)"></i>OLMo 2 1B (9 ckpts)</span>
+              <span><i class="sw" style="background:var(--o2)"></i>OLMo 2 7B (9 ckpts)</span>
+              <span><i class="sw" style="background:var(--gold)"></i>OLMo 2 13B (7 ckpts)</span>
+              <span><i class="sw" style="background:var(--o3)"></i>OLMo 3 7B (7 ckpts)</span>
+              <span><i class="sw" style="background:var(--bad);width:9px;height:9px;transform:rotate(45deg);border-radius:1px"></i>OLMo 2 32B final (6,357B)</span>
+            </div>
+            <div class="chart" id="chartTraj" style="height:340px" role="img" aria-label="Line chart of OLMo model performance across pretraining token checkpoints from 0B to 6,357B tokens"></div>
+            <p class="fig-cap" id="trajCap"></p>
+          </div>
+        </div>
+      </figure>
     </section>
 
     <!-- ===================== 3. HEROES ===================== -->
@@ -1493,6 +1537,122 @@ Timid Nature
       ]
     };
   }
+  /* ================= Figure 2B: Training checkpoints over tokens ================= */
+  var TRAJ = {"regmb":{"olmo2_1b":[{"tok":0.0,"rev":"stage1-step0-tokens0B","parse":0.0,"legal":0.0,"n_legal":0,"mc":14.0,"wr":null},{"tok":1.0,"rev":"stage1-step300-tokens1B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.2,"wr":null},{"tok":21.0,"rev":"stage1-step10000-tokens21B","parse":90.0,"legal":0.0,"n_legal":0,"mc":16.9,"wr":null},{"tok":49.0,"rev":"stage1-step23100-tokens49B","parse":77.5,"legal":2.5,"n_legal":1,"mc":19.1,"wr":46.9},{"tok":105.0,"rev":"stage1-step50000-tokens105B","parse":75.0,"legal":7.5,"n_legal":3,"mc":24.5,"wr":45.6},{"tok":504.0,"rev":"stage1-step240000-tokens504B","parse":92.5,"legal":17.5,"n_legal":7,"mc":32.2,"wr":44.6},{"tok":1007.0,"rev":"stage1-step480000-tokens1007B","parse":40.0,"legal":22.5,"n_legal":9,"mc":37.1,"wr":48.1},{"tok":4001.0,"rev":"stage1-step1907359-tokens4001B","parse":17.5,"legal":5.0,"n_legal":2,"mc":45.1,"wr":51.0},{"tok":4052.0,"rev":"main","parse":40.0,"legal":2.5,"n_legal":1,"mc":43.2,"wr":32.6}],"olmo2_7b":[{"tok":1.0,"rev":"stage1-step150-tokens1B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.4,"wr":null},{"tok":5.0,"rev":"stage1-step1000-tokens5B","parse":0.0,"legal":0.0,"n_legal":0,"mc":12.1,"wr":null},{"tok":26.0,"rev":"stage1-step6000-tokens26B","parse":95.0,"legal":0.0,"n_legal":0,"mc":14.5,"wr":null},{"tok":51.0,"rev":"stage1-step12000-tokens51B","parse":40.0,"legal":7.5,"n_legal":3,"mc":25.7,"wr":44.9},{"tok":101.0,"rev":"stage1-step24000-tokens101B","parse":60.0,"legal":22.5,"n_legal":9,"mc":34.6,"wr":46.0},{"tok":500.0,"rev":"stage1-step119000-tokens500B","parse":17.5,"legal":15.0,"n_legal":6,"mc":51.6,"wr":42.5},{"tok":999.0,"rev":"stage1-step238000-tokens999B","parse":35.0,"legal":22.5,"n_legal":9,"mc":49.8,"wr":49.4},{"tok":3896.0,"rev":"stage1-step928646-tokens3896B","parse":17.5,"legal":7.5,"n_legal":3,"mc":59.6,"wr":55.8},{"tok":3946.0,"rev":"main","parse":10.0,"legal":5.0,"n_legal":2,"mc":61.1,"wr":39.8}],"olmo2_13b":[{"tok":0.0,"rev":"stage1-step0-tokens0B","parse":0.0,"legal":0.0,"n_legal":0,"mc":12.4,"wr":null},{"tok":51.0,"rev":"stage1-step6000-tokens51B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.7,"wr":null},{"tok":504.0,"rev":"stage1-step60000-tokens504B","parse":22.5,"legal":22.5,"n_legal":9,"mc":55.0,"wr":44.4},{"tok":999.0,"rev":"stage1-step119000-tokens999B","parse":62.5,"legal":47.5,"n_legal":19,"mc":56.7,"wr":44.7},{"tok":1997.0,"rev":"stage1-step238000-tokens1997B","parse":77.5,"legal":35.0,"n_legal":14,"mc":58.7,"wr":44.2},{"tok":5001.0,"rev":"stage1-step596057-tokens5001B","parse":90.0,"legal":40.0,"n_legal":16,"mc":64.7,"wr":44.8},{"tok":5301.0,"rev":"main","parse":95.0,"legal":55.0,"n_legal":22,"mc":62.9,"wr":41.4}],"olmo3_7b":[{"tok":0.0,"rev":"stage1-step0","parse":0.0,"legal":0.0,"n_legal":0,"mc":11.8,"wr":null},{"tok":50.0,"rev":"stage1-step12000","parse":12.5,"legal":5.0,"n_legal":2,"mc":21.1,"wr":51.0},{"tok":500.0,"rev":"stage1-step119000","parse":22.5,"legal":15.0,"n_legal":6,"mc":58.2,"wr":52.0},{"tok":1000.0,"rev":"stage1-step238000","parse":37.5,"legal":22.5,"n_legal":9,"mc":61.5,"wr":49.4},{"tok":3000.0,"rev":"stage1-step715000","parse":57.5,"legal":27.5,"n_legal":11,"mc":65.0,"wr":48.0},{"tok":5930.0,"rev":"stage1-step1413814","parse":100.0,"legal":55.0,"n_legal":22,"mc":73.9,"wr":45.6},{"tok":6080.0,"rev":"main","parse":95.0,"legal":67.5,"n_legal":27,"mc":61.5,"wr":44.2}],"olmo2_32b":[{"tok":6357.0,"rev":"main","parse":100.0,"legal":37.5,"n_legal":15,"mc":68.7,"wr":46.8}]},"regf":{"olmo2_1b":[{"tok":0.0,"rev":"stage1-step0-tokens0B","parse":0.0,"legal":0.0,"n_legal":0,"mc":14.0,"wr":null},{"tok":1.0,"rev":"stage1-step300-tokens1B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.2,"wr":null},{"tok":21.0,"rev":"stage1-step10000-tokens21B","parse":92.5,"legal":0.0,"n_legal":0,"mc":16.9,"wr":null},{"tok":49.0,"rev":"stage1-step23100-tokens49B","parse":85.0,"legal":0.0,"n_legal":0,"mc":19.1,"wr":null},{"tok":105.0,"rev":"stage1-step50000-tokens105B","parse":92.5,"legal":5.0,"n_legal":2,"mc":24.5,"wr":54.0},{"tok":504.0,"rev":"stage1-step240000-tokens504B","parse":100.0,"legal":10.0,"n_legal":4,"mc":32.2,"wr":44.0},{"tok":1007.0,"rev":"stage1-step480000-tokens1007B","parse":90.0,"legal":25.0,"n_legal":10,"mc":37.1,"wr":46.8},{"tok":4001.0,"rev":"stage1-step1907359-tokens4001B","parse":20.0,"legal":2.5,"n_legal":1,"mc":45.1,"wr":40.0},{"tok":4052.0,"rev":"main","parse":65.0,"legal":12.5,"n_legal":5,"mc":43.2,"wr":50.0}],"olmo2_7b":[{"tok":1.0,"rev":"stage1-step150-tokens1B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.4,"wr":null},{"tok":5.0,"rev":"stage1-step1000-tokens5B","parse":0.0,"legal":0.0,"n_legal":0,"mc":12.1,"wr":null},{"tok":26.0,"rev":"stage1-step6000-tokens26B","parse":92.5,"legal":0.0,"n_legal":0,"mc":14.5,"wr":null},{"tok":51.0,"rev":"stage1-step12000-tokens51B","parse":82.5,"legal":0.0,"n_legal":0,"mc":25.7,"wr":null},{"tok":101.0,"rev":"stage1-step24000-tokens101B","parse":67.5,"legal":2.5,"n_legal":1,"mc":34.6,"wr":32.0},{"tok":500.0,"rev":"stage1-step119000-tokens500B","parse":10.0,"legal":2.5,"n_legal":1,"mc":51.6,"wr":56.0},{"tok":999.0,"rev":"stage1-step238000-tokens999B","parse":52.5,"legal":25.0,"n_legal":10,"mc":49.8,"wr":51.2},{"tok":3896.0,"rev":"stage1-step928646-tokens3896B","parse":47.5,"legal":15.0,"n_legal":6,"mc":59.6,"wr":49.0},{"tok":3946.0,"rev":"main","parse":60.0,"legal":25.0,"n_legal":10,"mc":61.1,"wr":51.8}],"olmo2_13b":[{"tok":0.0,"rev":"stage1-step0-tokens0B","parse":0.0,"legal":0.0,"n_legal":0,"mc":12.4,"wr":null},{"tok":51.0,"rev":"stage1-step6000-tokens51B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.7,"wr":null},{"tok":504.0,"rev":"stage1-step60000-tokens504B","parse":22.5,"legal":12.5,"n_legal":5,"mc":55.0,"wr":51.2},{"tok":999.0,"rev":"stage1-step119000-tokens999B","parse":55.0,"legal":17.5,"n_legal":7,"mc":56.7,"wr":44.9},{"tok":1997.0,"rev":"stage1-step238000-tokens1997B","parse":60.0,"legal":17.5,"n_legal":7,"mc":58.7,"wr":52.9},{"tok":5001.0,"rev":"stage1-step596057-tokens5001B","parse":100.0,"legal":32.5,"n_legal":13,"mc":64.7,"wr":51.2},{"tok":5301.0,"rev":"main","parse":97.5,"legal":32.5,"n_legal":13,"mc":62.9,"wr":51.2}],"olmo3_7b":[{"tok":0.0,"rev":"stage1-step0","parse":0.0,"legal":0.0,"n_legal":0,"mc":11.8,"wr":null},{"tok":50.0,"rev":"stage1-step12000","parse":37.5,"legal":7.5,"n_legal":3,"mc":21.1,"wr":56.7},{"tok":500.0,"rev":"stage1-step119000","parse":5.0,"legal":0.0,"n_legal":0,"mc":58.2,"wr":null},{"tok":1000.0,"rev":"stage1-step238000","parse":10.0,"legal":7.5,"n_legal":3,"mc":61.5,"wr":50.0},{"tok":3000.0,"rev":"stage1-step715000","parse":62.5,"legal":37.5,"n_legal":15,"mc":65.0,"wr":47.9},{"tok":5930.0,"rev":"stage1-step1413814","parse":100.0,"legal":50.0,"n_legal":20,"mc":73.9,"wr":48.8},{"tok":6080.0,"rev":"main","parse":70.0,"legal":30.0,"n_legal":12,"mc":61.5,"wr":50.8}],"olmo2_32b":[{"tok":6357.0,"rev":"main","parse":100.0,"legal":72.5,"n_legal":29,"mc":68.7,"wr":49.5}]}};
+  var tMetric = "legal";
+  var tFmt = "regmb";
+  var tMetricBtns = Array.prototype.slice.call(document.querySelectorAll("[data-tmetric]"));
+  var tFmtBtns = Array.prototype.slice.call(document.querySelectorAll("[data-tfmt]"));
+  var trajFmtSeg = document.getElementById("trajFmtSeg");
+  var trajCap = document.getElementById("trajCap");
+
+  function updateTrajText() {
+    trajFmtSeg.style.opacity = tMetric === "mc" ? "0.45" : "1";
+    if (tMetric === "legal") {
+      trajCap.innerHTML = tFmt === "regmb"
+        ? "<b>Regulation M-B legality over pretraining.</b> OLMo 3 7B rises steadily to 67.5% at 6,080B tokens (and OLMo 2 13B to 55.0%), while OLMo 2 1B and 7B peak near 1,000B tokens before dipping late in Stage 1."
+        : "<b>Regulation F legality over pretraining.</b> OLMo 3 7B climbs to 50.0% at the end of Stage 1 (5,930B tokens) before dipping to 30.0% after Stage 2 mid-training; OLMo 2 32B final leads at 72.5%.";
+    } else if (tMetric === "mc") {
+      trajCap.innerHTML = "<b>Pokémon factual knowledge (Probe 1B multiple-choice accuracy across 300 species).</b> Climbs smoothly with pretraining tokens across every model, reaching 73.9% for OLMo 3 7B at 5,930B tokens before Stage 2 mid-training drops it by −12.4 pp to 61.5%.";
+    } else if (tMetric === "parse") {
+      trajCap.innerHTML = "<b>Showdown paste parse rate.</b> Even 1B and 7B checkpoints learn raw Showdown text syntax by 21B–26B tokens (90%–95% parseable) long before they can satisfy the 17 competitive legality rules.";
+    } else {
+      trajCap.innerHTML = tFmt === "regmb"
+        ? "<b>Ground-truth Rust Foul Play win rate (Reg M-B, <code>policy_id = 14</code>).</b> Only checkpoints with ≥1 legal team are plotted; because early legal fills are already exemplar copies into competitive 5-slot teams, win rate stays near 41%–52% once any legal team appears."
+        : "<b>Ground-truth Rust Foul Play win rate (Reg F, <code>policy_id = 1</code>).</b> Checkpoints with ≥1 legal team hover near 45%–55% against unranked <code>meta50_sample</code> across training.";
+    }
+  }
+
+  function buildTraj(p, w) {
+    var narrow = w < 520;
+    var bucket = TRAJ[tFmt];
+    var yLabel = tMetric === "legal" ? "Legality (%)" : (tMetric === "mc" ? "MC Accuracy (%)" : (tMetric === "parse" ? "Parse Rate (%)" : "Real Win Rate (%)"));
+    function ptsOf(mid) {
+      return bucket[mid]
+        .filter(function (d) { return d[tMetric] != null; })
+        .map(function (d) { return { value: [d.tok, d[tMetric]], meta: d }; });
+    }
+    var mods = [
+      { id: "olmo2_1b", name: "OLMo 2 1B", color: p.muted, dash: "dashed", sym: "circle" },
+      { id: "olmo2_7b", name: "OLMo 2 7B", color: p.o2, dash: "solid", sym: "circle" },
+      { id: "olmo2_13b", name: "OLMo 2 13B", color: p.gold, dash: "solid", sym: "rect" },
+      { id: "olmo3_7b", name: "OLMo 3 7B", color: p.o3, dash: "solid", sym: "circle" }
+    ];
+    var series = mods.map(function (m) {
+      return {
+        name: m.name,
+        type: "line",
+        smooth: false,
+        symbol: m.sym,
+        symbolSize: 7,
+        lineStyle: { width: m.id === "olmo3_7b" ? 2.6 : 2, color: m.color, type: m.dash },
+        itemStyle: { color: m.color, borderColor: p.paper, borderWidth: 1.5 },
+        emphasis: { focus: "series" },
+        data: ptsOf(m.id)
+      };
+    });
+    series.push({
+      name: "OLMo 2 32B final",
+      type: "scatter",
+      symbol: "diamond",
+      symbolSize: 13,
+      z: 8,
+      itemStyle: { color: p.bad, borderColor: p.paper, borderWidth: 1.5 },
+      emphasis: { focus: "series" },
+      data: ptsOf("olmo2_32b")
+    });
+    return {
+      animation: !REDUCED, animationDuration: 450,
+      grid: { left: narrow ? 44 : 54, right: 18, top: 18, bottom: 72 },
+      tooltip: Object.assign(tooltipBase(p), {
+        trigger: "item",
+        formatter: function (x) {
+          var d = x.data.meta;
+          var s = "<b>" + x.seriesName + "</b><br>" +
+            "Tokens: <b>" + d.tok.toLocaleString() + "B</b> (" + esc(d.rev) + ")<br>" +
+            yLabel + ": <b>" + d[tMetric].toFixed(1) + "%</b>";
+          if (tMetric === "legal") s += " (" + d.n_legal + "/40)";
+          if (d.wr != null && tMetric !== "wr") s += "<br>Real win rate: " + d.wr.toFixed(1) + "%";
+          return s;
+        }
+      }),
+      dataZoom: [
+        { type: "inside", xAxisIndex: 0 },
+        { type: "slider", xAxisIndex: 0, height: 18, bottom: 6, borderColor: p.rule, textStyle: { color: p.muted, fontSize: 10 } }
+      ],
+      xAxis: Object.assign(axisCommon(p), {
+        type: "value", min: 0, max: 6600,
+        name: "Pretraining tokens (billions)", nameLocation: "middle", nameGap: 24,
+        nameTextStyle: { color: p.muted, fontSize: 11 },
+        axisLabel: Object.assign(axisCommon(p).axisLabel, { formatter: function (v) { return v === 0 ? "0" : (v >= 1000 ? (v / 1000) + "T" : v + "B"); } })
+      }),
+      yAxis: Object.assign(axisCommon(p), {
+        type: "value", min: 0, max: tMetric === "parse" ? 100 : 80, interval: 20,
+        splitLine: { show: true, lineStyle: { color: p.rule, type: "dashed" } },
+        axisLabel: Object.assign(axisCommon(p).axisLabel, { formatter: "{value}%" })
+      }),
+      series: series
+    };
+  }
+  var redrawTraj = makeChart("chartTraj", buildTraj);
+  updateTrajText();
+  tMetricBtns.forEach(function (b) {
+    b.addEventListener("click", function () {
+      tMetric = b.dataset.tmetric;
+      tMetricBtns.forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+      updateTrajText();
+      redrawTraj();
+    });
+  });
+  tFmtBtns.forEach(function (b) {
+    b.addEventListener("click", function () {
+      tFmt = b.dataset.tfmt;
+      tFmtBtns.forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+      updateTrajText();
+      redrawTraj();
+    });
+  });
+
   makeChart("chartControl", buildControl);
 })();
 </script>
