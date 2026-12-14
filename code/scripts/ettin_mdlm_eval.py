@@ -33,9 +33,9 @@ import math
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import numpy as np
 import torch
@@ -820,19 +820,53 @@ def sort_task_moves_alphabetically(task: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _check_or_write_stage3_meta(meta_path: Path, expected: dict[str, Any]) -> None:
+class Stage3OrderKwargs(TypedDict):
+    """Keyword arguments forwarded to `sample_ettin_mdlm` for Stage 3 decoding orders."""
+
+    decoding_order: str
+    fixed_order: list[int] | None
+    stage1_local_indices: list[int] | None
+
+
+def _check_or_write_stage3_meta(
+    meta_path: Path,
+    expected: Mapping[str, Any],
+    *,
+    legacy_defaults: Mapping[str, Any] | None = None,
+) -> None:
     """Prevent resuming a Stage 3 JSONL directory from a different checkpoint or sampling config."""
     if meta_path.exists():
         prev = json.loads(meta_path.read_text())
-        mismatches = {
-            k: (prev.get(k), v)
-            for k, v in expected.items()
-            if prev.get(k) != v
-        }
+        mismatches: dict[str, tuple[Any, Any]] = {}
+        for k, v in expected.items():
+            if k in prev:
+                prev_val = prev[k]
+            elif legacy_defaults is not None and k in legacy_defaults:
+                prev_val = legacy_defaults[k]
+            else:
+                prev_val = None
+            if prev_val != v:
+                mismatches[k] = (prev_val, v)
         if mismatches:
             raise ValueError(f'Stage 3 resume metadata mismatch at {meta_path}: {mismatches}')
     else:
-        eckpt.atomic_write_json(meta_path, expected)
+        eckpt.atomic_write_json(meta_path, dict(expected))
+
+
+def _stage3_order_kwargs(batcher: edata.EttinFastBatcher, decoding_order: str) -> Stage3OrderKwargs:
+    """Return `fixed_order` / `stage1_local_indices` for full-canvas Stage 3 infilling."""
+    order = esample.validate_decoding_order(decoding_order)
+    fixed_order = esample.species_first_local_order(batcher) if order == 'species_first' else None
+    stage1_local = (
+        esample.species_local_indices(batcher)
+        if order in ('species_then_confidence', 'species_then_margin')
+        else None
+    )
+    return {
+        'decoding_order': order,
+        'fixed_order': fixed_order,
+        'stage1_local_indices': stage1_local,
+    }
 
 
 def _fill_one_mask_lab_task(
@@ -849,6 +883,7 @@ def _fill_one_mask_lab_task(
     steps: int,
     temperature: float,
     seed: int,
+    decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER,
 ) -> dict[str, Any]:
     built = diffusion_text.in_place_text(
         task, None, tokenizer, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK
@@ -863,10 +898,16 @@ def _fill_one_mask_lab_task(
     canvas = torch.tensor([ids], dtype=torch.long, device=device)
     mseed = ipg.mask_seed(seed, str(task['id']))
     gen = torch.Generator(device=device).manual_seed(mseed)
+    order_kw = _stage3_order_kwargs(batcher, decoding_order)
+    slot_arg = (
+        batcher.slot_indices
+        if order_kw['fixed_order'] is not None or order_kw['stage1_local_indices'] is not None
+        else flat_slots
+    )
     res = esample.sample_ettin_mdlm(
         model,
         canvas,
-        flat_slots,
+        slot_arg,
         mask_id=mask_id,
         canvas_uncond=None,
         guidance=1.0,
@@ -874,6 +915,7 @@ def _fill_one_mask_lab_task(
         steps=steps,
         generator=gen,
         use_amp_bf16=use_amp_bf16,
+        **order_kw,
     )
     filled_ids = res.ids[0].cpu().tolist()
     values, dropped = ipg.slot_values(tokenizer, filled_ids, spans)
@@ -910,6 +952,7 @@ def run_stage3_mask_lab(
     steps: int = esample.DEFAULT_STEPS,
     temperature: float = esample.DEFAULT_TEMPERATURE,
     seed: int = STAGE3_SEED,
+    decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER,
     limit: int | None = None,
     sort_moves: bool = False,
     checkpoint_sha256: str | None = None,
@@ -919,16 +962,20 @@ def run_stage3_mask_lab(
 ) -> dict[str, Any]:
     """Run the 270-mask Mask Lab held-out infill grid (`ask = n/a`, `guidance = 1.0`, resumable JSONL)."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    eff_order = esample.validate_decoding_order(decoding_order)
+    meta_expected: dict[str, Any] = {
+        'checkpoint_sha256': checkpoint_sha256,
+        'steps': int(steps),
+        'temperature': float(temperature),
+        'seed': int(seed),
+        'decoding_order': eff_order,
+        'canvas_layout': 'fixed_644_pad',
+        'sort_moves': bool(sort_moves),
+    }
     _check_or_write_stage3_meta(
         out_dir / 'mask_lab_meta.json',
-        {
-            'checkpoint_sha256': checkpoint_sha256,
-            'steps': int(steps),
-            'temperature': float(temperature),
-            'seed': int(seed),
-            'canvas_layout': 'fixed_644_pad',
-            'sort_moves': bool(sort_moves),
-        },
+        meta_expected,
+        legacy_defaults={'decoding_order': esample.DEFAULT_GUIDED_DECODING_ORDER},
     )
     fills_path = out_dir / 'mask_lab_270_fills.jsonl'
     raw_tasks = ipg.grid_tasks() if tasks is None else list(tasks)
@@ -957,7 +1004,8 @@ def run_stage3_mask_lab(
                     continue
                 row = _fill_one_mask_lab_task(
                     model, tokenizer, batcher, mask_id, task, validate_fn, names,
-                    device=device, use_amp_bf16=use_amp_bf16, steps=steps, temperature=temperature, seed=seed,
+                    device=device, use_amp_bf16=use_amp_bf16, steps=steps, temperature=temperature,
+                    seed=seed, decoding_order=eff_order,
                 )
                 done[tid] = row
                 fh.write(json.dumps(row) + '\n')
@@ -981,6 +1029,7 @@ def run_stage3_mask_lab(
         'temperature': float(temperature),
         'steps': int(steps),
         'seed': int(seed),
+        'decoding_order': eff_order,
         'sort_moves': bool(sort_moves),
         'canvas_layout': 'fixed_644_pad',
         'seconds': round(time.perf_counter() - t0, 3),
@@ -1122,6 +1171,7 @@ def _eval_duplicate_probe_task_batch(
     use_amp_bf16: bool,
     steps: int,
     temperature: float,
+    decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER,
 ) -> list[dict[str, Any]]:
     built = diffusion_text.in_place_text(
         task, None, tokenizer, edata.TEXT_LIMIT, null_ask=edata.NULL_ASK
@@ -1138,9 +1188,16 @@ def _eval_duplicate_probe_task_batch(
     canvas = torch.tensor([ids], dtype=torch.long, device=device).expand(bsz, -1).contiguous()
     mseed = ipg.mask_seed(STAGE3_SEED, str(task['id']))
     gen = torch.Generator(device=device).manual_seed(mseed)
+    order_kw = _stage3_order_kwargs(batcher, decoding_order)
+    slot_arg = (
+        batcher.slot_indices
+        if order_kw['fixed_order'] is not None or order_kw['stage1_local_indices'] is not None
+        else flat_slots
+    )
     res = esample.sample_ettin_mdlm(
-        model, canvas, flat_slots, mask_id=mask_id, canvas_uncond=None,
+        model, canvas, slot_arg, mask_id=mask_id, canvas_uncond=None,
         guidance=1.0, temperature=temperature, steps=steps, generator=gen, use_amp_bf16=use_amp_bf16,
+        **order_kw,
     )
     anchor_sp_base = base_species_map.get(task['anchor_species_id'], task['anchor_species_id'])
     anchor_it = task['anchor_item_id']
@@ -1243,6 +1300,7 @@ def run_stage3_duplicate_probe(
     draw_seeds: Sequence[int] = STAGE3_PROBE_SEEDS,
     probe_limit: int | None = None,
     sort_moves: bool = False,
+    decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER,
     checkpoint_sha256: str | None = None,
     showdown_dir: str | None = None,
     validate_fn: Callable[[str], str | None] | None = None,
@@ -1250,16 +1308,20 @@ def run_stage3_duplicate_probe(
 ) -> dict[str, Any]:
     """Run the adjacent-vs-distant duplicate species/item infill probe across held-out teams."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    eff_order = esample.validate_decoding_order(decoding_order)
+    dup_meta: dict[str, Any] = {
+        'checkpoint_sha256': checkpoint_sha256,
+        'steps': int(steps),
+        'temperature': float(temperature),
+        'n_draw_seeds': len(draw_seeds),
+        'decoding_order': eff_order,
+        'canvas_layout': 'fixed_644_pad',
+        'sort_moves': bool(sort_moves),
+    }
     _check_or_write_stage3_meta(
         out_dir / 'duplicate_probe_meta.json',
-        {
-            'checkpoint_sha256': checkpoint_sha256,
-            'steps': int(steps),
-            'temperature': float(temperature),
-            'n_draw_seeds': len(draw_seeds),
-            'canvas_layout': 'fixed_644_pad',
-            'sort_moves': bool(sort_moves),
-        },
+        dup_meta,
+        legacy_defaults={'decoding_order': esample.DEFAULT_GUIDED_DECODING_ORDER},
     )
     probe_path = out_dir / 'duplicate_probe_fills.jsonl'
     raw_probe = build_duplicate_probe_tasks(_default_heldout_base_teams() if base_teams is None else base_teams)
@@ -1290,6 +1352,7 @@ def run_stage3_duplicate_probe(
                 batch_rows = _eval_duplicate_probe_task_batch(
                     model, tokenizer, batcher, mask_id, task, draw_seeds, validate_fn, names, base_species_map,
                     device=device, use_amp_bf16=use_amp_bf16, steps=steps, temperature=temperature,
+                    decoding_order=eff_order,
                 )
                 for row in batch_rows:
                     if row['id'] not in done:
@@ -1305,6 +1368,7 @@ def run_stage3_duplicate_probe(
         'n_draws': len(ordered),
         'expected_draws': total_draws,
         'draw_seeds': list(draw_seeds),
+        'decoding_order': eff_order,
         'seconds': round(time.perf_counter() - t0, 3),
         'fills_jsonl': str(probe_path),
         'summary': summarize_duplicate_probe(ordered),
@@ -1736,14 +1800,14 @@ def _cmd_stage3(args: argparse.Namespace) -> None:
     out_dir = Path(args.out_dir)
     ml = run_stage3_mask_lab(
         model, tok, out_dir=out_dir, device=device, use_amp_bf16=use_amp,
-        limit=args.limit, sort_moves=bool(args.sort_moves),
+        limit=args.limit, sort_moves=bool(args.sort_moves), decoding_order=args.decoding_order,
         checkpoint_sha256=ckpt_meta['checkpoint_sha256'], showdown_dir=args.showdown_dir,
     )
     probe = run_stage3_duplicate_probe(
         model, tok, out_dir=out_dir, device=device, use_amp_bf16=use_amp,
         draw_seeds=tuple(range(int(args.probe_draws))), probe_limit=args.probe_limit,
-        sort_moves=bool(args.sort_moves), checkpoint_sha256=ckpt_meta['checkpoint_sha256'],
-        showdown_dir=args.showdown_dir,
+        sort_moves=bool(args.sort_moves), decoding_order=args.decoding_order,
+        checkpoint_sha256=ckpt_meta['checkpoint_sha256'], showdown_dir=args.showdown_dir,
     )
     payload = {
         'stage': 'stage3_mask_lab_and_duplicate_probe',
@@ -1890,6 +1954,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     s3.add_argument('--probe-draws', type=int, default=len(STAGE3_PROBE_SEEDS))
     s3.add_argument('--probe-limit', type=int, default=None)
     s3.add_argument('--sort-moves', action='store_true', help='Sort each Pokémon moves alphabetically to match training.')
+    s3.add_argument(
+        '--decoding-order',
+        choices=esample.DECODING_ORDERS,
+        default=esample.DEFAULT_GUIDED_DECODING_ORDER,
+        help='Unmasking order for unguided (g = 1.0) Stage 3 infilling (default: confidence; '
+        'cond_margin and cond_entropy match margin and entropy when unguided).',
+    )
     s3.add_argument('--showdown-dir', default=None)
     s3.set_defaults(func=_cmd_stage3)
 

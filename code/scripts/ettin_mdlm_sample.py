@@ -52,16 +52,120 @@ DEFAULT_GUIDANCE = 2.0
 DEFAULT_TEMPERATURE = 1.0
 DEFAULT_STEPS = 324
 DEFAULT_LEGALITY_SEED = 12345
-DECODING_ORDERS: tuple[str, ...] = ('confidence', 'random')
+LAYOUT_AGNOSTIC_DECODING_ORDERS: tuple[str, ...] = (
+    'confidence',
+    'margin',
+    'entropy',
+    'cond_margin',
+    'cond_entropy',
+    'tempered_confidence_t1',
+    'random_perm',
+    'left_to_right',
+)
+FIELD_STRUCTURED_DECODING_ORDERS: tuple[str, ...] = (
+    'species_first',
+    'species_then_confidence',
+    'species_then_margin',
+)
+DECODING_ORDERS: tuple[str, ...] = (
+    'confidence',
+    'random',
+    'margin',
+    'entropy',
+    'cond_margin',
+    'cond_entropy',
+    'tempered_confidence_t1',
+    'random_perm',
+    'left_to_right',
+    'species_first',
+    'species_then_confidence',
+    'species_then_margin',
+)
+SPECIES_FIRST_FIELD_ORDER: tuple[str, ...] = ('species', 'ability', 'item', 'moves', 'nature', 'statPoints')
+_FIXED_SCHEDULE_ORDERS = frozenset({'random', 'random_perm', 'left_to_right', 'species_first'})
+_COND_BRANCH_ORDERS = frozenset({'cond_margin', 'cond_entropy'})
+_SPECIES_STAGE_ORDERS = frozenset({'species_then_confidence', 'species_then_margin'})
+_POS_SAMPLE_TAG = 0x7F00_0001
+_STAGE1_SCORE_OFFSET = 1e6
 DEFAULT_GUIDED_DECODING_ORDER = 'confidence'
 DEFAULT_UNGUIDED_DECODING_ORDER = 'random'
 
 
 def validate_decoding_order(decoding_order: str) -> str:
-    """Validate and return a decoding order from `DECODING_ORDERS` (`'confidence'` or `'random'`)."""
+    """Validate and return a decoding order from `DECODING_ORDERS`."""
     if decoding_order not in DECODING_ORDERS:
         raise ValueError(f'decoding_order must be one of {DECODING_ORDERS}, got {decoding_order!r}')
     return decoding_order
+
+
+def local_indices_for_positions(
+    slot_indices: Sequence[int] | np.ndarray | torch.Tensor,
+    positions: Sequence[int],
+) -> list[int]:
+    """Map sequence token positions to their local indices `0..len(slot_indices)-1`."""
+    slot_list = (
+        slot_indices.tolist()
+        if isinstance(slot_indices, (torch.Tensor, np.ndarray))
+        else [int(p) for p in slot_indices]
+    )
+    pos_to_local = {int(pos): idx for idx, pos in enumerate(slot_list)}
+    out: list[int] = []
+    for pos in positions:
+        p = int(pos)
+        if p not in pos_to_local:
+            raise ValueError(f'Position {p} is not present in slot_indices')
+        out.append(pos_to_local[p])
+    return out
+
+
+def species_first_local_order(
+    batcher: edata.EttinFastBatcher,
+    slot_indices: Sequence[int] | np.ndarray | torch.Tensor | None = None,
+) -> list[int]:
+    """Build the fixed field-structured order (`species -> ability -> item -> moves -> nature -> statPoints`)."""
+    eff_slots = batcher.slot_indices if slot_indices is None else slot_indices
+    ordered_pos: list[int] = []
+    for field in SPECIES_FIRST_FIELD_ORDER:
+        ordered_pos.extend(batcher.slot_positions(field=field))
+    return local_indices_for_positions(eff_slots, ordered_pos)
+
+
+def species_local_indices(
+    batcher: edata.EttinFastBatcher,
+    slot_indices: Sequence[int] | np.ndarray | torch.Tensor | None = None,
+) -> list[int]:
+    """Return local slot indices covering all six species spans via `batcher.slot_positions(field='species')`."""
+    eff_slots = batcher.slot_indices if slot_indices is None else slot_indices
+    return local_indices_for_positions(eff_slots, batcher.slot_positions(field='species'))
+
+
+def score_positions_from_probs(
+    probs: torch.Tensor,
+    *,
+    rule: str,
+    drawn_tokens: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Score masked positions `[B, S, V]` under a BPE decoding-order rule (higher score commits first).
+
+    Uncertainty-based orders cite Kim et al. (ICML 2025, `arXiv:2502.06768`) and Dream 7B
+    (`DreamLM/Dream`) for top-2 probability margin (`margin`, `cond_margin`, `species_then_margin`)
+    and negative Shannon entropy (`entropy`, `cond_entropy`), alongside Pynadath & Zhang (2026,
+    `patrickpynadath1/sddc`, `core/samplers/policies.py` & `entropy_bounded.py`) for lowest-entropy
+    position selection. `tempered_confidence_t1` uses `max_v p_i(v)` (Olausson et al., COLM 2026).
+    """
+    if rule in ('confidence', 'species_then_confidence'):
+        if drawn_tokens is None:
+            return probs.max(dim=-1).values
+        return probs.gather(-1, drawn_tokens.unsqueeze(-1)).squeeze(-1)
+    if rule in ('margin', 'cond_margin', 'species_then_margin'):
+        v1, idx1 = probs.max(dim=-1)
+        v2 = probs.scatter(-1, idx1.unsqueeze(-1), -1.0).max(dim=-1).values
+        return v1 - v2
+    if rule in ('entropy', 'cond_entropy'):
+        return (probs * probs.clamp_min(1e-30).log()).sum(dim=-1)
+    if rule == 'tempered_confidence_t1':
+        return probs.max(dim=-1).values
+    raise ValueError(f'Unsupported adaptive scoring rule {rule!r}')
 
 
 def order_seed_for_row(row_seed: int) -> int:
@@ -101,14 +205,60 @@ CONFIDENCE_SOURCES = frozenset({'guided', 'cond', 'uncond', 'random'})
 
 
 def _resolve_decoding_mode(decoding_order: str, confidence_source: str) -> tuple[bool, str]:
-    """Validate `(decoding_order, confidence_source)` and return `(use_random_order, effective_order)`."""
+    """Validate `(decoding_order, confidence_source)` and return `(uses_fixed_schedule, effective_order)`."""
     validate_decoding_order(decoding_order)
     if confidence_source not in CONFIDENCE_SOURCES:
         raise ValueError(f'confidence_source must be one of {sorted(CONFIDENCE_SOURCES)}, got {confidence_source!r}')
-    if decoding_order == 'random' and confidence_source in ('cond', 'uncond'):
-        raise ValueError(f'cannot combine decoding_order="random" with confidence_source={confidence_source!r}')
-    use_random = decoding_order == 'random' or confidence_source == 'random'
-    return use_random, ('random' if use_random else 'confidence')
+    if confidence_source == 'random':
+        if decoding_order not in ('confidence', 'random', 'random_perm'):
+            raise ValueError(
+                f'cannot combine decoding_order={decoding_order!r} with confidence_source="random"'
+            )
+        return True, ('random_perm' if decoding_order == 'random_perm' else 'random')
+    if decoding_order in _FIXED_SCHEDULE_ORDERS:
+        if confidence_source in ('cond', 'uncond'):
+            raise ValueError(
+                f'cannot combine decoding_order={decoding_order!r} with confidence_source={confidence_source!r}'
+            )
+        return True, decoding_order
+    if decoding_order in _COND_BRANCH_ORDERS and confidence_source != 'guided':
+        raise ValueError(
+            f'cannot combine decoding_order={decoding_order!r} with confidence_source={confidence_source!r}'
+        )
+    return False, decoding_order
+
+
+def _validate_fixed_order(fixed_order: Sequence[int] | torch.Tensor | None, num_slots: int, device: torch.device) -> torch.Tensor:
+    if fixed_order is None:
+        raise ValueError('decoding_order="species_first" requires fixed_order (e.g. species_first_local_order(batcher))')
+    order_t = torch.as_tensor(fixed_order, dtype=torch.long, device='cpu').reshape(-1)
+    if int(order_t.numel()) != num_slots or sorted(order_t.tolist()) != list(range(num_slots)):
+        raise ValueError(f'fixed_order must be a permutation of 0..{num_slots - 1}, got length {int(order_t.numel())}')
+    return order_t.to(device=device)
+
+
+def _build_stage1_mask(
+    stage1_local_indices: Sequence[int] | torch.Tensor | None,
+    num_slots: int,
+    decoding_order: str,
+    device: torch.device,
+) -> torch.Tensor | None:
+    if decoding_order not in _SPECIES_STAGE_ORDERS:
+        return None
+    if stage1_local_indices is None:
+        raise ValueError(
+            f'decoding_order={decoding_order!r} requires stage1_local_indices (e.g. species_local_indices(batcher))'
+        )
+    idx_list = (
+        stage1_local_indices.tolist()
+        if isinstance(stage1_local_indices, torch.Tensor)
+        else [int(i) for i in stage1_local_indices]
+    )
+    if not idx_list or any(not (0 <= int(i) < num_slots) for i in idx_list):
+        raise ValueError(f'stage1_local_indices must be non-empty indices in 0..{num_slots - 1}')
+    mask = torch.zeros(num_slots, dtype=torch.bool, device=device)
+    mask[torch.tensor(idx_list, dtype=torch.long, device=device)] = True
+    return mask
 
 
 @dataclass(frozen=True)
@@ -554,15 +704,53 @@ def _select_confidence_topk(
     masked_local: torch.Tensor | None,
     *,
     k_eff: int,
+    decoding_order: str = 'confidence',
+    is_stage1: torch.Tensor | None = None,
+    row_seeds_t: torch.Tensor | None = None,
+    slot_ids_eval: torch.Tensor | None = None,
+    generator: torch.Generator | None = None,
+    step_idx: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
     device = x0.device
+    batch_size = int(x0.shape[0])
     eff_conf = (
         torch.where(still_masked_eval, conf, torch.full_like(conf, -math.inf))
         if still_masked_eval is not None
         else conf
     )
+    if is_stage1 is not None:
+        eval_is_s1 = is_stage1[eval_local] if eval_local is not None else is_stage1.unsqueeze(0).expand(batch_size, -1)
+        s1_masked = eval_is_s1 & still_masked_eval if still_masked_eval is not None else eval_is_s1
+        has_s1 = s1_masked.any(dim=1, keepdim=True)
+        eff_conf = torch.where(has_s1 & s1_masked, eff_conf + _STAGE1_SCORE_OFFSET, eff_conf)
+
     k_top = min(k_eff, int(eff_conf.shape[1]))
-    chosen_eval = eff_conf.topk(k_top, dim=1).indices
+    if decoding_order == 'tempered_confidence_t1':
+        weights = (
+            torch.where(still_masked_eval, conf.clamp_min(1e-30), torch.zeros_like(conf))
+            if still_masked_eval is not None
+            else conf.clamp_min(1e-30)
+        )
+        if k_top == 1:
+            pos_probs = weights / weights.sum(dim=-1, keepdim=True).clamp_min(1e-30)
+            if row_seeds_t is not None:
+                pos_tag = torch.full((1, 1), _POS_SAMPLE_TAG, dtype=torch.int64, device=device)
+                u_pos = _stateless_uniform_for_slots(row_seeds_t, step_idx, pos_tag).squeeze(1)
+            else:
+                u_pos = torch.rand((batch_size,), generator=generator, device=device, dtype=torch.float32) * _MAX_UNIFORM_U
+            chosen_eval = _sample_from_probs(pos_probs, u_pos).unsqueeze(1)
+        else:
+            if row_seeds_t is not None and slot_ids_eval is not None:
+                u_pos = _stateless_uniform_for_slots(row_seeds_t, step_idx, slot_ids_eval + _POS_SAMPLE_TAG)
+            else:
+                u_pos = torch.rand(eff_conf.shape, generator=generator, device=device, dtype=torch.float32) * _MAX_UNIFORM_U
+            tiny = torch.finfo(torch.float32).tiny
+            gumbel = -torch.log(-torch.log(u_pos.clamp_min(tiny)).clamp_min(tiny))
+            log_w = torch.log(weights.clamp_min(1e-30))
+            noisy = torch.where(still_masked_eval, log_w + gumbel, torch.full_like(log_w, -math.inf)) if still_masked_eval is not None else (log_w + gumbel)
+            chosen_eval = noisy.topk(k_top, dim=1).indices
+    else:
+        chosen_eval = eff_conf.topk(k_top, dim=1).indices
     picked = x0.gather(1, chosen_eval)
     chosen = eval_local.gather(1, chosen_eval) if eval_local is not None else chosen_eval
     pos_in_step = torch.arange(k_top, dtype=torch.long, device=device).unsqueeze(0)
@@ -571,6 +759,57 @@ def _select_confidence_topk(
         _remove_chosen_from_masked_local(masked_local, chosen_eval) if masked_local is not None else None
     )
     return chosen_eval, chosen, picked, valid_pick, next_masked_local, eff_conf
+
+
+def _compute_step_scores(
+    guided: torch.Tensor,
+    x0: torch.Tensor,
+    guided_conf: torch.Tensor | None,
+    probs_t1: torch.Tensor | None,
+    lp_c: torch.Tensor | None,
+    lp_u: torch.Tensor | None,
+    *,
+    decoding_order: str,
+    confidence_source: str,
+) -> torch.Tensor:
+    if decoding_order in _COND_BRANCH_ORDERS:
+        assert lp_c is not None
+        return score_positions_from_probs(torch.exp(lp_c), rule=decoding_order)
+    if decoding_order in ('margin', 'entropy', 'tempered_confidence_t1', 'species_then_margin'):
+        score_probs = probs_t1 if probs_t1 is not None else torch.softmax(guided, dim=-1)
+        return score_positions_from_probs(score_probs, rule=decoding_order)
+    if confidence_source == 'guided':
+        assert guided_conf is not None
+        return guided_conf
+    if confidence_source == 'cond':
+        assert lp_c is not None
+        return torch.exp(lp_c.gather(-1, x0.unsqueeze(-1)).squeeze(-1))
+    assert lp_u is not None
+    return torch.exp(lp_u.gather(-1, x0.unsqueeze(-1)).squeeze(-1))
+
+
+def _build_fixed_schedule_order(
+    effective_order: str,
+    *,
+    use_fixed_schedule: bool,
+    all_local_ids: torch.Tensor,
+    num_slots: int,
+    batch_size: int,
+    fixed_order_t: torch.Tensor | None,
+    row_seeds: Sequence[int] | None,
+    generator: torch.Generator | None,
+    device: torch.device,
+) -> torch.Tensor | None:
+    if not use_fixed_schedule:
+        return None
+    if effective_order in ('random', 'random_perm'):
+        return _deterministic_order_permutations(
+            num_slots, batch_size, row_seeds=row_seeds, generator=generator, device=device,
+        )
+    if effective_order == 'left_to_right':
+        return all_local_ids.expand(batch_size, -1)
+    assert fixed_order_t is not None
+    return fixed_order_t.unsqueeze(0).expand(batch_size, -1)
 
 
 def _sample_confidence_step(
@@ -596,7 +835,9 @@ def _sample_confidence_step(
     row_seeds_t: torch.Tensor | None,
     generator: torch.Generator | None,
     use_amp_bf16: bool,
+    decoding_order: str,
     confidence_source: str,
+    is_stage1: torch.Tensor | None,
     sparse_masked_only: bool,
     collect_step_stats: bool,
     attn_mask: torch.Tensor | None,
@@ -604,7 +845,8 @@ def _sample_confidence_step(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, dict[str, float | int | None] | None]:
     device = x_cond.device
     batch_size = int(x_cond.shape[0])
-    need_branches = collect_step_stats or confidence_source in ('cond', 'uncond')
+    uses_cond_branch = decoding_order in _COND_BRANCH_ORDERS
+    need_branches = collect_step_stats or confidence_source in ('cond', 'uncond') or uses_cond_branch
 
     if masked_local is not None:
         eval_local: torch.Tensor | None = masked_local
@@ -627,7 +869,8 @@ def _sample_confidence_step(
         guidance=guidance, mask_id=mask_id, use_amp_bf16=use_amp_bf16,
         need_branches=need_branches, attn_mask=attn_mask, timer=timer,
     )
-    need_guided_conf = confidence_source == 'guided'
+    need_guided_conf = (decoding_order in ('confidence', 'species_then_confidence')) and (confidence_source == 'guided')
+    need_probs_for_score = decoding_order in ('margin', 'entropy', 'tempered_confidence_t1', 'species_then_margin')
     if timer is None:
         x0, guided_conf, probs_t1 = _draw_tokens_and_conf(
             guided,
@@ -637,7 +880,7 @@ def _sample_confidence_step(
             generator=generator,
             step_idx=step_idx,
             need_guided_conf=need_guided_conf,
-            need_drawn_probs=(collect_step_stats and not need_guided_conf),
+            need_drawn_probs=(need_probs_for_score or (collect_step_stats and not need_guided_conf)),
         )
     else:
         with timer.span('decode_vectorized_sampling'):
@@ -649,21 +892,18 @@ def _sample_confidence_step(
                 generator=generator,
                 step_idx=step_idx,
                 need_guided_conf=need_guided_conf,
-                need_drawn_probs=(collect_step_stats and not need_guided_conf),
+                need_drawn_probs=(need_probs_for_score or (collect_step_stats and not need_guided_conf)),
             )
-    if confidence_source == 'guided':
-        assert guided_conf is not None
-        conf = guided_conf
-    elif confidence_source == 'cond':
-        assert lp_c is not None
-        conf = torch.exp(lp_c.gather(-1, x0.unsqueeze(-1)).squeeze(-1))
-    else:
-        assert lp_u is not None
-        conf = torch.exp(lp_u.gather(-1, x0.unsqueeze(-1)).squeeze(-1))
+    conf = _compute_step_scores(
+        guided, x0, guided_conf, probs_t1, lp_c, lp_u,
+        decoding_order=decoding_order, confidence_source=confidence_source,
+    )
 
     if timer is None:
         chosen_eval, chosen, picked, valid_pick, next_masked_local, eff_conf = _select_confidence_topk(
-            x0, conf, still_masked_eval, still_masked, rem_per_row, eval_local, masked_local, k_eff=k_eff,
+            x0, conf, still_masked_eval, still_masked, rem_per_row, eval_local, masked_local,
+            k_eff=k_eff, decoding_order=decoding_order, is_stage1=is_stage1,
+            row_seeds_t=row_seeds_t, slot_ids_eval=slot_ids_eval, generator=generator, step_idx=step_idx,
         )
         next_cur, next_sm, next_rem, next_comm = _commit_step_tokens(
             x_cond, x_uncond, slot_idx, current, still_masked, rem_per_row,
@@ -673,7 +913,9 @@ def _sample_confidence_step(
     else:
         with timer.span('decode_topk_scatter'):
             chosen_eval, chosen, picked, valid_pick, next_masked_local, eff_conf = _select_confidence_topk(
-                x0, conf, still_masked_eval, still_masked, rem_per_row, eval_local, masked_local, k_eff=k_eff,
+                x0, conf, still_masked_eval, still_masked, rem_per_row, eval_local, masked_local,
+                k_eff=k_eff, decoding_order=decoding_order, is_stage1=is_stage1,
+                row_seeds_t=row_seeds_t, slot_ids_eval=slot_ids_eval, generator=generator, step_idx=step_idx,
             )
             next_cur, next_sm, next_rem, next_comm = _commit_step_tokens(
                 x_cond, x_uncond, slot_idx, current, still_masked, rem_per_row,
@@ -771,7 +1013,7 @@ def _init_masked_local(
 def sample_ettin_mdlm(
     model: torch.nn.Module,
     canvas_cond: torch.Tensor,
-    slot_indices: Sequence[int] | torch.Tensor,
+    slot_indices: Sequence[int] | np.ndarray | torch.Tensor,
     *,
     mask_id: int,
     canvas_uncond: torch.Tensor | None = None,
@@ -784,20 +1026,22 @@ def sample_ettin_mdlm(
     use_amp_bf16: bool = False,
     decoding_order: str = 'confidence',
     confidence_source: str = 'guided',
+    fixed_order: Sequence[int] | torch.Tensor | None = None,
+    stage1_local_indices: Sequence[int] | torch.Tensor | None = None,
     sparse_masked_only: bool = True,
     collect_step_stats: bool = False,
     timer: PhaseTimer | None = None,
 ) -> SampleResult:
     """Table-free MDLM sampler with fixed-width ask-only CFG, selectable decoding order, and commit tracking.
 
-    `decoding_order` must be `'confidence'` (softmax confidence unmasking, projecting strictly the `rem`
-    remaining masked slots by default) or `'random'` (LLaDA Algorithm 4 per-team seeded random permutation
-    over initially masked slots, projecting only the `k` chosen positions per pass). `confidence_source` may
-    additionally select `'guided'`, `'cond'`, `'uncond'`, or `'random'` (equivalent to `decoding_order='random'`).
-    When `row_seeds` is supplied, both permutation order and vectorized categorical draws are batch-size-invariant.
-    When `max_steps` is set, runs at most `max_steps` passes of the `steps`-pass schedule without duplicating the loop.
+    Supports all layout-agnostic token orders (`confidence`, `margin`, `entropy`, `cond_margin`,
+    `cond_entropy`, `tempered_confidence_t1`, `random_perm` / `random`, `left_to_right`) and
+    field-structured orders (`species_first` via `fixed_order`, `species_then_confidence` and
+    `species_then_margin` via `stage1_local_indices`). Uncertainty-based orders follow Kim et al.
+    (ICML 2025, `arXiv:2502.06768`), Dream 7B (`DreamLM/Dream`), and Pynadath & Zhang (2026,
+    `patrickpynadath1/sddc`). When `row_seeds` is supplied, every order is strictly batch-size-invariant.
     """
-    use_random, _ = _resolve_decoding_mode(decoding_order, confidence_source)
+    use_fixed_schedule, effective_order = _resolve_decoding_mode(decoding_order, confidence_source)
     device = canvas_cond.device
     x_cond = canvas_cond.clone().to(dtype=torch.long)
     x_uncond = _resolve_uncond_canvas(
@@ -808,6 +1052,8 @@ def sample_ettin_mdlm(
     batch_size, seq_len = int(x_cond.shape[0]), int(x_cond.shape[1])
     if row_seeds is not None and len(row_seeds) != batch_size:
         raise ValueError(f'row_seeds length ({len(row_seeds)}) != batch size ({batch_size})')
+    fixed_order_t = _validate_fixed_order(fixed_order, num_slots, device) if effective_order == 'species_first' else None
+    is_stage1 = _build_stage1_mask(stage1_local_indices, num_slots, effective_order, device)
     commit_rank = torch.full((batch_size, num_slots), -1, dtype=torch.long, device=device)
     commit_step = torch.full((batch_size, num_slots), -1, dtype=torch.long, device=device)
 
@@ -836,7 +1082,7 @@ def sample_ettin_mdlm(
     masked_local = _init_masked_local(
         still_masked,
         all_local_ids,
-        use_random=use_random,
+        use_random=use_fixed_schedule,
         sparse_masked_only=sparse_masked_only,
         is_uniform=is_uniform,
         all_initially_masked=all_initially_masked,
@@ -845,14 +1091,18 @@ def sample_ettin_mdlm(
 
     steps_run = 0
     step_stats: list[dict[str, float | int | None]] = []
-    rand_order = (
-        _deterministic_order_permutations(
-            num_slots, batch_size, row_seeds=row_seeds, generator=generator, device=device,
-        )
-        if use_random
-        else None
+    rand_order = _build_fixed_schedule_order(
+        effective_order,
+        use_fixed_schedule=use_fixed_schedule,
+        all_local_ids=all_local_ids,
+        num_slots=num_slots,
+        batch_size=batch_size,
+        fixed_order_t=fixed_order_t,
+        row_seeds=row_seeds,
+        generator=generator,
+        device=device,
     )
-    rand_cursor: int | None = 0 if (use_random and all_initially_masked) else None
+    rand_cursor: int | None = 0 if (use_fixed_schedule and all_initially_masked) else None
 
     for step_idx, k in enumerate(plan):
         max_rem = max(rem_cpu)
@@ -890,7 +1140,8 @@ def sample_ettin_mdlm(
                 max_rem=max_rem, masked_local=masked_local,
                 k_eff=k_eff, step_idx=step_idx, guidance=guidance, mask_id=mask_id,
                 temperature=temperature, row_seeds_t=row_seeds_t, generator=generator,
-                use_amp_bf16=use_amp_bf16, confidence_source=confidence_source,
+                use_amp_bf16=use_amp_bf16, decoding_order=effective_order,
+                confidence_source=confidence_source, is_stage1=is_stage1,
                 sparse_masked_only=sparse_masked_only, collect_step_stats=collect_step_stats,
                 attn_mask=attn_mask, timer=timer,
             )
@@ -1370,6 +1621,9 @@ def evaluate_epoch_legality(
         else None
     )
 
+    fixed_order = species_first_local_order(batcher) if effective_order == 'species_first' else None
+    stage1_local = species_local_indices(batcher) if effective_order in _SPECIES_STAGE_ORDERS else None
+
     all_ids: list[torch.Tensor] = []
     all_ranks: list[torch.Tensor] = []
     chunk_step_stats: list[tuple[int, tuple[dict[str, float | int | None], ...]]] = []
@@ -1391,6 +1645,8 @@ def evaluate_epoch_legality(
                 use_amp_bf16=use_amp_bf16,
                 decoding_order=decoding_order,
                 confidence_source=confidence_source,
+                fixed_order=fixed_order,
+                stage1_local_indices=stage1_local,
                 sparse_masked_only=sparse_masked_only,
                 collect_step_stats=collect_step_stats,
             )
