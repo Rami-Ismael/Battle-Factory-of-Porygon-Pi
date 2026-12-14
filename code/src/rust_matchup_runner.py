@@ -34,9 +34,12 @@ from slot_order import MODE as SLOT_ORDER, POLICY_TAG, shuffle_paste
 
 POLICIES = ("rust_foulplay_det", "rust_uct_rollout")
 DEFAULT_POLICY = "rust_foulplay_det"            # #417: the labeler
+REFEREES = ("node", "showdown-rs")
+DEFAULT_REFEREE = "node"
 REGMB_FORMAT = "gen9championsvgc2026regmb"
 REGF_FORMAT = "gen9vgc2024regf"
 BIN = Path(os.environ.get("RUST_ENGINE_BIN", CODE / "rust/poke-engine-doubles/target/release/poke-engine-doubles"))
+REFEREE_BIN = Path(os.environ.get("RUST_REFEREE_BIN", CODE / "rust/rust-battle-runner/target/release/rust-battle-runner"))
 DEX = Path(os.environ.get("REGMB_DEX", CODE / "data/regmb-dex.json"))
 REGF_DEX = Path(os.environ.get("REGF_DEX", CODE / "data/regf-dex.json"))
 SPREADS = CODE / "data/foul-play-doubles-spreads.json"
@@ -84,11 +87,22 @@ def runtime_hash(runtime=None):
     return sha256_files([runtime / "package.json", *dist], root=runtime)
 
 
-def provenance(bin=None, dex=None, spreads=None, runtime=None, format_id=None):
+def provenance(bin=None, dex=None, spreads=None, runtime=None, format_id=None, referee=DEFAULT_REFEREE):
+    if referee not in REFEREES:
+        raise ValueError(f"referee must be one of {REFEREES}, not {referee!r}")
     defs = format_defaults(format_id or REGMB_FORMAT)
-    bin = bin or BIN
     dex = dex or defs["dex"]
     spreads = spreads or defs["spreads"]
+    if referee == "showdown-rs":
+        bin = bin or REFEREE_BIN
+        for p, what in ((bin, "Rust referee binary (python3 code/scripts/build_engine.py --referee)"),
+                        (dex, f"regulation dex JSON ({Path(dex).name})"),
+                        (spreads, f"spreads dataset ({Path(spreads).name})")):
+            if not Path(p).exists(): raise FileNotFoundError(f"{what} not found: {p}")
+        bin_sha = sha256_file(bin)
+        return {"engine": bin_sha, "dex": sha256_file(dex), "spreads": sha256_file(spreads),
+                "agent": "showdown-core", "runtime": bin_sha}
+    bin = bin or BIN
     runtime = runtime or RUNTIME
     for p, what in ((bin, "Rust engine binary (python3 code/scripts/build_engine.py)"),
                     (dex, f"regulation dex JSON ({Path(dex).name})"),
@@ -158,16 +172,18 @@ def check_agent_reads_lazy_expand():
                          f"would play today's search under a lazy-expansion policy row (support arrives with PR #660)")
 
 
-def check_engine_reads_lazy_expand(engine_binary):
+def check_engine_reads_lazy_expand(engine_binary, referee=DEFAULT_REFEREE):
     """Raise ValueError unless the engine binary holds the lazyExpand request field name (serde keeps it as a
     string in the binary; an engine built without PR #660 has none and silently ignores the field)."""
     if LAZY_EXPAND_FIELD.encode() not in Path(engine_binary).read_bytes():
+        build_cmd = ("python3 code/scripts/build_engine.py --referee"
+                     if referee == "showdown-rs" else "python3 code/scripts/build_engine.py")
         raise ValueError(f"lazy_expand is on, but the engine {engine_binary} does not read {LAZY_EXPAND_FIELD}: "
-                         f"rebuild it from a source with PR #660 (python3 code/scripts/build_engine.py)")
+                         f"rebuild it from a source with PR #660 ({build_cmd})")
 
 
 def search_options(policy_name, iterations, preview_iterations=None, preview_leads_first=False,
-                   preview_lead_iters=None, preview_back_iters=None, lazy_expand=False):
+                   preview_lead_iters=None, preview_back_iters=None, lazy_expand=False, check_agent=True):
     """Checked search options with the engine defaults filled in: {"spec": extra agent keys,
     "row": [(key, value)] for the policy row and note}. Leads-first budgets left unset take the
     engine's 2,500 + 500 and are written out, so unset and explicit defaults share one row and no two
@@ -185,23 +201,29 @@ def search_options(policy_name, iterations, preview_iterations=None, preview_lea
         if preview_iterations != iterations:
             row.append(("preview_iterations", preview_iterations))
     if lazy_expand:
-        check_agent_reads_lazy_expand()
+        if check_agent: check_agent_reads_lazy_expand()
         spec[LAZY_EXPAND_FIELD] = True
         row.append(("lazy_expand", 1))
     return {"spec": spec, "row": row}
 
 
-def policy_strings(policy_name, iterations, samples, prov, **options):
+def policy_strings(policy_name, iterations, samples, prov, referee=DEFAULT_REFEREE, **options):
     """(row_policy, simulator). options: search_options keywords; each one set appends :key=value."""
+    if referee not in REFEREES:
+        raise ValueError(f"referee must be one of {REFEREES}, not {referee!r}")
+    is_rust_ref = referee == "showdown-rs"
+    agent_tag = "showdown-core" if is_rust_ref else prov["agent"][:16]
+    sim_prefix = "showdown-core" if is_rust_ref else "showdown-runtime"
     row = (f"{policy_name}:iterations={iterations}:samples={samples}:engine={prov['engine'][:16]}"
-           f":dex={prov['dex'][:16]}:spreads={prov['spreads'][:16]}:agent={prov['agent'][:16]}{POLICY_TAG}")
-    row += "".join(f":{key}={value}" for key, value in search_options(policy_name, iterations, **options)["row"])
-    return row, f"showdown-runtime:{prov['runtime']}"
+           f":dex={prov['dex'][:16]}:spreads={prov['spreads'][:16]}:agent={agent_tag}{POLICY_TAG}")
+    row += "".join(f":{key}={value}" for key, value in
+                   search_options(policy_name, iterations, check_agent=not is_rust_ref, **options)["row"])
+    return row, f"{sim_prefix}:{prov['runtime']}"
 
 
 def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=DEFAULT_ITERATIONS, samples=1, slot_order=SLOT_ORDER,
                     prov=None, format_id=None, preview_iterations=None, preview_leads_first=None,
-                    preview_lead_iters=None, preview_back_iters=None, lazy_expand=None):
+                    preview_lead_iters=None, preview_back_iters=None, lazy_expand=None, referee=DEFAULT_REFEREE):
     """The policy_id of one Rust search configuration, registered on first use. Distinct from every
     behaviour-cloning row: row_policy names the search and hashes its inputs. Raises on a slot order
     other than shuffled, the only order matchup cells take (src/slot_order.py). Search options default
@@ -209,6 +231,7 @@ def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=DEFAULT_ITERATIO
     expansion); pass explicit values (e.g. iterations=30000, preview_leads_first=False, lazy_expand=False)
     to reproduce historical policies."""
     if policy_name not in POLICIES: raise ValueError(f"policy must be one of {POLICIES}, not {policy_name!r}")
+    if referee not in REFEREES: raise ValueError(f"referee must be one of {REFEREES}, not {referee!r}")
     if slot_order != "shuffled":
         raise ValueError(f"Rust policies are battled with shuffled slots only, not {slot_order!r}")
     if iterations <= 0 or samples <= 0: raise ValueError("iterations and samples must be positive")
@@ -220,10 +243,12 @@ def get_rust_policy(con, policy_name=DEFAULT_POLICY, iterations=DEFAULT_ITERATIO
     fmt = format_id or db_fmt
     if fmt != db_fmt:
         raise ValueError(f"Rust policy format {fmt!r} does not match database format {db_fmt!r}; refusing to mix regulations")
-    prov = prov or provenance(format_id=fmt)
-    opts_row = search_options(policy_name, iterations, **options)["row"]
-    row, sim = policy_strings(policy_name, iterations, samples, prov, **options)
+    prov = prov or provenance(format_id=fmt, referee=referee)
+    opts_row = search_options(policy_name, iterations, check_agent=(referee != "showdown-rs"), **options)["row"]
+    row, sim = policy_strings(policy_name, iterations, samples, prov, referee=referee, **options)
     meta = {"labeler": policy_name, "iterations": iterations, "samples": samples, "sha256": prov}
+    if referee != DEFAULT_REFEREE:
+        meta["referee"] = referee
     if fmt == REGMB_FORMAT:
         meta["issue"] = 418
     else:
@@ -374,7 +399,9 @@ async def play_node(games, spec, on_done, workers=8, concurrency=1, timeout=1800
             procs.append(p)
             try: ready = json.loads(await asyncio.wait_for(p.stdout.readline(), 120) or b"{}")
             except (asyncio.TimeoutError, ValueError): ready = {}
-            if ready.get("kind") != "ready": raise RustRunnerError("foul_play_doubles_runner.cjs did not start")
+            if ready.get("kind") != "ready":
+                name = Path(command[0]).name if command else "foul_play_doubles_runner.cjs"
+                raise RustRunnerError(f"{name} did not start")
         readers = [asyncio.create_task(read(p, k)) for k, p in enumerate(procs)]
         await asyncio.gather(*(consume(k) for k in range(len(procs)) for _ in range(concurrency)))
         while not queue.empty():                       # every process retired before the queue emptied
@@ -402,13 +429,17 @@ class RustMatchupRunner:
                  ms=1000, preview_ms=1000, flush_every=100, timeout=1800, evidence=None, evidence_root=None,
                  allow_errors=False, check_spreads=None, play=None, prov=None, format_id=REGMB_FORMAT,
                  dex=None, spreads=None, preview_iterations=None, preview_leads_first=None,
-                 preview_lead_iters=None, preview_back_iters=None, lazy_expand=None):
+                 preview_lead_iters=None, preview_back_iters=None, lazy_expand=None, referee=DEFAULT_REFEREE):
         if policy not in POLICIES: raise ValueError(f"policy must be one of {POLICIES}, not {policy!r}")
+        if referee not in REFEREES: raise ValueError(f"referee must be one of {REFEREES}, not {referee!r}")
+        if referee == "showdown-rs" and concurrency > 1:
+            raise ValueError("referee='showdown-rs' handles one battle per worker process; set concurrency=1 and scale workers instead")
+        self.referee = referee
         self.search = resolve_search_options(policy, preview_iterations=preview_iterations,
                                              preview_leads_first=preview_leads_first,
                                              preview_lead_iters=preview_lead_iters,
                                              preview_back_iters=preview_back_iters, lazy_expand=lazy_expand)
-        search_options(policy, iterations, **self.search)      # refuse a bad combination before any battle
+        search_options(policy, iterations, check_agent=(referee != "showdown-rs"), **self.search)      # refuse a bad combination before any battle
         if evidence is not None and evidence_root is not None:
             raise ValueError("pass either evidence or evidence_root, not both")
         self.format_id = format_id or REGMB_FORMAT
@@ -427,31 +458,36 @@ class RustMatchupRunner:
 
     def _resolved_paths(self):
         defs = format_defaults(self.format_id)
-        return (BIN, self.dex or defs["dex"], self.spreads or defs["spreads"])
+        default_bin = REFEREE_BIN if self.referee == "showdown-rs" else BIN
+        return (default_bin, self.dex or defs["dex"], self.spreads or defs["spreads"])
 
     def spec(self):
         return {"policy": self.policy, "samples": self.samples, "ms": self.ms, "previewMs": self.preview_ms,
-                "iterations": self.iterations, **search_options(self.policy, self.iterations, **self.search)["spec"]}
+                "iterations": self.iterations,
+                **search_options(self.policy, self.iterations, check_agent=(self.referee != "showdown-rs"),
+                                 **self.search)["spec"]}
 
     def policy_strings(self, inputs=None):
         """(row_policy, simulator) for this runner's search configuration and live (or snapshotted) inputs."""
-        return policy_strings(self.policy, self.iterations, self.samples, self.preflight(inputs), **self.search)
+        return policy_strings(self.policy, self.iterations, self.samples, self.preflight(inputs),
+                              referee=self.referee, **self.search)
 
     def register(self, con, inputs=None):
         """This runner's policy_id for the inputs as they are now (created on first use). inputs: the
         snapshot {bin, dex, spreads} a call battles with; default the live files."""
         return get_rust_policy(con, self.policy, self.iterations, self.samples, self.slot_order,
-                               self.preflight(inputs), format_id=self.format_id, **self.search)
+                               self.preflight(inputs), format_id=self.format_id, referee=self.referee, **self.search)
 
     def preflight(self, inputs=None):
-        """Hash the inputs and fail before the first battle: engine, dex, runtime and node present; the
-        spreads leave out the evaluation teams (checked once per spreads content)."""
+        """Hash the inputs and fail before the first battle: engine/referee, dex, runtime and node present;
+        the spreads leave out the evaluation teams (checked once per spreads content)."""
         if self._prov is not None: return self._prov
         bin_p, dex_p, spreads_p = self._resolved_paths()
         merged = {"bin": bin_p, "dex": dex_p, "spreads": spreads_p, **(inputs or {})}
-        prov = provenance(**merged, format_id=self.format_id)
-        if self.search["lazy_expand"]: check_engine_reads_lazy_expand(merged["bin"])
-        if self._play is None and shutil.which("node") is None: raise FileNotFoundError("node is not on PATH")
+        prov = provenance(**merged, format_id=self.format_id, referee=self.referee)
+        if self.search["lazy_expand"]: check_engine_reads_lazy_expand(merged["bin"], referee=self.referee)
+        if self.referee == "node" and self._play is None and shutil.which("node") is None:
+            raise FileNotFoundError("node is not on PATH")
         if self.check_spreads and self._play is None and prov["spreads"] not in self._spreads_checked:
             if self.format_id == REGMB_FORMAT:
                 import foul_play_doubles_battles as F
@@ -472,7 +508,7 @@ class RustMatchupRunner:
         out = {}
         for key, src in (("bin", bin_p), ("dex", dex_p), ("spreads", spreads_p)):
             if not Path(src).exists():
-                provenance(bin=bin_p, dex=dex_p, spreads=spreads_p, format_id=self.format_id)
+                provenance(bin=bin_p, dex=dex_p, spreads=spreads_p, format_id=self.format_id, referee=self.referee)
             out[key] = d / Path(src).name; shutil.copy2(src, out[key])
         return out
 
@@ -487,7 +523,7 @@ class RustMatchupRunner:
         inputs = None if self._play else self.snapshot(folder)
         prov = self.preflight(inputs)
         own = get_rust_policy(con, self.policy, self.iterations, self.samples, self.slot_order, prov,
-                              format_id=self.format_id, **self.search)
+                              format_id=self.format_id, referee=self.referee, **self.search)
         if policy_id is not None and policy_id != own:
             raise ValueError(f"this runner battles policy {own} ({self.policy}) with its current inputs; "
                              f"it cannot add battles to policy {policy_id}")
@@ -498,6 +534,7 @@ class RustMatchupRunner:
             for g in games:
                 g["format"] = self.format_id
         (folder / "config.json").write_text(json.dumps({**self.spec(), "format": self.format_id,
+                                                        "referee": self.referee,
                                                         "workers": self.workers, "concurrency": self.concurrency,
                                                         "policy_id": own, "seed": seed, "games": len(games),
                                                         "sha256": prov}, indent=1) + "\n")
@@ -531,16 +568,19 @@ class RustMatchupRunner:
             out.flush()
             if len(part) + window["unattributed"] >= self.flush_every: flush()
 
-        env = {**os.environ, "SHOWDOWN_RUNTIME": str(RUNTIME), "VGC_FORMAT": self.format_id}
+        env = {**os.environ, "VGC_FORMAT": self.format_id}
+        if self.referee == "node":
+            env["SHOWDOWN_RUNTIME"] = str(RUNTIME)
         if inputs:
             env.update(FOUL_PLAY_SPREADS=str(inputs["spreads"]), RUST_ENGINE_BIN=str(inputs["bin"]),
-                       VGC_DEX=str(inputs["dex"]), REGMB_DEX=str(inputs["dex"]))
+                       VGC_DEX=str(inputs["dex"]), REGMB_DEX=str(inputs["dex"]), REGF_DEX=str(inputs["dex"]))
+        cmd = (str(inputs["bin"]),) if inputs and self.referee == "showdown-rs" else None
         try:
             if self._play: self._play(games, self.spec(), on_done)
             else:
                 with (folder / "runner.log").open("a") as log:
                     asyncio.run(play_node(games, self.spec(), on_done, self.workers, self.concurrency,
-                                          self.timeout, log, env))
+                                          self.timeout, log, env, command=cmd))
         finally:
             flush(); out.close()
         seconds = time.perf_counter() - t0

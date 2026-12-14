@@ -6,6 +6,7 @@ bug: battles recorded under a behaviour-cloning policy, a cached cell battled ag
 replays earlier seeds, sides that never alternate, finished battles lost when a run dies, or a
 failed battle that passes silently."""
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -533,6 +534,62 @@ class SearchOptions(unittest.TestCase):
         self.assertTrue(uct.search["lazy_expand"])
         with self.assertRaisesRegex(ValueError, "leads_first"):
             self.runner(policy="rust_uct_rollout", preview_leads_first=True)
+
+    def test_showdown_rs_referee_is_opt_in_and_isolated(self):
+        with self.assertRaisesRegex(ValueError, "referee"):
+            self.runner(referee="unknown")
+        node_runner = self.runner()
+        rs_runner = self.runner(referee="showdown-rs")
+        pid_node = node_runner.register(self.con)
+        pid_rs = rs_runner.register(self.con)
+        self.assertNotEqual(pid_node, pid_rs)
+        row_rs, sim_rs = rs_runner.policy_strings()
+        self.assertIn("agent=showdown-core", row_rs)
+        self.assertEqual(sim_rs, "showdown-core:" + PROV["runtime"])
+        # showdown-rs skips Node runtime & JS agent checks when hashing live inputs
+        bin_f = Path(self.d.name) / "rust-battle-runner"
+        dex_f = Path(self.d.name) / "dex.json"
+        spreads_f = Path(self.d.name) / "spreads.json"
+        bin_f.write_bytes(b"\x00lazyExpand\x00")
+        dex_f.write_text("{}")
+        spreads_f.write_text("{}")
+        with mock.patch.object(R, "REFEREE_BIN", bin_f), \
+             mock.patch.object(R, "DEX", dex_f), \
+             mock.patch.object(R, "SPREADS", spreads_f), \
+             mock.patch.object(R, "RUNTIME", Path(self.d.name) / "missing-runtime"), \
+             mock.patch.object(R, "AGENT_SOURCE", Path(self.d.name) / "missing-agent.cjs"), \
+             mock.patch("shutil.which", lambda _: None):
+            real_rs = R.RustMatchupRunner(referee="showdown-rs", check_spreads=False,
+                                          evidence=Path(self.d.name) / "ev_rs")
+            row_live, sim_live = real_rs.policy_strings()
+            self.assertTrue(sim_live.startswith("showdown-core:"))
+            self.assertIn("agent=showdown-core", row_live)
+
+        # Missing binary during snapshot reports the Rust referee build command, not Node/Showdown runtime
+        missing_bin = Path(self.d.name) / "missing-referee"
+        with mock.patch.object(R, "REFEREE_BIN", missing_bin), \
+             mock.patch.object(R, "DEX", dex_f), \
+             mock.patch.object(R, "SPREADS", spreads_f):
+            rs_missing = R.RustMatchupRunner(referee="showdown-rs", check_spreads=False)
+            with self.assertRaisesRegex(FileNotFoundError, r"Rust referee binary.*--referee") as ctx:
+                rs_missing.snapshot(Path(self.d.name) / "snap_missing")
+            self.assertNotIn("Showdown runtime", str(ctx.exception))
+
+        # showdown-rs handles one battle per worker process, so concurrency > 1 is refused
+        with self.assertRaisesRegex(ValueError, "concurrency"):
+            self.runner(referee="showdown-rs", concurrency=2)
+
+    def test_build_engine_referee_input_hash_tracks_encoded_rustflags(self):
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import build_engine as BE
+        with mock.patch.object(BE, "rustc_version", return_value={"rustc": "1.0.0"}):
+            with mock.patch.dict(os.environ, {"CARGO_ENCODED_RUSTFLAGS": ""}, clear=False):
+                h1 = BE._referee_input_hash()
+            with mock.patch.dict(os.environ, {"CARGO_ENCODED_RUSTFLAGS": "-Ctarget-cpu=native"}, clear=False):
+                h2 = BE._referee_input_hash()
+        self.assertNotEqual(h1, h2)
 
 
 if __name__ == "__main__":
