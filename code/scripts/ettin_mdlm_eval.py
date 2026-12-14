@@ -1597,7 +1597,7 @@ def run_ettin_grid_battle(
             import rust_matchup_runner as RMR
 
             runner = RMR.RustMatchupRunner(
-                policy='rust_foulplay_det', samples=1, iterations=30_000, workers=workers, flush_every=100,
+                policy='rust_foulplay_det', samples=1, workers=workers, flush_every=100,
                 evidence_root=state_path.parent / f'evidence_{stage_name}',
             )
             policy_id = int(runner.register(con))

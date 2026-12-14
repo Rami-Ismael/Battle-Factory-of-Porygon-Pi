@@ -12,8 +12,8 @@ Pipeline:
   1. `nats`: held-out nats check (1,024 shared held-out teams, 0 leakage, tables on/off, 16-order gap,
      256-team unconstrained first-try legality) via `nats_check.score`.
   2. `sample`: draw 8 asks (2/24..16/24) x 3 seeds x 32 Showdown-legal non-held-out teams (768 teams/arm).
-  3. `battle`: battle every team under Foul Play deterministic argmax (`rust_foulplay_det`, 30,000 iterations,
-     1 sample, 1 battle per 49 distinct top-50 meta teams, slots shuffled) in the shared SQLite DB.
+  3. `battle`: battle every team under Foul Play deterministic argmax (`rust_foulplay_det`, default verified search
+     settings, 1 sample, 1 battle per 49 distinct top-50 meta teams, slots shuffled) in the shared SQLite DB.
   4. `report`: split every team's Foul Play score into the 39 training opponents (primary), 10 validation
      opponents (secondary), and all 49 meta teams; compute phase-change epochs, bootstrap 95% CIs,
      rule-breaking logs, diversity/novelty, JSON summary, and standalone interactive ECharts HTML pages.
@@ -281,7 +281,6 @@ def run_battle(out_dir: Path = OUT_DIR, smoke: bool = False, workers: int = 8, a
     runner = RMR.RustMatchupRunner(
         policy="rust_foulplay_det",
         samples=1,
-        iterations=30_000,
         workers=workers,
         flush_every=100,
         evidence_root=ev_root,
@@ -292,6 +291,7 @@ def run_battle(out_dir: Path = OUT_DIR, smoke: bool = False, workers: int = 8, a
         policy=runner.policy,
         iterations=runner.iterations,
         samples=runner.samples,
+        search=runner.search,
         per_cell=PER_CELL,
         db=str(target_db),
         shared_db=use_shared,

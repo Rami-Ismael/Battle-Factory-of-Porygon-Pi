@@ -318,7 +318,6 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=Tru
     runner = RMR.RustMatchupRunner(
         policy="rust_foulplay_det",
         samples=1,
-        iterations=30_000,
         workers=workers,
         flush_every=100,
         evidence_root=ev_root,
@@ -329,6 +328,7 @@ def run_battle(out_dir=OUT_DIR, smoke=False, workers=8, arms=None, shared_db=Tru
         policy=runner.policy,
         iterations=runner.iterations,
         samples=runner.samples,
+        search=runner.search,
         per_cell=PER_CELL,
         db=str(target_db),
         shared_db=use_shared,
