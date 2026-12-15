@@ -1087,11 +1087,24 @@ pid_p = Path({remote_pid!r})
 if pid_p.exists():
     try:
         existing_pid = int(pid_p.read_text().strip())
-        os.kill(existing_pid, 0)
-        print(f'LAUNCHED_PID={{existing_pid}} (already_running)', flush=True)
-        raise SystemExit(0)
+        proc_status = Path('/proc') / str(existing_pid) / 'status'
+        is_zombie = proc_status.exists() and ('State:\\tZ' in proc_status.read_text(errors='ignore'))
+        if not is_zombie:
+            os.kill(existing_pid, 0)
+            print(f'LAUNCHED_PID={{existing_pid}} (already_running)', flush=True)
+            raise SystemExit(0)
     except (OSError, ValueError):
         pass
+try:
+    ps_out = subprocess.check_output(['ps', '-eo', 'pid=,args='], text=True)
+    for ln in ps_out.splitlines():
+        if {remote_out!r} in ln and 'worker.py' in ln:
+            parts = ln.strip().split(None, 1)
+            if parts and parts[0].isdigit():
+                print(f'LAUNCHED_PID={{parts[0]}} (already_running_ps)', flush=True)
+                raise SystemExit(0)
+except Exception:
+    pass
 for p in ({remote_out!r}, {remote_log!r}, {remote_rc!r}, {remote_pid!r}):
     Path(p).unlink(missing_ok=True)
 runner_path = Path({REMOTE_WORK + '/_launch_detached.py'!r})
@@ -1101,6 +1114,7 @@ p = subprocess.Popen(
     stdout=subprocess.DEVNULL,
     stderr=subprocess.DEVNULL,
     start_new_session=True,
+    close_fds=True,
 )
 pid_p.write_text(str(p.pid))
 print(f'LAUNCHED_PID={{p.pid}}', flush=True)

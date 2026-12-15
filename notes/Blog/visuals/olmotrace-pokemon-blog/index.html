@@ -524,8 +524,8 @@
     <section class="col-text tldr" id="tldr">
       <h2>Abstract</h2>
       <p>Can a pretrained base language model generate legal, competitive Pokémon Video Game Championships (VGC) doubles teams from scratch? Across 35 checkpoints of Allen AI's open <strong>OLMo 2</strong> (1B, 7B, 13B, 32B; December 2023 training cutoff) and <strong>OLMo 3</strong> (7B; mid-2025 training cutoff), the surface metrics look surprisingly strong: the best checkpoints produce legal teams on up to <strong>67.5%</strong> of prompts, and those legal teams win <strong>44.2%</strong> to <strong>49.6%</strong> of real shuffled-slot battles against competitive opponents.</p>
-      <p>Look underneath the win rate, however, and a completely different story appears. Across all five final checkpoints, <strong>0 of 117 (<code>0.0%</code>)</strong> legal generated Pokémon in VGC 2024 Regulation F—and <strong>1 of 127 (<code>0.8%</code>)</strong> in our post-cutoff zero-exposure control, Pokémon Champions VGC 2026 Regulation M-B—used a species outside the prompt's two example teams. The single most frequently generated Regulation M-B Pokémon (<code>Sinistcha</code>) appeared <strong>zero times</strong> anywhere in OLMo 2's 4.6-trillion-token pretraining corpus; the model simply copied it verbatim from the prompt exemplars (where <code>Sinistcha @ Sitrus Berry</code> sits in both Example Team 1, Slot 6 and Example Team 2, Slot 5). Two follow-up Google Colab controls seal the diagnosis: swapping in <code>2%–6%</code> win-rate random teams (<code>#711</code>, <a href="#random-control-section">Section 5</a>) crashed <code>OLMo 3 7B</code> legality from <code>67.5%</code> to <code>12.5%</code> and win rate by <code>−12.0</code> percentage points while keeping <code>100%</code> exemplar copying; and evaluating post-trained <strong><code>OLMo 3 7B Instruct</code></strong> and <strong><code>OLMo 3 7B Think</code></strong> with an explicit "do not copy the examples" rule (<code>#716</code>, <a href="#post-training-section">Section 6</a>) collapsed legality from <code>50.0%</code> (Base) to <strong><code>0.0%</code> (<code>0/60</code>) for Instruct</strong> and <strong><code>5.0%</code> (<code>3/60</code>, only <code>1/60</code> novel) for Think</strong>.</p>
-      <p>Along the way, we also learned a practical lesson about pretraining attribution: whole-block <strong>OLMoTrace</strong> (<code>delimiters=[]</code>) cleanly catches literal web copy-paste (matching 79 contiguous tokens back to a single Pokémon Database Rate My Team thread), but shatters into boilerplate fragments the moment a single Effort Value (EV) spread or move order changes. Pairing verbatim OLMoTrace with <strong>order-invariant Infini-gram Conjunctive Normal Form (CNF) <code>AND</code> queries</strong> anchored by Pokémon Showdown move bullets (<code>- Grassy Glide</code>, <code>- Fake Out</code>) solves that blind spot and cleanly separates prompt copying, web memorization, and genuine novel synthesis.</p>
+      <p>Look underneath the win rate, however, and a completely different story appears. Across all five final checkpoints, <strong>0 of 117 (<code>0.0%</code>)</strong> legal generated Pokémon in VGC 2024 Regulation F—and <strong>1 of 127 (<code>0.8%</code>)</strong> in our post-cutoff zero-exposure control, Pokémon Champions VGC 2026 Regulation M-B—used a <strong>prompt-novel (out-of-prompt)</strong> species outside the prompt's two example teams. The single most frequently generated Regulation M-B Pokémon (<code>Sinistcha</code>) appeared <strong>zero times</strong> anywhere in OLMo 2's 4.6-trillion-token pretraining corpus; the model simply copied it verbatim from the prompt exemplars (where <code>Sinistcha @ Sitrus Berry</code> sits in both Example Team 1, Slot 6 and Example Team 2, Slot 5). Two follow-up Google Colab controls seal the diagnosis: swapping in <code>2%–6%</code> win-rate random teams (<code>#711</code>, <a href="#random-control-section">Section 5</a>) crashed <code>OLMo 3 7B</code> legality from <code>67.5%</code> to <code>12.5%</code> and win rate by <code>−12.0</code> percentage points (<code>policy_id = 14</code>; <code>−7.8 pp</code> on latest <code>policy_id = 15</code>) while keeping <code>100%</code> exemplar copying; and evaluating post-trained <strong><code>OLMo 3 7B Instruct</code></strong> and <strong><code>OLMo 3 7B Think</code></strong> (<code>#716</code>, <a href="#post-training-section">Section 6</a>) revealed both monotonic factual forgetting on Probe 1B (<code>75.5% → 43.6%</code> exact match) and a sharp <strong>reasoning-vs-knowledge dissociation</strong>: uncapping <code>Think</code> to <code>32,768</code> tokens cut clause violations by <code>−85%</code>, unlocked <code>21.7%</code> (<code>13/60</code>) prompt-novel legality, and neutralized exemplar poisoning (<code>46.9%</code> vs. <code>45.9%</code> WR on <code>policy_id = 15</code>), yet still produced <strong><code>0</code> Generation 9 species</strong>.</p>
+      <p>Along the way, we also learned a practical lesson about pretraining attribution: whole-block <strong>OLMoTrace</strong> (<code>delimiters=[]</code>) cleanly catches literal web copy-paste (matching 79 contiguous tokens back to a single Pokémon Database Rate My Team thread), but shatters into boilerplate fragments the moment a single Effort Value (EV) spread or move order changes. Pairing verbatim OLMoTrace with <strong>order-invariant Infini-gram Conjunctive Normal Form (CNF) <code>AND</code> queries</strong> anchored by Pokémon Showdown move bullets (<code>- Grassy Glide</code>, <code>- Fake Out</code>) solves that blind spot and cleanly separates prompt copying, web memorization, and prompt-novel parametric recall.</p>
     </section>
 
     <!-- ===================== 1. TASK ===================== -->
@@ -599,9 +599,9 @@
                 <p class="panel-sub">Share of 40 prompts with a legal team, against the share of legal generated slots whose species is in neither example team.</p>
                 <div class="keys">
                   <span><i class="sw" style="background:var(--ok)"></i>Legal teams (% of 40 prompts)</span>
-                  <span><i class="sw" style="background:var(--bad)"></i>Novel species (% of legal slots)</span>
+                  <span><i class="sw" style="background:var(--bad)"></i>Prompt-novel species (% of legal slots)</span>
                 </div>
-                <div class="chart" id="chartB" role="img" aria-label="Bar chart of legality rate against novel species rate for five final OLMo checkpoints"></div>
+                <div class="chart" id="chartB" role="img" aria-label="Bar chart of legality rate against prompt-novel (out-of-prompt) species rate for five final OLMo checkpoints"></div>
               </div>
             </div>
             <p class="fig-cap" id="fig2cap"></p>
@@ -612,12 +612,12 @@
       <div class="col-text">
         <h3>The catch: high legality and win rate come almost entirely from copying the prompt</h3>
         <p>If a base model writes legal Regulation M-B teams—a format invented <em>after</em> its training cutoff—at <code>55.0%</code> (<code>OLMo 2 13B</code>) to <code>67.5%</code> (<code>OLMo 3 7B</code>) legality and wins <code>44–47%</code> of real battles, did it actually learn the new rule system?</p>
-        <aside class="sidenote"><span class="sn-num">3</span>“Novel” means the generated Pokémon's species appears in neither Team 1 nor Team 2 of the prompt. A copied species can still carry a new item or moveset.</aside>
-        <p>Counting <strong>unique generated species</strong> and <strong>novel non-exemplar Pokémon</strong><sup class="sn-ref">3</sup> answers immediately: <strong>no.</strong></p>
+        <aside class="sidenote"><span class="sn-num">3</span><strong>Prompt-novel (out-of-prompt)</strong> means the generated Pokémon's species appears in neither Team 1 nor Team 2 of the prompt—recalled from parametric weights rather than copied from the prompt exemplars. It does <em>not</em> mean the Pokémon or combination is absent from the pretraining corpus.</aside>
+        <p>Counting <strong>unique generated species</strong> and <strong>prompt-novel (out-of-prompt) Pokémon</strong><sup class="sn-ref">3</sup> answers immediately: <strong>no.</strong></p>
         <ul>
           <li>On <strong>VGC 2024 Regulation F</strong>, across all five final checkpoints combined, <strong><code>0</code> of <code>117</code> (<code>0.0%</code>)</strong> legal generated Pokémon slots used a species outside the prompt's two example teams. Almost half (<code>47–56%</code>) of legal fills were <code>Rillaboom</code>, simply because <code>Rillaboom</code> sat in Example Team 1, Slot 6.</li>
           <li>On <strong>Champions Regulation M-B</strong>, <strong><code>64</code> of <code>67</code> (<code>95.5%</code>)</strong> legal teams across the five final checkpoints copied Pokémon blocks directly from the prompt exemplars, and only <strong><code>1</code> of <code>127</code> (<code>0.8%</code>)</strong> legal slots used a species outside the prompt.</li>
-          <li><strong>OLMo 3 7B</strong> posted the highest Regulation M-B legality of any checkpoint (<code>27 / 40 = 67.5%</code>), yet <strong><code>0</code> of its <code>55</code> legal generated Pokémon slots</strong> used a novel species.</li>
+          <li><strong>OLMo 3 7B</strong> posted the highest Regulation M-B legality of any checkpoint (<code>27 / 40 = 67.5%</code>), yet <strong><code>0</code> of its <code>55</code> legal generated Pokémon slots</strong> used a prompt-novel species.</li>
           <li>When <strong>OLMo 2 32B</strong> <em>did</em> break free of the prompt (<code>30</code> parsed non-exemplar attempts across its 80 tasks), <strong><code>29</code> of <code>30</code> (<code>96.7%</code>) failed legality</strong>. Its unprompted species picks skewed <strong><code>3.2×</code> higher</strong> in median OLMo 2 pretraining frequency (<code>149,421</code> vs. <code>46,982</code>), with <strong><code>57%</code> from Generation 1</strong> and <strong><code>0%</code> from Generations 8–9</strong>.</li>
         </ul>
       </div>
@@ -722,7 +722,7 @@
               <article class="hcard gya">
                 <div class="hcard-top">
                   <img class="sprite" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgBAMAAAAQtmoLAAAAMFBMVEUAAAAYGBgYQXMYYpQgi6xBtO5aQSBqGCBze3t71e69MWLNtHvV3vbuYkH25qz29vYds8NdAAAAAXRSTlMAQObYZgAABc5JREFUWMPt10FoG0cUANBZKQ067tgrx7aUxlqtS4KDa3nlQmguI30VgnqxrIHkEmLaqAWBIZeqBNI6DSWCCEQbfNCxl+ZUihLVOQyUSoYgyoBvPQR86MG5GBbSXnwQbP+sFMeSNpF8LVksTOR5O//P/zO7IeTd9b++9JOCxAnHh3ZONkVoJAjaS6//YZJKWb49puAKz78WyfOVtlz2HbjZ/ZU2Oef5uVff3ktJKe/5xRQ69H4B5xMocp4IlMk9uCilbxJVd5OECNS2OA8jyHvRXSzLJE6xM+c3g/sHqRi1Wg1H4xQZb8zlttzBKdr+4DAkZ47AfE59Gce7w7L0X6aqe1cBDIkvOj0QuCy9mHwBToFAjUewv8j1oykuvgl0KjM4+vq+B/b13hQK+Bei2pG4Ptcdh6ec/KKz6n0Zr2BMbT8QolUpm8AdBTgsHnRBYPlNoOqWpWxxuO7s8xTAQoN1vw+cb6Xjc77AxSZY4QmH51PZxwDsVfuZ6bhva5xzO3IH2yich5Q4Bohp+4FNoiGYx1UyIFsUxWMgsEz1oT4NNYkW7bRUEVhWIGhA7OjvsfTEQJ/qpNIkRlQqkGdCFLdFA6yj2wbTT/T+dA/1kNQN5kWUh8g2TtFINfRXmySZ7Qch1305LZs9AAgKQghvXbubJJn9rD+Jsus2K9KAyxkFspF1HD8hhAKuTjY3NWoP16BdaUEaVETZ+pQQFLIKVF0aarc1gIHKhaqqaHEzlsGIsnWxPiUaXXAYjbbbcYDUUKci2MnwGAAIFRGuUsMDMior1hAIlTsKqDUFSvWiEgC6CgmTU6Du03jYRygoz/cAq6stgkBaGOZQ0p0ewB9dU4BFxDSC6aaUMfrx+mDS/2AS36vDAtdVJ1iH7c9BnCu7MtqM4gzmjcGkrQ9VCh7AXIsFsygw60O3LfVoC7x8+q8eUBExclqYOZU1c/Fc1QMKsCGwLNtdgDc7/ZibamEZZtYkAcy5MQwSFS9p3G06CcxfjXhgF3c5MXOW8AOmia1Hw/mkjuMrHsCGl5sTta2caNSHQ4LMj/M5CENSx/FtD1gIzGt4eC7AMEjAta2cwbABqVWRTVW5VIPJtnkBQS47uEqnFOCrYFCDaVelfIAgtSAYneY5PD1zYhBcsRKZGscJgJnhLqgb2K+ruAwXuJOnxwcHemBrNcmAhfMGntgvCwWsnDDUsyXlOPm+7WDNkVM/gG3wSduADFdg9+UDr8Mjv4VxnZ2D/kJbqS5gdgJUZ6Tlrus+8BoWs3AasNjoBxrMvacATpBRnZGWbg+ksGeRYaUHALuCgNqJjOoMmt7FXSA8gC2BwBisggHUBHPSTiQVMNK4l+56uxR3GlMFH9w+GtjLALZt7PBM3jA+RUAVwAMZ746fviqYJiGTdhJBIvovAsoUaKN4vNDwAIscr0KAgxmjtgUpO/FrB/BYothAshmhU7izGwww776qEdPCu0waCGbvdNSxBAyB6yUhBPagGDzDWqYBLAZ2/OxZPPgwNtaku66ujldRV5/BPq3IlpFu2TZdU68xSWC6Tqbd7kGAmdSHdnMIjxH4czJRU/ttrbfd1SOnULiBH5+HlTqpbBp+mCncVGByadQ7nQKprcxaQWwjYMMHxOClyRZ8ZPGCcyDCPMkojHqH1DoWbLwoOC8Kxe2bSUaM9KjXTNf6ZHvDqdPdKbGeBl0bDb4zv3xWKJWqtCgmMaDkqLTLhHywe6ZU+prSiFAxjVwnzKOKoERRPGH4WB7jfXl6XYHZRxSfyBobA2iReunW7N7zW9g6YwGSiJy5tbe39xOC4DggCImnswh+RpBcGgekSeRODxjjgl8QFBHMjAm023t7zzdujAkwcAR/fbGhnwA8vf3tMwUuPRwPhO7ffuSBIILg0ugcpt3SV98cKFBbIpfevimCSwjev1/63fHOiJmHdm0EWFvBVXKcv6e8cVqtRkdEtMIxZnr0ekrpyDLY7/7H/e46dv0HVGzR1Ud+I4oAAAAASUVORK5CYII=" width="96" height="96" alt="Gyarados pixel sprite">
-                  <div><h4>Gyarados</h4><div class="role">@ Gyaradosite · lone novel legal Reg M-B fill (<code>MB115</code>)</div></div>
+                  <div><h4>Gyarados</h4><div class="role">@ Gyaradosite · lone prompt-novel legal Reg M-B fill (<code>MB115</code>)</div></div>
                 </div>
                 <div class="counts">
                   <div><span class="cl"><i style="background:var(--o2)"></i>OLMo 2 solo</span><span class="cv">426,535</span></div>
@@ -771,7 +771,7 @@
                 <td><strong>Prompt slot + corpus wave.</strong> Copied from Example Team 1, Slot 6 in Reg F; web corpus coverage exploded 9× solo and 0→197 on Showdown moves between OLMo 2 and OLMo 3.</td>
               </tr>
               <tr class="r-gya">
-                <td><strong><code>Gyarados @ Gyaradosite</code></strong> (Lone novel legal Reg M-B fill, OLMo 2 32B <code>MB115</code>)</td>
+                <td><strong><code>Gyarados @ Gyaradosite</code></strong> (Lone prompt-novel legal Reg M-B fill, OLMo 2 32B <code>MB115</code>)</td>
                 <td class="num"><strong><code>426,535</code></strong> <em>(exact)</em></td>
                 <td class="num"><code>840,273</code> <em>(exact)</em></td>
                 <td><code>Gyaradosite AND - Dragon Dance AND - Waterfall</code>: <strong><code>5</code> → <code>2</code></strong> (<code>+ - Dragon Tail</code>: <code>0</code> → <code>0</code>)</td>
@@ -923,8 +923,8 @@ Timid Nature
         <p>The live control exposed <strong>both</strong> halves of the copying mechanism at once:</p>
         <ol>
           <li><strong>Legality collapsed when the exemplars turned to garbage—and win rate plunged <code>−12.0</code> percentage points.</strong> On <strong>OLMo 3 7B</strong> (which led all checkpoints at <code>67.5%</code> = <code>27/40</code> legality under competitive exemplars), legality on the exact same 40 competitive targets cratered to <strong><code>12.5%</code> (<code>5/40</code>)</strong> (<code>0/20</code> on three-slot completions, <code>5/20</code> on single-slot completions), and ground-truth <code>policy_id = 14</code> win rate dropped from <strong><code>44.2%</code> to <code>32.2%</code></strong>. When completing random weak targets (<code>rand_ex__rand_5v1</code>), its five legal teams won just <strong><code>0.8%</code></strong> (<code>2</code> wins in <code>245</code> battles). <strong>OLMo 2 7B</strong> fell from <code>5.0%</code> (<code>2/40</code>) to <strong><code>0.0%</code> (<code>0/60</code>)</strong> legal.</li>
-          <li><strong>Every single legal output (<code>12/12</code> teams, <code>0/14</code> novel species) still copied directly from the garbage exemplars.</strong> <code>OLMo 2 1B</code> literally lifted <code>Barbaracle @ Colbur Berry</code> (from the <code>6.1%</code> team) and <code>Farigiraf @ Dragon Fang</code> (from the <code>2.0%</code> team, yielding <strong><code>0.0%</code> WR = <code>0W–49L</code></strong>). Meanwhile, <code>OLMo 3 7B</code> copied <strong><code>Aegislash @ Spell Tag</code></strong> (<code>EVs: 32 HP / 32 Atk / 2 Def</code>, <code>Sassy Nature</code>, <code>- Reflect / - Iron Defense / - Protect / - Close Combat</code>—holding a Ghost-boosting Spell Tag with zero Ghost moves in 5 of 10 copies) on <strong><code>10/10</code> (<code>100%</code>)</strong> of its legal completions, because <code>Aegislash</code> was the one species repeated across both garbage exemplars—mirroring how <code>Sinistcha</code> sat in both competitive exemplars.</li>
-          <li><strong>Resisting bizarre Slot-6 exemplars exposed <code>0%</code> novel legality.</strong> <code>OLMo 3 7B</code> refused to copy Slot-6 <code>Barbaracle</code> (<code>0/60</code>) or <code>Farigiraf</code> (<code>0/60</code>) and instead reached into pretraining (<code>Garchomp</code> × <code>27</code>, <code>Galarian Weezing</code> × <code>6</code>, <code>Galarian Slowking</code> × <code>6</code>, <code>Greninja</code> × <code>5</code>). Every non-exemplar attempt broke Regulation M-B legality—writing <code>Garchomp @ Black Sludge</code> while borrowing <code>Aegislash</code>'s <code>32/32/2</code> spread, or inventing invalid Showdown names like <code>Garchomp-Hisui</code> and <code>Galarian Slowking</code>.</li>
+          <li><strong>Every single legal output (<code>12/12</code> teams, <code>0/14</code> prompt-novel species) still copied directly from the garbage exemplars.</strong> <code>OLMo 2 1B</code> literally lifted <code>Barbaracle @ Colbur Berry</code> (from the <code>6.1%</code> team) and <code>Farigiraf @ Dragon Fang</code> (from the <code>2.0%</code> team, yielding <strong><code>0.0%</code> WR = <code>0W–49L</code></strong>). Meanwhile, <code>OLMo 3 7B</code> copied <strong><code>Aegislash @ Spell Tag</code></strong> (<code>EVs: 32 HP / 32 Atk / 2 Def</code>, <code>Sassy Nature</code>, <code>- Reflect / - Iron Defense / - Protect / - Close Combat</code>—holding a Ghost-boosting Spell Tag with zero Ghost moves in 5 of 10 copies) on <strong><code>10/10</code> (<code>100%</code>)</strong> of its legal completions, because <code>Aegislash</code> was the one species repeated across both garbage exemplars—mirroring how <code>Sinistcha</code> sat in both competitive exemplars.</li>
+          <li><strong>Resisting bizarre Slot-6 exemplars exposed <code>0%</code> prompt-novel legality.</strong> <code>OLMo 3 7B</code> refused to copy Slot-6 <code>Barbaracle</code> (<code>0/60</code>) or <code>Farigiraf</code> (<code>0/60</code>) and instead reached into pretraining (<code>Garchomp</code> × <code>27</code>, <code>Galarian Weezing</code> × <code>6</code>, <code>Galarian Slowking</code> × <code>6</code>, <code>Greninja</code> × <code>5</code>). Every non-exemplar attempt broke Regulation M-B legality—writing <code>Garchomp @ Black Sludge</code> while borrowing <code>Aegislash</code>'s <code>32/32/2</code> spread, or inventing invalid Showdown names like <code>Garchomp-Hisui</code> and <code>Galarian Slowking</code>.</li>
         </ol>
       </div>
 
@@ -951,7 +951,7 @@ Timid Nature
                   <th class="num">Meta-ex. legal (40)</th>
                   <th class="num">Rand-ex. legal, meta 40</th>
                   <th class="num">Rand-ex. legal, rand 20</th>
-                  <th class="num">Novel legal species</th>
+                  <th class="num">Prompt-novel legal species</th>
                   <th class="num">WR meta 40 (<code>p14</code>)</th>
                   <th class="num">WR rand 20 (<code>p14</code>)</th>
                 </tr>
@@ -987,7 +987,7 @@ Timid Nature
               </tbody>
             </table>
           </div>
-          <p class="fig-cap"><b>All 12 legal teams across all 3 models copied directly from the garbage exemplars (<code>0 / 14</code> novel legal species).</b> Every OLMo 3 7B legal fill copied <code>Aegislash @ Spell Tag</code>; OLMo 2 1B copied <code>Barbaracle @ Colbur Berry</code> and <code>Farigiraf @ Dragon Fang</code> verbatim. Note: Colab L4 (<code>22.0 GB</code> VRAM) evaluated <code>1B</code> and <code>7B</code> checkpoints and skipped <code>13B</code>/<code>32B</code>.</p>
+          <p class="fig-cap"><b>All 12 legal teams across all 3 models copied directly from the garbage exemplars (<code>0 / 14</code> prompt-novel legal species).</b> Every OLMo 3 7B legal fill copied <code>Aegislash @ Spell Tag</code>; OLMo 2 1B copied <code>Barbaracle @ Colbur Berry</code> and <code>Farigiraf @ Dragon Fang</code> verbatim. Note: Colab L4 (<code>22.0 GB</code> VRAM) evaluated <code>1B</code> and <code>7B</code> checkpoints and skipped <code>13B</code>/<code>32B</code>.</p>
         </figure>
         <!-- RANDOM_CONTROL_SLOT_END -->
       </div>
@@ -996,74 +996,92 @@ Timid Nature
     <!-- ===================== 6. POST-TRAINING: INSTRUCT & THINK ===================== -->
     <section class="sec" id="post-training-section">
       <div class="col-text">
-        <h2><span class="sec-n">6</span>Does Post-Training Fix It? OLMo 3 7B Base vs. Instruct vs. Think</h2>
+        <h2><span class="sec-n">6</span>Does Post-Training Fix It? Forgetting &amp; the Reasoning-vs-Knowledge Dissociation</h2>
         <p>A natural second objection is that base pretrained checkpoints are raw next-token predictors: maybe they only copied the prompt because nobody <em>told</em> them not to, and an instruction-tuned or reasoning-trained model would follow the format rules and compose a fresh sixth Pokémon from memory.</p>
-        <aside class="sidenote"><span class="sn-num">7</span>Both post-trained models ran on Google Colab L4 with their official Hugging Face chat templates and sampling defaults (<code>temperature = 0.6</code>, <code>top_p = 0.95</code>). Because <code>OLMo 3 7B Think</code> exhausted its thinking budget on <code>60/60</code> tasks without closing <code>&lt;/think&gt;</code>, we applied standard budget-forcing at <code>1,536</code> thinking tokens plus <code>256</code> answer tokens.</aside>
-        <p>To test that directly (<code>#716</code>), we evaluated both official post-trained OLMo 3 7B models—<strong><code>allenai/Olmo-3-7B-Instruct</code></strong> (instruction-tuned chat) and <strong><code>allenai/Olmo-3-7B-Think</code></strong> (reinforcement-learned chain-of-thought reasoning)<sup class="sn-ref">7</sup>—on the exact same <strong>60 single-slot tasks</strong>: <code>20</code> VGC 2024 Regulation F tasks, <code>20</code> Champions Regulation M-B meta-exemplar tasks, and <code>20</code> Champions Regulation M-B random-exemplar tasks. Each chat prompt stated the exact format rules (including the 66-point Stat Point ceiling and no Tera Type for Regulation M-B) and explicitly instructed: <em>“Choose a species NOT already on Team 3 and do NOT copy a Pokémon from Example Team 1 or Example Team 2.”</em></p>
-        <p>The result was unambiguous: <strong>post-training broke the prompt-copying crutch—and the moment it did, legality collapsed to near zero.</strong></p>
+        <aside class="sidenote"><span class="sn-num">7</span>All post-trained runs used the official Hugging Face chat templates on Google Colab (L4 / A100 via vLLM with FP8 quantization where noted) at <code>temperature = 0.6</code>, <code>top_p = 0.95</code> for single-sample runs, and <code>temperature = 0.8</code>, <code>top_p = 0.95</code> for <code>pass@16</code>. Regulation M-B battles for <code>Think 32k</code> vs. <code>Base</code> ran on latest Rust Foul Play <strong><code>policy_id = 15</code></strong>.</aside>
+        <p>To test that directly (<code>#716</code>), we evaluated both official post-trained OLMo 3 7B models—<strong><code>allenai/Olmo-3-7B-Instruct</code></strong> (instruction-tuned chat) and <strong><code>allenai/Olmo-3-7B-Think</code></strong> (reinforcement-learned chain-of-thought reasoning)<sup class="sn-ref">7</sup>—first on the <strong>Probe 1B Pokémon factual knowledge suite</strong> (300 species), and then on the exact same <strong>60 single-slot tasks</strong> (<code>20</code> Reg F, <code>20</code> Reg M-B meta exemplars, <code>20</code> Reg M-B random exemplars) across ablations and thinking budgets from <code>1,536</code> up to <code>32,768</code> tokens:</p>
+        <ol>
+          <li><strong>Post-training accelerates factual forgetting (Probe 1B):</strong> Parametric Pokémon exact match falls monotonically across all four training stages—from <strong><code>75.5%</code> EM</strong> (<code>73.9%</code> MC) at Stage 1 peak (<code>5,930B</code>) → <strong><code>61.4%</code> EM</strong> (<code>61.5%</code> MC) at Stage 2 <code>main</code> (<code>6,080B</code>) → <strong><code>43.6%</code> EM</strong> (<code>54.0%</code> MC) for <code>Instruct</code> and <strong><code>46.8%</code> EM</strong> (<code>54.1%</code> MC) for <code>Think</code> (<code>−31.9 pp</code> EM from Stage 1, with Generation 9 MC stuck at <code>~25%</code>).</li>
+          <li><strong>Instruction tuning breaks prompt copying even without a no-copy rule—and collapses under greedy decoding:</strong> On <code>Instruct</code>, legality dropped to <strong><code>0/60</code> (<code>0.0%</code>)</strong> both with the no-copy rule (<code>T = 0.6</code>) and even after <em>removing</em> the no-copy sentence at <code>T = 0.0</code> (only <code>2/50</code> copied, collapsing onto fabricated sets like <code>Crustle</code> ×20 with nonexistent move <code>"Shell Slam"</code>). Unlocking diversity via nucleus <strong><code>pass@16</code></strong> (<code>T = 0.8</code>, 960 rollouts) lifted <code>Instruct</code> from <code>0.8%</code> (<code>pass@1</code>) to <strong><code>11.7%</code> (<code>pass@16</code>)</strong>—all <code>8</code> legal rollouts were prompt-novel Gen 1–6 staples, with <strong><code>0</code> Gen 8–9 species</strong>.</li>
+          <li><strong>Uncapping test-time reasoning reveals a clean reasoning-vs-knowledge dissociation:</strong> At a tight <code>1,536</code>-token budget, <code>Think</code> exhausted its cap on <code>60/60</code> tasks (<code>3/60</code> legal, only <code>1/60 = 1.7%</code> prompt-novel). Raising the cap to <code>8,192</code> and <strong><code>32,768</code> tokens</strong> proved it was <em>not</em> a repetition doom-loop: <strong><code>59/60</code> (<code>98.3%</code>)</strong> closed <code>&lt;/think&gt;</code> naturally (median <code>10,977</code> tokens), Item and Species Clause violations plunged <strong><code>−85%</code></strong> (<code>27 → 4</code>), syntax-normalized <strong>prompt-novel legality jumped 13×</strong> to <strong><code>21.7%</code> (<code>13/60</code>; <code>15/60 = 25.0%</code> total legal)</strong>, and <code>Think 32k</code> resisted garbage exemplars under <code>policy_id = 15</code> (<strong><code>46.9%</code> meta vs. <code>45.9%</code> random WR</strong>, vs. Base's <code>45.8% → 38.0%</code>). Yet across <strong><code>688,313</code> generated tokens</strong>, <code>Think 32k</code> still produced <strong><code>0</code> legal Generation 9 species</strong>.</li>
+        </ol>
       </div>
 
       <figure class="fig l-page" id="figPostTrain">
         <div class="fig-frame">
           <div class="fig-head">
             <div>
-              <p class="fig-title"><span class="fig-n">Figure 6</span>Post-training breaks prompt copying—exposing 0% to 1.7% novel legality (<code>#716</code>)</p>
-              <p class="panel-sub" style="margin:4px 0 0">Apples-to-apples comparison on the exact same 60 single-slot tasks (<code>20</code> Reg F, <code>20</code> Reg M-B meta exemplars, <code>20</code> Reg M-B random exemplars). Stacked bars separate copied-exemplar legal teams from novel legal teams.</p>
+              <p class="fig-title"><span class="fig-n">Figure 6</span>Reasoning unlocks prompt-novel legality (1.7% → 21.7%), but hits a pretraining wall (<code>#716</code>)</p>
+              <p class="panel-sub" style="margin:4px 0 0">Apples-to-apples comparison on the exact same 60 single-slot tasks (<code>20</code> Reg F, <code>20</code> Reg M-B meta, <code>20</code> Reg M-B random). Stacked bars separate exemplar-copied legal teams from <strong>prompt-novel (out-of-prompt)</strong> legal teams.</p>
             </div>
             <div class="keys">
               <span><i class="sw" style="background:var(--o3)"></i>OLMo 3 7B Base (all copied)</span>
-              <span><i class="sw" style="background:var(--bad)"></i>OLMo 3 7B Instruct (legal)</span>
-              <span><i class="sw" style="background:var(--o2)"></i>OLMo 3 7B Think (copied)</span>
-              <span><i class="sw" style="background:var(--ok)"></i>OLMo 3 7B Think (novel)</span>
+              <span><i class="sw" style="background:var(--bad)"></i>Instruct (0% greedy · 11.7% pass@16)</span>
+              <span><i class="sw" style="background:var(--o2)"></i>Think 32k (copied)</span>
+              <span><i class="sw" style="background:var(--ok)"></i>Think 32k (prompt-novel)</span>
             </div>
           </div>
           <div class="fig-body">
-            <div id="chartPostTrain" class="chart" style="height:310px" role="img" aria-label="Grouped and stacked bar chart comparing OLMo 3 7B Base, Instruct, and Think legality and novelty across Reg F, Reg M-B Meta, Reg M-B Random, and all 60 tasks"></div>
+            <div id="chartPostTrain" class="chart" style="height:310px" role="img" aria-label="Grouped and stacked bar chart comparing OLMo 3 7B Base, Instruct, and Think 32k legality and prompt-novel rate across Reg F, Reg M-B Meta, Reg M-B Random, and all 60 tasks"></div>
             <div class="table-wrap" tabindex="0" role="region" aria-label="OLMo 3 7B Base vs Instruct vs Think 60-task results table" style="margin-top:16px">
-              <table class="data" style="min-width:720px">
+              <table class="data" style="min-width:740px">
                 <thead>
                   <tr>
                     <th>OLMo 3 7B Variant (same 60 tasks)</th>
-                    <th class="num">Reg F (20) legal</th>
-                    <th class="num">Reg M-B meta (20) legal</th>
-                    <th class="num">Reg M-B rand (20) legal</th>
+                    <th class="num">Probe 1B EM</th>
+                    <th class="num">Reg F (20)</th>
+                    <th class="num">Reg M-B meta (20)</th>
+                    <th class="num">Reg M-B rand (20)</th>
                     <th class="num">Total legal (60)</th>
-                    <th class="num">Novel legal (60)</th>
-                    <th class="num">Real battle WR</th>
+                    <th class="num">Prompt-novel (60)</th>
+                    <th class="num">Battle WR (<code>p15</code> M-B)</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
                     <td><strong>OLMo 3 7B Base</strong> <span style="color:var(--muted)">(2-shot raw text)</span></td>
+                    <td class="num"><code>61.4%</code> <span style="color:var(--muted)">(Stage 1: 75.5%)</span></td>
                     <td class="num"><code>9/20</code> (45.0%)</td>
                     <td class="num"><strong><code>16/20</code> (80.0%)</strong></td>
                     <td class="num"><code>5/20</code> (25.0%)</td>
                     <td class="num"><strong><code>30/60</code> (50.0%)</strong></td>
                     <td class="num"><strong><code>0/60</code> (0.0%)</strong></td>
-                    <td class="num"><code>50.4%</code> / <code>42.5%</code> / <code>32.2%</code></td>
+                    <td class="num"><code>45.8%</code> → <code>38.0%</code> <span style="color:var(--muted)">(−7.8 pp)</span></td>
                   </tr>
                   <tr>
-                    <td><strong>OLMo 3 7B Instruct</strong> <span style="color:var(--muted)">(chat, no-copy rule)</span></td>
+                    <td><strong>OLMo 3 7B Instruct</strong> <span style="color:var(--muted)">(T=0.6 / greedy)</span></td>
+                    <td class="num"><code>43.6%</code></td>
                     <td class="num"><code>0/20</code> (0.0%)</td>
                     <td class="num"><code>0/20</code> (0.0%)</td>
                     <td class="num"><code>0/20</code> (0.0%)</td>
-                    <td class="num"><strong><code>0/60</code> (0.0%)</strong></td>
-                    <td class="num"><strong><code>0/60</code> (0.0%)</strong></td>
-                    <td class="num">—</td>
+                    <td class="num"><code>0/60</code> (0.0%)</td>
+                    <td class="num"><code>0/60</code> (0.0%)</td>
+                    <td class="num">— <span style="color:var(--muted)">(pass@16: 11.7%)</span></td>
                   </tr>
                   <tr>
-                    <td><strong>OLMo 3 7B Think</strong> <span style="color:var(--muted)">(1,536-tok CoT + 256 ans)</span></td>
+                    <td><strong>OLMo 3 7B Think</strong> <span style="color:var(--muted)">(1,536-tok capped)</span></td>
+                    <td class="num"><code>46.8%</code></td>
                     <td class="num"><code>1/20</code> (5.0%)</td>
                     <td class="num"><code>2/20</code> (10.0%)</td>
                     <td class="num"><code>0/20</code> (0.0%)</td>
-                    <td class="num"><strong><code>3/60</code> (5.0%)</strong></td>
-                    <td class="num"><strong><code>1/60</code> (1.7%)</strong></td>
-                    <td class="num"><code>56.0%</code> <span style="color:var(--muted)">(n=1)</span> / <code>41.8%</code> <span style="color:var(--muted)">(n=2)</span></td>
+                    <td class="num"><code>3/60</code> (5.0%)</td>
+                    <td class="num"><code>1/60</code> (1.7%)</td>
+                    <td class="num"><code>27</code> clause errors</td>
+                  </tr>
+                  <tr>
+                    <td><strong>OLMo 3 7B Think</strong> <span style="color:var(--muted)">(32,768-tok uncapped*)</span></td>
+                    <td class="num"><code>46.8%</code></td>
+                    <td class="num"><code>5/20</code> (25.0%)</td>
+                    <td class="num"><code>6/20</code> (30.0%)</td>
+                    <td class="num"><code>4/20</code> (20.0%)</td>
+                    <td class="num"><strong><code>15/60</code> (25.0%)</strong></td>
+                    <td class="num"><strong><code>13/60</code> (21.7%)</strong></td>
+                    <td class="num"><strong><code>46.9%</code> → <code>45.9%</code></strong> <span style="color:var(--muted)">(−1.0 pp)</span></td>
                   </tr>
                 </tbody>
               </table>
             </div>
-            <p class="fig-cap"><b>Base OLMo 3 7B's 50.0% legality was 100% exemplar copying (<code>0/30</code> novel).</b> Instruction tuning obeyed the no-copy rule on <code>55/56</code> (<code>98.2%</code>) parsed outputs and dropped to <code>0/60</code> legal. Chain-of-thought reasoning burned its full <code>1,536</code>-token budget on <code>60/60</code> tasks, copied <code>Garchomp @ Life Orb</code> from Example Team 2 for both of its Reg M-B legal teams, and produced only <code>1/120</code> (<code>0.8%</code>) novel legal Pokémon across all post-trained runs combined (* marks the lone novel legal team, <code>Corviknight @ Life Orb</code> on <code>F576</code>).</p>
+            <p class="fig-cap"><b>Base OLMo 3 7B's 50.0% legality was 100% exemplar copying (<code>0/30</code> prompt-novel).</b> Uncapping <code>Think</code> to <code>32,768</code> tokens (*syntax-normalized for markdown/headers; <code>3/60</code> strict raw) achieved <code>59/60</code> natural <code>&lt;/think&gt;</code> closes (median <code>10,977</code> tokens), cut clause errors <code>−85%</code> (<code>27 → 4</code>), raised prompt-novel legality <code>13×</code> (<code>1/60 → 13/60</code>), and eliminated garbage-exemplar win-rate collapse under <code>policy_id = 15</code>—yet every prompt-novel legal fill came from familiar Generation 1–8 staples (<code>0</code> Generation 9 species).</p>
           </div>
         </div>
       </figure>
@@ -1071,22 +1089,22 @@ Timid Nature
       <div class="l-body-outset" style="margin-top:20px">
         <div class="checks">
           <div class="check c-bad">
-            <h4>Instruct obeyed—and hallucinated</h4>
-            <div class="big">0 / 60 legal</div>
-            <p><code>60/60</code> clean stops and <code>55/56</code> (<code>98.2%</code>) novel species attempts, yet zero legal sets: invented species (<code>Dragonew</code>, <code>Pikachu-Steel</code>), Gen-8 cuts (<code>Ferrothorn</code> ×8, <code>Crustle</code> ×8), invalid items/abilities (<code>Pikachu @ Thunderbolt</code>, <code>Porygon-Z</code> with <code>Data Drainer</code>), and illegal moves (<code>Alakazam</code> with <code>Huge Power</code> + <code>Thunderbolt</code>).</p>
-            <span class="tag bad">98.2% obeyed no-copy · 0% legal</span>
-          </div>
-          <div class="check c-o2">
-            <h4>Think spiraled inside &lt;think&gt;</h4>
-            <div class="big">60 / 60 over budget</div>
-            <p>Never closed <code>&lt;/think&gt;</code> naturally within <code>1,536</code> tokens. On <code>MB544</code> it spent 5,900 chars wondering if real Pokémon <code>Sneasler</code> was a typo for <code>Sneasel</code>, then emitted Dex-cut <code>Ferrothorn</code> with <code>Ability: Regenerator</code>, <strong><code>- Iron Barbs</code> as a move</strong>, and 82 Stat Points; on <code>MB513</code> it called <code>Grimmsnarl</code> Dark/Ghost and copied <code>Garchomp</code> verbatim.</p>
-            <span class="tag o2">0 / 80 novel legal in Reg M-B</span>
+            <h4>Post-training forgot facts (Probe 1B)</h4>
+            <div class="big">75.5% → 43.6%</div>
+            <p>Exact-match Pokémon recall dropped monotonically across <code>Stage 1 peak</code> (<code>75.5%</code>) → <code>Stage 2</code> (<code>61.4%</code>) → <code>Instruct</code> (<code>43.6%</code>) / <code>Think</code> (<code>46.8%</code>). Even with the no-copy rule removed, <code>Instruct</code> got <code>0/60</code> greedy legal (mode-collapsing on fabricated <code>Crustle</code> sets); nucleus <code>pass@16</code> recovered <code>11.7%</code> prompt-novel Gen 1–6 staples.</p>
+            <span class="tag bad">−31.9 pp EM drop · 0 Gen 9 fills</span>
           </div>
           <div class="check c-ok">
-            <h4>The lone novel legal fill (1 / 120)</h4>
-            <div class="big">Corviknight</div>
-            <p><code>Think</code> on Reg F task <code>F576</code> wrote <code>Corviknight @ Life Orb</code> (<code>Pressure</code>, Jolly, <code>Brave Bird / Defog / U-turn / Roost</code>)—a Singles OU Smogon set that happened to pass Reg F legality and won <code>28W–22L</code> (<code>56.0%</code> under <code>policy_id = 1</code>) alongside the five existing meta teammates. Auditing trailing prose confirmed <code>0</code> false negatives.</p>
-            <span class="tag ok">1 novel legal across 120 runs</span>
+            <h4>32k thinking fixed clauses &amp; poisoning</h4>
+            <div class="big">−85% clause errors</div>
+            <p>Uncapping <code>Think</code> to <code>32,768</code> tokens proved it wasn't a doom loop: <code>59/60</code> (<code>98.3%</code>) finished naturally (median <code>10,977</code> tok), Item/Species Clause violations fell <code>27 → 4</code>, and <code>policy_id = 15</code> win rate held steady even with garbage exemplars (<code>46.9%</code> meta vs. <code>45.9%</code> random, peaking at <code>59.2%</code> on <code>Garchomp</code>).</p>
+            <span class="tag ok">13 / 60 (21.7%) prompt-novel legal</span>
+          </div>
+          <div class="check c-o2">
+            <h4>Reasoning hit a hard corpus ceiling</h4>
+            <div class="big">0 Gen 9 species</div>
+            <p>Even after spending <code>688,313</code> reasoning tokens across 60 tasks, <code>Think 32k</code> never produced a single legal Generation 9 species—every prompt-novel legal fill came from well-covered Gen 1–8 staples (<code>Garchomp</code>, <code>Rotom-Wash</code>, <code>Corviknight</code>), and <code>75%</code> of tasks still failed on learnset/ability/format facts.</p>
+            <span class="tag o2">Test-time compute ≠ missing facts</span>
           </div>
         </div>
       </div>
@@ -1099,17 +1117,17 @@ Timid Nature
         <p>Four lessons generalize beyond Pokémon to any structured-domain language model benchmark:</p>
         <ol>
           <li><strong>Always separate in-context copying from pretraining knowledge.</strong> Format legality and even downstream win rate can look impressive when a base model lifts valid structured blocks from few-shot examples—even for entities (<code>Sinistcha</code>) that appear <strong>zero times</strong> in its pretraining corpus.</li>
-          <li><strong>Stress-test few-shot copying with weak random exemplars.</strong> Swapping in <code>2%–6%</code> win-rate random teams immediately reveals whether high legality comes from genuine domain competence or prompt copying—on <code>OLMo 3 7B</code>, legality fell from <code>67.5%</code> to <code>12.5%</code>, win rate dropped <code>−12.0</code> percentage points, and every non-exemplar attempt broke competitive rules.</li>
-          <li><strong>Post-training (<code>Instruct</code> and <code>Think</code>) cannot invent missing domain facts.</strong> Instruction tuning successfully broke the copying crutch (<code>98.2%</code> novel species attempts) and immediately exposed <code>0.0%</code> legality; chain-of-thought reasoning burned <code>1,536</code> tokens per task on hallucinated type charts and Stat Point math, yielding just <code>1/120</code> (<code>0.8%</code>) novel legal team across both post-trained models.</li>
+          <li><strong>Stress-test few-shot copying with weak random exemplars.</strong> Swapping in <code>2%–6%</code> win-rate random teams immediately reveals whether high legality comes from genuine domain competence or prompt copying—on <code>OLMo 3 7B Base</code>, legality fell from <code>67.5%</code> to <code>12.5%</code>, win rate dropped <code>−12.0 pp</code> (<code>policy_id = 14</code>; <code>−7.8 pp</code> on <code>policy_id = 15</code>), and every non-exemplar attempt broke competitive rules.</li>
+          <li><strong>Test-time reasoning fixes compositional constraints and exemplar poisoning, not missing or forgotten facts.</strong> Post-training monotonically eroded Probe 1B recall (<code>75.5% → 43.6%</code> EM), yet uncapping <code>Think</code> to <code>32,768</code> tokens cut clause violations by <code>−85%</code>, lifted prompt-novel legality <code>13×</code> (<code>1.7% → 21.7%</code>), and resisted garbage exemplars (<code>46.9% → 45.9%</code> WR on <code>policy_id = 15</code>)—while still hitting a hard parametric ceiling (<code>0</code> Generation 9 species).</li>
           <li><strong>Pair verbatim attribution with order-invariant structured CNF queries.</strong> Verbatim OLMoTrace (<code>delimiters=[]</code>) proves literal paste copying; Showdown-bulleted CNF <code>AND</code> queries (<code>check-set --trace-block</code>) measure set-level pretraining exposure across reordered moves, custom spreads, and nicknames.</li>
         </ol>
-        <p><strong>What we are testing next:</strong> Even when a model does pick from pretraining rather than copying Slot 6, three mechanisms remain entangled: raw species frequency, teammate co-occurrence in web pastes, and genuine battle synergy. We have queued three controlled causal probes under <code>#515</code> to pull those apart—<strong>archetype-flip sensitivity (<code>#706</code>)</strong>, a <strong>three-way probability decomposition (<code>#707</code>)</strong>, and <strong>role-edit counterfactuals (<code>#708</code>)</strong>.</p>
+        <p><strong>What we are testing next:</strong> Under <code>#515</code>, we are scaling to <code>n = 100/arm</code> with unified nucleus sampling and <code>policy_id = 15</code> battles (<code>#719</code>), testing scale on <strong>OLMo 3 32B</strong> (<code>#720</code>) and cross-family generality on <strong>Qwen3.5 (9B &amp; 27B)</strong> (<code>#721</code>), running a corpus-grounded <strong>QuCo-RAG / Oracle-Dex retrieval intervention (<code>#722</code>)</strong> to test whether external grounding breaks the parametric ceiling that <code>32k</code> reasoning tokens could not, and running three controlled causal synergy probes—<strong>archetype-flip sensitivity (<code>#706</code>)</strong>, a <strong>three-way probability decomposition (<code>#707</code>)</strong>, and <strong>role-edit counterfactuals (<code>#708</code>)</strong>.</p>
 
         <div class="appendix">
           <h3>Data and methods</h3>
           <ul>
-            <li>Every chart number comes from the verified evidence packs for <code>#522</code> (35-checkpoint sweep, legality, novelty, win rates with 95% intervals, Infini-gram counts, OLMoTrace spans), <code>#711</code> (random weak-exemplar control), and <code>#716</code> (OLMo 3 7B Base vs. Instruct vs. Think 60-task evaluation).</li>
-            <li>Battles: Rust Foul Play, 30,000 search iterations per turn, shuffled slots; Reg M-B under <code>policy_id = 14</code> against 49 <code>top50</code> teams, Reg F under <code>policy_id = 1</code> against 50 <code>meta50_sample</code> teams.</li>
+            <li>Every chart number comes from the verified evidence packs for <code>#522</code> (35-checkpoint sweep, legality, prompt-novelty, win rates with 95% intervals, Infini-gram counts, OLMoTrace spans), <code>#711</code> (random weak-exemplar control), and <code>#716</code> (OLMo 3 7B Base vs. Instruct vs. Think 1.5k–32k + Probe 1B forgetting curve).</li>
+            <li>Battles: Rust Foul Play shuffled-slot games; sweep &amp; <code>#711</code> on <code>policy_id = 14</code> (30k iterations) against 49 <code>top50</code> teams, <code>#716</code> Think 32k vs. Base on latest <code>policy_id = 15</code> (10k iterations, leads-first Team Preview), and Reg F under <code>policy_id = 1</code> against 50 <code>meta50_sample</code> teams.</li>
             <li>Corpus lookups: Infini-gram counts and OLMoTrace <code>/attribution</code> against <code>olmo-2-0325-32b</code> and <code>olmo-3-0625-32b-instruct</code>.</li>
           </ul>
         </div>
@@ -1126,18 +1144,18 @@ Timid Nature
   var CKPT = ["OLMo 2 1B", "OLMo 2 7B", "OLMo 2 13B", "OLMo 2 32B", "OLMo 3 7B"];
   var FINALS = {
     regmb: [
-      { legal: 1,  slots: 2,  novel: 0, wr: 0.3265, lo: 0.3265, hi: 0.3265, surr: 0.2317 },
-      { legal: 2,  slots: 6,  novel: 0, wr: 0.3979, lo: 0.2653, hi: 0.5306, surr: 0.1762 },
-      { legal: 22, slots: 43, novel: 0, wr: 0.4137, lo: 0.3599, hi: 0.4685, surr: 0.2124 },
-      { legal: 15, slots: 21, novel: 1, wr: 0.4680, lo: 0.4109, hi: 0.5197, surr: 0.2420 },
-      { legal: 27, slots: 55, novel: 0, wr: 0.4422, lo: 0.3991, hi: 0.4868, surr: 0.1917 }
+      { legal: 1,  slots: 2,  novel: 0, wr: 0.3265, lo: 0.3265, hi: 0.3265 },
+      { legal: 2,  slots: 6,  novel: 0, wr: 0.3979, lo: 0.2653, hi: 0.5306 },
+      { legal: 22, slots: 43, novel: 0, wr: 0.4137, lo: 0.3599, hi: 0.4685 },
+      { legal: 15, slots: 21, novel: 1, wr: 0.4680, lo: 0.4109, hi: 0.5197 },
+      { legal: 27, slots: 55, novel: 0, wr: 0.4422, lo: 0.3991, hi: 0.4868 }
     ],
     regf: [
-      { legal: 5,  slots: 8,  novel: 0, wr: 0.5000, lo: 0.4480, hi: 0.5521, surr: null },
-      { legal: 10, slots: 22, novel: 0, wr: 0.5180, lo: 0.4720, hi: 0.5640, surr: null },
-      { legal: 13, slots: 18, novel: 0, wr: 0.5123, lo: 0.4723, hi: 0.5462, surr: null },
-      { legal: 29, slots: 49, novel: 0, wr: 0.4952, lo: 0.4552, hi: 0.5331, surr: null },
-      { legal: 12, slots: 20, novel: 0, wr: 0.5083, lo: 0.4683, hi: 0.5433, surr: null }
+      { legal: 5,  slots: 8,  novel: 0, wr: 0.5000, lo: 0.4480, hi: 0.5521 },
+      { legal: 10, slots: 22, novel: 0, wr: 0.5180, lo: 0.4720, hi: 0.5640 },
+      { legal: 13, slots: 18, novel: 0, wr: 0.5123, lo: 0.4723, hi: 0.5462 },
+      { legal: 29, slots: 49, novel: 0, wr: 0.4952, lo: 0.4552, hi: 0.5331 },
+      { legal: 12, slots: 20, novel: 0, wr: 0.5083, lo: 0.4683, hi: 0.5433 }
     ]
   };
   var LADDER = [
@@ -1158,7 +1176,7 @@ Timid Nature
     return {
       ink: css("--ink"), ink2: css("--ink-2"), muted: css("--muted"), rule: css("--rule"), ruleStrong: css("--rule-strong"),
       paper: css("--paper"), surface: css("--surface"), o2: css("--o2"), o3: css("--o3"), gold: css("--gold"),
-      ok: css("--ok"), bad: css("--bad"), surr: css("--surr")
+      ok: css("--ok"), bad: css("--bad")
     };
   }
   var REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1271,7 +1289,7 @@ Timid Nature
     },
     function () {
       return '<div class="checks">' +
-        '<div class="check c-ok"><h4>17-rule validator</h4><div class="big">Legal</div><p>Pokémon Showdown validator plus Species Clause, Item Clause, learnsets, abilities, Mega Stone matching and the 66-point Stat Point cap (32 per stat).</p><span class="tag ok">1 of 127 legal Reg M-B slots is novel</span></div>' +
+        '<div class="check c-ok"><h4>17-rule validator</h4><div class="big">Legal</div><p>Pokémon Showdown validator plus Species Clause, Item Clause, learnsets, abilities, Mega Stone matching and the 66-point Stat Point cap (32 per stat).</p><span class="tag ok">1 of 127 legal Reg M-B slots is prompt-novel</span></div>' +
         '<div class="check c-o3"><h4>Rust Foul Play gauntlet</h4><div class="big">49 opponents</div><p>Every legal team plays shuffled-slot battles against the <code>top50</code> meta under <code>policy_id = 14</code>, with 30,000 search iterations per turn.</p><span class="tag o3">6,419 Reg M-B battles in total</span></div>' +
         '<div class="check c-o2"><h4>OLMoTrace, whole block</h4><div class="big">9 spans · max 20 tokens</div><p>Against OLMo 2 the block never matches as a whole (exact <code>/count</code> = 0); it splits into boilerplate like <code>@ Gyaradosite ↵ Ability: Intimidate ↵ Level: 50</code>.</p><span class="tag o2">3,772 attribution calls in total</span></div>' +
         "</div>";
@@ -1310,7 +1328,7 @@ Timid Nature
     if (fmt === "regmb") {
       keysA.innerHTML = '<span><i class="sw" style="background:var(--o3);width:10px;border-radius:50%"></i>Real win rate, <code>policy_id = 14</code></span><span><i class="sw line"></i>50% parity line</span>';
       chartASub.textContent = "Mean win rate of each checkpoint's legal teams against the 49-team top50 meta; whiskers are 95% intervals.";
-      fig2cap.innerHTML = "<b>Regulation M-B.</b> All 131 unique legal teams averaged 44.2% across 6,419 battles (peaking at 46.8% for OLMo 2 32B). OLMo 3 7B has the highest legality (67.5%) and 0 novel species in 55 legal slots; the only novel legal slot in the format is OLMo 2 32B's Gyarados (1 of 21).";
+      fig2cap.innerHTML = "<b>Regulation M-B.</b> All 131 unique legal teams averaged 44.2% across 6,419 battles (peaking at 46.8% for OLMo 2 32B). OLMo 3 7B has the highest legality (67.5%) and 0 prompt-novel (out-of-prompt) species in 55 legal slots; the only prompt-novel legal slot in the format is OLMo 2 32B's Gyarados (1 of 21).";
     } else {
       keysA.innerHTML = '<span><i class="sw" style="background:var(--o3);width:10px;border-radius:50%"></i>Real win rate, <code>policy_id = 1</code></span><span><i class="sw line"></i>50% parity line</span>';
       chartASub.textContent = "Mean win rate of each checkpoint's legal teams against 50 meta50_sample teams; whiskers are 95% intervals.";
@@ -1364,7 +1382,7 @@ Timid Nature
         }
       }),
       yAxis: Object.assign(axisCommon(p), { type: "category", inverse: true, data: cats, axisLine: { show: false }, splitLine: { show: true, lineStyle: { color: p.rule } }, axisLabel: Object.assign(axisCommon(p).axisLabel, { fontSize: narrow ? 11 : 12 }) }),
-      xAxis: Object.assign(axisCommon(p), { type: "value", min: 0.2, max: 0.6, interval: narrow ? 0.1 : 0.1, axisLabel: Object.assign(axisCommon(p).axisLabel, { formatter: function (v) { return Math.round(v * 100) + "%"; } }) }),
+      xAxis: Object.assign(axisCommon(p), { type: "value", min: 0.2, max: 0.6, interval: 0.1, axisLabel: Object.assign(axisCommon(p).axisLabel, { formatter: function (v) { return Math.round(v * 100) + "%"; } }) }),
       series: series
     };
   }
@@ -1381,7 +1399,7 @@ Timid Nature
           var i = ps[0].dataIndex, r = rows[i];
           return "<b>" + CKPT[i] + "</b> · " + (fmt === "regmb" ? "Reg M-B" : "Reg F") + "<br>" +
             "Legal teams: <b>" + r.legal + " / 40</b> (" + pct(r.legal / 40) + ")<br>" +
-            "Novel species: <b>" + r.novel + " / " + r.slots + "</b> legal slots (" + pct(r.novel / r.slots) + ")";
+            "Prompt-novel species: <b>" + r.novel + " / " + r.slots + "</b> legal slots (" + pct(r.novel / r.slots) + ")";
         }
       }),
       xAxis: Object.assign(axisCommon(p), { type: "category", data: narrow ? CKPT.map(function (c) { return c.replace("OLMo ", "O"); }) : CKPT, axisLabel: Object.assign(axisCommon(p).axisLabel, { interval: 0, fontSize: narrow ? 11 : 12 }) }),
@@ -1394,7 +1412,7 @@ Timid Nature
           data: rows.map(function (r) { return r.legal / 40; })
         },
         {
-          name: "Novel species", type: "bar", barMaxWidth: 28, barMinHeight: 2,
+          name: "Prompt-novel species", type: "bar", barMaxWidth: 28, barMinHeight: 2,
           itemStyle: { color: p.bad, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
           label: { show: true, position: "top", color: p.ink, fontSize: narrow ? 10 : 11, fontWeight: 600,
             formatter: function (x) { var r = rows[x.dataIndex]; return r.novel ? pct(x.value) : "0%"; } },
@@ -1592,7 +1610,7 @@ Timid Nature
       ? ["OLMo 2 1B\nLegality", "OLMo 2 7B\nLegality", "OLMo 3 7B\nLegality", "OLMo 3 7B\nWin Rate"]
       : ["OLMo 2 1B · Legality", "OLMo 2 7B · Legality", "OLMo 3 7B · Legality", "OLMo 3 7B · Win Rate (p14)"];
     return {
-      animation: false,
+      animation: !REDUCED, animationDuration: 500,
       grid: { left: 46, right: 16, top: 22, bottom: narrow ? 46 : 36 },
       tooltip: {
         trigger: "axis",
@@ -1755,17 +1773,17 @@ Timid Nature
 
   makeChart("chartControl", buildControl);
 
-  /* ================= Figure 6: Base vs Instruct vs Think (#716) ================= */
+  /* ================= Figure 6: Base vs Instruct vs Think 32k (#716) ================= */
   function buildPostTrain(p, w) {
     var narrow = w < 540;
     var cats = narrow
       ? ["Reg F\n(20)", "Reg M-B\nMeta (20)", "Reg M-B\nRand (20)", "All 60\nTasks"]
       : ["Reg F (20 tasks)", "Reg M-B Meta (20 tasks)", "Reg M-B Random (20 tasks)", "All 60 Tasks"];
     var meta = [
-      { base: "9/20 (0 novel, 50.4% WR)", inst: "0/20 (19/19 obeyed no-copy)", think: "1/20 (1 novel Corviknight, 56.0% WR)" },
-      { base: "16/20 (0 novel, 42.5% WR)", inst: "0/20 (20/20 obeyed no-copy)", think: "2/20 (0 novel; 2 copied Garchomp, 41.8% WR)" },
-      { base: "5/20 (0 novel, 32.2% WR)", inst: "0/20 (16/17 obeyed no-copy)", think: "0/20 (0 novel)" },
-      { base: "30/60 (0 novel)", inst: "0/60 (55/56 obeyed no-copy)", think: "3/60 (1 novel = 1.7%, 2 copied)" }
+      { base: "9/20 (0 prompt-novel, 50.4% WR)", inst: "0/20 greedy (pass@16 pooled: 11.7%)", think: "5/20 (5 prompt-novel, 39.6% WR p1)" },
+      { base: "16/20 (0 prompt-novel, 45.8% WR p15)", inst: "0/20 greedy", think: "6/20 (4 prompt-novel + 2 copied, 46.9% WR p15)" },
+      { base: "5/20 (0 prompt-novel, 38.0% WR p15)", inst: "0/20 greedy", think: "4/20 (4 prompt-novel, 45.9% WR p15)" },
+      { base: "30/60 (0 prompt-novel)", inst: "0/60 greedy · 11.7% pass@16 (T=0.8)", think: "15/60 (13 prompt-novel = 21.7%, 2 copied; 0 Gen 9)" }
     ];
     return {
       animation: !REDUCED, animationDuration: 500,
@@ -1777,7 +1795,7 @@ Timid Nature
           return "<b>" + cats[i].replace(/\n/g, " ") + "</b><br>" +
             "OLMo 3 7B Base: <b>" + m.base + "</b><br>" +
             "OLMo 3 7B Instruct: <b>" + m.inst + "</b><br>" +
-            "OLMo 3 7B Think: <b>" + m.think + "</b>";
+            "OLMo 3 7B Think 32k: <b>" + m.think + "</b>";
         }
       }),
       xAxis: Object.assign(axisCommon(p), {
@@ -1797,27 +1815,27 @@ Timid Nature
           data: [45.0, 80.0, 25.0, 50.0]
         },
         {
-          name: "OLMo 3 7B Instruct (legal)", type: "bar", barMaxWidth: 26, barMinHeight: 2,
+          name: "OLMo 3 7B Instruct (greedy)", type: "bar", barMaxWidth: 26, barMinHeight: 2,
           itemStyle: { color: p.bad, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
           label: { show: true, position: "top", fontSize: narrow ? 10 : 11, fontWeight: 700, color: p.bad, formatter: "0%" },
           data: [0.0, 0.0, 0.0, 0.0]
         },
         {
-          name: "OLMo 3 7B Think (copied)", type: "bar", stack: "think", barMaxWidth: 26,
+          name: "OLMo 3 7B Think 32k (copied)", type: "bar", stack: "think", barMaxWidth: 26,
           itemStyle: { color: p.o2, borderRadius: [0, 0, 0, 0] }, emphasis: { focus: "series" },
           data: [0.0, 10.0, 0.0, 3.3]
         },
         {
-          name: "OLMo 3 7B Think (novel)", type: "bar", stack: "think", barMaxWidth: 26, barMinHeight: 2,
+          name: "OLMo 3 7B Think 32k (prompt-novel)", type: "bar", stack: "think", barMaxWidth: 26, barMinHeight: 2,
           itemStyle: { color: p.ok, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
           label: {
             show: true, position: "top", fontSize: narrow ? 10 : 11, fontWeight: 700, color: p.ink,
             formatter: function (x) {
-              var totals = ["5%*", "10%", "0%", "5%*"];
+              var totals = ["25%", "30%", "20%", "25%"];
               return totals[x.dataIndex];
             }
           },
-          data: [5.0, 0.0, 0.0, 1.7]
+          data: [25.0, 20.0, 20.0, 21.7]
         }
       ]
     };

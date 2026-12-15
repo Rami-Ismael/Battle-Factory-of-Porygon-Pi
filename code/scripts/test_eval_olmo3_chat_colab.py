@@ -149,6 +149,8 @@ class TestEvalChatColab(unittest.TestCase):
         )
         compile(launch_src, "<launch_script>", "exec")
         self.assertIn("already_running", launch_src)
+        self.assertIn("already_running_ps", launch_src)
+        self.assertIn("State:\\tZ", launch_src)
 
 
     def test_nvml_peak_monitor_tracks_real_peak_and_never_fabricates(self) -> None:
