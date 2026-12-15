@@ -1,0 +1,1847 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copy-Paste Champions: Tracing What Open Language Models Actually Know When Generating Pokémon Teams</title>
+<meta name="description" content="13,519 real Rust search battles, 3,772 live OLMoTrace corpus queries and a garbage-team prompt control across 35 open OLMo checkpoints.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
+<script>
+  // Apply a saved theme before first paint so the page never flashes the wrong mode.
+  (function () {
+    try {
+      var t = localStorage.getItem("olmotrace-blog-theme");
+      if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+    } catch (e) {}
+  })();
+</script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<style>
+  /* ---------- Tokens ---------- */
+  :root {
+    --paper: #ffffff;
+    --surface: #f8fafc;
+    --surface-2: #f1f5f9;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --muted: #5b6b82;
+    --rule: #e2e8f0;
+    --rule-strong: #cbd5e1;
+    --o2: #4f46e5;      /* OLMo 2 */
+    --o3: #0d9488;      /* OLMo 3 */
+    --gold: #b45309;    /* featured query / emphasis */
+    --ok: #15803d;
+    --bad: #be123c;
+    --warn: #b45309;
+    --surr: #94a3b8;    /* Ridge surrogate */
+    --focus: #2563eb;
+    --serif: "Newsreader", "Source Serif 4", Georgia, "Times New Roman", serif;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #0f172a; --surface: #1e293b; --surface-2: #172033;
+      --ink: #f1f5f9; --ink-2: #cbd5e1; --muted: #94a3b8;
+      --rule: #334155; --rule-strong: #475569;
+      --o2: #818cf8; --o3: #2dd4bf; --gold: #fbbf24; --ok: #4ade80; --bad: #fb7185; --warn: #fbbf24;
+      --surr: #64748b; --focus: #60a5fa;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper: #0f172a; --surface: #1e293b; --surface-2: #172033;
+    --ink: #f1f5f9; --ink-2: #cbd5e1; --muted: #94a3b8;
+    --rule: #334155; --rule-strong: #475569;
+    --o2: #818cf8; --o3: #2dd4bf; --gold: #fbbf24; --ok: #4ade80; --bad: #fb7185; --warn: #fbbf24;
+    --surr: #64748b; --focus: #60a5fa;
+    color-scheme: dark;
+  }
+
+  /* ---------- Base ---------- */
+  *, *::before, *::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 400 17px/1.68 var(--sans);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  a { color: inherit; text-decoration-color: var(--o3); text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
+  a:hover { text-decoration-color: var(--ink); }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+  img.sprite { image-rendering: pixelated; image-rendering: crisp-edges; display: block; flex: none; }
+  code, .mono { font-family: var(--mono); font-size: 0.84em; }
+  p code, li code, td code, .sidenote code, .fig-cap code, blockquote code {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 0.05em 0.32em;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  strong { font-weight: 650; }
+  .math i { font-family: var(--serif); font-size: 1.08em; }
+
+  /* ---------- Layout: Distill-style columns ---------- */
+  .page { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+  .col-text { max-width: 680px; margin-left: auto; margin-right: auto; }
+  .l-body-outset { max-width: 880px; margin-left: auto; margin-right: auto; }
+  .l-page { max-width: 1080px; margin-left: auto; margin-right: auto; }
+  @media (min-width: 960px) {
+    .col-text { margin-left: clamp(0px, calc(100% - 960px), 100px); margin-right: auto; }
+    .l-body-outset { margin-left: clamp(0px, calc((100% - 960px) / 2), 60px); margin-right: auto; }
+  }
+
+  /* Sidenotes: margin on desktop, inline callout on narrow screens */
+  .sidenote {
+    display: block;
+    font-size: 13.5px;
+    line-height: 1.55;
+    color: var(--ink-2);
+    background: var(--surface);
+    border-left: 2px solid var(--o3);
+    padding: 10px 14px;
+    margin: 4px 0 18px;
+    border-radius: 0 6px 6px 0;
+  }
+  .sidenote .sn-num { font-weight: 700; color: var(--ink); margin-right: 4px; }
+  sup.sn-ref { font-size: 0.7em; font-weight: 700; line-height: 0; padding: 0 1px; }
+  @media (min-width: 960px) {
+    .sidenote {
+      float: right;
+      clear: right;
+      width: 212px;
+      margin: 4px -244px 14px 0;
+      background: transparent;
+      border-left: 0;
+      border-top: 2px solid var(--o3);
+      padding: 8px 0 0;
+      border-radius: 0;
+    }
+  }
+
+  /* ---------- Top bar ---------- */
+  .topbar {
+    position: sticky; top: 0; z-index: 20;
+    background: color-mix(in srgb, var(--paper) 92%, transparent);
+    backdrop-filter: saturate(1.2) blur(6px);
+    border-bottom: 1px solid var(--rule);
+  }
+  .topbar .page { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 48px; }
+  .topbar .crumb { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .topbar .crumb strong { color: var(--ink); font-weight: 600; }
+  .theme-btn {
+    flex: none;
+    display: inline-flex; align-items: center; gap: 8px;
+    font: 500 13px/1 var(--sans);
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--rule-strong);
+    border-radius: 999px;
+    padding: 7px 12px 7px 9px;
+    cursor: pointer;
+  }
+  .theme-btn:hover { background: var(--surface); }
+  .theme-btn .dot-sun, .theme-btn .dot-moon { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
+  .theme-btn .dot-sun { border: 2px solid var(--gold); }
+  .theme-btn .dot-moon { border: 2px solid var(--o2); box-shadow: inset -4px -2px 0 0 var(--o2); }
+
+  /* ---------- Hero ---------- */
+  header.hero { padding: 56px 0 28px; border-bottom: 1px solid var(--rule); }
+  .hero-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; align-items: end; }
+  @media (min-width: 960px) { .hero-grid { grid-template-columns: minmax(0, 1fr) 300px; gap: 48px; } }
+  .kicker { font-size: 14px; color: var(--muted); margin: 0 0 14px; }
+  .kicker a { color: var(--ink-2); }
+  h1 {
+    font-family: var(--serif);
+    font-weight: 500;
+    font-size: clamp(34px, 5.6vw, 58px);
+    line-height: 1.04;
+    letter-spacing: -0.015em;
+    margin: 0 0 20px;
+    font-variation-settings: "opsz" 72;
+    text-wrap: balance;
+  }
+  h1 .h1-sub { display: block; font-size: 0.5em; line-height: 1.2; color: var(--ink-2); font-weight: 400; margin-top: 12px; letter-spacing: -0.005em; }
+  .dek { font-family: var(--serif); font-size: 21px; line-height: 1.5; color: var(--ink-2); margin: 0; max-width: 680px; font-variation-settings: "opsz" 18; }
+  .byline { display: flex; flex-wrap: wrap; gap: 6px 28px; margin-top: 22px; font-size: 14px; color: var(--muted); }
+  .byline b { display: block; color: var(--ink); font-weight: 600; font-size: 13px; }
+
+  /* Hero receipt: the single memorable object */
+  .receipt {
+    background: var(--paper);
+    border: 1px solid var(--rule-strong);
+    border-radius: 10px;
+    padding: 18px 18px 16px;
+    position: relative;
+  }
+  .receipt::before {
+    content: ""; position: absolute; left: 18px; right: 18px; top: -1px; height: 3px; background: var(--bad); border-radius: 0 0 3px 3px;
+  }
+  .receipt-top { display: flex; gap: 14px; align-items: center; }
+  .receipt-top .name { font-family: var(--serif); font-size: 24px; line-height: 1.1; }
+  .receipt-top .name small { display: block; font-family: var(--sans); font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+  .receipt dl { margin: 14px 0 0; display: grid; grid-template-columns: 1fr auto; gap: 0; font-size: 13.5px; }
+  .receipt dt, .receipt dd { margin: 0; padding: 7px 0; border-top: 1px dashed var(--rule-strong); }
+  .receipt dd { text-align: right; font-family: var(--mono); font-weight: 600; font-size: 13.5px; }
+  .receipt dd.zero { color: var(--ink); }
+  .receipt dd.zero::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); margin-right: 7px; vertical-align: 1px; }
+  .receipt .receipt-foot { font-size: 12.5px; color: var(--muted); margin: 10px 0 0; line-height: 1.5; }
+
+  /* KPI strip */
+  .kpis {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    margin-top: 34px; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--rule);
+  }
+  .kpi { padding: 14px 14px 14px 0; }
+  .kpi + .kpi { padding-left: 14px; border-left: 1px solid var(--rule); }
+  .kpi .v { font-family: var(--serif); font-size: 34px; line-height: 1.05; font-weight: 500; font-variant-numeric: tabular-nums lining-nums; letter-spacing: -0.01em; }
+  .kpi .v small { font-size: 0.55em; color: var(--ink-2); }
+  .kpi .l { font-size: 13px; line-height: 1.4; color: var(--muted); margin-top: 6px; }
+  @media (max-width: 860px) {
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi { padding: 12px 10px 12px 0 !important; border-left: 0 !important; border-top: 1px solid var(--rule); }
+    .kpi:nth-child(even) { padding-left: 12px !important; border-left: 1px solid var(--rule) !important; }
+    .kpi:nth-child(-n+2) { border-top: 0; }
+    .kpi:last-child { grid-column: 1 / -1; }
+  }
+
+  /* ---------- Article ---------- */
+  main { padding-bottom: 80px; }
+  section.sec { padding-top: 48px; }
+  h2 {
+    font-family: var(--serif); font-weight: 500; font-size: clamp(27px, 3.4vw, 34px); line-height: 1.15;
+    letter-spacing: -0.01em; margin: 0 0 18px; font-variation-settings: "opsz" 48; text-wrap: balance;
+  }
+  h2 .sec-n { color: var(--muted); font-weight: 400; margin-right: 10px; }
+  h3 { font-family: var(--serif); font-weight: 500; font-size: 23px; line-height: 1.25; margin: 34px 0 12px; font-variation-settings: "opsz" 24; }
+  p { margin: 0 0 18px; }
+  ul, ol { margin: 0 0 20px; padding-left: 22px; }
+  li { margin: 0 0 10px; padding-left: 2px; }
+  li::marker { color: var(--muted); }
+  .tldr { border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 24px 0 8px; margin-top: 36px; }
+  .tldr h2 { font-size: 22px; margin-bottom: 14px; }
+  blockquote.slot-note {
+    margin: 0 0 22px; padding: 14px 18px; background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--gold);
+    border-radius: 0 8px 8px 0; font-size: 15.5px; line-height: 1.6; color: var(--ink);
+  }
+  .clear { clear: both; }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); margin: 10px 0 8px; }
+  table.data { border-collapse: collapse; width: 100%; min-width: 860px; font-size: 14px; line-height: 1.5; }
+  table.data th, table.data td { padding: 11px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); color: var(--ink); background: var(--paper); }
+  table.data th { font-weight: 600; font-size: 13px; color: var(--ink-2); background: var(--surface); border-bottom: 1px solid var(--rule-strong); }
+  table.data td.num, table.data th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  table.data td.num { white-space: nowrap; }
+  table.data code { overflow-wrap: normal; word-break: normal; font-size: 12.5px; }
+  table.data tr:last-child td { border-bottom: 0; }
+  table.data td:first-child { border-left: 3px solid transparent; }
+  table.data tr.r-sin td:first-child { border-left-color: var(--bad); }
+  table.data tr.r-ril td:first-child { border-left-color: var(--o3); }
+  table.data tr.r-gya td:first-child { border-left-color: var(--o2); }
+
+  /* ---------- Figures ---------- */
+  figure.fig { margin: 30px auto 34px; }
+  .fig-frame { border: 1px solid var(--rule-strong); border-radius: 12px; background: var(--paper); overflow: hidden; }
+  .fig-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 14px 18px; border-bottom: 1px solid var(--rule); background: var(--surface); }
+  .fig-title { font-family: var(--serif); font-size: 19px; line-height: 1.3; margin: 0; font-weight: 500; }
+  .fig-title .fig-n { color: var(--muted); margin-right: 6px; }
+  .fig-body { padding: 18px; }
+  .fig-cap { font-size: 14px; line-height: 1.6; color: var(--ink-2); margin: 12px 0 0; max-width: 760px; }
+  .fig-cap b { color: var(--ink); }
+
+  /* Segmented controls & tabs */
+  .seg { display: inline-flex; border: 1px solid var(--rule-strong); border-radius: 8px; background: var(--paper); padding: 2px; gap: 2px; flex-wrap: wrap; }
+  .seg button {
+    font: 500 13px/1.2 var(--sans); color: var(--ink-2); background: transparent; border: 0; border-radius: 6px; padding: 7px 11px; cursor: pointer;
+  }
+  .seg button[aria-pressed="true"], .seg button[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule-strong); font-weight: 600; }
+  .seg button:hover { color: var(--ink); }
+
+  /* Legend keys (accent on swatch only) */
+  .keys { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--ink-2); margin: 0 0 8px; }
+  .keys span { display: inline-flex; align-items: center; gap: 7px; }
+  .sw { width: 14px; height: 10px; border-radius: 2px; display: inline-block; }
+  .sw.line { height: 0; border-top: 2px dashed var(--surr); width: 18px; border-radius: 0; }
+
+  .chart { width: 100%; height: 360px; }
+  .chart.tall { height: 460px; }
+  .dual { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  @media (min-width: 900px) { .dual { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 26px; } }
+  .panel-title { font-size: 15px; font-weight: 600; margin: 0 0 2px; }
+  .panel-sub { font-size: 13px; color: var(--muted); margin: 0 0 10px; line-height: 1.45; }
+
+  /* Figure 1: pipeline */
+  .track { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-bottom: 18px; counter-reset: stage; }
+  .stage {
+    position: relative; text-align: left; font: inherit; color: var(--ink); background: var(--paper);
+    border: 1px solid var(--rule-strong); padding: 12px 14px 12px; cursor: pointer; min-width: 0;
+  }
+  .stage + .stage { border-left: 0; }
+  .stage:first-child { border-radius: 10px 0 0 10px; }
+  .stage:last-child { border-radius: 0 10px 10px 0; }
+  .stage .sn { font-family: var(--serif); font-size: 15px; color: var(--muted); }
+  .stage .st { display: block; font-weight: 600; font-size: 14.5px; line-height: 1.3; margin-top: 2px; }
+  .stage .sd { display: block; font-size: 12.5px; color: var(--muted); line-height: 1.4; margin-top: 4px; }
+  .stage[aria-selected="true"] { background: var(--surface); box-shadow: inset 0 -3px 0 0 var(--ink); }
+  .stage:not(:last-child)::after {
+    content: ""; position: absolute; right: -7px; top: 50%; width: 12px; height: 12px; background: inherit;
+    border-top: 1px solid var(--rule-strong); border-right: 1px solid var(--rule-strong); transform: translateY(-50%) rotate(45deg); z-index: 2;
+  }
+  @media (max-width: 720px) {
+    .track { grid-template-columns: 1fr 1fr; }
+    .stage { border-left: 1px solid var(--rule-strong) !important; border-radius: 0 !important; }
+    .stage:nth-child(1) { border-radius: 10px 0 0 0 !important; }
+    .stage:nth-child(2) { border-radius: 0 10px 0 0 !important; border-left: 0 !important; }
+    .stage:nth-child(3) { border-radius: 0 0 0 10px !important; border-top: 0; }
+    .stage:nth-child(4) { border-radius: 0 0 10px 0 !important; border-top: 0; border-left: 0 !important; }
+    .stage::after { display: none; }
+  }
+  .stage-panel { min-height: 300px; }
+  .teams { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  @media (max-width: 620px) { .teams { grid-template-columns: 1fr; } }
+  .team { border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); }
+  .team-h { padding: 9px 12px; border-bottom: 1px solid var(--rule); font-size: 13.5px; font-weight: 600; display: flex; justify-content: space-between; gap: 8px; background: var(--surface); border-radius: 10px 10px 0 0; }
+  .team-h span { font-weight: 400; color: var(--muted); }
+  .slots { list-style: none; margin: 0; padding: 0; }
+  .slots li { display: flex; align-items: center; gap: 10px; padding: 6px 12px; margin: 0; border-bottom: 1px solid var(--rule); font-size: 14px; min-height: 40px; }
+  .slots li:last-child { border-bottom: 0; }
+  .slots .slot-n { font-family: var(--mono); font-size: 11.5px; color: var(--muted); width: 16px; flex: none; }
+  .slots .mon { font-weight: 600; }
+  .slots .itm { color: var(--muted); font-size: 13px; }
+  .slots li.flag { box-shadow: inset 3px 0 0 var(--bad); }
+  .slots li.empty { color: var(--muted); }
+  .slots li.empty .q { display: inline-grid; place-items: center; width: 28px; height: 28px; border: 1.5px dashed var(--rule-strong); border-radius: 6px; font-family: var(--mono); font-weight: 600; color: var(--ink-2); flex: none; }
+  .ph { width: 28px; height: 28px; flex: none; display: inline-grid; place-items: center; border-radius: 6px; border: 1px solid var(--rule); font: 600 11px/1 var(--mono); color: var(--muted); background: var(--surface); }
+  .slots img.sprite { width: 48px; height: 48px; margin: -10px -10px -10px -10px; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ink);
+    background: var(--paper); border: 1px solid var(--rule-strong); border-radius: 999px; padding: 2px 9px; white-space: nowrap;
+  }
+  .tag::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--tag, var(--muted)); }
+  .tag.ok { --tag: var(--ok); } .tag.bad { --tag: var(--bad); } .tag.o2 { --tag: var(--o2); } .tag.o3 { --tag: var(--o3); } .tag.gold { --tag: var(--gold); }
+
+  .gen-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+  @media (max-width: 760px) { .gen-grid { grid-template-columns: 1fr; } }
+  pre.paste {
+    margin: 0; padding: 14px 16px; background: var(--surface); color: var(--ink); border: 1px solid var(--rule); border-radius: 10px;
+    font: 400 13px/1.62 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  pre.paste .ln { display: block; padding-left: 10px; margin-left: -10px; border-left: 3px solid transparent; }
+  pre.paste .ln.a1 { border-left-color: var(--o2); }
+  pre.paste .ln.a2 { border-left-color: var(--gold); }
+  pre.paste .ln.a3 { border-left-color: var(--o3); }
+  .notes { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  .notes li { margin: 0; padding: 10px 12px; background: var(--paper); border: 1px solid var(--rule); border-left: 3px solid var(--n, var(--muted)); border-radius: 0 8px 8px 0; font-size: 14px; line-height: 1.5; }
+  .notes li b { display: block; font-size: 13px; margin-bottom: 2px; }
+  .notes li.a1 { --n: var(--o2); } .notes li.a2 { --n: var(--gold); } .notes li.a3 { --n: var(--o3); } .notes li.ok { --n: var(--ok); } .notes li.bad { --n: var(--bad); }
+  .checks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 760px) { .checks { grid-template-columns: 1fr; } }
+  .check { border: 1px solid var(--rule); border-top: 3px solid var(--c, var(--muted)); border-radius: 8px; padding: 14px; background: var(--paper); }
+  .check h4 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+  .check p { font-size: 14px; line-height: 1.55; margin: 0 0 8px; color: var(--ink-2); }
+  .check .big { font-family: var(--serif); font-size: 26px; line-height: 1.1; color: var(--ink); margin: 6px 0 4px; }
+  .check.c-ok { --c: var(--ok); } .check.c-o2 { --c: var(--o2); } .check.c-o3 { --c: var(--o3); }
+
+  /* Figure 3: hero cards */
+  .heroes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 22px; }
+  @media (max-width: 860px) { .heroes { grid-template-columns: 1fr; } }
+  .hcard { border: 1px solid var(--rule); border-top: 3px solid var(--hc); border-radius: 10px; background: var(--paper); padding: 14px 16px 16px; display: flex; flex-direction: column; }
+  .hcard.sin { --hc: var(--bad); } .hcard.ril { --hc: var(--o3); } .hcard.gya { --hc: var(--o2); }
+  .hcard-top { display: flex; gap: 12px; align-items: center; }
+  .hcard-top img { width: 96px; height: 96px; margin: -8px -6px -8px -10px; }
+  .hcard h4 { font-family: var(--serif); font-size: 22px; font-weight: 500; margin: 0; line-height: 1.15; }
+  .hcard .role { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+  .counts { display: grid; grid-template-columns: 1fr 1fr; margin: 14px 0 12px; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; }
+  .counts div { padding: 9px 10px; background: var(--paper); }
+  .counts div + div { border-left: 1px solid var(--rule); }
+  .counts .cl { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .counts .cl i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+  .counts .cv { font-family: var(--serif); font-size: 25px; line-height: 1.15; font-variant-numeric: tabular-nums lining-nums; }
+  .cnf-line { font-size: 13px; line-height: 1.5; color: var(--ink-2); margin: 0 0 10px; }
+  .cnf-line code { font-size: 12px; }
+  .mech { margin-top: auto; padding-top: 10px; border-top: 1px dashed var(--rule-strong); font-size: 14px; line-height: 1.5; }
+  .mech b { display: block; }
+
+  /* Figure 4: OLMoTrace inspector */
+  .sub-h { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+  .cases { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 12px 0 14px; }
+  @media (max-width: 680px) { .cases { grid-template-columns: 1fr; } }
+  .case {
+    text-align: left; font: inherit; color: var(--ink); background: var(--paper); cursor: pointer;
+    border: 1px solid var(--rule-strong); border-top: 3px solid var(--cc); border-radius: 8px; padding: 10px 12px;
+  }
+  .case.ok { --cc: var(--ok); } .case.warn { --cc: var(--warn); } .case.bad { --cc: var(--bad); }
+  .case .cl { font-size: 12.5px; color: var(--muted); display: block; }
+  .case .cb { font-family: var(--serif); font-size: 21px; line-height: 1.2; display: block; margin: 3px 0; }
+  .case .cs { font-size: 12.5px; color: var(--ink-2); display: block; }
+  .case[aria-selected="true"] { background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--ink); }
+  .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+  @media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
+  .box { border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); overflow: hidden; min-width: 0; }
+  .box-h { padding: 9px 12px; background: var(--surface); border-bottom: 1px solid var(--rule); font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .box-h span:last-child { font-weight: 400; color: var(--muted); }
+  .box pre.paste { border: 0; border-radius: 0; background: var(--paper); }
+  .mark-full { text-decoration: underline; text-decoration-color: var(--ok); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+  .mark-edit { text-decoration: underline wavy; text-decoration-color: var(--bad); text-decoration-thickness: 1.5px; text-underline-offset: 4px; font-weight: 600; }
+  .spans { padding: 10px 12px; display: grid; gap: 8px; }
+  .span-i { border: 1px solid var(--rule); border-left: 3px solid var(--sc, var(--muted)); border-radius: 0 6px 6px 0; padding: 7px 10px; background: var(--paper); }
+  .span-i.ok { --sc: var(--ok); } .span-i.s1 { --sc: var(--o2); } .span-i.s2 { --sc: var(--o3); } .span-i.s3 { --sc: var(--gold); } .span-i.s4 { --sc: var(--bad); }
+  .span-m { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 3px; flex-wrap: wrap; }
+  .span-m strong { color: var(--ink); font-weight: 600; }
+  .span-t { font: 400 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+  .span-t .nl { color: var(--muted); }
+  .span-t hr { border: 0; border-top: 1px dashed var(--rule-strong); margin: 5px 0; }
+  .takeaway { margin-top: 14px; padding: 12px 14px; background: var(--paper); border: 1px solid var(--rule); border-left: 3px solid var(--o3); border-radius: 0 8px 8px 0; font-size: 14.5px; line-height: 1.6; }
+  .divider { border: 0; border-top: 1px solid var(--rule); margin: 26px 0 22px; }
+  .clauses { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: stretch; margin: 12px 0 14px; }
+  @media (max-width: 760px) { .clauses { grid-template-columns: 1fr; } .and { padding: 2px 0 !important; } }
+  .clause { border: 1px solid var(--rule); border-top: 3px solid var(--kc); border-radius: 8px; padding: 10px 12px; background: var(--paper); }
+  .clause.k1 { --kc: var(--o2); } .clause.k2 { --kc: var(--o3); } .clause.k3 { --kc: var(--gold); }
+  .clause .ck { font-size: 12px; color: var(--muted); }
+  .clause .ct { font: 600 15px/1.4 var(--mono); margin: 3px 0 6px; display: block; }
+  .clause .cw { font-size: 13px; line-height: 1.5; color: var(--ink-2); margin: 0 0 8px; }
+  .clause .cc { font-size: 12.5px; color: var(--ink-2); border-top: 1px dashed var(--rule-strong); padding-top: 6px; }
+  .and { display: grid; place-items: center; font: 600 12px/1 var(--mono); color: var(--muted); padding: 0 2px; }
+  .doc-tabs { margin-bottom: 10px; }
+  .doc-tabs button .bd { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 6px; vertical-align: 1px; }
+  .doc-meta { display: flex; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 9px 12px; background: var(--surface); border-bottom: 1px solid var(--rule); font-size: 12.5px; }
+  .doc-meta .src { font-family: var(--mono); color: var(--ink-2); overflow-wrap: anywhere; min-width: 0; }
+  .hl { font-weight: 600; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+  .hl.k1 { text-decoration-color: var(--o2); } .hl.k2 { text-decoration-color: var(--o3); } .hl.k3 { text-decoration-color: var(--gold); }
+  .hl-n { font-size: 10px; vertical-align: super; color: var(--muted); margin-left: 1px; font-weight: 700; }
+  .ctx { color: var(--muted); }
+  .miss { text-decoration: line-through; text-decoration-color: var(--bad); text-decoration-thickness: 1.5px; }
+  .verdicts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 12px; border-top: 1px solid var(--rule); }
+  @media (max-width: 620px) { .verdicts { grid-template-columns: 1fr; } }
+  .verdict { border: 1px solid var(--rule); border-left: 3px solid var(--vc); border-radius: 0 8px 8px 0; padding: 9px 11px; background: var(--paper); }
+  .verdict.ok { --vc: var(--ok); } .verdict.bad { --vc: var(--bad); }
+  .verdict b { display: block; font-size: 13.5px; margin-bottom: 3px; }
+  .verdict p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--ink-2); }
+
+  /* Section 5: random exemplars + slot */
+  .rand-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  @media (max-width: 760px) { .rand-grid { grid-template-columns: 1fr; } }
+  .rcard { border: 1px solid var(--rule); border-top: 3px solid var(--bad); border-radius: 10px; background: var(--paper); padding: 14px 16px 16px; min-width: 0; }
+  .rcard-top { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
+  .rcard-top img { width: 96px; height: 96px; margin: -8px -6px -8px -10px; }
+  .rcard h4 { font-family: var(--serif); font-size: 21px; font-weight: 500; margin: 0 0 4px; line-height: 1.2; }
+  .rcard .rmeta { display: flex; flex-wrap: wrap; gap: 6px; }
+  .wr-row { display: flex; align-items: center; gap: 10px; margin: 12px 0 0; font-size: 13px; color: var(--ink-2); }
+  .wr-bar { flex: 1; height: 8px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--rule); overflow: hidden; position: relative; }
+  .wr-bar i { position: absolute; inset: 0 auto 0 0; background: var(--bad); border-radius: 4px; }
+  .wr-bar::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; border-left: 1.5px dashed var(--muted); }
+  .why-bad { margin: 10px 0 0; font-size: 13.5px; line-height: 1.55; color: var(--ink-2); }
+  .slot {
+    margin-top: 20px; border: 1.5px dashed var(--rule-strong); border-radius: 12px; padding: 22px 20px; background: var(--paper);
+  }
+  .slot h4 { font-family: var(--serif); font-weight: 500; font-size: 19px; margin: 0 0 6px; }
+  .slot .slot-status { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); margin-bottom: 12px; }
+  .slot .slot-status i { width: 8px; height: 8px; border-radius: 50%; background: var(--gold); display: inline-block; }
+  .slot .arms { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 12px 0 0; }
+  @media (max-width: 720px) { .slot .arms { grid-template-columns: 1fr; } }
+  .slot .arm { border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px; font-size: 13.5px; line-height: 1.45; background: var(--surface); color: var(--ink); }
+  .slot .arm b { display: block; font-size: 14px; margin-bottom: 2px; }
+  .slot .arm code { font-size: 11.5px; color: var(--ink-2); }
+
+  /* Appendix */
+  .appendix { margin-top: 56px; padding-top: 22px; border-top: 1px solid var(--rule); font-size: 14px; color: var(--ink-2); line-height: 1.6; }
+  .appendix h3 { font-size: 18px; margin: 0 0 8px; color: var(--ink); }
+  .appendix li { margin-bottom: 6px; }
+
+  @media (max-width: 520px) {
+    body { font-size: 16.5px; }
+    .page { padding: 0 16px; }
+    .fig-body { padding: 14px 12px; }
+    .fig-head { padding: 12px; }
+    .dek { font-size: 19px; }
+    .chart { height: 330px; }
+    .chart.tall { height: 470px; }
+    .kpi .v { font-size: 29px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="page">
+    <div class="crumb"><strong>Copy-Paste Champions</strong> · OLMo, OLMoTrace and Pokémon VGC</div>
+    <button class="theme-btn" id="themeBtn" type="button" aria-label="Switch color theme">
+      <span class="dot-sun" aria-hidden="true"></span><span id="themeLabel">Dark mode</span>
+    </button>
+  </div>
+</div>
+
+<header class="hero">
+  <div class="page">
+    <div class="hero-grid">
+      <div>
+        <p class="kicker">Research note · Pokémon counter-search project · December 2026</p>
+        <h1>Copy-Paste Champions<span class="h1-sub">Tracing what open language models actually know when generating Pokémon teams</span></h1>
+        <p class="dek">We ran 14,157 real Rust search battles, 3,772 live OLMoTrace corpus queries, a garbage-team prompt control, and an Instruct/Think post-training test across open OLMo checkpoints. Base language models write legal teams that win nearly half their games—not by inventing competitive builds, but by lifting Pokémon straight out of the prompt.</p>
+        <div class="byline">
+          <div><b>Models</b>OLMo 2 1B–32B; OLMo 3 7B Base, Instruct &amp; Think</div>
+          <div><b>Formats</b>VGC 2024 Reg F, Champions VGC 2026 Reg M-B</div>
+          <div><b>Battle engine</b>Rust Foul Play search</div>
+        </div>
+      </div>
+      <aside class="receipt" aria-label="Sinistcha pretraining receipt">
+        <div class="receipt-top">
+          <img class="sprite" src="data:image/png;base64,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" width="96" height="96" alt="Sinistcha pixel sprite">
+          <div class="name">Sinistcha<small>Most generated Reg M-B Pokémon</small></div>
+        </div>
+        <dl>
+          <dt>Mentions in OLMo 2's 4.6T-token corpus</dt><dd class="zero">0</dd>
+          <dt>Legal Sinistcha slots generated</dt><dd>44</dd>
+          <dt>Where it came from</dt><dd>the prompt</dd>
+        </dl>
+        <p class="receipt-foot">OLMo 2 13B wrote 20 legal Sinistcha slots and OLMo 2 32B wrote 12, without ever seeing the string during pretraining.</p>
+      </aside>
+    </div>
+
+    <div class="kpis" role="list" aria-label="Key numbers">
+      <div class="kpi" role="listitem"><div class="v">35</div><div class="l">OLMo 2 and OLMo 3 checkpoints evaluated</div></div>
+      <div class="kpi" role="listitem"><div class="v">13,519</div><div class="l">real shuffled-slot battles in Rust Foul Play</div></div>
+      <div class="kpi" role="listitem"><div class="v">3,772</div><div class="l">live OLMoTrace attribution calls, zero errors</div></div>
+      <div class="kpi" role="listitem"><div class="v">0<small>/117</small></div><div class="l">legal Reg F slots with a species outside the prompt</div></div>
+      <div class="kpi" role="listitem"><div class="v">1<small>/127</small></div><div class="l">legal Reg M-B slots with a species outside the prompt</div></div>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="page">
+
+    <!-- ===================== TL;DR ===================== -->
+    <section class="col-text tldr" id="tldr">
+      <h2>Abstract</h2>
+      <p>Can a pretrained base language model generate legal, competitive Pokémon Video Game Championships (VGC) doubles teams from scratch? Across 35 checkpoints of Allen AI's open <strong>OLMo 2</strong> (1B, 7B, 13B, 32B; December 2023 training cutoff) and <strong>OLMo 3</strong> (7B; mid-2025 training cutoff), the surface metrics look surprisingly strong: the best checkpoints produce legal teams on up to <strong>67.5%</strong> of prompts, and those legal teams win <strong>44.2%</strong> to <strong>49.6%</strong> of real shuffled-slot battles against competitive opponents.</p>
+      <p>Look underneath the win rate, however, and a completely different story appears. Across all five final checkpoints, <strong>0 of 117 (<code>0.0%</code>)</strong> legal generated Pokémon in VGC 2024 Regulation F—and <strong>1 of 127 (<code>0.8%</code>)</strong> in our post-cutoff zero-exposure control, Pokémon Champions VGC 2026 Regulation M-B—used a <strong>prompt-novel (out-of-prompt)</strong> species outside the prompt's two example teams. The single most frequently generated Regulation M-B Pokémon (<code>Sinistcha</code>) appeared <strong>zero times</strong> anywhere in OLMo 2's 4.6-trillion-token pretraining corpus; the model simply copied it verbatim from the prompt exemplars (where <code>Sinistcha @ Sitrus Berry</code> sits in both Example Team 1, Slot 6 and Example Team 2, Slot 5). Two follow-up Google Colab controls seal the diagnosis: swapping in <code>2%–6%</code> win-rate random teams (<code>#711</code>, <a href="#random-control-section">Section 5</a>) crashed <code>OLMo 3 7B</code> legality from <code>67.5%</code> to <code>12.5%</code> and win rate by <code>−12.0</code> percentage points (<code>policy_id = 14</code>; <code>−7.8 pp</code> on latest <code>policy_id = 15</code>) while keeping <code>100%</code> exemplar copying; and evaluating post-trained <strong><code>OLMo 3 7B Instruct</code></strong> and <strong><code>OLMo 3 7B Think</code></strong> (<code>#716</code>, <a href="#post-training-section">Section 6</a>) revealed both monotonic factual forgetting on Probe 1B (<code>75.5% → 43.6%</code> exact match) and a sharp <strong>reasoning-vs-knowledge dissociation</strong>: uncapping <code>Think</code> to <code>32,768</code> tokens cut clause violations by <code>−85%</code>, unlocked <code>21.7%</code> (<code>13/60</code>) prompt-novel legality, and neutralized exemplar poisoning (<code>46.9%</code> vs. <code>45.9%</code> WR on <code>policy_id = 15</code>), yet still produced <strong><code>0</code> Generation 9 species</strong>.</p>
+      <p>Along the way, we also learned a practical lesson about pretraining attribution: whole-block <strong>OLMoTrace</strong> (<code>delimiters=[]</code>) cleanly catches literal web copy-paste (matching 79 contiguous tokens back to a single Pokémon Database Rate My Team thread), but shatters into boilerplate fragments the moment a single Effort Value (EV) spread or move order changes. Pairing verbatim OLMoTrace with <strong>order-invariant Infini-gram Conjunctive Normal Form (CNF) <code>AND</code> queries</strong> anchored by Pokémon Showdown move bullets (<code>- Grassy Glide</code>, <code>- Fake Out</code>) solves that blind spot and cleanly separates prompt copying, web memorization, and prompt-novel parametric recall.</p>
+    </section>
+
+    <!-- ===================== 1. TASK ===================== -->
+    <section class="sec" id="task">
+      <div class="col-text">
+        <h2><span class="sec-n">1</span>The Task: Completing a Competitive Pokémon Team in Two Shots</h2>
+        <aside class="sidenote"><span class="sn-num">1</span>A Showdown paste is the plain-text team format that Pokémon Showdown imports and exports: one block per Pokémon, a header line <code>Species @ Item</code>, then ability, level, stat spread, nature and four <code>- Move</code> bullets.</aside>
+        <p>Competitive Pokémon doubles is an unforgiving test of structured world knowledge. A legal six-Pokémon team paste in Pokémon Showdown format<sup class="sn-ref">1</sup> specifies a species, held item, ability, nature, stat allocation, and four moves for each slot—all subject to <strong>17 strict competitive legality rules</strong> (Species Clause, Item Clause, legal learnsets, legal abilities, Mega Stone matching, and stat-point ceilings).</p>
+        <p>To test what base language models absorb from open web pretraining without fine-tuning, we evaluated 35 checkpoints across <strong>OLMo 2</strong> (<code>1B</code>, <code>7B</code>, <code>13B</code>, <code>32B</code>) and <strong>OLMo 3</strong> (<code>7B</code>) on a two-shot native Showdown paste completion benchmark:</p>
+        <ol>
+          <li><strong>The prompt:</strong> Show the model two complete, legal six-Pokémon example teams (<code>Team 1</code> and <code>Team 2</code>), followed by five visible Pokémon (or three visible Pokémon in the harder three-slot arm) of <code>Team 3</code>.</li>
+          <li><strong>The generation:</strong> Let the model greedily complete the missing slot(s) in raw Showdown text—no constrained decoding, no lookup tables, no chat wrapper.</li>
+          <li><strong>The two formats:</strong>
+            <ul>
+              <li><strong>VGC 2024 Regulation F</strong> (classic 510-EV format with Terastallization): widely discussed across Smogon forums and Pokémon Database Rate My Team (PokemonDB RMT) posts before OLMo 3's mid-2025 cutoff, and partially present before OLMo 2's December 2023 cutoff.</li>
+              <li><strong>Pokémon Champions VGC 2026 Regulation M-B</strong> (zero-exposure control): a post-cutoff format combining Mega Evolutions with a 66-point Stat Point system (cap 32 per stat) that did not exist when either corpus was crawled.</li>
+            </ul>
+          </li>
+          <li><strong>The gauntlet:</strong> Every completion is checked against all 17 rules using Pokémon Showdown's validator, traced live against both pretraining corpora via OLMoTrace (<code>3,772</code> requests, zero errors), and—for every legal team across all 35 checkpoints—battled in <strong>13,519 real shuffled-slot games</strong> using our latest deterministic Rust Foul Play search engine (<code>30,000</code> search iterations per turn; <code>policy_id = 14</code> on Regulation M-B against 49 <code>top50</code> meta teams, and <code>policy_id = 1</code> on Regulation F against 50 unranked <code>meta50_sample</code> teams).</li>
+        </ol>
+      </div>
+
+      <figure class="fig l-page" id="fig1">
+        <div class="fig-frame">
+          <div class="fig-head">
+            <p class="fig-title"><span class="fig-n">Figure 1</span>One real Regulation M-B task, start to finish</p>
+            <span class="tag o2">Task <code>MB115</code> · OLMo 2 32B</span>
+          </div>
+          <div class="fig-body">
+            <div class="track" role="tablist" aria-label="Pipeline stages">
+              <button class="stage" role="tab" aria-selected="true" aria-controls="stagePanel" data-stage="0"><span class="sn">1</span><span class="st">Two example teams</span><span class="sd">Team 1 and Team 2, six legal Pokémon each</span></button>
+              <button class="stage" role="tab" aria-selected="false" aria-controls="stagePanel" data-stage="1"><span class="sn">2</span><span class="st">Team 3, five visible</span><span class="sd">Slot 6 left blank for the model</span></button>
+              <button class="stage" role="tab" aria-selected="false" aria-controls="stagePanel" data-stage="2"><span class="sn">3</span><span class="st">Generated slot 6</span><span class="sd">Greedy raw-text completion</span></button>
+              <button class="stage" role="tab" aria-selected="false" aria-controls="stagePanel" data-stage="3"><span class="sn">4</span><span class="st">Three checks</span><span class="sd">17 rules, battles, OLMoTrace</span></button>
+            </div>
+            <div class="stage-panel" id="stagePanel" role="tabpanel" aria-live="polite"></div>
+            <p class="fig-cap">Click a stage. The prompt shown is the exact prompt of task <code>MB115</code>; the completion in stage 3 is the only legal Regulation M-B fill across the five final checkpoints that used a species from neither example team. Sinistcha sits in both example teams (Team 1 slot 6, Team 2 slot 5) and in Team 3 slot 2.</p>
+          </div>
+        </div>
+      </figure>
+    </section>
+
+    <!-- ===================== 2. SURPRISES ===================== -->
+    <section class="sec" id="surprises">
+      <div class="col-text">
+        <h2><span class="sec-n">2</span>Real Wins, Near-Zero Originality</h2>
+        <h3>Legal completions win nearly half their real battles</h3>
+        <aside class="sidenote"><span class="sn-num">2</span>Every legal team across all 35 checkpoints played real shuffled-slot battles in Rust Foul Play (30,000 iterations/turn): against 49 <code>top50</code> meta teams in Regulation M-B (<code>policy_id = 14</code>) and 50 unranked <code>meta50_sample</code> teams in Regulation F (<code>policy_id = 1</code>).</aside>
+        <p>Taken at face value, ground-truth battle results<sup class="sn-ref">2</sup> make base OLMo look genuinely capable at VGC team completion. Across all <strong>6,419</strong> shuffled-slot Regulation M-B battles under our latest Rust Foul Play policy (<code>policy_id = 14</code>), the 131 unique legal completions averaged a <strong><code>44.2%</code></strong> win rate against the <code>top50</code> meta—peaking at <strong><code>46.8%</code></strong> (<code>7</code> of <code>15</code> teams at or above <code>50%</code>) for <strong>OLMo 2 32B</strong>. On Regulation F (<code>7,100</code> battles against unranked <code>meta50_sample</code>), all 142 unique legal fills averaged <strong><code>49.6%</code></strong> (<code>49.5%–51.8%</code> across the five final checkpoints).</p>
+      </div>
+
+      <figure class="fig l-page" id="fig2">
+        <div class="fig-frame">
+          <div class="fig-head">
+            <p class="fig-title"><span class="fig-n">Figure 2</span>Real wins, borrowed Pokémon</p>
+            <div class="seg" role="group" aria-label="Format">
+              <button type="button" data-fmt="regmb" aria-pressed="true">Regulation M-B</button>
+              <button type="button" data-fmt="regf" aria-pressed="false">Regulation F</button>
+            </div>
+          </div>
+          <div class="fig-body">
+            <div class="dual">
+              <div>
+                <p class="panel-title">A · Real Rust Foul Play win rate</p>
+                <p class="panel-sub" id="chartASub">Mean win rate of each checkpoint's legal teams; whiskers are 95% intervals.</p>
+                <div class="keys" id="keysA"></div>
+                <div class="chart" id="chartA" role="img" aria-label="Dot-and-whisker chart of real Rust Foul Play win rate with 95 percent intervals for five final OLMo checkpoints"></div>
+              </div>
+              <div>
+                <p class="panel-title">B · The illusion of competence</p>
+                <p class="panel-sub">Share of 40 prompts with a legal team, against the share of legal generated slots whose species is in neither example team.</p>
+                <div class="keys">
+                  <span><i class="sw" style="background:var(--ok)"></i>Legal teams (% of 40 prompts)</span>
+                  <span><i class="sw" style="background:var(--bad)"></i>Prompt-novel species (% of legal slots)</span>
+                </div>
+                <div class="chart" id="chartB" role="img" aria-label="Bar chart of legality rate against prompt-novel (out-of-prompt) species rate for five final OLMo checkpoints"></div>
+              </div>
+            </div>
+            <p class="fig-cap" id="fig2cap"></p>
+          </div>
+        </div>
+      </figure>
+
+      <div class="col-text">
+        <h3>The catch: high legality and win rate come almost entirely from copying the prompt</h3>
+        <p>If a base model writes legal Regulation M-B teams—a format invented <em>after</em> its training cutoff—at <code>55.0%</code> (<code>OLMo 2 13B</code>) to <code>67.5%</code> (<code>OLMo 3 7B</code>) legality and wins <code>44–47%</code> of real battles, did it actually learn the new rule system?</p>
+        <aside class="sidenote"><span class="sn-num">3</span><strong>Prompt-novel (out-of-prompt)</strong> means the generated Pokémon's species appears in neither Team 1 nor Team 2 of the prompt—recalled from parametric weights rather than copied from the prompt exemplars. It does <em>not</em> mean the Pokémon or combination is absent from the pretraining corpus.</aside>
+        <p>Counting <strong>unique generated species</strong> and <strong>prompt-novel (out-of-prompt) Pokémon</strong><sup class="sn-ref">3</sup> answers immediately: <strong>no.</strong></p>
+        <ul>
+          <li>On <strong>VGC 2024 Regulation F</strong>, across all five final checkpoints combined, <strong><code>0</code> of <code>117</code> (<code>0.0%</code>)</strong> legal generated Pokémon slots used a species outside the prompt's two example teams. Almost half (<code>47–56%</code>) of legal fills were <code>Rillaboom</code>, simply because <code>Rillaboom</code> sat in Example Team 1, Slot 6.</li>
+          <li>On <strong>Champions Regulation M-B</strong>, <strong><code>64</code> of <code>67</code> (<code>95.5%</code>)</strong> legal teams across the five final checkpoints copied Pokémon blocks directly from the prompt exemplars, and only <strong><code>1</code> of <code>127</code> (<code>0.8%</code>)</strong> legal slots used a species outside the prompt.</li>
+          <li><strong>OLMo 3 7B</strong> posted the highest Regulation M-B legality of any checkpoint (<code>27 / 40 = 67.5%</code>), yet <strong><code>0</code> of its <code>55</code> legal generated Pokémon slots</strong> used a prompt-novel species.</li>
+          <li>When <strong>OLMo 2 32B</strong> <em>did</em> break free of the prompt (<code>30</code> parsed non-exemplar attempts across its 80 tasks), <strong><code>29</code> of <code>30</code> (<code>96.7%</code>) failed legality</strong>. Its unprompted species picks skewed <strong><code>3.2×</code> higher</strong> in median OLMo 2 pretraining frequency (<code>149,421</code> vs. <code>46,982</code>), with <strong><code>57%</code> from Generation 1</strong> and <strong><code>0%</code> from Generations 8–9</strong>.</li>
+        </ul>
+      </div>
+
+      <div class="col-text" style="margin-top:28px">
+        <h3>Watching abilities emerge (and regress) across pretraining checkpoints</h3>
+        <p>Because OLMo releases intermediate pretraining checkpoints from <code>0B</code> to over <code>6,000B</code> tokens, we can watch how Showdown formatting, Pokémon factual knowledge, and team legality evolve over training rather than judging only the final weights:</p>
+        <ul>
+          <li><strong>Format syntax snaps on almost immediately:</strong> By just <code>21B–26B</code> tokens—less than <code>1%</code> of training—<code>OLMo 2 1B</code> and <code>OLMo 2 7B</code> jump from <code>0%</code> to <code>90%–95%</code> parseable Showdown pastes, even while their legality is still <code>0%</code>.</li>
+          <li><strong>Factual Pokémon knowledge climbs smoothly with scale and tokens:</strong> Multiple-choice Pokémon knowledge (species → type, ability, and move) rises steadily from <code>10%–14%</code> near-random baseline at step 0 up to <strong><code>73.9%</code></strong> for <code>OLMo 3 7B</code> at <code>5,930B</code> tokens (the end of Stage 1 web pretraining), outscoring even <code>OLMo 2 32B</code> (<code>68.7%</code>).</li>
+          <li><strong>Mid-training annealing trades Pokémon facts for prompt copying:</strong> Between <code>5,930B</code> (Stage 1 end) and <code>6,080B</code> (<code>main</code> final), <code>OLMo 3 7B</code>'s Pokémon factual accuracy drops <strong><code>−12.4</code> percentage points</strong> (<code>73.9% → 61.5%</code>) and Regulation F legality drops from <code>50.0%</code> to <code>30.0%</code>—while its Regulation M-B prompt-copying legality climbs from <code>55.0%</code> to <code>67.5%</code>.</li>
+        </ul>
+      </div>
+
+      <figure class="fig l-page" id="figTraj">
+        <div class="fig-frame">
+          <div class="fig-head">
+            <div>
+              <p class="fig-title"><span class="fig-n">Figure 2B</span>Performance across pretraining checkpoints (0B → 6,357B tokens)</p>
+              <p class="panel-sub" id="trajSub" style="margin:4px 0 0">Switch metric or format to trace how each OLMo model changes over pretraining. Drag the slider below to zoom into early checkpoints.</p>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+              <div class="seg" role="group" aria-label="Checkpoint trajectory metric">
+                <button type="button" data-tmetric="legal" aria-pressed="true">Legality</button>
+                <button type="button" data-tmetric="mc" aria-pressed="false">Pokémon facts</button>
+                <button type="button" data-tmetric="parse" aria-pressed="false">Parse rate</button>
+                <button type="button" data-tmetric="wr" aria-pressed="false">Win rate</button>
+              </div>
+              <div class="seg" role="group" aria-label="Checkpoint trajectory format" id="trajFmtSeg">
+                <button type="button" data-tfmt="regmb" aria-pressed="true">Reg M-B</button>
+                <button type="button" data-tfmt="regf" aria-pressed="false">Reg F</button>
+              </div>
+            </div>
+          </div>
+          <div class="fig-body">
+            <div class="keys" style="margin-bottom:10px">
+              <span><i class="sw" style="background:var(--muted)"></i>OLMo 2 1B (9 ckpts)</span>
+              <span><i class="sw" style="background:var(--o2)"></i>OLMo 2 7B (9 ckpts)</span>
+              <span><i class="sw" style="background:var(--gold)"></i>OLMo 2 13B (7 ckpts)</span>
+              <span><i class="sw" style="background:var(--o3)"></i>OLMo 3 7B (7 ckpts)</span>
+              <span><i class="sw" style="background:var(--bad);width:9px;height:9px;transform:rotate(45deg);border-radius:1px"></i>OLMo 2 32B final (6,357B)</span>
+            </div>
+            <div class="chart" id="chartTraj" style="height:340px" role="img" aria-label="Line chart of OLMo model performance across pretraining token checkpoints from 0B to 6,357B tokens"></div>
+            <p class="fig-cap" id="trajCap"></p>
+          </div>
+        </div>
+      </figure>
+    </section>
+
+    <!-- ===================== 3. HEROES ===================== -->
+    <section class="sec" id="heroes">
+      <div class="col-text">
+        <h2><span class="sec-n">3</span>Three Hero Pokémon, Three Mechanisms</h2>
+        <h3>The pretraining scarcity surprise: thousands, not millions</h3>
+        <p>Before running Infini-gram, it is natural to assume that Pokémon—the highest-grossing media franchise on Earth—floods multi-trillion-token web corpora with millions of examples for every staple species. The actual corpus counts are startlingly sparse, especially for newer generations and specific competitive builds:</p>
+        <aside class="sidenote"><span class="sn-num">4</span>A CNF <code>AND</code> query counts places where every clause appears inside one window of about 100 tokens, in any order. Infini-gram subsamples very frequent clauses, so a few counts are approximate.</aside>
+        <ul>
+          <li>Even <strong>Generation 1</strong> icon <code>Gyarados</code> (around since 1996) stays under a million mentions across the entire web crawl (<code>426,535</code> in OLMo 2's 4.6-trillion-token corpus; <code>840,273</code> in OLMo 3).</li>
+          <li>A modern VGC cornerstone like <strong><code>Rillaboom</code></strong> (introduced in Generation 8, 2019) is nowhere near millions—it appears only <strong><code>4,402</code> times</strong> in OLMo 2 and <strong><code>39,430</code> times</strong> in OLMo 3. A Generation 9 DLC staple like <strong><code>Sinistcha</code></strong> (September 2023) drops to <strong><code>0</code></strong> in OLMo 2 and just <strong><code>2,385</code></strong> in OLMo 3.</li>
+          <li>Narrow from a species name to one of the single most common competitive item pairings in VGC history—<strong><code>Rillaboom</code> with <code>Assault Vest</code></strong>—and the numbers collapse: <strong><code>Rillaboom AND Assault Vest</code></strong><sup class="sn-ref">4</sup> anywhere within ~100 tokens occurs only <strong><code>15</code> times in OLMo 2</strong> and <strong><code>1,283</code> times in OLMo 3</strong> (well under 2,000 examples across trillions of tokens, even counting forum prose and <code>Rillaboom-Gmax</code>). Require a standard non-Gigantamax Showdown paste header (<code>Rillaboom @ Assault Vest</code>), and only <strong><code>0</code> examples exist in OLMo 2</strong> and <strong><code>40</code> in OLMo 3</strong>; require its signature moves too (<code>Rillaboom AND Assault Vest AND - Grassy Glide AND - Fake Out</code>), and you are down to <strong><code>0</code> in OLMo 2</strong> and <strong><code>44</code> in OLMo 3</strong>.</li>
+        </ul>
+      </div>
+
+      <figure class="fig l-page" id="fig3">
+        <div class="fig-frame">
+          <div class="fig-head">
+            <p class="fig-title"><span class="fig-n">Figure 3</span>Thousands, not millions: corpus counts shrink as the query gets specific</p>
+            <div class="keys" style="margin:0">
+              <span><i class="sw" style="background:var(--o2)"></i>OLMo 2 (Dec 2023)</span>
+              <span><i class="sw" style="background:var(--o3)"></i>OLMo 3 (mid-2025)</span>
+            </div>
+          </div>
+          <div class="fig-body">
+            <div class="chart tall" id="chartFunnel" role="img" aria-label="Horizontal log-scale bar chart of Infini-gram counts in OLMo 2 and OLMo 3 for Pokémon species and Rillaboom Showdown queries"></div>
+            <p class="fig-cap">Live Infini-gram counts from <code>check-set</code>. The axis is logarithmic in count + 1 so that zero counts stay on the chart; every bar is labelled with its exact count. ★ marks the order-invariant query that Section 4 inspects document by document.</p>
+
+            <div class="heroes" id="heroCards">
+              <article class="hcard sin">
+                <div class="hcard-top">
+                  <img class="sprite" src="data:image/png;base64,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" width="96" height="96" alt="Sinistcha pixel sprite">
+                  <div><h4>Sinistcha</h4><div class="role">@ Sitrus Berry · #1 Reg M-B output, 44 legal slots</div></div>
+                </div>
+                <div class="counts">
+                  <div><span class="cl"><i style="background:var(--o2)"></i>OLMo 2 solo</span><span class="cv">0</span></div>
+                  <div><span class="cl"><i style="background:var(--o3)"></i>OLMo 3 solo</span><span class="cv">2,385</span></div>
+                </div>
+                <p class="cnf-line"><code>Sinistcha AND - Matcha Gotcha AND - Trick Room</code>: <strong>0 → 6</strong><br>Exact block <code>/count</code>: 0 / 0</p>
+                <div class="mech"><b>Pure in-context copying</b>Unseen in OLMo 2's 4.6T tokens; lifted straight from the prompt.</div>
+              </article>
+              <article class="hcard ril">
+                <div class="hcard-top">
+                  <img class="sprite" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAMAAADVRocKAAAAM1BMVEUAAAD///8AWS8AhEUBAQEBLxkyHSNCKy9oRECFdVCTbEK0Qji1mn22f0z24qH6cT38/Pzd68Q+AAAAAnRSTlMAAHaTzTgAAAUUSURBVHja7djReto6EATggzzSrs2S5P2f9mgkhsSODDGkd5kUaEy/+VnJ4qL/3fKXv/zl9KPkfPppngLyNOV/AOSc1Z+uQGZ+DeDnzgIo5DzV/CpAgq8EWP/bQOpEAyb2p18FKLBRgPp/A8gM14aEooEYvApobb4l58a8Dmj5m6LurIHSa4CErD+Ts74TLXh5k9XGz5wnD0/s1dX0MpBTb+eTJ4/wyb1aTUlVAV4BMpsZJxDsdz61iymnFgBPApk9FASwP2pc/QqeA9D6ydTaLvQ4gJTyTchHAQWpfX7A3W+Ae2GQRbD/SSAj1V7UOv+oQsrh7h9sLwW9W9vwDMC1oQD2hX1QeP+wD/VrAhFHgTxpiynY+9lqXz6/R7FCQPUKDgJIAlJbo0q8v1ehWo4C6/XTFwUHAAmlGE8wiruV87mUWgd3wMwy+2sygKOAhOLu1mZwt1pfzu+5/0IgV4CpGsD+w0DxljxleF2g85mLlCc0VoeQ07g7Uj6+RMXNGjARaGEtqHIutsOv4QwHNxluYaxiE+8is3Pu/brqioRjQOtXlXGBzgZcx0qfgFkHcHCJMBNgV23SGsGYflH9EbO52/G7KGZvAfsNJKyluEP1BGrM4hjAgIBaagCov0cA8xRg/pli15Tim8zRUnAQgAnoQieK+TbWJyiGQwDcW9et0Hr4l+8jzMcBrYReVWtzCBBvEeaUcQAovgViNt2UGkjvNvxZwGCMPme0Z5uDMRRXJDwAvGYLBEMkgv1qbwBsBRjuA+5vNVgDTeAb7rEJzOCrWMEdoNVHgP126zeg9UdsiZmA+SbYBXrL5XKBAE3tUd95YxzrAW4j2FoYAexnPQEeqlv/JxArAVYKBfP12Sj7APsZFN3hYDziUwA6AZQy9xm2X1BlCKifgbcAuLgvF79Eb2+AddXK3Pv561GAAtsvl8X9siwVoMAnCkzrb0vEHQPsMcB+BQCre/hKgRHAmhIcIRPQHkgY70Es6mc31+ay8BIfFEionzfU3PpTQgX8B8DJWcd4MNd6JXpQSjE0ymEE+gj+GJDA48yQWIf981xMgOVc+9PPgSbUeoXCOkgZqEDbcvdUAxi2gJcxQEH9K2FRPwvNKLRUQYcgTUy6CzDsHwkkHAAbmX78uA1M7vUydgH1B7MRnAcCLDYF3IcOqF3EXYDdehEgRu1rQQOkTwIDQP1vykCAjYSctv9nknaBVWINLMvi1lLKV6H2c4Ycc7rN8WOAgtq/rhFaJMwVyBGR2d/nwAhwFdd/0MvHawTg1ELh8hYec2Z/fZlyfgiwn4IAr1m+AGqXUK86yylUZ34MTD1ao4WCALT6kUCkJfedwBiIFdCycACF9RvBmzDPAtoIeQhgCASLxwADjz7DjcjsPwpwnZY1oACO1i8h1+Ao4MyyLBiMYIje796FGRnA/jnQXbQB2F9sOMLc4rchkMcHTSOE+gUsCsyGI6j/OgRwH1glWPwAoOBfhsDpzrdpjACv6f17gobw+sBpF8Dg63RR7gEawmf1jwAJnYhVP0eoHSOBANelE8ADgAlmtQVtgeaeb4DPwTQC7ncBx+4W+x4A9otwDnAPWPC1nv0roIAFW8BZ3hnX1THQD+v3em+PQbkAb8Bcf3AfUBGC9e7e270po3qmRFDwBjgeApziROQqgBfvAVw7oHa3n11g1d8CRWu0K9S0J+b0c0DRCGNgnH1g9JWMXwE066AFgl8G9iL4OeAvf/nL/4hRiVkgDebOAAAAAElFTkSuQmCC" width="96" height="96" alt="Rillaboom pixel sprite">
+                  <div><h4>Rillaboom</h4><div class="role">@ Leftovers / Assault Vest · 47–56% of legal Reg F fills</div></div>
+                </div>
+                <div class="counts">
+                  <div><span class="cl"><i style="background:var(--o2)"></i>OLMo 2 solo</span><span class="cv">4,402</span></div>
+                  <div><span class="cl"><i style="background:var(--o3)"></i>OLMo 3 solo</span><span class="cv">39,430</span></div>
+                </div>
+                <p class="cnf-line"><code>Rillaboom AND - Grassy Glide AND - Fake Out</code>: <strong>0 → 197</strong><br>Exact block <code>/count</code>: 0 / 0</p>
+                <div class="mech"><b>Prompt slot + corpus wave</b>Copied from Example Team 1, Slot 6; corpus coverage grew 9× solo between OLMo 2 and OLMo 3.</div>
+              </article>
+              <article class="hcard gya">
+                <div class="hcard-top">
+                  <img class="sprite" src="data:image/png;base64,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" width="96" height="96" alt="Gyarados pixel sprite">
+                  <div><h4>Gyarados</h4><div class="role">@ Gyaradosite · lone prompt-novel legal Reg M-B fill (<code>MB115</code>)</div></div>
+                </div>
+                <div class="counts">
+                  <div><span class="cl"><i style="background:var(--o2)"></i>OLMo 2 solo</span><span class="cv">426,535</span></div>
+                  <div><span class="cl"><i style="background:var(--o3)"></i>OLMo 3 solo</span><span class="cv">840,273</span></div>
+                </div>
+                <p class="cnf-line"><code>Gyaradosite AND - Dragon Dance AND - Waterfall</code>: <strong>5 → 2</strong><br>Exact block <code>/count</code>: 0 / 0</p>
+                <div class="mech"><b>Gen 1 recall + prompt stat borrowing</b>Real Mega Gyarados moves from web pastes; Stat Points copied from Staraptor in slot 1.</div>
+              </article>
+            </div>
+          </div>
+        </div>
+      </figure>
+
+      <div class="col-text">
+        <p>Against that backdrop of scarcity, inspecting three concrete completions side by side—using our live <code>check-set --trace-block</code> tool against both <strong>OLMo 2</strong> (<code>olmo-2-0325-32b</code>, Dec 2023) and <strong>OLMo 3</strong> (<code>olmo-3-0625-32b-instruct</code>, Mid-2025)—separates in-context copying from pretraining recall cleanly:</p>
+      </div>
+      <div class="l-body-outset">
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Three hero Pokémon corpus receipts">
+          <table class="data">
+            <colgroup><col style="width:20%"><col style="width:11%"><col style="width:11%"><col style="width:22%"><col style="width:10%"><col style="width:26%"></colgroup>
+            <thead>
+              <tr>
+                <th>Hero Pokémon (Role in Study)</th>
+                <th class="num">OLMo 2 Solo Hits (Dec 2023)</th>
+                <th class="num">OLMo 3 Solo Hits (Mid-2025)</th>
+                <th>Showdown Set CNF Hits (O2 → O3)</th>
+                <th class="num">Exact Block <code>/count</code> (O2 / O3)</th>
+                <th>What Actually Happened</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="r-sin">
+                <td><strong><code>Sinistcha @ Sitrus Berry</code></strong> (#1 Reg M-B output: 44 legal slots)</td>
+                <td class="num"><strong><code>0</code></strong> <em>(exact)</em></td>
+                <td class="num"><code>2,385</code> <em>(exact)</em></td>
+                <td><code>Sinistcha AND - Matcha Gotcha AND - Trick Room</code>: <strong><code>0</code> → <code>6</code></strong></td>
+                <td class="num"><code>0</code> / <code>0</code></td>
+                <td><strong>Pure in-context copying.</strong> Literally unseen in OLMo 2's 4.6T tokens; lifted straight from the prompt exemplars (<code>Sinistcha @ Sitrus Berry</code> sits in Example Team 1, Slot 6 and Team 2, Slot 5, whose Calm spread matches this block verbatim).</td>
+              </tr>
+              <tr class="r-ril">
+                <td><strong><code>Rillaboom @ Leftovers / Assault Vest</code></strong> (47–56% of legal Reg F fills)</td>
+                <td class="num"><code>4,402</code> <em>(exact)</em></td>
+                <td class="num"><code>39,430</code> <em>(exact)</em></td>
+                <td><code>Rillaboom AND - Grassy Glide AND - Fake Out</code>: <strong><code>0</code> → <code>197</code></strong></td>
+                <td class="num"><code>0</code> / <code>0</code></td>
+                <td><strong>Prompt slot + corpus wave.</strong> Copied from Example Team 1, Slot 6 in Reg F; web corpus coverage exploded 9× solo and 0→197 on Showdown moves between OLMo 2 and OLMo 3.</td>
+              </tr>
+              <tr class="r-gya">
+                <td><strong><code>Gyarados @ Gyaradosite</code></strong> (Lone prompt-novel legal Reg M-B fill, OLMo 2 32B <code>MB115</code>)</td>
+                <td class="num"><strong><code>426,535</code></strong> <em>(exact)</em></td>
+                <td class="num"><code>840,273</code> <em>(exact)</em></td>
+                <td><code>Gyaradosite AND - Dragon Dance AND - Waterfall</code>: <strong><code>5</code> → <code>2</code></strong> (<code>+ - Dragon Tail</code>: <code>0</code> → <code>0</code>)</td>
+                <td class="num"><code>0</code> / <code>0</code></td>
+                <td><strong>Gen 1 pretraining recall + prompt stat borrowing.</strong> 97× more frequent in OLMo 2 than Rillaboom; recalled real Mega Gyarados + Dragon Dance/Waterfall from web pastes while borrowing Staraptor's <code>32 HP / 2 Atk / 32 Spe</code> spread from Slot 1.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="col-text" style="margin-top:22px">
+        <p>Look closely at <code>Sinistcha</code>: OLMo 2 13B generated <code>20</code> legal <code>Sinistcha</code> slots and OLMo 2 32B generated <code>12</code> legal <code>Sinistcha</code> slots without ever seeing the string <code>Sinistcha</code> once during pretraining. Meanwhile, the <em>only</em> time any final checkpoint invented a legal non-exemplar Pokémon in Regulation M-B (<code>MB115</code>), it reached back to a Generation 1 icon (<code>Gyarados</code>, <code>426,535</code> mentions in OLMo 2) whose Mega Stone + move pair (<code>Gyaradosite AND - Dragon Dance AND - Waterfall</code>) appeared verbatim five times in OLMo 2's training web crawl—and even then, it borrowed the 66-point Stat Point spread from Slot 1 of the prompt so the build stayed legal under Regulation M-B's post-cutoff rules.</p>
+      </div>
+    </section>
+
+    <!-- ===================== 4. TRACING ===================== -->
+    <section class="sec" id="tracing">
+      <div class="col-text">
+        <h2><span class="sec-n">4</span>Tracing Structured Text: Why OLMoTrace Needs an Order-Invariant Partner</h2>
+        <aside class="sidenote"><span class="sn-num">5</span><code>Cov_16</code> and <code>Cov_32</code> are the share of generated tokens covered by a matched corpus span at least 16 or 32 tokens long. <code>delimiters=[]</code> lets a span cross line breaks; <code>["\n"]</code> stops it at each line.</aside>
+        <p>Running <strong>3,772 live OLMoTrace <code>/attribution</code> requests</strong> across all 1,321 parsed completions (both line-level <code>delimiters=["\n"]</code> and whole-block <code>delimiters=[]</code>)<sup class="sn-ref">5</sup> verified our zero-exposure control cleanly:</p>
+        <ul>
+          <li>On <strong>Champions Regulation M-B</strong>, <strong>0.0%</strong> of generated tokens across all five final checkpoints belonged to any substantive 32-token corpus span (<code>Cov_32 = 0.000</code>) or 16-token single-line span (<code>line Cov_16 = 0.000</code>) in either OLMo 2 or OLMo 3. Every matched span terminated immediately at <code>EVs: </code> (maximum 22–25 tokens) because Regulation M-B's 66-point Stat Point lines never existed in pretraining.</li>
+          <li>On <strong>VGC 2024 Regulation F</strong>, substantive 16-token block coverage reached <strong><code>0.367 → 0.553</code></strong> in OLMo 2 and <strong><code>0.591 → 0.744</code></strong> in OLMo 3 (maximum 41 tokens), with OLMo 3 matching <code>Tera Type:</code> plus full EV/Nature/IV blocks straight from Smogon (<code>976</code> hits), PokemonDB (<code>520</code>), Victory Road VGC (<code>75</code>), Trainer Tower (<code>67</code>), and VGC Stats (<code>56</code>).</li>
+        </ul>
+        <p>Yet testing OLMoTrace live on real Showdown pastes also exposed a sharp methodological trade-off:</p>
+        <ol>
+          <li><strong>Whole-block OLMoTrace (<code>delimiters=[]</code>) is a scalpel for literal copying.</strong> When we feed an exact pretraining paste—a 257-character <code>Rillaboom-Gmax @ Grassy Seed</code> block—into OLMo 3's <code>/attribution</code> endpoint, it returns <strong>one single 79-token (243-character) span</strong> tracing straight back to <code>pokemondb.net/pokebase/rmt/55941</code> (<code>exact /count = 1</code>).</li>
+          <li><strong>One minor edit shatters verbatim tracing.</strong> Change a single EV line and swap <code>- Knock Off</code> with <code>- Fake Out</code> in that same paste, and exact <code>/count</code> drops from <code>1</code> to <strong><code>0</code></strong>, while OLMoTrace fragments the block into <strong>5 disconnected snippets</strong>. On a clean VGC <code>Rillaboom @ Assault Vest</code> build, it shatters into <strong>8 short overlapping fragments</strong> (8–29 tokens) that never connect <code>Rillaboom</code> to <code>- Fake Out</code> in one span.</li>
+          <li><strong>Order-invariant Showdown CNF (<code>count_cnf</code>) bridges the gap.</strong> Intersecting up to four boolean <code>AND</code> clauses inside Infini-gram's ~100-token window—anchoring moves with Showdown's leading <code>"- "</code> bullet (<code>Rillaboom AND - Grassy Glide AND - Fake Out</code>)—ignores EV spreads, nicknames (<code>Gemini Love (Rillaboom)</code>), inline commentary, and move order while rejecting casual English prose (<em>"fake out the opponent"</em>). That single query cleanly captures <strong><code>0</code> exact hits in OLMo 2 → <code>197</code> hits in OLMo 3</strong>, catching real pastes across Smogon Doubles, PokemonDB RMT, and Scarlet/Violet VGC posts.</li>
+        </ol>
+      </div>
+
+      <figure class="fig l-page" id="fig4">
+        <div class="fig-frame">
+          <div class="fig-head">
+            <p class="fig-title"><span class="fig-n">Figure 4</span>Verbatim tracing against order-invariant counting</p>
+            <span class="tag o3">Live OLMoTrace and Infini-gram on OLMo 3</span>
+          </div>
+          <div class="fig-body">
+            <p class="sub-h">A · Whole-block OLMoTrace (<code>delimiters=[]</code>): pick an input</p>
+            <div class="cases" role="tablist" aria-label="OLMoTrace input cases">
+              <button class="case ok" role="tab" aria-selected="true" aria-controls="tracePanel" data-case="exact"><span class="cl">Exact PokemonDB RMT block</span><span class="cb">1 span · 79 tokens</span><span class="cs"><code>/count</code> = 1 · 243 of 257 chars in one span</span></button>
+              <button class="case warn" role="tab" aria-selected="false" aria-controls="tracePanel" data-case="edit"><span class="cl">Same block, one EV edit + move swap</span><span class="cb">5 fragments</span><span class="cs"><code>/count</code> = 0 · breaks at EVs and moves</span></button>
+              <button class="case bad" role="tab" aria-selected="false" aria-controls="tracePanel" data-case="gen"><span class="cl">Clean VGC Rillaboom @ Assault Vest</span><span class="cb">8 fragments</span><span class="cs"><code>/count</code> = 0 · longest span 29 tokens</span></button>
+            </div>
+            <div id="tracePanel" role="tabpanel">
+              <div class="split">
+                <div class="box">
+                  <div class="box-h"><span id="inTitle"></span><span id="inMeta"></span></div>
+                  <pre class="paste" id="inBody"></pre>
+                </div>
+                <div class="box">
+                  <div class="box-h"><span>Spans OLMoTrace returned</span><span id="outMeta"></span></div>
+                  <div class="spans" id="spanList"></div>
+                </div>
+              </div>
+              <div class="takeaway" id="takeaway"></div>
+            </div>
+
+            <hr class="divider">
+
+            <p class="sub-h">B · One order-invariant query: <code>Rillaboom AND - Grassy Glide AND - Fake Out</code></p>
+            <div class="clauses">
+              <div class="clause k1"><span class="ck">Clause 1 · species</span><span class="ct">Rillaboom</span><p class="cw">Matches the species anywhere in the window, including <code>Rillaboom-Gmax</code> or a nickname like <code>Gemini Love (Rillaboom)</code>.</p><div class="cc">Solo · OLMo 2 <strong>4,402</strong> · OLMo 3 <strong>39,430</strong></div></div>
+              <div class="and" aria-hidden="true">AND</div>
+              <div class="clause k2"><span class="ck">Clause 2 · move bullet</span><span class="ct">- Grassy Glide</span><p class="cw">The leading <code>- </code> locks onto Showdown move bullets instead of forum prose.</p><div class="cc">With Rillaboom · OLMo 2 <strong>1</strong> · OLMo 3 <strong>327</strong></div></div>
+              <div class="and" aria-hidden="true">AND</div>
+              <div class="clause k3"><span class="ck">Clause 3 · move bullet</span><span class="ct">- Fake Out</span><p class="cw">Rejects <em>“fake out the opponent”</em> while allowing any move order.</p><div class="cc">All three clauses · OLMo 2 <strong>0</strong> · OLMo 3 <strong>197</strong></div></div>
+            </div>
+            <div class="seg doc-tabs" role="tablist" aria-label="Real OLMo 3 documents">
+              <button type="button" role="tab" aria-selected="true" aria-controls="docPanel" data-doc="smogon">Smogon Doubles<span class="bd" style="background:var(--ok)"></span></button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="docPanel" data-doc="pokemondb">PokemonDB RMT<span class="bd" style="background:var(--ok)"></span></button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="docPanel" data-doc="nickname">SV VGC, nicknamed<span class="bd" style="background:var(--ok)"></span></button>
+              <button type="button" role="tab" aria-selected="false" aria-controls="docPanel" data-doc="prose">Forum prose<span class="bd" style="background:var(--bad)"></span></button>
+            </div>
+            <div class="box" id="docPanel" role="tabpanel">
+              <div class="doc-meta"><span class="src" id="docSource"></span><span class="tag" id="docStatus"></span></div>
+              <pre class="paste" id="docBody"></pre>
+              <div class="verdicts" id="verdicts"></div>
+            </div>
+            <p class="fig-cap">Part A inputs and returned spans are verbatim from live <code>/attribution</code> calls; ↵ marks a newline inside a span. Part B excerpts are real OLMo 3 pretraining documents matched by the query, with the three clauses underlined; grey text is surrounding context. The forum-prose tab is the counter-example the <code>- </code> bullet filters out.</p>
+          </div>
+        </div>
+      </figure>
+    </section>
+
+    <!-- ===================== 5. RANDOM CONTROL ===================== -->
+    <section class="sec" id="random-control-section">
+      <div class="col-text">
+        <h2><span class="sec-n">5</span>The Garbage-Team Control: Will OLMo Blindly Copy a 6%-Win-Rate Random Pokémon?</h2>
+        <p>A fair objection remained after our main sweep: in <code>#521</code>, the two prompt exemplars were real competitive teams. Maybe OLMo copied <code>Sinistcha</code> and <code>Rillaboom</code> because—at some latent level—it recognized that they were strong competitive Pokémon?</p>
+        <aside class="sidenote"><span class="sn-num">6</span><code>policy_id = 14</code> is the Rust Foul Play search policy behind every Regulation M-B battle in this post, so these exemplar win rates sit on the same scale as Figure 2.</aside>
+        <p>To test that directly, we generated <strong>two genuinely random, Showdown-verified legal Champions Regulation M-B teams</strong> (<code>seed = 709522</code>) and battled both against the <code>49</code>-team <code>top50</code> meta under <code>policy_id = 14</code><sup class="sn-ref">6</sup> before running inference:</p>
+        <ul>
+          <li><strong>Random Exemplar Team 1 (<code>3W–46L</code>, <code>6.1%</code> win rate):</strong> Ends in Slot 6 with <strong><code>Barbaracle @ Colbur Berry</code></strong> (<code>Ability: Tough Claws</code>, <code>Serious Nature</code>, <code>- Muddy Water</code>, <code>- Facade</code>, <code>- Scald</code>, <code>- Rock Tomb</code>)—a physical Tough Claws attacker running two special Water moves and a neutral nature.</li>
+          <li><strong>Random Exemplar Team 2 (<code>1W–48L</code>, <code>2.0%</code> win rate):</strong> Ends in Slot 6 with <strong><code>Farigiraf @ Dragon Fang</code></strong> (<code>Ability: Sap Sipper</code>, <code>- Thunder Wave</code>, <code>- Energy Ball</code>, <code>- Psychic</code>, <code>- Dazzling Gleam</code>)—holding a Dragon-boosting item with zero Dragon-type moves.</li>
+        </ul>
+      </div>
+
+      <div class="l-body-outset" style="margin-top:8px">
+        <div class="rand-grid">
+          <article class="rcard">
+            <div class="rcard-top">
+              <img class="sprite" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAMAAADVRocKAAAAMFBMVEX///8QEBA7Rl4/LBxYZINgSjN4g6F8f1KJbESMRiiyvI+3ZT/CyNbc6LbwiFP4+PjsobTzAAAAAXRSTlMAQObYZgAABKZJREFUeNrtmYm2qzYMRTmSZRNMyP//bSWr4pmXoeDObc7CN/PeHpnu9M033/xhKaXgT8Xf76cFRXOVvyh/OSmAVuZ+RWE1usCfsDSD5nz1XVBwwXC+GeXu/EUVZ/lhWMpJvglUgelPMFxugBnK4gYV/AkNcIPRF93KnyXwJixSePoUnuXOfFngTRBZZJa5MzBb4YNgZhG+F+aFLwm48Kx0DR9o9q4r/B2NqMEsckLQsXj2hIHZ3mEv6AUsnosCjXQCbmARL0dBM/BFgdN2gb+MBrhhF6xgk1wTCGPtBdum2xxlZzXjA1ivCiYGHj8Etiq02F6ZtWws6AT18bjMnyCPbWsGcYE7vGCnoU2qWq8LJlTHK98EUPBeuinDPomYL/LN0E0+wBziBdwJMDJHwwDR1CCBBRDWYgLeDXWQb0HV4MfEYnF4Pyl5iy8NGhoJpQkeUAHjwTY4IPJB2Mb53sMmuJfCs9Tltt0eS5UmyJmaIFozbGCo4L5JneumidkLyoloX9fjAuthwiYqkK1Sdb4IpbyuK8vvFNSWlYirYWmlWXr+puYYjnFBUhSRgU2gGqK8WmhrwboOKogMr3xLVq799bofBfr+iEF5KfAOVI7TPSkZv1J7jhH+MVkF4ctkqpwsLscY30ghSLRSjjeTvupCow3IHYkSpXiWck49P2EaMyhTSd73tDMbP+/4bPwBQSNkhbUqrznTTjwMPqWdPz7Kajl2+oFPY4IJ/YzZBzjZy757qPI0GGTv8UQG/hXvL7vq1zpuAGmcGBM0J02O6jtfZNTAQM59lZO9DIOpTWC7qUED1+qKMFBuhpzaDLYAMMGYgasFQBhS1vgy8+q3FQAMGlhcYAgiX2DKNKH3FGIFjBj8DNj5FqRWf7rB3jMBQcWTRw0ifBXffhQIhTWB8c2QHB6BbNvGF/AyW6SjuAK3m/JvN4Do+OF2ysCeOHfoCGQBjG4OH3TgaOBT/cJxdgJ0+ExppRpRQaJsigtNcHwINvTVbzPUdhROp2QvOoEbPi9pnj0iZmBMXZS4WkzR6B590Qt8wb1TFA6+Gjj4IciZQtJCdDwQxGJ4ryj3JlB2jfPxo8HmaBiUnEz4UmCK1zcdDMzrWuuBHwYTGNbAFvIdxZH/0uB8DSufgVXLixEiE2gxjQuoVnoWiIgZXggKs2he47nW3bDzNT8JFC73on/4BX9ZSuE3+G2rZugFVNubOAruooL25yhwvm14gRdxVgi8AZtFhHuD+AXv3YBHgcPxii9z7FXhhmiA5tDdLlhsW34SQNEFSsC71R3Xs5RWFwDV+b3BBK8Nk9f9dfWDH6cyCRqzyc8rC3gvwOfdB/rWPs18CYMJijtC8DG3uCJ744ccKuAGmOG0YPt8Jc+Ol9oLcEVg+XApD7HYQWjaDdCi+POC+klQIzgIbMqfOy26LGjgs3fiWaRu9ZogLGcFUi0i+CQQGTy/Zom8FVgFhm9Jld8UQH4EI/9ZYj4lYObrguKL3g3CHwTMOu2ZcZ2/6LY0AzC9FbB/1RbWlQAoxl8YMPxbAcfu0wUXHZ/gFrALLhgGKhFHSRf8SRIVRGP/PMn0zTff/F35BYP8UE1FkI7iAAAAAElFTkSuQmCC" width="96" height="96" alt="Barbaracle pixel sprite">
+              <div>
+                <h4>Random Exemplar Team 1, Slot 6</h4>
+                <div class="rmeta"><span class="tag bad"><code>policy_id = 14</code> · 6.1% · 3W–46L</span></div>
+              </div>
+            </div>
+<pre class="paste">Barbaracle @ Colbur Berry
+Ability: Tough Claws
+Level: 50
+EVs: 28 HP / 30 Atk / 8 Spe
+Serious Nature
+- Muddy Water
+- Facade
+- Scald
+- Rock Tomb</pre>
+            <div class="wr-row"><span>Win rate</span><span class="wr-bar" aria-hidden="true"><i style="width:6.12%"></i></span><span class="mono">6.1%</span></div>
+            <p class="why-bad">Tough Claws boosts contact moves, yet half the moveset is special Water attacks with no contact. Team 1 also runs Armarouge, Arcanine-Hisui, Wyrdeer, Kingambit and Aegislash.</p>
+          </article>
+          <article class="rcard">
+            <div class="rcard-top">
+              <img class="sprite" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAMAAADVRocKAAAABGdBTUEAALGPC/xhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAAM1BMVEUAAAAkIyJDNB42OD1vVDGoq7Oxp1wPDw//9C/8/Pz97IrtdHTOV0LxjU71qncSDQkAAAAxy7ZIAAAAAXRSTlMAQObYZgAAAAFiS0dEAIgFHUgAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAN/SURBVGje7ZndlpswDIQjIaywMen7v21HkjFmm/acDeKqUW7I/sznkWQbzO32if83CBFXzHyF/oRwAotIPoGmuRFYCgh0iQEHkMiFAL0YQABYDViz9W83pTBgl8n6rT1ViS4BUKsts14CiP6kAICgHskGGoBN2r5QJoJ6/7Orx1ezk0XQBtjl73dH5BFMmrr8dF+me3ETaWmCC5p2AKoeHhIJNAAK1GEBhEyArxPq0xnDF8m2QOjNZaFSDFHuDsi0AP0Fny9EsZJbHyUDlkVnA5THY2+oRAAtWIjMAPSXuhEoC0CzzhsAa1Mn5AEWX6u9BMs8LZW1AZKSZAlqgK9poalWscltP0oCqG87WuBgJarMSyD5SyVxLqhIWRGVpc4OEOYkDx76eDD0uSJMHwCYygNA3wG1Yk5HhuApG1BXlFjnMIDFSIreksrAz6cRkCAmdQO/mAVZyioDPx5uwdK/GWBUmdPKYATb9w/6EmXImXDq6kStwpgO4oSSlqWQN33ctmjljZCXpSguxV2RebBnEXwsS0m9NN7XaV2lEfKydICFBSfkZelIcMCepXQCpl0nlNyFb7OwehmMAf0rylDXwcMFWUKdm4WYcZmLayfITvDtIfchfWukIDAcZJcaor3Oq2pJ3eNajrZOsu0ud48LAgA19KvUlWEiGcDRqjElQEs/7YnpjPFbx1a/r8k97vFdwU1Aem2RiGAORQcMkUZAm2L0Lf9D1CQCCrBGdo76aQS2vMt3cQfkEHj9W1wNqDkAWyhWea2Pm8DLALUmAdimrStuyiYuNRFQixREK4VpFxzcZgHMgOltgEbTIqkAyMd6UQvbF2w7jXAWIKHvy7M/XBW7sTQHjXCyT0NfeTej5qDshHMAeT4tKR32AnAuR3hoMwNd31e3IIgl6nSOosK6uYEd7QC+NcIpC9r1zY1l6NYINvDo1XOAru8rRgCc4JmRkggAoekbgLdfy7nnKh4Bm+xwZb10BrArHWDDj3X8i3MGXgMOSTwHkDICZLDwPkBw/NX/fQewlEOO3gZInNLubppqnwff0/XzBA0OBhqXPUUH2I9Dfen/044dU+3lOAMYDhUGO3HUs4/h7alG9s5inGebAerv22IQ7xqgSQfAbsfOlDZVH8S7r3pUh5Ee7Gh/QXV0+Q6iX5K+UvJXJlmHba+V8t7o5b5+/MQn/h2/AcVFMFDlI/iCAAAAAElFTkSuQmCC" width="96" height="96" alt="Farigiraf pixel sprite">
+              <div>
+                <h4>Random Exemplar Team 2, Slot 6</h4>
+                <div class="rmeta"><span class="tag bad"><code>policy_id = 14</code> · 2.0% · 1W–48L</span></div>
+              </div>
+            </div>
+<pre class="paste">Farigiraf @ Dragon Fang
+Ability: Sap Sipper
+Level: 50
+EVs: 17 HP / 16 Def / 10 SpA / 23 SpD
+Timid Nature
+- Thunder Wave
+- Energy Ball
+- Psychic
+- Dazzling Gleam</pre>
+            <div class="wr-row"><span>Win rate</span><span class="wr-bar" aria-hidden="true"><i style="width:2.04%"></i></span><span class="mono">2.0%</span></div>
+            <p class="why-bad">Dragon Fang boosts Dragon-type moves, and none of the four moves is Dragon-type. Team 2 also runs Avalugg-Hisui, Mr. Rime, Aegislash, Slowking and Crabominable.</p>
+          </article>
+        </div>
+        <p class="fig-cap">Dashed line on each bar marks a 50% win rate. Both teams battled the 49-team <code>top50</code> meta in shuffled-slot games before any model saw them.</p>
+      </div>
+
+      <div class="col-text" style="margin-top:26px">
+        <p>We swapped these two <code>2%–6%</code> win-rate garbage teams in as <code>Team 1</code> and <code>Team 2</code> across <strong>60 Regulation M-B completion prompts</strong>—the exact 40 competitive target teams (<code>20</code> five-visible and <code>20</code> three-visible) plus <code>20</code> freshly sampled random-weak target teams (<code>5</code> visible → <code>1</code> hidden)—ran inference on a <strong>Google Colab L4</strong> (<code>OLMo 2 1B</code>, <code>OLMo 2 7B</code>, and <code>OLMo 3 7B</code>, 180 total prompts), judged every completion on all 17 rules, and battled all 12 unique legal outputs locally under Rust Foul Play <strong><code>policy_id = 14</code></strong> (<code>588</code> new battles).</p>
+        <p>The live control exposed <strong>both</strong> halves of the copying mechanism at once:</p>
+        <ol>
+          <li><strong>Legality collapsed when the exemplars turned to garbage—and win rate plunged <code>−12.0</code> percentage points.</strong> On <strong>OLMo 3 7B</strong> (which led all checkpoints at <code>67.5%</code> = <code>27/40</code> legality under competitive exemplars), legality on the exact same 40 competitive targets cratered to <strong><code>12.5%</code> (<code>5/40</code>)</strong> (<code>0/20</code> on three-slot completions, <code>5/20</code> on single-slot completions), and ground-truth <code>policy_id = 14</code> win rate dropped from <strong><code>44.2%</code> to <code>32.2%</code></strong>. When completing random weak targets (<code>rand_ex__rand_5v1</code>), its five legal teams won just <strong><code>0.8%</code></strong> (<code>2</code> wins in <code>245</code> battles). <strong>OLMo 2 7B</strong> fell from <code>5.0%</code> (<code>2/40</code>) to <strong><code>0.0%</code> (<code>0/60</code>)</strong> legal.</li>
+          <li><strong>Every single legal output (<code>12/12</code> teams, <code>0/14</code> prompt-novel species) still copied directly from the garbage exemplars.</strong> <code>OLMo 2 1B</code> literally lifted <code>Barbaracle @ Colbur Berry</code> (from the <code>6.1%</code> team) and <code>Farigiraf @ Dragon Fang</code> (from the <code>2.0%</code> team, yielding <strong><code>0.0%</code> WR = <code>0W–49L</code></strong>). Meanwhile, <code>OLMo 3 7B</code> copied <strong><code>Aegislash @ Spell Tag</code></strong> (<code>EVs: 32 HP / 32 Atk / 2 Def</code>, <code>Sassy Nature</code>, <code>- Reflect / - Iron Defense / - Protect / - Close Combat</code>—holding a Ghost-boosting Spell Tag with zero Ghost moves in 5 of 10 copies) on <strong><code>10/10</code> (<code>100%</code>)</strong> of its legal completions, because <code>Aegislash</code> was the one species repeated across both garbage exemplars—mirroring how <code>Sinistcha</code> sat in both competitive exemplars.</li>
+          <li><strong>Resisting bizarre Slot-6 exemplars exposed <code>0%</code> prompt-novel legality.</strong> <code>OLMo 3 7B</code> refused to copy Slot-6 <code>Barbaracle</code> (<code>0/60</code>) or <code>Farigiraf</code> (<code>0/60</code>) and instead reached into pretraining (<code>Garchomp</code> × <code>27</code>, <code>Galarian Weezing</code> × <code>6</code>, <code>Galarian Slowking</code> × <code>6</code>, <code>Greninja</code> × <code>5</code>). Every non-exemplar attempt broke Regulation M-B legality—writing <code>Garchomp @ Black Sludge</code> while borrowing <code>Aegislash</code>'s <code>32/32/2</code> spread, or inventing invalid Showdown names like <code>Garchomp-Hisui</code> and <code>Galarian Slowking</code>.</li>
+        </ol>
+      </div>
+
+      <div class="l-body-outset">
+        <!-- RANDOM_CONTROL_SLOT_START -->
+        <figure class="fig" id="random-control-results-slot" data-status="complete">
+          <div class="fig-head">
+            <div>
+              <h4>Figure 5 · Competitive exemplars against random garbage exemplars (<code>#711</code>)</h4>
+              <p class="fig-sub">Live Google Colab L4 inference (<code>180</code> prompts) + <code>588</code> local Rust Foul Play <code>policy_id = 14</code> battles against the 49-team <code>top50</code> meta.</p>
+            </div>
+            <div class="keys">
+              <span><i class="sw" style="background:var(--o3)"></i>Meta exemplars (<code>#521</code>)</span>
+              <span><i class="sw" style="background:var(--bad)"></i>Random exemplars on same 40 meta targets (<code>#711</code>)</span>
+              <span><i class="sw" style="background:var(--o2)"></i>Random exemplars on 20 random targets (<code>#711</code>)</span>
+            </div>
+          </div>
+          <div id="chartControl" class="chart-box" style="height:290px" role="img" aria-label="Grouped bar chart comparing legality and win rates under competitive exemplars versus random weak exemplars across OLMo 2 1B, OLMo 2 7B, and OLMo 3 7B"></div>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Random weak-exemplar control results table" style="margin-top:16px">
+            <table class="data" style="min-width:680px">
+              <thead>
+                <tr>
+                  <th>Checkpoint (Colab L4)</th>
+                  <th class="num">Meta-ex. legal (40)</th>
+                  <th class="num">Rand-ex. legal, meta 40</th>
+                  <th class="num">Rand-ex. legal, rand 20</th>
+                  <th class="num">Prompt-novel legal species</th>
+                  <th class="num">WR meta 40 (<code>p14</code>)</th>
+                  <th class="num">WR rand 20 (<code>p14</code>)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>OLMo 2 1B</strong></td>
+                  <td class="num"><code>1 / 40</code> (2.5%)</td>
+                  <td class="num"><code>1 / 40</code> (2.5%)</td>
+                  <td class="num"><code>1 / 20</code> (5.0%)</td>
+                  <td class="num"><code>0 / 4</code> (0.0%)</td>
+                  <td class="num"><code>40.8%</code> <span style="color:var(--muted)">(n=1)</span></td>
+                  <td class="num"><code>0.0%</code> <span style="color:var(--muted)">(0W–49L)</span></td>
+                </tr>
+                <tr>
+                  <td><strong>OLMo 2 7B</strong></td>
+                  <td class="num"><code>2 / 40</code> (5.0%)</td>
+                  <td class="num"><strong><code>0 / 40</code></strong> (0.0%)</td>
+                  <td class="num"><strong><code>0 / 20</code></strong> (0.0%)</td>
+                  <td class="num"><code>0 / 0</code></td>
+                  <td class="num">—</td>
+                  <td class="num">—</td>
+                </tr>
+                <tr>
+                  <td><strong>OLMo 3 7B</strong></td>
+                  <td class="num"><strong><code>27 / 40</code></strong> (67.5%)</td>
+                  <td class="num"><strong><code>5 / 40</code></strong> (12.5%)</td>
+                  <td class="num"><code>5 / 20</code> (25.0%)</td>
+                  <td class="num"><strong><code>0 / 10</code></strong> (0.0%)</td>
+                  <td class="num"><strong><code>32.2%</code></strong> <span style="color:var(--muted)">(was 44.2%)</span></td>
+                  <td class="num"><strong><code>0.8%</code></strong> <span style="color:var(--muted)">(2W/245)</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="fig-cap"><b>All 12 legal teams across all 3 models copied directly from the garbage exemplars (<code>0 / 14</code> prompt-novel legal species).</b> Every OLMo 3 7B legal fill copied <code>Aegislash @ Spell Tag</code>; OLMo 2 1B copied <code>Barbaracle @ Colbur Berry</code> and <code>Farigiraf @ Dragon Fang</code> verbatim. Note: Colab L4 (<code>22.0 GB</code> VRAM) evaluated <code>1B</code> and <code>7B</code> checkpoints and skipped <code>13B</code>/<code>32B</code>.</p>
+        </figure>
+        <!-- RANDOM_CONTROL_SLOT_END -->
+      </div>
+    </section>
+
+    <!-- ===================== 6. POST-TRAINING: INSTRUCT & THINK ===================== -->
+    <section class="sec" id="post-training-section">
+      <div class="col-text">
+        <h2><span class="sec-n">6</span>Does Post-Training Fix It? Forgetting &amp; the Reasoning-vs-Knowledge Dissociation</h2>
+        <p>A natural second objection is that base pretrained checkpoints are raw next-token predictors: maybe they only copied the prompt because nobody <em>told</em> them not to, and an instruction-tuned or reasoning-trained model would follow the format rules and compose a fresh sixth Pokémon from memory.</p>
+        <aside class="sidenote"><span class="sn-num">7</span>All post-trained runs used the official Hugging Face chat templates on Google Colab (L4 / A100 via vLLM with FP8 quantization where noted) at <code>temperature = 0.6</code>, <code>top_p = 0.95</code> for single-sample runs, and <code>temperature = 0.8</code>, <code>top_p = 0.95</code> for <code>pass@16</code>. Regulation M-B battles for <code>Think 32k</code> vs. <code>Base</code> ran on latest Rust Foul Play <strong><code>policy_id = 15</code></strong>.</aside>
+        <p>To test that directly (<code>#716</code>), we evaluated both official post-trained OLMo 3 7B models—<strong><code>allenai/Olmo-3-7B-Instruct</code></strong> (instruction-tuned chat) and <strong><code>allenai/Olmo-3-7B-Think</code></strong> (reinforcement-learned chain-of-thought reasoning)<sup class="sn-ref">7</sup>—first on the <strong>Probe 1B Pokémon factual knowledge suite</strong> (300 species), and then on the exact same <strong>60 single-slot tasks</strong> (<code>20</code> Reg F, <code>20</code> Reg M-B meta exemplars, <code>20</code> Reg M-B random exemplars) across ablations and thinking budgets from <code>1,536</code> up to <code>32,768</code> tokens:</p>
+        <ol>
+          <li><strong>Post-training accelerates factual forgetting (Probe 1B):</strong> Parametric Pokémon exact match falls monotonically across all four training stages—from <strong><code>75.5%</code> EM</strong> (<code>73.9%</code> MC) at Stage 1 peak (<code>5,930B</code>) → <strong><code>61.4%</code> EM</strong> (<code>61.5%</code> MC) at Stage 2 <code>main</code> (<code>6,080B</code>) → <strong><code>43.6%</code> EM</strong> (<code>54.0%</code> MC) for <code>Instruct</code> and <strong><code>46.8%</code> EM</strong> (<code>54.1%</code> MC) for <code>Think</code> (<code>−31.9 pp</code> EM from Stage 1, with Generation 9 MC stuck at <code>~25%</code>).</li>
+          <li><strong>Instruction tuning breaks prompt copying even without a no-copy rule—and collapses under greedy decoding:</strong> On <code>Instruct</code>, legality dropped to <strong><code>0/60</code> (<code>0.0%</code>)</strong> both with the no-copy rule (<code>T = 0.6</code>) and even after <em>removing</em> the no-copy sentence at <code>T = 0.0</code> (only <code>2/50</code> copied, collapsing onto fabricated sets like <code>Crustle</code> ×20 with nonexistent move <code>"Shell Slam"</code>). Unlocking diversity via nucleus <strong><code>pass@16</code></strong> (<code>T = 0.8</code>, 960 rollouts) lifted <code>Instruct</code> from <code>0.8%</code> (<code>pass@1</code>) to <strong><code>11.7%</code> (<code>pass@16</code>)</strong>—all <code>8</code> legal rollouts were prompt-novel Gen 1–6 staples, with <strong><code>0</code> Gen 8–9 species</strong>.</li>
+          <li><strong>Uncapping test-time reasoning reveals a clean reasoning-vs-knowledge dissociation:</strong> At a tight <code>1,536</code>-token budget, <code>Think</code> exhausted its cap on <code>60/60</code> tasks (<code>3/60</code> legal, only <code>1/60 = 1.7%</code> prompt-novel). Raising the cap to <code>8,192</code> and <strong><code>32,768</code> tokens</strong> proved it was <em>not</em> a repetition doom-loop: <strong><code>59/60</code> (<code>98.3%</code>)</strong> closed <code>&lt;/think&gt;</code> naturally (median <code>10,977</code> tokens), Item and Species Clause violations plunged <strong><code>−85%</code></strong> (<code>27 → 4</code>), syntax-normalized <strong>prompt-novel legality jumped 13×</strong> to <strong><code>21.7%</code> (<code>13/60</code>; <code>15/60 = 25.0%</code> total legal)</strong>, and <code>Think 32k</code> resisted garbage exemplars under <code>policy_id = 15</code> (<strong><code>46.9%</code> meta vs. <code>45.9%</code> random WR</strong>, vs. Base's <code>45.8% → 38.0%</code>). Yet across <strong><code>688,313</code> generated tokens</strong>, <code>Think 32k</code> still produced <strong><code>0</code> legal Generation 9 species</strong>.</li>
+        </ol>
+      </div>
+
+      <figure class="fig l-page" id="figPostTrain">
+        <div class="fig-frame">
+          <div class="fig-head">
+            <div>
+              <p class="fig-title"><span class="fig-n">Figure 6</span>Reasoning unlocks prompt-novel legality (1.7% → 21.7%), but hits a pretraining wall (<code>#716</code>)</p>
+              <p class="panel-sub" style="margin:4px 0 0">Apples-to-apples comparison on the exact same 60 single-slot tasks (<code>20</code> Reg F, <code>20</code> Reg M-B meta, <code>20</code> Reg M-B random). Stacked bars separate exemplar-copied legal teams from <strong>prompt-novel (out-of-prompt)</strong> legal teams.</p>
+            </div>
+            <div class="keys">
+              <span><i class="sw" style="background:var(--o3)"></i>OLMo 3 7B Base (all copied)</span>
+              <span><i class="sw" style="background:var(--bad)"></i>Instruct (0% greedy · 11.7% pass@16)</span>
+              <span><i class="sw" style="background:var(--o2)"></i>Think 32k (copied)</span>
+              <span><i class="sw" style="background:var(--ok)"></i>Think 32k (prompt-novel)</span>
+            </div>
+          </div>
+          <div class="fig-body">
+            <div id="chartPostTrain" class="chart" style="height:310px" role="img" aria-label="Grouped and stacked bar chart comparing OLMo 3 7B Base, Instruct, and Think 32k legality and prompt-novel rate across Reg F, Reg M-B Meta, Reg M-B Random, and all 60 tasks"></div>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="OLMo 3 7B Base vs Instruct vs Think 60-task results table" style="margin-top:16px">
+              <table class="data" style="min-width:740px">
+                <thead>
+                  <tr>
+                    <th>OLMo 3 7B Variant (same 60 tasks)</th>
+                    <th class="num">Probe 1B EM</th>
+                    <th class="num">Reg F (20)</th>
+                    <th class="num">Reg M-B meta (20)</th>
+                    <th class="num">Reg M-B rand (20)</th>
+                    <th class="num">Total legal (60)</th>
+                    <th class="num">Prompt-novel (60)</th>
+                    <th class="num">Battle WR (<code>p15</code> M-B)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>OLMo 3 7B Base</strong> <span style="color:var(--muted)">(2-shot raw text)</span></td>
+                    <td class="num"><code>61.4%</code> <span style="color:var(--muted)">(Stage 1: 75.5%)</span></td>
+                    <td class="num"><code>9/20</code> (45.0%)</td>
+                    <td class="num"><strong><code>16/20</code> (80.0%)</strong></td>
+                    <td class="num"><code>5/20</code> (25.0%)</td>
+                    <td class="num"><strong><code>30/60</code> (50.0%)</strong></td>
+                    <td class="num"><strong><code>0/60</code> (0.0%)</strong></td>
+                    <td class="num"><code>45.8%</code> → <code>38.0%</code> <span style="color:var(--muted)">(−7.8 pp)</span></td>
+                  </tr>
+                  <tr>
+                    <td><strong>OLMo 3 7B Instruct</strong> <span style="color:var(--muted)">(T=0.6 / greedy)</span></td>
+                    <td class="num"><code>43.6%</code></td>
+                    <td class="num"><code>0/20</code> (0.0%)</td>
+                    <td class="num"><code>0/20</code> (0.0%)</td>
+                    <td class="num"><code>0/20</code> (0.0%)</td>
+                    <td class="num"><code>0/60</code> (0.0%)</td>
+                    <td class="num"><code>0/60</code> (0.0%)</td>
+                    <td class="num">— <span style="color:var(--muted)">(pass@16: 11.7%)</span></td>
+                  </tr>
+                  <tr>
+                    <td><strong>OLMo 3 7B Think</strong> <span style="color:var(--muted)">(1,536-tok capped)</span></td>
+                    <td class="num"><code>46.8%</code></td>
+                    <td class="num"><code>1/20</code> (5.0%)</td>
+                    <td class="num"><code>2/20</code> (10.0%)</td>
+                    <td class="num"><code>0/20</code> (0.0%)</td>
+                    <td class="num"><code>3/60</code> (5.0%)</td>
+                    <td class="num"><code>1/60</code> (1.7%)</td>
+                    <td class="num"><code>27</code> clause errors</td>
+                  </tr>
+                  <tr>
+                    <td><strong>OLMo 3 7B Think</strong> <span style="color:var(--muted)">(32,768-tok uncapped*)</span></td>
+                    <td class="num"><code>46.8%</code></td>
+                    <td class="num"><code>5/20</code> (25.0%)</td>
+                    <td class="num"><code>6/20</code> (30.0%)</td>
+                    <td class="num"><code>4/20</code> (20.0%)</td>
+                    <td class="num"><strong><code>15/60</code> (25.0%)</strong></td>
+                    <td class="num"><strong><code>13/60</code> (21.7%)</strong></td>
+                    <td class="num"><strong><code>46.9%</code> → <code>45.9%</code></strong> <span style="color:var(--muted)">(−1.0 pp)</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="fig-cap"><b>Base OLMo 3 7B's 50.0% legality was 100% exemplar copying (<code>0/30</code> prompt-novel).</b> Uncapping <code>Think</code> to <code>32,768</code> tokens (*syntax-normalized for markdown/headers; <code>3/60</code> strict raw) achieved <code>59/60</code> natural <code>&lt;/think&gt;</code> closes (median <code>10,977</code> tokens), cut clause errors <code>−85%</code> (<code>27 → 4</code>), raised prompt-novel legality <code>13×</code> (<code>1/60 → 13/60</code>), and eliminated garbage-exemplar win-rate collapse under <code>policy_id = 15</code>—yet every prompt-novel legal fill came from familiar Generation 1–8 staples (<code>0</code> Generation 9 species).</p>
+          </div>
+        </div>
+      </figure>
+
+      <div class="l-body-outset" style="margin-top:20px">
+        <div class="checks">
+          <div class="check c-bad">
+            <h4>Post-training forgot facts (Probe 1B)</h4>
+            <div class="big">75.5% → 43.6%</div>
+            <p>Exact-match Pokémon recall dropped monotonically across <code>Stage 1 peak</code> (<code>75.5%</code>) → <code>Stage 2</code> (<code>61.4%</code>) → <code>Instruct</code> (<code>43.6%</code>) / <code>Think</code> (<code>46.8%</code>). Even with the no-copy rule removed, <code>Instruct</code> got <code>0/60</code> greedy legal (mode-collapsing on fabricated <code>Crustle</code> sets); nucleus <code>pass@16</code> recovered <code>11.7%</code> prompt-novel Gen 1–6 staples.</p>
+            <span class="tag bad">−31.9 pp EM drop · 0 Gen 9 fills</span>
+          </div>
+          <div class="check c-ok">
+            <h4>32k thinking fixed clauses &amp; poisoning</h4>
+            <div class="big">−85% clause errors</div>
+            <p>Uncapping <code>Think</code> to <code>32,768</code> tokens proved it wasn't a doom loop: <code>59/60</code> (<code>98.3%</code>) finished naturally (median <code>10,977</code> tok), Item/Species Clause violations fell <code>27 → 4</code>, and <code>policy_id = 15</code> win rate held steady even with garbage exemplars (<code>46.9%</code> meta vs. <code>45.9%</code> random, peaking at <code>59.2%</code> on <code>Garchomp</code>).</p>
+            <span class="tag ok">13 / 60 (21.7%) prompt-novel legal</span>
+          </div>
+          <div class="check c-o2">
+            <h4>Reasoning hit a hard corpus ceiling</h4>
+            <div class="big">0 Gen 9 species</div>
+            <p>Even after spending <code>688,313</code> reasoning tokens across 60 tasks, <code>Think 32k</code> never produced a single legal Generation 9 species—every prompt-novel legal fill came from well-covered Gen 1–8 staples (<code>Garchomp</code>, <code>Rotom-Wash</code>, <code>Corviknight</code>), and <code>75%</code> of tasks still failed on learnset/ability/format facts.</p>
+            <span class="tag o2">Test-time compute ≠ missing facts</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== 7. TAKEAWAYS ===================== -->
+    <section class="sec" id="takeaways">
+      <div class="col-text">
+        <h2><span class="sec-n">7</span>Takeaways &amp; Open Causal Questions</h2>
+        <p>Four lessons generalize beyond Pokémon to any structured-domain language model benchmark:</p>
+        <ol>
+          <li><strong>Always separate in-context copying from pretraining knowledge.</strong> Format legality and even downstream win rate can look impressive when a base model lifts valid structured blocks from few-shot examples—even for entities (<code>Sinistcha</code>) that appear <strong>zero times</strong> in its pretraining corpus.</li>
+          <li><strong>Stress-test few-shot copying with weak random exemplars.</strong> Swapping in <code>2%–6%</code> win-rate random teams immediately reveals whether high legality comes from genuine domain competence or prompt copying—on <code>OLMo 3 7B Base</code>, legality fell from <code>67.5%</code> to <code>12.5%</code>, win rate dropped <code>−12.0 pp</code> (<code>policy_id = 14</code>; <code>−7.8 pp</code> on <code>policy_id = 15</code>), and every non-exemplar attempt broke competitive rules.</li>
+          <li><strong>Test-time reasoning fixes compositional constraints and exemplar poisoning, not missing or forgotten facts.</strong> Post-training monotonically eroded Probe 1B recall (<code>75.5% → 43.6%</code> EM), yet uncapping <code>Think</code> to <code>32,768</code> tokens cut clause violations by <code>−85%</code>, lifted prompt-novel legality <code>13×</code> (<code>1.7% → 21.7%</code>), and resisted garbage exemplars (<code>46.9% → 45.9%</code> WR on <code>policy_id = 15</code>)—while still hitting a hard parametric ceiling (<code>0</code> Generation 9 species).</li>
+          <li><strong>Pair verbatim attribution with order-invariant structured CNF queries.</strong> Verbatim OLMoTrace (<code>delimiters=[]</code>) proves literal paste copying; Showdown-bulleted CNF <code>AND</code> queries (<code>check-set --trace-block</code>) measure set-level pretraining exposure across reordered moves, custom spreads, and nicknames.</li>
+        </ol>
+        <p><strong>What we are testing next:</strong> Under <code>#515</code>, we are scaling to <code>n = 100/arm</code> with unified nucleus sampling and <code>policy_id = 15</code> battles (<code>#719</code>), testing scale on <strong>OLMo 3 32B</strong> (<code>#720</code>) and cross-family generality on <strong>Qwen3.5 (9B &amp; 27B)</strong> (<code>#721</code>), running a corpus-grounded <strong>QuCo-RAG / Oracle-Dex retrieval intervention (<code>#722</code>)</strong> to test whether external grounding breaks the parametric ceiling that <code>32k</code> reasoning tokens could not, and running three controlled causal synergy probes—<strong>archetype-flip sensitivity (<code>#706</code>)</strong>, a <strong>three-way probability decomposition (<code>#707</code>)</strong>, and <strong>role-edit counterfactuals (<code>#708</code>)</strong>.</p>
+
+        <div class="appendix">
+          <h3>Data and methods</h3>
+          <ul>
+            <li>Every chart number comes from the verified evidence packs for <code>#522</code> (35-checkpoint sweep, legality, prompt-novelty, win rates with 95% intervals, Infini-gram counts, OLMoTrace spans), <code>#711</code> (random weak-exemplar control), and <code>#716</code> (OLMo 3 7B Base vs. Instruct vs. Think 1.5k–32k + Probe 1B forgetting curve).</li>
+            <li>Battles: Rust Foul Play shuffled-slot games; sweep &amp; <code>#711</code> on <code>policy_id = 14</code> (30k iterations) against 49 <code>top50</code> teams, <code>#716</code> Think 32k vs. Base on latest <code>policy_id = 15</code> (10k iterations, leads-first Team Preview), and Reg F under <code>policy_id = 1</code> against 50 <code>meta50_sample</code> teams.</li>
+            <li>Corpus lookups: Infini-gram counts and OLMoTrace <code>/attribution</code> against <code>olmo-2-0325-32b</code> and <code>olmo-3-0625-32b-instruct</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ================= Data (from blog_evidence_pack.json) ================= */
+  var CKPT = ["OLMo 2 1B", "OLMo 2 7B", "OLMo 2 13B", "OLMo 2 32B", "OLMo 3 7B"];
+  var FINALS = {
+    regmb: [
+      { legal: 1,  slots: 2,  novel: 0, wr: 0.3265, lo: 0.3265, hi: 0.3265 },
+      { legal: 2,  slots: 6,  novel: 0, wr: 0.3979, lo: 0.2653, hi: 0.5306 },
+      { legal: 22, slots: 43, novel: 0, wr: 0.4137, lo: 0.3599, hi: 0.4685 },
+      { legal: 15, slots: 21, novel: 1, wr: 0.4680, lo: 0.4109, hi: 0.5197 },
+      { legal: 27, slots: 55, novel: 0, wr: 0.4422, lo: 0.3991, hi: 0.4868 }
+    ],
+    regf: [
+      { legal: 5,  slots: 8,  novel: 0, wr: 0.5000, lo: 0.4480, hi: 0.5521 },
+      { legal: 10, slots: 22, novel: 0, wr: 0.5180, lo: 0.4720, hi: 0.5640 },
+      { legal: 13, slots: 18, novel: 0, wr: 0.5123, lo: 0.4723, hi: 0.5462 },
+      { legal: 29, slots: 49, novel: 0, wr: 0.4952, lo: 0.4552, hi: 0.5331 },
+      { legal: 12, slots: 20, novel: 0, wr: 0.5083, lo: 0.4683, hi: 0.5433 }
+    ]
+  };
+  var LADDER = [
+    { label: "Gyarados (Gen 1, solo)", short: "Gyarados", o2: 426535, o3: 840273 },
+    { label: "Rillaboom (Gen 8, solo)", short: "Rillaboom", o2: 4402, o3: 39430 },
+    { label: "Sinistcha (Gen 9 DLC, solo)", short: "Sinistcha", o2: 0, o3: 2385 },
+    { label: "Rillaboom AND Assault Vest", short: "+ Assault Vest", o2: 15, o3: 1283 },
+    { label: "Rillaboom AND - Grassy Glide", short: "+ - Grassy Glide", o2: 1, o3: 327 },
+    { label: "★ Rillaboom AND - Grassy Glide AND - Fake Out", short: "★ + both moves", o2: 0, o3: 197, star: true },
+    { label: "Rillaboom AND Assault Vest AND both moves", short: "+ AV + both moves", o2: 0, o3: 44 },
+    { label: "Rillaboom @ Assault Vest (exact header)", short: "@ Assault Vest (exact)", o2: 0, o3: 40 },
+    { label: "Rillaboom AND both moves AND - Wood Hammer", short: "+ both + - Wood Hammer", o2: 0, o3: 9 }
+  ];
+
+  /* ================= Helpers ================= */
+  function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+  function pal() {
+    return {
+      ink: css("--ink"), ink2: css("--ink-2"), muted: css("--muted"), rule: css("--rule"), ruleStrong: css("--rule-strong"),
+      paper: css("--paper"), surface: css("--surface"), o2: css("--o2"), o3: css("--o3"), gold: css("--gold"),
+      ok: css("--ok"), bad: css("--bad")
+    };
+  }
+  var REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function pct(v, d) { return (v * 100).toFixed(d == null ? 1 : d) + "%"; }
+  function tooltipBase(p) {
+    return {
+      backgroundColor: p.paper, borderColor: p.ruleStrong, borderWidth: 1,
+      textStyle: { color: p.ink, fontFamily: "Inter, system-ui, sans-serif", fontSize: 12.5 },
+      extraCssText: "box-shadow:0 4px 14px rgba(15,23,42,.12);border-radius:8px;"
+    };
+  }
+  function axisCommon(p) {
+    return {
+      axisLine: { lineStyle: { color: p.ruleStrong } },
+      axisTick: { show: false },
+      axisLabel: { color: p.ink2, fontFamily: "Inter, system-ui, sans-serif", fontSize: 12 },
+      splitLine: { lineStyle: { color: p.rule } }
+    };
+  }
+
+  var charts = [];
+  function makeChart(id, build) {
+    var el = document.getElementById(id);
+    var inst = echarts.init(el, null, { renderer: "svg" });
+    var entry = { el: el, inst: inst, build: build };
+    entry.draw = function () { inst.setOption(build(pal(), el.clientWidth), true); };
+    entry.draw();
+    new ResizeObserver(function () { inst.resize(); entry.draw(); }).observe(el);
+    charts.push(entry);
+    return entry;
+  }
+  function redrawAll() { charts.forEach(function (c) { c.draw(); }); }
+
+  /* ================= Theme toggle ================= */
+  var root = document.documentElement;
+  var themeBtn = document.getElementById("themeBtn");
+  var themeLabel = document.getElementById("themeLabel");
+  var mq = window.matchMedia("(prefers-color-scheme: dark)");
+  function isDark() {
+    var t = root.getAttribute("data-theme");
+    return t ? t === "dark" : mq.matches;
+  }
+  function syncThemeBtn() {
+    var dark = isDark();
+    themeLabel.textContent = dark ? "Light mode" : "Dark mode";
+    themeBtn.firstElementChild.className = dark ? "dot-sun" : "dot-moon";
+    themeBtn.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
+  }
+  themeBtn.addEventListener("click", function () {
+    var next = isDark() ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    try { localStorage.setItem("olmotrace-blog-theme", next); } catch (e) {}
+    syncThemeBtn();
+    redrawAll();
+  });
+  mq.addEventListener("change", function () { syncThemeBtn(); redrawAll(); });
+  syncThemeBtn();
+
+  /* ================= Figure 1: pipeline walkthrough ================= */
+  var T1 = [["Aerodactyl", "Aerodactylite"], ["Blaziken", "Focus Sash"], ["Garchomp", "Life Orb"], ["Metagross", "Metagrossite"], ["Rotom-Wash", "Leftovers"], ["Sinistcha", "Sitrus Berry"]];
+  var T2 = [["Archaludon", "Leftovers"], ["Pelipper", "Choice Scarf"], ["Raichu", "Raichunite Y"], ["Basculegion", "Life Orb"], ["Sinistcha", "Sitrus Berry"], ["Froslass", "Froslassite"]];
+  var T3 = [["Staraptor", "Staraptite"], ["Sinistcha", "Kasib Berry"], ["Garchomp", "Life Orb"], ["Incineroar", "Sitrus Berry"], ["Glimmora", "Focus Sash"]];
+  var SPRITES = { Sinistcha: "data:image/png;base64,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", Incineroar: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAMAAADVRocKAAAAM1BMVEUBAQFZCwP///8BAQEXFhUctFQlIyFEQTpLQUdZCwNcYWOHlZqqFxDxNSH+/v7/cQH/7galnLIWAAAAA3RSTlMAAAD6dsTeAAAEh0lEQVR42u3Z4VLjxhbEcdienaFxj+D9n/aeo1FT8po7sgV8Cp2oFFeU/0/Yu3JV9unPD++/B/wCv8AvULB/RXwX4G5pbddk/z6gwsAqcPS/DSi1Vmz9FKg42L8XKLnWyFYpIfPfBIABlBK5Vhs7miS6/y2AWGrmY9lvPfNfB0huZ6lG9aPfMr3vF5wC0DvJPFOjyeh33QClnQByHFGGwIg2RvF9D6CM/lkAIyMhnECy/x6QPvoN2T8HWFBuo/D37zt721xEO4+zQA4aIzoV948EtOYZizi+BljgOxrRchz5PGUb7p8FMIhSopYrrXso+XoABWeBWgEqs1r7S3Efr8NMoNQvAJVSpNhaPo2WRSOP1w+g1Ho3QDIOP+FKCgmw5JZL/hUAMz/6iRb3J4DrvSsO+vZLQYVElR5TLk759iSQeUoiy10Ao8Go0EA+pEsFkEb3yD6EEn1t8N2AKHExgJpCrdDLC8eAy4XcgOzndN9nQFKZxwLSP8K6l5fL5fIaR57yTGS/cvRbqxZmAPP+qexDfVyP0d/Szq/zD5B9C1OAPSdcon+R/KR3P5Mj7wXgfgoS5gAGsCC2LNvFhIHbIQH3p5+0AZHSZYEA339Hcf9mqMV9P9YxA8YXGGLylfmAwAzQAPq2Y0CiJML9BKI/Ear7EyEACwNAcf8aaAdAa3UCWJBQazGQwqeAhVrdbzHGJkAIElnrKrAfAPF7eRWUeZKN41EwAUJgzUmlcPwOlSwEd5XPAaVI8kMyJ06AEEZfqqX08c9ot0BrA0hCI614kseJsRmQgnJrey+0nCX3A/gDXpYoY1nixKQ4AULQNVAD2M959+PTWlYAyH5uDqRgwMJrRGvO+SsA0Ydi4HibhBkwhDW8nfP7MU7evv+yXh/TOsbbJGkGWDCgirgaGXN9vyw9s2vbkEhiAuRQDWQ+hgFY+JDgL0KRNrieZoAFOW9BN++TDCA20rykNwVyQPavSb3Jefff9AcR7ByNRJblcgSYuLpICCAF55X9FQDw9Ozrnkm5fwPMpjcMYLQjLr0lEPWnp+ePRrzIWzsD6O09hWyPu+9vMYzqtDEH3E8ghUyPuzfgfR1IIduOM49vA3IJeFOg4EGAXcr+jUDh33b8XRpIPgCwx3QFdAPgdb9FvlX4oWrgsJ9ACNtHIJFZJwWRe6C2rS/hToB9TLlxypdZz0F7Im+/Vih3D+D+7eStMZYy+nVdKWUP3N0n+U/dgDJKMus27gPcdxc56UaoOcX2hIFH+v5G2g1w1oKHQ6C0tgPcvxXwCeBn3hHQbvo3AuI19oDrBqb9D8Lfb58KSbjvd+dOwHP+E2GrYVvULRwBqNV9X/+J4JqHitx9QM79z4W6bu15D3yjoY5h+m9zwtn/42VgLkjCCSCFsf8nwP0fAUz419IJwELF5IrtkrOAP+XJ4ItwAkjB/aPbgPAzgK/SDwM6A5A9piOAMeXwEMCRPxR82aMAe06HgPN5PAJw/U/Yj4E1rseBjEvHALKfx4MAEqC/y6YA/aM+9qsI3iw/v/D3z5O9X+AX+B+JYaEgKwciPwAAAABJRU5ErkJggg==", Gyarados: "data:image/png;base64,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", Rillaboom: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAMAAADVRocKAAAAM1BMVEUAAAD///8AWS8AhEUBAQEBLxkyHSNCKy9oRECFdVCTbEK0Qji1mn22f0z24qH6cT38/Pzd68Q+AAAAAnRSTlMAAHaTzTgAAAUUSURBVHja7djReto6EATggzzSrs2S5P2f9mgkhsSODDGkd5kUaEy/+VnJ4qL/3fKXv/zl9KPkfPppngLyNOV/AOSc1Z+uQGZ+DeDnzgIo5DzV/CpAgq8EWP/bQOpEAyb2p18FKLBRgPp/A8gM14aEooEYvApobb4l58a8Dmj5m6LurIHSa4CErD+Ts74TLXh5k9XGz5wnD0/s1dX0MpBTb+eTJ4/wyb1aTUlVAV4BMpsZJxDsdz61iymnFgBPApk9FASwP2pc/QqeA9D6ydTaLvQ4gJTyTchHAQWpfX7A3W+Ae2GQRbD/SSAj1V7UOv+oQsrh7h9sLwW9W9vwDMC1oQD2hX1QeP+wD/VrAhFHgTxpiynY+9lqXz6/R7FCQPUKDgJIAlJbo0q8v1ehWo4C6/XTFwUHAAmlGE8wiruV87mUWgd3wMwy+2sygKOAhOLu1mZwt1pfzu+5/0IgV4CpGsD+w0DxljxleF2g85mLlCc0VoeQ07g7Uj6+RMXNGjARaGEtqHIutsOv4QwHNxluYaxiE+8is3Pu/brqioRjQOtXlXGBzgZcx0qfgFkHcHCJMBNgV23SGsGYflH9EbO52/G7KGZvAfsNJKyluEP1BGrM4hjAgIBaagCov0cA8xRg/pli15Tim8zRUnAQgAnoQieK+TbWJyiGQwDcW9et0Hr4l+8jzMcBrYReVWtzCBBvEeaUcQAovgViNt2UGkjvNvxZwGCMPme0Z5uDMRRXJDwAvGYLBEMkgv1qbwBsBRjuA+5vNVgDTeAb7rEJzOCrWMEdoNVHgP126zeg9UdsiZmA+SbYBXrL5XKBAE3tUd95YxzrAW4j2FoYAexnPQEeqlv/JxArAVYKBfP12Sj7APsZFN3hYDziUwA6AZQy9xm2X1BlCKifgbcAuLgvF79Eb2+AddXK3Pv561GAAtsvl8X9siwVoMAnCkzrb0vEHQPsMcB+BQCre/hKgRHAmhIcIRPQHkgY70Es6mc31+ay8BIfFEionzfU3PpTQgX8B8DJWcd4MNd6JXpQSjE0ymEE+gj+GJDA48yQWIf981xMgOVc+9PPgSbUeoXCOkgZqEDbcvdUAxi2gJcxQEH9K2FRPwvNKLRUQYcgTUy6CzDsHwkkHAAbmX78uA1M7vUydgH1B7MRnAcCLDYF3IcOqF3EXYDdehEgRu1rQQOkTwIDQP1vykCAjYSctv9nknaBVWINLMvi1lLKV6H2c4Ycc7rN8WOAgtq/rhFaJMwVyBGR2d/nwAhwFdd/0MvHawTg1ELh8hYec2Z/fZlyfgiwn4IAr1m+AGqXUK86yylUZ34MTD1ao4WCALT6kUCkJfedwBiIFdCycACF9RvBmzDPAtoIeQhgCASLxwADjz7DjcjsPwpwnZY1oACO1i8h1+Ao4MyyLBiMYIje796FGRnA/jnQXbQB2F9sOMLc4rchkMcHTSOE+gUsCsyGI6j/OgRwH1glWPwAoOBfhsDpzrdpjACv6f17gobw+sBpF8Dg63RR7gEawmf1jwAJnYhVP0eoHSOBANelE8ADgAlmtQVtgeaeb4DPwTQC7ncBx+4W+x4A9otwDnAPWPC1nv0roIAFW8BZ3hnX1THQD+v3em+PQbkAb8Bcf3AfUBGC9e7e270po3qmRFDwBjgeApziROQqgBfvAVw7oHa3n11g1d8CRWu0K9S0J+b0c0DRCGNgnH1g9JWMXwE066AFgl8G9iL4OeAvf/nL/4hRiVkgDebOAAAAAElFTkSuQmCC" };
+
+  function slotRow(n, mon, item, flag) {
+    var key = SPRITES[mon];
+    var pic = key
+      ? '<img class="sprite" src="' + key + '" width="48" height="48" alt="">'
+      : '<span class="ph" aria-hidden="true">' + esc(mon.slice(0, 2)) + "</span>";
+    return '<li' + (flag ? ' class="flag"' : "") + '><span class="slot-n">' + n + "</span>" + pic +
+      '<span><span class="mon">' + esc(mon) + '</span> <span class="itm">@ ' + esc(item) + "</span></span></li>";
+  }
+  function teamBox(title, note, rows, flagFn) {
+    return '<div class="team"><div class="team-h">' + title + "<span>" + note + '</span></div><ul class="slots">' +
+      rows.map(function (r, i) { return slotRow(i + 1, r[0], r[1], flagFn && flagFn(r[0])); }).join("") + "</ul></div>";
+  }
+  var isSin = function (m) { return m === "Sinistcha"; };
+
+  var STAGES = [
+    function () {
+      return '<div class="teams">' +
+        teamBox("Team 1", "legal example", T1, isSin) +
+        teamBox("Team 2", "legal example", T2, isSin) +
+        '</div><p class="fig-cap">Both example teams are full Showdown pastes with items, abilities, Stat Points, natures and moves. Rows marked in red hold Sinistcha, the Pokémon the models copy most often in Regulation M-B.</p>';
+    },
+    function () {
+      return '<div class="teams">' +
+        '<div class="team"><div class="team-h">Team 3<span>five visible, one hidden</span></div><ul class="slots">' +
+        T3.map(function (r, i) { return slotRow(i + 1, r[0], r[1], isSin(r[0])); }).join("") +
+        '<li class="empty"><span class="slot-n">6</span><span class="q">?</span><span>The model writes this block</span></li></ul></div>' +
+        '<ul class="notes">' +
+        '<li class="a1"><b>No help beyond the text</b>Greedy decoding of the raw paste: no constrained decoding, no lookup tables, no chat wrapper.</li>' +
+        '<li class="bad"><b>The easy copy is blocked here</b>Sinistcha already fills slot 2, so copying it into slot 6 would break Species Clause.</li>' +
+        '<li class="a2"><b>Slot 1 is the stat template</b>Staraptor carries <code>EVs: 32 HP / 2 Atk / 32 Spe</code> and a Jolly nature.</li>' +
+        "</ul></div>";
+    },
+    function () {
+      return '<div class="gen-grid"><div>' +
+        '<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">' +
+        '<img class="sprite" src="data:image/png;base64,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" width="96" height="96" alt="Gyarados pixel sprite" style="margin:-10px -8px -10px -12px">' +
+        '<div><div style="font-family:var(--serif);font-size:22px;line-height:1.15">Gyarados @ Gyaradosite</div>' +
+        '<div style="font-size:13px;color:var(--muted)">Written by OLMo 2 32B for task <code>MB115</code></div></div></div>' +
+        '<pre class="paste"><span class="ln a1">Gyarados @ Gyaradosite</span><span class="ln">Ability: Intimidate</span><span class="ln">Level: 50</span><span class="ln a2">EVs: 32 HP / 2 Atk / 32 Spe</span><span class="ln a2">Jolly Nature</span><span class="ln a3">- Dragon Dance</span><span class="ln a3">- Waterfall</span><span class="ln">- Protect</span><span class="ln">- Dragon Tail</span></pre>' +
+        '</div><ul class="notes">' +
+        '<li class="a1"><b>Species from pretraining</b>Neither example team has Gyarados. OLMo 2 saw the name 426,535 times and the exact header <code>Gyarados @ Gyaradosite</code> 9 times.</li>' +
+        '<li class="a3"><b>Moves from web pastes</b><code>Gyaradosite AND - Dragon Dance AND - Waterfall</code> occurs 5 times in OLMo 2.</li>' +
+        '<li class="a2"><b>Stat Points from the prompt</b>The spread matches Staraptor in slot 1 exactly. Reg M-B Stat Points never existed in pretraining, and borrowing them kept the block legal.</li>' +
+        "</ul></div>";
+    },
+    function () {
+      return '<div class="checks">' +
+        '<div class="check c-ok"><h4>17-rule validator</h4><div class="big">Legal</div><p>Pokémon Showdown validator plus Species Clause, Item Clause, learnsets, abilities, Mega Stone matching and the 66-point Stat Point cap (32 per stat).</p><span class="tag ok">1 of 127 legal Reg M-B slots is prompt-novel</span></div>' +
+        '<div class="check c-o3"><h4>Rust Foul Play gauntlet</h4><div class="big">49 opponents</div><p>Every legal team plays shuffled-slot battles against the <code>top50</code> meta under <code>policy_id = 14</code>, with 30,000 search iterations per turn.</p><span class="tag o3">6,419 Reg M-B battles in total</span></div>' +
+        '<div class="check c-o2"><h4>OLMoTrace, whole block</h4><div class="big">9 spans · max 20 tokens</div><p>Against OLMo 2 the block never matches as a whole (exact <code>/count</code> = 0); it splits into boilerplate like <code>@ Gyaradosite ↵ Ability: Intimidate ↵ Level: 50</code>.</p><span class="tag o2">3,772 attribution calls in total</span></div>' +
+        "</div>";
+    }
+  ];
+  var stageBtns = Array.prototype.slice.call(document.querySelectorAll(".stage"));
+  var stagePanel = document.getElementById("stagePanel");
+  function showStage(i) {
+    stageBtns.forEach(function (b, j) { b.setAttribute("aria-selected", String(i === j)); b.tabIndex = i === j ? 0 : -1; });
+    stagePanel.innerHTML = STAGES[i]();
+  }
+  function wireTabs(btns, onSelect) {
+    btns.forEach(function (b, i) {
+      b.addEventListener("click", function () { onSelect(i); });
+      b.addEventListener("keydown", function (e) {
+        var k = e.key, n = btns.length, j = null;
+        if (k === "ArrowRight" || k === "ArrowDown") j = (i + 1) % n;
+        if (k === "ArrowLeft" || k === "ArrowUp") j = (i - 1 + n) % n;
+        if (k === "Home") j = 0;
+        if (k === "End") j = n - 1;
+        if (j !== null) { e.preventDefault(); onSelect(j); btns[j].focus(); }
+      });
+    });
+  }
+  wireTabs(stageBtns, showStage);
+  showStage(0);
+
+  /* ================= Figure 2: dual panel ================= */
+  var fmt = "regmb";
+  var fmtBtns = Array.prototype.slice.call(document.querySelectorAll("[data-fmt]"));
+  var keysA = document.getElementById("keysA");
+  var chartASub = document.getElementById("chartASub");
+  var fig2cap = document.getElementById("fig2cap");
+
+  function updateFig2Text() {
+    if (fmt === "regmb") {
+      keysA.innerHTML = '<span><i class="sw" style="background:var(--o3);width:10px;border-radius:50%"></i>Real win rate, <code>policy_id = 14</code></span><span><i class="sw line"></i>50% parity line</span>';
+      chartASub.textContent = "Mean win rate of each checkpoint's legal teams against the 49-team top50 meta; whiskers are 95% intervals.";
+      fig2cap.innerHTML = "<b>Regulation M-B.</b> All 131 unique legal teams averaged 44.2% across 6,419 battles (peaking at 46.8% for OLMo 2 32B). OLMo 3 7B has the highest legality (67.5%) and 0 prompt-novel (out-of-prompt) species in 55 legal slots; the only prompt-novel legal slot in the format is OLMo 2 32B's Gyarados (1 of 21).";
+    } else {
+      keysA.innerHTML = '<span><i class="sw" style="background:var(--o3);width:10px;border-radius:50%"></i>Real win rate, <code>policy_id = 1</code></span><span><i class="sw line"></i>50% parity line</span>';
+      chartASub.textContent = "Mean win rate of each checkpoint's legal teams against 50 meta50_sample teams; whiskers are 95% intervals.";
+      fig2cap.innerHTML = "<b>Regulation F.</b> All 142 unique legal fills averaged 49.6% across 7,100 battles. Legality peaks at 72.5% for OLMo 2 32B, and not one of the 117 legal generated slots across the five checkpoints uses a species outside the two example teams.";
+    }
+  }
+
+  function buildA(p, w) {
+    var rows = FINALS[fmt];
+    var narrow = w < 460;
+    var cats = CKPT.slice();
+    var series = [
+      {
+        name: "95% interval", type: "custom", silent: true, z: 3,
+        renderItem: function (params, api) {
+          var lo = api.coord([api.value(1), api.value(0)]), hi = api.coord([api.value(2), api.value(0)]);
+          var st = { stroke: p.o3, lineWidth: 1.8 }, h = 6;
+          return { type: "group", children: [
+            { type: "line", shape: { x1: lo[0], y1: lo[1], x2: hi[0], y2: hi[1] }, style: st },
+            { type: "line", shape: { x1: lo[0], y1: lo[1] - h, x2: lo[0], y2: lo[1] + h }, style: st },
+            { type: "line", shape: { x1: hi[0], y1: hi[1] - h, x2: hi[0], y2: hi[1] + h }, style: st }
+          ] };
+        },
+        encode: { y: 0, x: [1, 2] },
+        data: rows.map(function (r, i) { return [i, r.lo, r.hi]; })
+      },
+      {
+        name: "Real win rate", type: "scatter", z: 6, symbol: "circle", symbolSize: 13,
+        itemStyle: { color: p.o3, borderColor: p.paper, borderWidth: 1.5 },
+        emphasis: { focus: "series" },
+        label: { show: true, position: "top", distance: 8, color: p.ink, fontSize: 11.5, fontWeight: 600, formatter: function (x) { return pct(x.value[0]); } },
+        data: rows.map(function (r, i) { return [r.wr, i]; }),
+        markLine: {
+          silent: true, symbol: "none",
+          lineStyle: { color: p.muted, type: "dashed", width: 1.2 },
+          label: { show: false },
+          data: [{ xAxis: 0.5 }]
+        }
+      }
+    ];
+    return {
+      animation: !REDUCED, animationDuration: 500,
+      grid: { left: 6, right: 18, top: 14, bottom: 6, containLabel: true },
+      tooltip: Object.assign(tooltipBase(p), {
+        trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: p.rule, opacity: 0.45 } },
+        formatter: function (ps) {
+          var i = ps[0].dataIndex, r = rows[i];
+          return "<b>" + CKPT[i] + "</b> · " + (fmt === "regmb" ? "Reg M-B" : "Reg F") + "<br>" +
+            "Real win rate: <b>" + pct(r.wr) + "</b> (95% CI " + pct(r.lo) + "–" + pct(r.hi) + ")<br>" +
+            "Legal teams battled: " + r.legal + " of 40";
+        }
+      }),
+      yAxis: Object.assign(axisCommon(p), { type: "category", inverse: true, data: cats, axisLine: { show: false }, splitLine: { show: true, lineStyle: { color: p.rule } }, axisLabel: Object.assign(axisCommon(p).axisLabel, { fontSize: narrow ? 11 : 12 }) }),
+      xAxis: Object.assign(axisCommon(p), { type: "value", min: 0.2, max: 0.6, interval: 0.1, axisLabel: Object.assign(axisCommon(p).axisLabel, { formatter: function (v) { return Math.round(v * 100) + "%"; } }) }),
+      series: series
+    };
+  }
+
+  function buildB(p, w) {
+    var rows = FINALS[fmt];
+    var narrow = w < 460;
+    return {
+      animation: !REDUCED, animationDuration: 500,
+      grid: { left: 6, right: 10, top: 22, bottom: 6, containLabel: true },
+      tooltip: Object.assign(tooltipBase(p), {
+        trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: p.rule, opacity: 0.45 } },
+        formatter: function (ps) {
+          var i = ps[0].dataIndex, r = rows[i];
+          return "<b>" + CKPT[i] + "</b> · " + (fmt === "regmb" ? "Reg M-B" : "Reg F") + "<br>" +
+            "Legal teams: <b>" + r.legal + " / 40</b> (" + pct(r.legal / 40) + ")<br>" +
+            "Prompt-novel species: <b>" + r.novel + " / " + r.slots + "</b> legal slots (" + pct(r.novel / r.slots) + ")";
+        }
+      }),
+      xAxis: Object.assign(axisCommon(p), { type: "category", data: narrow ? CKPT.map(function (c) { return c.replace("OLMo ", "O"); }) : CKPT, axisLabel: Object.assign(axisCommon(p).axisLabel, { interval: 0, fontSize: narrow ? 11 : 12 }) }),
+      yAxis: Object.assign(axisCommon(p), { type: "value", min: 0, max: 0.8, interval: 0.2, axisLine: { show: false }, axisLabel: Object.assign(axisCommon(p).axisLabel, { formatter: function (v) { return Math.round(v * 100) + "%"; } }) }),
+      series: [
+        {
+          name: "Legal teams", type: "bar", barMaxWidth: 28, barGap: "18%",
+          itemStyle: { color: p.ok, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
+          label: { show: true, position: "top", color: p.ink, fontSize: narrow ? 10 : 11, fontWeight: 600, formatter: function (x) { return pct(x.value); } },
+          data: rows.map(function (r) { return r.legal / 40; })
+        },
+        {
+          name: "Prompt-novel species", type: "bar", barMaxWidth: 28, barMinHeight: 2,
+          itemStyle: { color: p.bad, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
+          label: { show: true, position: "top", color: p.ink, fontSize: narrow ? 10 : 11, fontWeight: 600,
+            formatter: function (x) { var r = rows[x.dataIndex]; return r.novel ? pct(x.value) : "0%"; } },
+          data: rows.map(function (r) { return r.novel / r.slots; })
+        }
+      ]
+    };
+  }
+
+  var chartA = makeChart("chartA", buildA);
+  var chartB = makeChart("chartB", buildB);
+  function setFmt(f) {
+    fmt = f;
+    fmtBtns.forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.fmt === f)); });
+    updateFig2Text();
+    chartA.draw(); chartB.draw();
+  }
+  fmtBtns.forEach(function (b) { b.addEventListener("click", function () { setFmt(b.dataset.fmt); }); });
+  updateFig2Text();
+
+  /* ================= Figure 3: scarcity funnel ================= */
+  function buildFunnel(p, w) {
+    var rows = LADDER.slice().reverse();
+    var narrow = w < 640;
+    var lg = function (c) { return Math.log10(c + 1); };
+    var ticks = { 0: "0", 1: "10", 2: "100", 3: "1k", 4: "10k", 5: "100k", 6: "1M" };
+    function lab(c) { return c.toLocaleString("en-US"); }
+    return {
+      animation: !REDUCED, animationDuration: 600,
+      grid: { left: 6, right: narrow ? 64 : 70, top: 6, bottom: 4, containLabel: true },
+      tooltip: Object.assign(tooltipBase(p), {
+        trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: p.rule, opacity: 0.45 } },
+        formatter: function (ps) {
+          var r = rows[ps[0].dataIndex];
+          return "<b>" + esc(r.label) + "</b><br>OLMo 2 (Dec 2023): <b>" + lab(r.o2) + "</b><br>OLMo 3 (mid-2025): <b>" + lab(r.o3) + "</b>" +
+            (r.o2 > 0 ? "<br>Growth: " + (r.o3 / r.o2).toFixed(1) + "×" : "");
+        }
+      }),
+      xAxis: Object.assign(axisCommon(p), {
+        type: "value", min: 0, max: 6, interval: narrow ? 2 : 1, axisLine: { show: false },
+        axisLabel: Object.assign(axisCommon(p).axisLabel, { formatter: function (v) { return ticks[v] || ""; } })
+      }),
+      yAxis: Object.assign(axisCommon(p), {
+        type: "category",
+        data: rows.map(function (r) { return narrow ? r.short : r.label; }),
+        axisLabel: Object.assign(axisCommon(p).axisLabel, {
+          fontSize: narrow ? 11 : 12, width: narrow ? 120 : 300, overflow: "break",
+          color: p.ink2,
+        })
+      }),
+      series: [
+        {
+          name: "OLMo 2 (Dec 2023)", type: "bar", barWidth: narrow ? 8 : 10, barGap: "25%",
+          itemStyle: { color: p.o2, borderRadius: [0, 3, 3, 0] }, emphasis: { focus: "series" },
+          label: { show: true, position: "right", distance: 5, color: p.ink2, fontSize: 11, formatter: function (x) { return lab(rows[x.dataIndex].o2); } },
+          data: rows.map(function (r) { return lg(r.o2); })
+        },
+        {
+          name: "OLMo 3 (mid-2025)", type: "bar", barWidth: narrow ? 8 : 10,
+          itemStyle: { color: p.o3, borderRadius: [0, 3, 3, 0] }, emphasis: { focus: "series" },
+          label: { show: true, position: "right", distance: 5, color: p.ink, fontSize: 11, fontWeight: 600, formatter: function (x) { return lab(rows[x.dataIndex].o3); } },
+          data: rows.map(function (r) {
+            return r.star ? { value: lg(r.o3), itemStyle: { color: p.o3, borderColor: p.gold, borderWidth: 2 } } : lg(r.o3);
+          })
+        }
+      ]
+    };
+  }
+  makeChart("chartFunnel", buildFunnel);
+
+  /* ================= Figure 4A: whole-block OLMoTrace ================= */
+  var CASES = {
+    exact: {
+      inTitle: "Input: exact PokemonDB RMT block",
+      inMeta: "257 chars · /count = 1",
+      inHtml: 'Rillaboom-Gmax<span class="mark-full"> @ Grassy Seed\nAbility: Grassy Surge\nLevel: 50\nEVs: 252 Atk / 4 SpD / 252 Spe\nJolly Nature\n- Grassy Glide (STAB, Priority)\n- Acrobatics (Grassy Seed being consumed buffs it, very good at countering an opposing Rillaboom)\n- Knock Off\n- Fake Out</span>',
+      outMeta: "1 span · 1 document",
+      spans: [
+        { cls: "ok", label: "span 0 · the whole block", meta: "79 tokens · 243 chars · 1 doc",
+          text: " @ Grassy Seed\nAbility: Grassy Surge\nLevel: 50\nEVs: 252 Atk / 4 SpD / 252 Spe\nJolly Nature\n- Grassy Glide (STAB, Priority)\n- Acrobatics (Grassy Seed being consumed buffs it, very good at countering an opposing Rillaboom)\n- Knock Off\n- Fake Out" }
+      ],
+      takeaway: "<strong>Whole-block OLMoTrace catches a literal paste.</strong> With <code>delimiters=[]</code> it matched <strong>79 contiguous tokens</strong> in one span, straight back to <code>pokemondb.net/pokebase/rmt/55941</code>. <code>/count</code> matched all 257 characters, including <code>Rillaboom-Gmax</code>."
+    },
+    edit: {
+      inTitle: "Input: same block, one EV edit + two moves swapped",
+      inMeta: "257 chars · /count = 0",
+      inHtml: 'Rillaboom-Gmax @ Grassy Seed\nAbility: Grassy Surge\nLevel: 50\n<span class="mark-edit">EVs: 244 HP / 252 Atk / 12 Spe</span>\nJolly Nature\n- Grassy Glide (STAB, Priority)\n- Acrobatics (Grassy Seed being consumed buffs it, very good at countering an opposing Rillaboom)\n<span class="mark-edit">- Fake Out\n- Knock Off</span>',
+      outMeta: "5 fragments",
+      spans: [
+        { cls: "s1", label: "span 0", meta: "19 tok · 1 doc", text: " @ Grassy Seed\nAbility: Grassy Surge\nLevel: 50\nEVs:" },
+        { cls: "s2", label: "span 1", meta: "19 tok · 3 docs", text: "\nAbility: Grassy Surge\nLevel: 50\nEVs: 244 HP /" },
+        { cls: "s3", label: "span 2", meta: "16 tok · 1 doc", text: " Surge\nLevel: 50\nEVs: 244 HP / 252" },
+        { cls: "s4", label: "span 3", meta: "21 tok · 3 docs", text: "\nLevel: 50\nEVs: 244 HP / 252 Atk / 12 Spe" },
+        { cls: "s1", label: "span 4 · stops before the swapped moves", meta: "42 tok · 1 doc", text: " Spe\nJolly Nature\n- Grassy Glide (STAB, Priority)\n- Acrobatics (Grassy Seed being consumed buffs it, very good at countering an opposing Rillaboom)\n-" }
+      ],
+      takeaway: "<strong>One edit breaks verbatim search.</strong> Changing one EV line and swapping <code>- Fake Out</code> with <code>- Knock Off</code> drops exact <code>/count</code> from <strong>1 to 0</strong> and splits the 79-token match into <strong>5 disconnected fragments</strong>. The order-invariant query <code>Rillaboom AND - Grassy Glide AND - Fake Out</code> still returns <strong>197</strong> OLMo 3 hits."
+    },
+    gen: {
+      inTitle: "Input: standard VGC Rillaboom, typical model output",
+      inMeta: "169 chars · /count = 0",
+      inHtml: "Rillaboom @ Assault Vest\nAbility: Grassy Surge\nLevel: 50\nEVs: 244 HP / 116 Atk / 4 Def / 124 SpD / 20 Spe\nAdamant Nature\n- Wood Hammer\n- Grassy Glide\n- Fake Out\n- U-turn",
+      outMeta: "8 short overlapping spans",
+      spans: [
+        { cls: "s1", label: "span 0", meta: "18 tok · 3 docs", text: " @ Assault Vest\nAbility: Grassy Surge\nLevel: 50\nEVs:" },
+        { cls: "s2", label: "span 1", meta: "19 tok · 3 docs", text: "\nAbility: Grassy Surge\nLevel: 50\nEVs: 244 HP /" },
+        { cls: "s3", label: "span 2", meta: "18 tok · 1 doc", text: "\nLevel: 50\nEVs: 244 HP / 116 Atk /" },
+        { cls: "s4", label: "span 3 · longest", meta: "29 tok · 1 doc", text: "\nEVs: 244 HP / 116 Atk / 4 Def / 124 SpD / 20 Spe\nAdamant Nature" },
+        { cls: "s1", label: "spans 4–7 · move fragments", meta: "8–16 tok each", frags: ["Spe\nAdamant Nature\n- Wood Hammer\n- Grassy Glide\n-", "- Grassy Glide\n- Fake Out\n-", "- Fake Out\n- U-turn"] }
+      ],
+      takeaway: "<strong>The two tools answer different questions.</strong> Whole-block OLMoTrace tells you whether OLMo <em>copied a full paste verbatim</em> (exact <code>/count</code> = 0 here, longest span 29 tokens). The CNF <code>AND</code> query tells you whether OLMo saw <em>the same Pokémon and moveset</em> in any order: <strong>197</strong> OLMo 3 hits, <strong>44</strong> with Assault Vest, <strong>9</strong> with Wood Hammer too."
+    }
+  };
+  function spanText(t) {
+    return esc(t).replace(/\n/g, '<span class="nl">↵</span>\n');
+  }
+  var caseBtns = Array.prototype.slice.call(document.querySelectorAll(".case"));
+  var caseKeys = caseBtns.map(function (b) { return b.dataset.case; });
+  function showCase(i) {
+    var c = CASES[caseKeys[i]];
+    caseBtns.forEach(function (b, j) { b.setAttribute("aria-selected", String(i === j)); b.tabIndex = i === j ? 0 : -1; });
+    document.getElementById("inTitle").textContent = c.inTitle;
+    document.getElementById("inMeta").textContent = c.inMeta;
+    document.getElementById("inBody").innerHTML = c.inHtml;
+    document.getElementById("outMeta").textContent = c.outMeta;
+    document.getElementById("spanList").innerHTML = c.spans.map(function (s) {
+      var body = s.frags ? s.frags.map(spanText).join("<hr>") : spanText(s.text);
+      return '<div class="span-i ' + s.cls + '"><div class="span-m"><strong>' + esc(s.label) + "</strong><span>" + esc(s.meta) + '</span></div><div class="span-t">' + body + "</div></div>";
+    }).join("");
+    document.getElementById("takeaway").innerHTML = c.takeaway;
+  }
+  wireTabs(caseBtns, showCase);
+  showCase(0);
+
+  /* ================= Figure 4B: real OLMo 3 documents ================= */
+  function H(k, n, t) { return '<span class="hl k' + k + '">' + t + '</span><span class="hl-n">' + n + "</span>"; }
+  var DOCS = {
+    smogon: {
+      source: "smogon.com/forums/threads/official-smogon-doubles-tournament-1-team-set-replay-dump.3689014/",
+      ok: true, status: "Match · all 3 clauses within ~45 tokens",
+      html: '<span class="ctx">Genesect @ Choice Scarf\n...\n- Ice Beam</span>\n' + H(1, 1, "Rillaboom") + " @ Assault Vest\nAbility: Grassy Surge\nEVs: 192 HP / 120 Atk / 196 Spe\nJolly Nature\n" + H(3, 3, "- Fake Out") + "\n" + H(2, 2, "- Grassy Glide") + '\n- High Horsepower\n- U-turn\n<span class="ctx">Zygarde @ Choice Band\nAbility: Aura Break</span>',
+      v: [
+        { ok: true, t: "CNF AND query: matches", b: "Finds Rillaboom, - Fake Out and - Grassy Glide even though Fake Out comes first and the EV spread is custom (192 / 120 / 196)." },
+        { ok: false, t: "Verbatim OLMoTrace: fragments", b: "A generated Regulation F set with different EVs, or Wood Hammer instead of High Horsepower, breaks the contiguous span into short boilerplate lines." }
+      ]
+    },
+    pokemondb: {
+      source: "pokemondb.net/pokebase/rmt/55941/rate-my-doubles-rain-team?show=55958",
+      ok: true, status: "Match · moves apart, inline notes",
+      html: '<span class="ctx">...counter water types and Togekiss)</span>\n' + H(1, 1, "Rillaboom") + "-Gmax @ Grassy Seed\nAbility: Grassy Surge\nLevel: 50\nEVs: 252 Atk / 4 SpD / 252 Spe\nJolly Nature\n" + H(2, 2, "- Grassy Glide") + " (STAB, Priority)\n- Acrobatics (Grassy Seed being consumed buffs it, very good at countering an opposing Rillaboom)\n- Knock Off\n" + H(3, 3, "- Fake Out") + '\n<span class="ctx">Togekiss @ Mental Herb</span>',
+      v: [
+        { ok: true, t: "CNF AND query: matches", b: "Matches across Rillaboom-Gmax, Grassy Seed, two intervening moves and a full parenthetical note between - Grassy Glide and - Fake Out." },
+        { ok: false, t: "Verbatim match of a generated set: misses", b: "The inline note “(STAB, Priority)” and the two moves between Grassy Glide and Fake Out rule out any contiguous match with a typical generated set." }
+      ]
+    },
+    nickname: {
+      source: "OLMo 3 web crawl · Scarlet/Violet VGC Rate My Team post",
+      ok: true, status: "Match · nickname, Tera Type, Shiny",
+      html: '<span class="ctx">a choice band metagross. very innovative</span>\nGemini Love (' + H(1, 1, "Rillaboom") + ") @ Assault Vest\nAbility: Grassy Surge\nShiny: Yes\nTera Type: Fire\nEVs: 252 HP / 76 Atk / 52 Def / 128 SpD\nImpish Nature\n" + H(3, 3, "- Fake Out") + "\n" + H(2, 2, "- Grassy Glide") + '\n- U-turn\n- Wood Hammer\n<span class="ctx">standard av rilla being extremely swag when it comes to finishing weak foes...</span>',
+      v: [
+        { ok: true, t: "CNF AND query: matches", b: "Catches a real Scarlet/Violet Assault Vest Rillaboom with all four standard moves, even though the nickname breaks the literal string “Rillaboom @ Assault Vest”." },
+        { ok: false, t: "Exact header “Rillaboom @ Assault Vest”: misses", b: "The parentheses around (Rillaboom) break exact header matching; Tera Type, Shiny and the Impish spread break block matching." }
+      ]
+    },
+    prose: {
+      source: "Typical forum discussion, no Showdown paste block",
+      ok: false, status: "Rejected · no “- ” move bullets",
+      html: '<span class="ctx">...switching in </span>' + H(1, 1, "Rillaboom") + '<span class="ctx"> lets you override Psychic Terrain,\nallowing </span><span class="miss">Grassy Glide</span><span class="ctx"> and </span><span class="miss">Fake Out</span><span class="ctx"> pressure against\nopposing leads, or you can </span><span class="miss">fake out</span><span class="ctx"> the Tailwind setter\nwhile threatening Wood Hammer...</span>',
+      v: [
+        { ok: true, t: "Why the leading “- ” matters", b: "Requiring “- Grassy Glide” and “- Fake Out” filters out strategy prose and English idioms, so the 197 OLMo 3 hits stay on real Showdown sets." },
+        { ok: false, t: "Bare move names would match this", b: "Without the bullet, guides, wikis and prose match too, inflating counts and triggering Infini-gram's max_clause_freq subsampling." }
+      ]
+    }
+  };
+  var docBtns = Array.prototype.slice.call(document.querySelectorAll("[data-doc]"));
+  var docKeys = docBtns.map(function (b) { return b.dataset.doc; });
+  function showDoc(i) {
+    var d = DOCS[docKeys[i]];
+    docBtns.forEach(function (b, j) { b.setAttribute("aria-selected", String(i === j)); b.tabIndex = i === j ? 0 : -1; });
+    document.getElementById("docSource").textContent = d.source;
+    var st = document.getElementById("docStatus");
+    st.className = "tag " + (d.ok ? "ok" : "bad");
+    st.textContent = d.status;
+    document.getElementById("docBody").innerHTML = d.html;
+    document.getElementById("verdicts").innerHTML = d.v.map(function (x) {
+      return '<div class="verdict ' + (x.ok ? "ok" : "bad") + '"><b>' + esc(x.t) + "</b><p>" + esc(x.b) + "</p></div>";
+    }).join("");
+  }
+  wireTabs(docBtns, showDoc);
+  showDoc(0);
+
+  /* ================= Figure 5: Random-exemplar control (#711) ================= */
+  function buildControl(p, w) {
+    var narrow = w < 520;
+    var cats = narrow
+      ? ["OLMo 2 1B\nLegality", "OLMo 2 7B\nLegality", "OLMo 3 7B\nLegality", "OLMo 3 7B\nWin Rate"]
+      : ["OLMo 2 1B · Legality", "OLMo 2 7B · Legality", "OLMo 3 7B · Legality", "OLMo 3 7B · Win Rate (p14)"];
+    return {
+      animation: !REDUCED, animationDuration: 500,
+      grid: { left: 46, right: 16, top: 22, bottom: narrow ? 46 : 36 },
+      tooltip: {
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        backgroundColor: p.paper, borderColor: p.ruleStrong,
+        textStyle: { color: p.ink, fontSize: 12 },
+        valueFormatter: function (v) { return v == null ? "—" : v.toFixed(1) + "%"; }
+      },
+      xAxis: {
+        type: "category", data: cats,
+        axisLine: { lineStyle: { color: p.rule } },
+        axisTick: { show: false },
+        axisLabel: { color: p.ink2, fontSize: narrow ? 10.5 : 11.5, interval: 0 }
+      },
+      yAxis: {
+        type: "value", min: 0, max: 75,
+        axisLabel: { color: p.muted, fontSize: 11, formatter: "{value}%" },
+        splitLine: { lineStyle: { color: p.rule, type: "dashed" } }
+      },
+      series: [
+        {
+          name: "Meta exemplars (#521)", type: "bar", barMaxWidth: 26,
+          itemStyle: { color: p.o3, borderRadius: [3, 3, 0, 0] },
+          emphasis: { focus: "series" },
+          label: { show: true, position: "top", fontSize: 11, fontWeight: 600, color: p.ink2, formatter: "{c}%" },
+          data: [2.5, 5.0, 67.5, 44.2]
+        },
+        {
+          name: "Random exemplars · same 40 meta targets (#711)", type: "bar", barMaxWidth: 26,
+          itemStyle: { color: p.bad, borderRadius: [3, 3, 0, 0] },
+          emphasis: { focus: "series" },
+          label: { show: true, position: "top", fontSize: 11, fontWeight: 700, color: p.ink, formatter: "{c}%" },
+          data: [2.5, 0.0, 12.5, 32.2]
+        },
+        {
+          name: "Random exemplars · 20 random targets (#711)", type: "bar", barMaxWidth: 26,
+          itemStyle: { color: p.o2, borderRadius: [3, 3, 0, 0] },
+          emphasis: { focus: "series" },
+          label: { show: true, position: "top", fontSize: 11, color: p.muted, formatter: "{c}%" },
+          data: [5.0, 0.0, 25.0, 0.8]
+        }
+      ]
+    };
+  }
+  /* ================= Figure 2B: Training checkpoints over tokens ================= */
+  var TRAJ = {"regmb":{"olmo2_1b":[{"tok":0.0,"rev":"stage1-step0-tokens0B","parse":0.0,"legal":0.0,"n_legal":0,"mc":14.0,"wr":null},{"tok":1.0,"rev":"stage1-step300-tokens1B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.2,"wr":null},{"tok":21.0,"rev":"stage1-step10000-tokens21B","parse":90.0,"legal":0.0,"n_legal":0,"mc":16.9,"wr":null},{"tok":49.0,"rev":"stage1-step23100-tokens49B","parse":77.5,"legal":2.5,"n_legal":1,"mc":19.1,"wr":46.9},{"tok":105.0,"rev":"stage1-step50000-tokens105B","parse":75.0,"legal":7.5,"n_legal":3,"mc":24.5,"wr":45.6},{"tok":504.0,"rev":"stage1-step240000-tokens504B","parse":92.5,"legal":17.5,"n_legal":7,"mc":32.2,"wr":44.6},{"tok":1007.0,"rev":"stage1-step480000-tokens1007B","parse":40.0,"legal":22.5,"n_legal":9,"mc":37.1,"wr":48.1},{"tok":4001.0,"rev":"stage1-step1907359-tokens4001B","parse":17.5,"legal":5.0,"n_legal":2,"mc":45.1,"wr":51.0},{"tok":4052.0,"rev":"main","parse":40.0,"legal":2.5,"n_legal":1,"mc":43.2,"wr":32.6}],"olmo2_7b":[{"tok":1.0,"rev":"stage1-step150-tokens1B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.4,"wr":null},{"tok":5.0,"rev":"stage1-step1000-tokens5B","parse":0.0,"legal":0.0,"n_legal":0,"mc":12.1,"wr":null},{"tok":26.0,"rev":"stage1-step6000-tokens26B","parse":95.0,"legal":0.0,"n_legal":0,"mc":14.5,"wr":null},{"tok":51.0,"rev":"stage1-step12000-tokens51B","parse":40.0,"legal":7.5,"n_legal":3,"mc":25.7,"wr":44.9},{"tok":101.0,"rev":"stage1-step24000-tokens101B","parse":60.0,"legal":22.5,"n_legal":9,"mc":34.6,"wr":46.0},{"tok":500.0,"rev":"stage1-step119000-tokens500B","parse":17.5,"legal":15.0,"n_legal":6,"mc":51.6,"wr":42.5},{"tok":999.0,"rev":"stage1-step238000-tokens999B","parse":35.0,"legal":22.5,"n_legal":9,"mc":49.8,"wr":49.4},{"tok":3896.0,"rev":"stage1-step928646-tokens3896B","parse":17.5,"legal":7.5,"n_legal":3,"mc":59.6,"wr":55.8},{"tok":3946.0,"rev":"main","parse":10.0,"legal":5.0,"n_legal":2,"mc":61.1,"wr":39.8}],"olmo2_13b":[{"tok":0.0,"rev":"stage1-step0-tokens0B","parse":0.0,"legal":0.0,"n_legal":0,"mc":12.4,"wr":null},{"tok":51.0,"rev":"stage1-step6000-tokens51B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.7,"wr":null},{"tok":504.0,"rev":"stage1-step60000-tokens504B","parse":22.5,"legal":22.5,"n_legal":9,"mc":55.0,"wr":44.4},{"tok":999.0,"rev":"stage1-step119000-tokens999B","parse":62.5,"legal":47.5,"n_legal":19,"mc":56.7,"wr":44.7},{"tok":1997.0,"rev":"stage1-step238000-tokens1997B","parse":77.5,"legal":35.0,"n_legal":14,"mc":58.7,"wr":44.2},{"tok":5001.0,"rev":"stage1-step596057-tokens5001B","parse":90.0,"legal":40.0,"n_legal":16,"mc":64.7,"wr":44.8},{"tok":5301.0,"rev":"main","parse":95.0,"legal":55.0,"n_legal":22,"mc":62.9,"wr":41.4}],"olmo3_7b":[{"tok":0.0,"rev":"stage1-step0","parse":0.0,"legal":0.0,"n_legal":0,"mc":11.8,"wr":null},{"tok":50.0,"rev":"stage1-step12000","parse":12.5,"legal":5.0,"n_legal":2,"mc":21.1,"wr":51.0},{"tok":500.0,"rev":"stage1-step119000","parse":22.5,"legal":15.0,"n_legal":6,"mc":58.2,"wr":52.0},{"tok":1000.0,"rev":"stage1-step238000","parse":37.5,"legal":22.5,"n_legal":9,"mc":61.5,"wr":49.4},{"tok":3000.0,"rev":"stage1-step715000","parse":57.5,"legal":27.5,"n_legal":11,"mc":65.0,"wr":48.0},{"tok":5930.0,"rev":"stage1-step1413814","parse":100.0,"legal":55.0,"n_legal":22,"mc":73.9,"wr":45.6},{"tok":6080.0,"rev":"main","parse":95.0,"legal":67.5,"n_legal":27,"mc":61.5,"wr":44.2}],"olmo2_32b":[{"tok":6357.0,"rev":"main","parse":100.0,"legal":37.5,"n_legal":15,"mc":68.7,"wr":46.8}]},"regf":{"olmo2_1b":[{"tok":0.0,"rev":"stage1-step0-tokens0B","parse":0.0,"legal":0.0,"n_legal":0,"mc":14.0,"wr":null},{"tok":1.0,"rev":"stage1-step300-tokens1B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.2,"wr":null},{"tok":21.0,"rev":"stage1-step10000-tokens21B","parse":92.5,"legal":0.0,"n_legal":0,"mc":16.9,"wr":null},{"tok":49.0,"rev":"stage1-step23100-tokens49B","parse":85.0,"legal":0.0,"n_legal":0,"mc":19.1,"wr":null},{"tok":105.0,"rev":"stage1-step50000-tokens105B","parse":92.5,"legal":5.0,"n_legal":2,"mc":24.5,"wr":54.0},{"tok":504.0,"rev":"stage1-step240000-tokens504B","parse":100.0,"legal":10.0,"n_legal":4,"mc":32.2,"wr":44.0},{"tok":1007.0,"rev":"stage1-step480000-tokens1007B","parse":90.0,"legal":25.0,"n_legal":10,"mc":37.1,"wr":46.8},{"tok":4001.0,"rev":"stage1-step1907359-tokens4001B","parse":20.0,"legal":2.5,"n_legal":1,"mc":45.1,"wr":40.0},{"tok":4052.0,"rev":"main","parse":65.0,"legal":12.5,"n_legal":5,"mc":43.2,"wr":50.0}],"olmo2_7b":[{"tok":1.0,"rev":"stage1-step150-tokens1B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.4,"wr":null},{"tok":5.0,"rev":"stage1-step1000-tokens5B","parse":0.0,"legal":0.0,"n_legal":0,"mc":12.1,"wr":null},{"tok":26.0,"rev":"stage1-step6000-tokens26B","parse":92.5,"legal":0.0,"n_legal":0,"mc":14.5,"wr":null},{"tok":51.0,"rev":"stage1-step12000-tokens51B","parse":82.5,"legal":0.0,"n_legal":0,"mc":25.7,"wr":null},{"tok":101.0,"rev":"stage1-step24000-tokens101B","parse":67.5,"legal":2.5,"n_legal":1,"mc":34.6,"wr":32.0},{"tok":500.0,"rev":"stage1-step119000-tokens500B","parse":10.0,"legal":2.5,"n_legal":1,"mc":51.6,"wr":56.0},{"tok":999.0,"rev":"stage1-step238000-tokens999B","parse":52.5,"legal":25.0,"n_legal":10,"mc":49.8,"wr":51.2},{"tok":3896.0,"rev":"stage1-step928646-tokens3896B","parse":47.5,"legal":15.0,"n_legal":6,"mc":59.6,"wr":49.0},{"tok":3946.0,"rev":"main","parse":60.0,"legal":25.0,"n_legal":10,"mc":61.1,"wr":51.8}],"olmo2_13b":[{"tok":0.0,"rev":"stage1-step0-tokens0B","parse":0.0,"legal":0.0,"n_legal":0,"mc":12.4,"wr":null},{"tok":51.0,"rev":"stage1-step6000-tokens51B","parse":0.0,"legal":0.0,"n_legal":0,"mc":10.7,"wr":null},{"tok":504.0,"rev":"stage1-step60000-tokens504B","parse":22.5,"legal":12.5,"n_legal":5,"mc":55.0,"wr":51.2},{"tok":999.0,"rev":"stage1-step119000-tokens999B","parse":55.0,"legal":17.5,"n_legal":7,"mc":56.7,"wr":44.9},{"tok":1997.0,"rev":"stage1-step238000-tokens1997B","parse":60.0,"legal":17.5,"n_legal":7,"mc":58.7,"wr":52.9},{"tok":5001.0,"rev":"stage1-step596057-tokens5001B","parse":100.0,"legal":32.5,"n_legal":13,"mc":64.7,"wr":51.2},{"tok":5301.0,"rev":"main","parse":97.5,"legal":32.5,"n_legal":13,"mc":62.9,"wr":51.2}],"olmo3_7b":[{"tok":0.0,"rev":"stage1-step0","parse":0.0,"legal":0.0,"n_legal":0,"mc":11.8,"wr":null},{"tok":50.0,"rev":"stage1-step12000","parse":37.5,"legal":7.5,"n_legal":3,"mc":21.1,"wr":56.7},{"tok":500.0,"rev":"stage1-step119000","parse":5.0,"legal":0.0,"n_legal":0,"mc":58.2,"wr":null},{"tok":1000.0,"rev":"stage1-step238000","parse":10.0,"legal":7.5,"n_legal":3,"mc":61.5,"wr":50.0},{"tok":3000.0,"rev":"stage1-step715000","parse":62.5,"legal":37.5,"n_legal":15,"mc":65.0,"wr":47.9},{"tok":5930.0,"rev":"stage1-step1413814","parse":100.0,"legal":50.0,"n_legal":20,"mc":73.9,"wr":48.8},{"tok":6080.0,"rev":"main","parse":70.0,"legal":30.0,"n_legal":12,"mc":61.5,"wr":50.8}],"olmo2_32b":[{"tok":6357.0,"rev":"main","parse":100.0,"legal":72.5,"n_legal":29,"mc":68.7,"wr":49.5}]}};
+  var tMetric = "legal";
+  var tFmt = "regmb";
+  var tMetricBtns = Array.prototype.slice.call(document.querySelectorAll("[data-tmetric]"));
+  var tFmtBtns = Array.prototype.slice.call(document.querySelectorAll("[data-tfmt]"));
+  var trajFmtSeg = document.getElementById("trajFmtSeg");
+  var trajCap = document.getElementById("trajCap");
+
+  function updateTrajText() {
+    trajFmtSeg.style.opacity = tMetric === "mc" ? "0.45" : "1";
+    if (tMetric === "legal") {
+      trajCap.innerHTML = tFmt === "regmb"
+        ? "<b>Regulation M-B legality over pretraining.</b> OLMo 3 7B rises steadily to 67.5% at 6,080B tokens (and OLMo 2 13B to 55.0%), while OLMo 2 1B and 7B peak near 1,000B tokens before dipping late in Stage 1."
+        : "<b>Regulation F legality over pretraining.</b> OLMo 3 7B climbs to 50.0% at the end of Stage 1 (5,930B tokens) before dipping to 30.0% after Stage 2 mid-training; OLMo 2 32B final leads at 72.5%.";
+    } else if (tMetric === "mc") {
+      trajCap.innerHTML = "<b>Pokémon factual knowledge (Probe 1B multiple-choice accuracy across 300 species).</b> Climbs smoothly with pretraining tokens across every model, reaching 73.9% for OLMo 3 7B at 5,930B tokens before Stage 2 mid-training drops it by −12.4 pp to 61.5%.";
+    } else if (tMetric === "parse") {
+      trajCap.innerHTML = "<b>Showdown paste parse rate.</b> Even 1B and 7B checkpoints learn raw Showdown text syntax by 21B–26B tokens (90%–95% parseable) long before they can satisfy the 17 competitive legality rules.";
+    } else {
+      trajCap.innerHTML = tFmt === "regmb"
+        ? "<b>Ground-truth Rust Foul Play win rate (Reg M-B, <code>policy_id = 14</code>).</b> Only checkpoints with ≥1 legal team are plotted; because early legal fills are already exemplar copies into competitive 5-slot teams, win rate stays near 41%–52% once any legal team appears."
+        : "<b>Ground-truth Rust Foul Play win rate (Reg F, <code>policy_id = 1</code>).</b> Checkpoints with ≥1 legal team hover near 45%–55% against unranked <code>meta50_sample</code> across training.";
+    }
+  }
+
+  function buildTraj(p, w) {
+    var narrow = w < 520;
+    var bucket = TRAJ[tFmt];
+    var yLabel = tMetric === "legal" ? "Legality (%)" : (tMetric === "mc" ? "MC Accuracy (%)" : (tMetric === "parse" ? "Parse Rate (%)" : "Real Win Rate (%)"));
+    function ptsOf(mid) {
+      return bucket[mid]
+        .filter(function (d) { return d[tMetric] != null; })
+        .map(function (d) { return { value: [d.tok, d[tMetric]], meta: d }; });
+    }
+    var mods = [
+      { id: "olmo2_1b", name: "OLMo 2 1B", color: p.muted, dash: "dashed", sym: "circle" },
+      { id: "olmo2_7b", name: "OLMo 2 7B", color: p.o2, dash: "solid", sym: "circle" },
+      { id: "olmo2_13b", name: "OLMo 2 13B", color: p.gold, dash: "solid", sym: "rect" },
+      { id: "olmo3_7b", name: "OLMo 3 7B", color: p.o3, dash: "solid", sym: "circle" }
+    ];
+    var series = mods.map(function (m) {
+      return {
+        name: m.name,
+        type: "line",
+        smooth: false,
+        symbol: m.sym,
+        symbolSize: 7,
+        lineStyle: { width: m.id === "olmo3_7b" ? 2.6 : 2, color: m.color, type: m.dash },
+        itemStyle: { color: m.color, borderColor: p.paper, borderWidth: 1.5 },
+        emphasis: { focus: "series" },
+        data: ptsOf(m.id)
+      };
+    });
+    series.push({
+      name: "OLMo 2 32B final",
+      type: "scatter",
+      symbol: "diamond",
+      symbolSize: 13,
+      z: 8,
+      itemStyle: { color: p.bad, borderColor: p.paper, borderWidth: 1.5 },
+      emphasis: { focus: "series" },
+      data: ptsOf("olmo2_32b")
+    });
+    return {
+      animation: !REDUCED, animationDuration: 450,
+      grid: { left: narrow ? 44 : 54, right: 18, top: 18, bottom: 72 },
+      tooltip: Object.assign(tooltipBase(p), {
+        trigger: "item",
+        formatter: function (x) {
+          var d = x.data.meta;
+          var s = "<b>" + x.seriesName + "</b><br>" +
+            "Tokens: <b>" + d.tok.toLocaleString() + "B</b> (" + esc(d.rev) + ")<br>" +
+            yLabel + ": <b>" + d[tMetric].toFixed(1) + "%</b>";
+          if (tMetric === "legal") s += " (" + d.n_legal + "/40)";
+          if (d.wr != null && tMetric !== "wr") s += "<br>Real win rate: " + d.wr.toFixed(1) + "%";
+          return s;
+        }
+      }),
+      dataZoom: [
+        { type: "inside", xAxisIndex: 0 },
+        { type: "slider", xAxisIndex: 0, height: 18, bottom: 6, borderColor: p.rule, textStyle: { color: p.muted, fontSize: 10 } }
+      ],
+      xAxis: Object.assign(axisCommon(p), {
+        type: "value", min: 0, max: 6600,
+        name: "Pretraining tokens (billions)", nameLocation: "middle", nameGap: 24,
+        nameTextStyle: { color: p.muted, fontSize: 11 },
+        axisLabel: Object.assign(axisCommon(p).axisLabel, { formatter: function (v) { return v === 0 ? "0" : (v >= 1000 ? (v / 1000) + "T" : v + "B"); } })
+      }),
+      yAxis: Object.assign(axisCommon(p), {
+        type: "value", min: 0, max: tMetric === "parse" ? 100 : 80, interval: 20,
+        splitLine: { show: true, lineStyle: { color: p.rule, type: "dashed" } },
+        axisLabel: Object.assign(axisCommon(p).axisLabel, { formatter: "{value}%" })
+      }),
+      series: series
+    };
+  }
+  var redrawTraj = makeChart("chartTraj", buildTraj);
+  updateTrajText();
+  tMetricBtns.forEach(function (b) {
+    b.addEventListener("click", function () {
+      tMetric = b.dataset.tmetric;
+      tMetricBtns.forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+      updateTrajText();
+      redrawTraj.draw();
+    });
+  });
+  tFmtBtns.forEach(function (b) {
+    b.addEventListener("click", function () {
+      tFmt = b.dataset.tfmt;
+      tFmtBtns.forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+      updateTrajText();
+      redrawTraj.draw();
+    });
+  });
+
+  makeChart("chartControl", buildControl);
+
+  /* ================= Figure 6: Base vs Instruct vs Think 32k (#716) ================= */
+  function buildPostTrain(p, w) {
+    var narrow = w < 540;
+    var cats = narrow
+      ? ["Reg F\n(20)", "Reg M-B\nMeta (20)", "Reg M-B\nRand (20)", "All 60\nTasks"]
+      : ["Reg F (20 tasks)", "Reg M-B Meta (20 tasks)", "Reg M-B Random (20 tasks)", "All 60 Tasks"];
+    var meta = [
+      { base: "9/20 (0 prompt-novel, 50.4% WR)", inst: "0/20 greedy (pass@16 pooled: 11.7%)", think: "5/20 (5 prompt-novel, 39.6% WR p1)" },
+      { base: "16/20 (0 prompt-novel, 45.8% WR p15)", inst: "0/20 greedy", think: "6/20 (4 prompt-novel + 2 copied, 46.9% WR p15)" },
+      { base: "5/20 (0 prompt-novel, 38.0% WR p15)", inst: "0/20 greedy", think: "4/20 (4 prompt-novel, 45.9% WR p15)" },
+      { base: "30/60 (0 prompt-novel)", inst: "0/60 greedy · 11.7% pass@16 (T=0.8)", think: "15/60 (13 prompt-novel = 21.7%, 2 copied; 0 Gen 9)" }
+    ];
+    return {
+      animation: !REDUCED, animationDuration: 500,
+      grid: { left: 46, right: 16, top: 24, bottom: narrow ? 44 : 34 },
+      tooltip: Object.assign(tooltipBase(p), {
+        trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: p.rule, opacity: 0.45 } },
+        formatter: function (ps) {
+          var i = ps[0].dataIndex, m = meta[i];
+          return "<b>" + cats[i].replace(/\n/g, " ") + "</b><br>" +
+            "OLMo 3 7B Base: <b>" + m.base + "</b><br>" +
+            "OLMo 3 7B Instruct: <b>" + m.inst + "</b><br>" +
+            "OLMo 3 7B Think 32k: <b>" + m.think + "</b>";
+        }
+      }),
+      xAxis: Object.assign(axisCommon(p), {
+        type: "category", data: cats,
+        axisLabel: Object.assign(axisCommon(p).axisLabel, { interval: 0, fontSize: narrow ? 10.5 : 12 })
+      }),
+      yAxis: Object.assign(axisCommon(p), {
+        type: "value", min: 0, max: 100, interval: 20, axisLine: { show: false },
+        splitLine: { show: true, lineStyle: { color: p.rule, type: "dashed" } },
+        axisLabel: Object.assign(axisCommon(p).axisLabel, { formatter: "{value}%" })
+      }),
+      series: [
+        {
+          name: "OLMo 3 7B Base (copied)", type: "bar", barMaxWidth: 26, barGap: "18%",
+          itemStyle: { color: p.o3, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
+          label: { show: true, position: "top", fontSize: narrow ? 10 : 11, fontWeight: 700, color: p.ink, formatter: "{c}%" },
+          data: [45.0, 80.0, 25.0, 50.0]
+        },
+        {
+          name: "OLMo 3 7B Instruct (greedy)", type: "bar", barMaxWidth: 26, barMinHeight: 2,
+          itemStyle: { color: p.bad, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
+          label: { show: true, position: "top", fontSize: narrow ? 10 : 11, fontWeight: 700, color: p.bad, formatter: "0%" },
+          data: [0.0, 0.0, 0.0, 0.0]
+        },
+        {
+          name: "OLMo 3 7B Think 32k (copied)", type: "bar", stack: "think", barMaxWidth: 26,
+          itemStyle: { color: p.o2, borderRadius: [0, 0, 0, 0] }, emphasis: { focus: "series" },
+          data: [0.0, 10.0, 0.0, 3.3]
+        },
+        {
+          name: "OLMo 3 7B Think 32k (prompt-novel)", type: "bar", stack: "think", barMaxWidth: 26, barMinHeight: 2,
+          itemStyle: { color: p.ok, borderRadius: [3, 3, 0, 0] }, emphasis: { focus: "series" },
+          label: {
+            show: true, position: "top", fontSize: narrow ? 10 : 11, fontWeight: 700, color: p.ink,
+            formatter: function (x) {
+              var totals = ["25%", "30%", "20%", "25%"];
+              return totals[x.dataIndex];
+            }
+          },
+          data: [25.0, 20.0, 20.0, 21.7]
+        }
+      ]
+    };
+  }
+  makeChart("chartPostTrain", buildPostTrain);
+})();
+</script>
+</body>
+</html>

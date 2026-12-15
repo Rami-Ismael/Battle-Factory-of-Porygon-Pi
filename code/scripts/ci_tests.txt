@@ -87,7 +87,10 @@ test_mask_lab_foul_play_474.py
 test_dspy_inkling_476_figures.py
 test_infinigram_trace_520.py
 test_olmo_sweep_521.py
+test_olmo_522.py
 test_phema.py
 test_net84_bpe.py
 test_shape_checks.py
 test_bpe_decoding_orders.py
+test_eval_olmo3_chat_colab.py
+test_gpu_telemetry_guards.py
