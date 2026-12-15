@@ -79,6 +79,8 @@ def _run_vllm(args, tasks, tok, rendered, eos_set, is_think, vram_total_gb, t0):
     }
     if args.kv_cache_dtype != "auto":
         llm_kwargs["kv_cache_dtype"] = args.kv_cache_dtype
+    if args.quantization != "none":
+        llm_kwargs["quantization"] = args.quantization
     llm = LLM(**llm_kwargs)
     t_load = time.perf_counter() - t0
     sp_kwargs = {
@@ -155,6 +157,7 @@ def main() -> int:
     ap.add_argument("--out-json", type=Path, required=True)
     ap.add_argument("--engine", default="transformers", choices=("transformers", "vllm"))
     ap.add_argument("--kv-cache-dtype", default="auto", choices=("auto", "fp8"))
+    ap.add_argument("--quantization", default="none", choices=("none", "fp8"))
     ap.add_argument("--n-samples", type=int, default=1)
     ap.add_argument("--strip-no-copy", action="store_true")
     ap.add_argument("--max-new-tokens", type=int, default=512)
@@ -507,6 +510,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--gpu", default="L4", choices=("L4", "A100", "H100"))
     ap.add_argument("--engine", default="transformers", choices=("transformers", "vllm"))
     ap.add_argument("--kv-cache-dtype", default="auto", choices=("auto", "fp8"))
+    ap.add_argument("--quantization", default="none", choices=("none", "fp8"))
     ap.add_argument("--n-samples", type=int, default=1)
     ap.add_argument("--strip-no-copy", action="store_true")
     ap.add_argument("--out-name", default="", help="Override output JSON filename inside --out-dir")
@@ -540,7 +544,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     remote_pid = f"{REMOTE_WORK}/{tag}.pid"
     local_out = args.out_dir / tag
 
-    extra_args = f", '--engine', {args.engine!r}, '--kv-cache-dtype', {args.kv_cache_dtype!r}, '--n-samples', str({args.n_samples})"
+    extra_args = (
+        f", '--engine', {args.engine!r}, '--kv-cache-dtype', {args.kv_cache_dtype!r}, "
+        f"'--quantization', {args.quantization!r}, '--n-samples', str({args.n_samples})"
+    )
     if args.strip_no_copy:
         extra_args += ", '--strip-no-copy'"
     if args.smoke:
@@ -615,7 +622,15 @@ print('POLL_JSON:' + json.dumps({{'alive': alive, 'rc': rc, 'n_lines': len(lines
             log(f"[{vm.name}] Attaching to running detached worker for {args.hf_repo} (max_wait_sec={max_wait_sec})...")
         else:
             log(f"[{vm.name}] Launching detached {args.hf_repo} (smoke={args.smoke}, max_new_tokens={args.max_new_tokens})...")
-            lres = vm.exec_python(launch_py, remote_timeout=60, timeout=90, check=True)
+            lres = None
+            for attempt in range(3):
+                lres = vm.exec_python(launch_py, remote_timeout=60, timeout=90, check=False)
+                if lres.returncode == 0 and "LAUNCHED_PID=" in lres.stdout:
+                    break
+                log(f"[{vm.name}] Launch attempt {attempt + 1} failed (rc={lres.returncode}); retrying...")
+                time.sleep(5)
+            if lres is None or lres.returncode != 0:
+                raise RuntimeError(f"Launch failed after 3 attempts: {lres.stderr[-400:] if lres else ''}")
             log(f"[{vm.name}] {lres.stdout.strip()}")
         final_rc = _poll_detached_worker(vm, poll_py, max_wait_sec)
         # Fetch full tail of log
