@@ -67,9 +67,10 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+
+from pydantic import BaseModel, ConfigDict
 
 _SRC_DIR = str(Path(__file__).resolve().parents[1] / 'src')
 if _SRC_DIR not in sys.path:
@@ -121,8 +122,9 @@ STEP_NAMES = {'parses': 'does not parse as a team', 'visible': 'changed a visibl
               'regmb': 'wrote a name that is not Reg M-B', 'showdown': 'Showdown rejects it', None: 'legal'}
 
 
-@dataclass(frozen=True)
-class Prompt:
+class Prompt(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
+
     code: str
     name: str
     build: Callable[..., D.InPlaceText]     # (task, ask, tokenizer, limit) -> the text and its slots
@@ -135,30 +137,45 @@ class Prompt:
     fit_keys: tuple[str, ...] = SMALL_FOUR  # candidates whose token limit defines fitting_ids
 
 
-PROMPTS = {'inplace_header': Prompt('inplace_header', 'Header only, values filled in place', D.in_place_text),
-           'inplace_instructions': Prompt('inplace_instructions', 'Task statement added, values filled in place',
-                                          functools.partial(D.in_place_text, statement=D.TASK_STATEMENT),
-                                          D.TASK_STATEMENT),
-           'inplace_header_example': Prompt('inplace_header_example', 'Example team, header only',
-                                            functools.partial(D.in_place_text, example=D.example_text()),
-                                            None, D.example_text(), 'inplace_header'),
-           'inplace_example': Prompt('inplace_example', 'Example team, task statement',
-                                     functools.partial(D.in_place_text, statement=D.TASK_STATEMENT,
-                                                       example=D.example_text()),
-                                     D.TASK_STATEMENT, D.example_text(), 'inplace_instructions'),
-           'inplace_rules': Prompt('inplace_rules', 'Rules spelled out, header only',
-                                   functools.partial(D.in_place_text, rules=D.RULES_LINE),
-                                   base='inplace_header', rules=D.RULES_LINE),
-           'inplace_filler': Prompt('inplace_filler', 'Neutral line of the same length, header only',
-                                    functools.partial(D.in_place_text, filler=D.FILLER_LINE),
-                                    base='inplace_header', filler=D.FILLER_LINE),
-           'freetext_answer': Prompt('freetext_answer', 'Free-text answer, header only', D.freetext_text,
-                                     base='inplace_header', mode='freetext'),
-           'freetext_header_example': Prompt('freetext_header_example',
-                                             'Free-text answer, example team on header only',
-                                             functools.partial(D.freetext_text, example=D.example_text()),
-                                             example=D.example_text(), base='inplace_header_example',
-                                             mode='freetext', fit_keys=('illada',))}
+PROMPTS = {
+    'inplace_header': Prompt(
+        code='inplace_header', name='Header only, values filled in place', build=D.in_place_text,
+    ),
+    'inplace_instructions': Prompt(
+        code='inplace_instructions', name='Task statement added, values filled in place',
+        build=functools.partial(D.in_place_text, statement=D.TASK_STATEMENT),
+        statement=D.TASK_STATEMENT,
+    ),
+    'inplace_header_example': Prompt(
+        code='inplace_header_example', name='Example team, header only',
+        build=functools.partial(D.in_place_text, example=D.example_text()),
+        statement=None, example=D.example_text(), base='inplace_header',
+    ),
+    'inplace_example': Prompt(
+        code='inplace_example', name='Example team, task statement',
+        build=functools.partial(D.in_place_text, statement=D.TASK_STATEMENT, example=D.example_text()),
+        statement=D.TASK_STATEMENT, example=D.example_text(), base='inplace_instructions',
+    ),
+    'inplace_rules': Prompt(
+        code='inplace_rules', name='Rules spelled out, header only',
+        build=functools.partial(D.in_place_text, rules=D.RULES_LINE),
+        base='inplace_header', rules=D.RULES_LINE,
+    ),
+    'inplace_filler': Prompt(
+        code='inplace_filler', name='Neutral line of the same length, header only',
+        build=functools.partial(D.in_place_text, filler=D.FILLER_LINE),
+        base='inplace_header', filler=D.FILLER_LINE,
+    ),
+    'freetext_answer': Prompt(
+        code='freetext_answer', name='Free-text answer, header only', build=D.freetext_text,
+        base='inplace_header', mode='freetext',
+    ),
+    'freetext_header_example': Prompt(
+        code='freetext_header_example', name='Free-text answer, example team on header only',
+        build=functools.partial(D.freetext_text, example=D.example_text()),
+        example=D.example_text(), base='inplace_header_example', mode='freetext', fit_keys=('illada',),
+    ),
+}
 
 
 to_id = team_codec.to_id
@@ -512,8 +529,11 @@ def _fill_sampler(sampler: SamplerSetting | None, setting: dict[str, Any],
         if sampler.start_token != (start_id is not None):
             raise ValueError(f'sampler.start_token ({sampler.start_token}) disagrees with start_id ({start_id!r})')
         return sampler
-    return replace(SHARED_SAMPLER, steps=setting['steps'], temperature=setting['temperature'],
-                   start_token=start_id is not None)
+    return SHARED_SAMPLER.with_updates(
+        steps=setting['steps'],
+        temperature=setting['temperature'],
+        start_token=start_id is not None,
+    )
 
 
 EOS_GATE_REPOS = frozenset({
@@ -851,7 +871,7 @@ def choose_batch(row_forward: Any, longest: dict[str, Any], mask_id: int, active
                 'longest_tokens': len(longest['ids']), 'most_masks': len(deepest['slots'])}
     reset, peak, capacity = device_memory(device)
     speed_cap, cap_card = speed_batch_cap(gpu_name(device))
-    one_step = replace(active, steps=1)
+    one_step = active.with_updates(steps=1)
 
     def one(texts: list[dict[str, Any]]) -> int:
         if device.startswith('cuda'):
@@ -999,8 +1019,10 @@ def check_run_meta(meta_path: Path, active: SamplerSetting, right_shift: bool) -
         recorded = SamplerSetting.from_dict(existing['sampler_setting'])
     else:
         s = existing.get('setting', SETTING)
-        recorded = replace(
-            SHARED_SAMPLER, steps=s['steps'], temperature=s['temperature'], right_shift=right_shift,
+        recorded = SHARED_SAMPLER.with_updates(
+            steps=s['steps'],
+            temperature=s['temperature'],
+            right_shift=right_shift,
             start_token=bool(existing.get('candidate', {}).get('start_token', False)),
         )
     if recorded != active:
@@ -1011,8 +1033,12 @@ def check_run_meta(meta_path: Path, active: SamplerSetting, right_shift: bool) -
 def check_existing_rows(paths: Sequence[Path], active: SamplerSetting, right_shift: bool,
                         start_token: bool) -> None:
     """Refuse to resume or redraw when saved rows (even without run.json) came from a different sampler setting."""
-    legacy_default = replace(SHARED_SAMPLER, steps=SETTING['steps'], temperature=SETTING['temperature'],
-                             right_shift=right_shift, start_token=start_token)
+    legacy_default = SHARED_SAMPLER.with_updates(
+        steps=SETTING['steps'],
+        temperature=SETTING['temperature'],
+        right_shift=right_shift,
+        start_token=start_token,
+    )
     for path in paths:
         if not path.exists():
             continue

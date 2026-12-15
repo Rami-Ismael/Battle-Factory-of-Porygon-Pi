@@ -27,7 +27,7 @@ per-candidate summary as a Markdown table, the one posted on #168.
 import json
 import sys
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -45,8 +45,9 @@ TASK_NAMES = {'items': 'items', 'abilities': 'abilities', 'moves': 'moves', 'nat
               'stats': 'Stat Points', 'pokemon': 'whole Pokémon'}
 
 
-@dataclass(frozen=True)
-class Candidate:
+class Candidate(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     key: str
     label: str
     repo: str
@@ -66,32 +67,33 @@ class Candidate:
 
 
 CANDIDATES = (                      # the seven of #162, at the revisions it pinned, then iLLaDA (2026-11-27)
-    Candidate('qwen3', 'Masked Qwen3 0.6B', 'dllm-hub/Qwen3-0.6B-diffusion-mdlm-v0.1',
-              'c8d24a3f4adaeef46881b450e1bf7d1005203bd7', 151669,
+    Candidate(key='qwen3', label='Masked Qwen3 0.6B', repo='dllm-hub/Qwen3-0.6B-diffusion-mdlm-v0.1',
+              revision='c8d24a3f4adaeef46881b450e1bf7d1005203bd7', mask_id=151669,
               sampler=shared_sampler()),
-    Candidate('qwen25c', 'Masked Qwen2.5 Coder 0.5B', 'dllm-hub/Qwen2.5-Coder-0.5B-Instruct-diffusion-mdlm-v0.1',
-              'a284e895a6248256baf2f60502e54aba61b24c1a', 151665,
+    Candidate(key='qwen25c', label='Masked Qwen2.5 Coder 0.5B',
+              repo='dllm-hub/Qwen2.5-Coder-0.5B-Instruct-diffusion-mdlm-v0.1',
+              revision='a284e895a6248256baf2f60502e54aba61b24c1a', mask_id=151665,
               sampler=shared_sampler()),
-    Candidate('diffugpt_s', 'DiffuGPT small', 'diffusionfamily/diffugpt-s',
-              '391d9850148c0beda355a8874bea958a40164c74', 10541,
+    Candidate(key='diffugpt_s', label='DiffuGPT small', repo='diffusionfamily/diffugpt-s',
+              revision='391d9850148c0beda355a8874bea958a40164c74', mask_id=10541,
               sampler=shared_sampler(right_shift=True)),
-    Candidate('diffugpt_m', 'DiffuGPT medium', 'diffusionfamily/diffugpt-m',
-              'ce62f89724018390198ded702c4926791cf17c21', 50257,
+    Candidate(key='diffugpt_m', label='DiffuGPT medium', repo='diffusionfamily/diffugpt-m',
+              revision='ce62f89724018390198ded702c4926791cf17c21', mask_id=50257,
               sampler=shared_sampler(right_shift=True)),
-    Candidate('diffullama', 'DiffuLLaMA 7B', 'diffusionfamily/diffullama',
-              '31b22850c7b397d6948ea04076099b9ff7110adc', 811,
+    Candidate(key='diffullama', label='DiffuLLaMA 7B', repo='diffusionfamily/diffullama',
+              revision='31b22850c7b397d6948ea04076099b9ff7110adc', mask_id=811,
               sampler=shared_sampler(right_shift=True, start_token=True)),
-    Candidate('dream', 'Dream 7B', 'Dream-org/Dream-v0-Base-7B',
-              '6572adb5535263e4d1a337b56942ba48b6dee2a9', 151666, qwen2_files=True,
+    Candidate(key='dream', label='Dream 7B', repo='Dream-org/Dream-v0-Base-7B',
+              revision='6572adb5535263e4d1a337b56942ba48b6dee2a9', mask_id=151666, qwen2_files=True,
               sampler=shared_sampler(right_shift=True)),
-    Candidate('llada', 'LLaDA 8B', 'GSAI-ML/LLaDA-8B-Base',
-              '0f2787f2d87eac5eed8a087d5ecd24277e6255b2', 126336, mask_token='<|mdm_mask|>',
+    Candidate(key='llada', label='LLaDA 8B', repo='GSAI-ML/LLaDA-8B-Base',
+              revision='0f2787f2d87eac5eed8a087d5ecd24277e6255b2', mask_id=126336, mask_token='<|mdm_mask|>',
               sampler=shared_sampler()),
     # Owner, 2026-11-27: the pivot to a larger model. Fully bidirectional, 8,192-token context with rotary positions;
     # its tokenizer sets no mask token, and <[MASK]> is id 5 in tokenizer_config.json at this revision. Every prompt is
     # wrapped in its chat template (masked_diffusion_text.CHAT_TEMPLATES).
-    Candidate('illada', 'iLLaDA 8B Instruct', 'GSAI-ML/iLLaDA-8B-Instruct',
-              '5769f049224b2cff61106ebce0429ede5deeb434', 5, mask_token='<[MASK]>',
+    Candidate(key='illada', label='iLLaDA 8B Instruct', repo='GSAI-ML/iLLaDA-8B-Instruct',
+              revision='5769f049224b2cff61106ebce0429ede5deeb434', mask_id=5, mask_token='<[MASK]>',
               sampler=shared_sampler()),
 )
 

@@ -16,7 +16,7 @@ import json
 import math
 import pickle
 import re
-from dataclasses import dataclass, field
+from pydantic import BaseModel, ConfigDict, Field
 from pathlib import Path
 from typing import Any
 
@@ -716,8 +716,9 @@ class CorpusFreeUniformMutator:
 
 
 # ---------------------------------------------------------------- Mutation Schedules (#645)
-@dataclass(frozen=True)
-class ScheduleSpec:
+class ScheduleSpec(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     code_id: str
     reader_name: str
     description: str
@@ -762,14 +763,15 @@ SCHEDULE_SPECS: dict[str, ScheduleSpec] = {
 }
 
 
-@dataclass
-class ScheduleState:
+class ScheduleState(BaseModel):
     """Mutable feedback state maintained across MAP-Elites rounds for adaptive/cell-age schedules."""
+
+    model_config = ConfigDict(extra='forbid')
 
     total_rounds: int = 10
     round_idx: int = 0
     adapt_mean_k: float = 2.0
-    cell_failures: dict[tuple[int, int], int] = field(default_factory=dict)
+    cell_failures: dict[tuple[int, int], int] = Field(default_factory=dict)
 
     def start_round(self, round_idx: int) -> None:
         self.round_idx = int(round_idx)

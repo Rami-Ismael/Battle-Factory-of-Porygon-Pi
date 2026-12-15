@@ -19,7 +19,7 @@ import json
 import math
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, fields, replace
+from pydantic import BaseModel, ConfigDict, model_validator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -159,8 +159,9 @@ def _strict_float(value: Any) -> float | None:
     return out if math.isfinite(out) else None
 
 
-@dataclass(frozen=True)
-class _KnobSpec:
+class _KnobSpec(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
+
     field: str
     flag: str
     scopes: frozenset[str]
@@ -745,9 +746,10 @@ def _normalize_from_args_kwargs(
     return raw
 
 
-@dataclass(frozen=True)
-class TrainConfig:
+class TrainConfig(BaseModel):
     """Full hyperparameter & IO specification for one Ettin MDLM training run (serialized flat in JSON/W&B)."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     scale: str = '17m'
     init_mode: str = 'pretrained'
@@ -858,19 +860,8 @@ class TrainConfig:
             return ep > 0 and stride > 0 and (ep % stride == 0 or ep == int(self.epochs))
         raise ValueError(f'Unknown guided_legality_mode: {mode!r}')
 
-    def _coerce_tuple_fields(self) -> None:
-        for attr, cast in (
-            ('mask_mix', float),
-            ('matched_epochs', int),
-            ('val_strata_t', float),
-            ('auto_batch_fields', str),
-        ):
-            val = getattr(self, attr)
-            if not isinstance(val, tuple):
-                object.__setattr__(self, attr, tuple(cast(x) for x in val))
-
-    def __post_init__(self) -> None:
-        self._coerce_tuple_fields()
+    @model_validator(mode='after')
+    def _validate_train_config(self) -> TrainConfig:
         spec = edata.ETTIN_SCALES.get(self.scale)
         if spec is not None:
             if self.micro_batch is None:
@@ -892,6 +883,11 @@ class TrainConfig:
         _validate_optimizer_params(self)
         _validate_recipe_and_selection(self)
         _validate_cooldown(self)
+        return self
+
+    def with_updates(self, **updates: Any) -> TrainConfig:
+        """Return a new validated `TrainConfig` with `updates` applied."""
+        return type(self).model_validate({**self.model_dump(), **updates})
 
     @classmethod
     def add_cli_args(
@@ -921,7 +917,7 @@ class TrainConfig:
         **overrides: Any,
     ) -> TrainConfig:
         """Build a validated `TrainConfig` from a parsed trainer or supervisor `Namespace`."""
-        valid_fields = {f.name for f in fields(cls)}
+        valid_fields = set(cls.model_fields)
         unknown = sorted(set(overrides) - valid_fields)
         if unknown:
             raise KeyError(f'Unknown TrainConfig override(s): {unknown}')
@@ -942,9 +938,10 @@ def _default_config_for_scale(scale: str) -> TrainConfig:
     return _DEFAULT_CONFIG_BY_SCALE[scale]
 
 
-@dataclass(frozen=True)
-class ReceiptStatus:
+class ReceiptStatus(BaseModel):
     """Structured CUDA preflight receipt verdict separating hard validity from GPU-matched batch reuse."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     valid: bool
     batches_reusable: bool
@@ -1176,14 +1173,14 @@ def _render_knob_flags(knob: _KnobSpec, cfg: TrainConfig, *, force_emit: bool = 
 def _assert_all_overrides_renderable(cfg: TrainConfig) -> None:
     base = _default_config_for_scale(cfg.scale)
     dropped: list[str] = []
-    for f in fields(TrainConfig):
-        if f.name in _LAUNCH_OWNED_CONFIG_FIELDS:
+    for fname in TrainConfig.model_fields:
+        if fname in _LAUNCH_OWNED_CONFIG_FIELDS:
             continue
-        knob = _KNOB_BY_FIELD.get(f.name)
+        knob = _KNOB_BY_FIELD.get(fname)
         if knob is not None and knob.render_policy != 'never':
             continue
-        if getattr(cfg, f.name) != getattr(base, f.name):
-            dropped.append(f'{f.name}={getattr(cfg, f.name)!r}')
+        if getattr(cfg, fname) != getattr(base, fname):
+            dropped.append(f'{fname}={getattr(cfg, fname)!r}')
     if dropped:
         raise ValueError(
             'EttinLaunch.train_cmd() cannot serialize non-default TrainConfig field(s) '
@@ -1191,9 +1188,10 @@ def _assert_all_overrides_renderable(cfg: TrainConfig) -> None:
         )
 
 
-@dataclass(frozen=True)
-class EttinLaunch:
+class EttinLaunch(BaseModel):
     """Three-stage Colab launch contract (`preflight`, `train`, `stage2`) wrapping one `TrainConfig`."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     config: TrainConfig
     work_dir: str = '/content/ettin_work'
@@ -1206,7 +1204,8 @@ class EttinLaunch:
     # >0: trainer micro batch forced to this value instead of the preflight receipt's recommendation.
     micro_batch_override: int = 0
 
-    def __post_init__(self) -> None:
+    @model_validator(mode='after')
+    def _validate_launch(self) -> EttinLaunch:
         for attr in ('work_dir', 'out_root', 'python_bin', 'device'):
             if not str(getattr(self, attr)).strip():
                 raise ValueError(f'{attr} must be non-empty')
@@ -1220,7 +1219,14 @@ class EttinLaunch:
             )
         if not self.config.run_name:
             spec = edata.ETTIN_SCALES[self.config.scale]
-            object.__setattr__(self, 'config', replace(self.config, run_name=spec.arm_code(self.config.init_mode)))
+            object.__setattr__(self, 'config', self.config.with_updates(run_name=spec.arm_code(self.config.init_mode)))
+        return self
+
+    def with_updates(self, **updates: Any) -> EttinLaunch:
+        """Return a new validated `EttinLaunch` with `updates` applied."""
+        data = {k: getattr(self, k) for k in type(self).model_fields}
+        data.update(updates)
+        return type(self).model_validate(data)
 
     @classmethod
     def for_colab_vm(
@@ -1302,7 +1308,7 @@ class EttinLaunch:
         """Derive a paired `'pretrained'` or `'random'` arm keeping the exact shared recipe and layout."""
         spec = edata.ETTIN_SCALES[self.config.scale]
         new_run_name = run_name or spec.arm_code(init_mode)
-        return replace(self, config=replace(self.config, init_mode=init_mode, run_name=new_run_name))
+        return self.with_updates(config=self.config.with_updates(init_mode=init_mode, run_name=new_run_name))
 
     def check_receipt(
         self,

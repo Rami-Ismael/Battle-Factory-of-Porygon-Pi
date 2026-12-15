@@ -43,7 +43,7 @@ def prompt(a: argparse.Namespace) -> None:
         if not chooser.requests:
             raise SystemExit(str(error)) from error
     request = chooser.requests[0]
-    print(json.dumps(request, indent=1, ensure_ascii=False))
+    print(json.dumps(request, indent=1, ensure_ascii=False, default=jev_fill.json_default))
     print(f"\n{a.grid} {task['id']} ({task['task']}, k={task['k']}): {len(chooser.requests)} question(s) asked; "
           f"first question about {jev_fill.estimate_tokens(request)} tokens (limit {jev_fill.TOKEN_LIMIT})")
 
@@ -79,14 +79,15 @@ def prompts(a: argparse.Namespace) -> None:
         chooser = jev_fill.FakeChooser()
         jev_fill.fill_mask(task, chooser, meta)
         request = chooser.requests[0]
-        text = json.dumps(request, ensure_ascii=False)
+        text = json.dumps(request, ensure_ascii=False, default=jev_fill.json_default)
         out.append({'task': task_type, 'task_id': task['id'], 'source': task['source'], 'request': request,
                     'questions_in_mask': len(chooser.requests), 'characters': len(text),
                     'tokens': jev_fill.estimate_tokens(request)})
         print(f"{task_type:9} {task['id']}  {len(chooser.requests):2} questions; first: "
-              f"{len(next(iter(request['questions'].values()))['criteria']):3} options, ~{out[-1]['tokens']} tokens")
+              f"{len(next(iter(request['questions'].values())).criteria):3} options, ~{out[-1]['tokens']} tokens")
     with open(a.out, 'w') as f:
-        json.dump({'grid': a.grid, 'chars_per_token': jev_fill.CHARS_PER_TOKEN, 'prompts': out}, f, ensure_ascii=False)
+        json.dump({'grid': a.grid, 'chars_per_token': jev_fill.CHARS_PER_TOKEN, 'prompts': out}, f,
+                  ensure_ascii=False, default=jev_fill.json_default)
 
 
 def live(a: argparse.Namespace) -> None:

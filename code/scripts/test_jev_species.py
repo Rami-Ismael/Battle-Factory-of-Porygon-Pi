@@ -35,7 +35,7 @@ class SpeciesTest(unittest.TestCase):
     def test_no_question_has_more_than_255_options(self):
         for request in self.chooser.requests:
             for question in request['questions'].values():
-                self.assertLessEqual(len(question['criteria']), 255)
+                self.assertLessEqual(len(question.criteria), 255)
 
     def test_group_questions_then_one_final(self):
         self.assertGreaterEqual(len(self.group_records), 2)
@@ -47,7 +47,7 @@ class SpeciesTest(unittest.TestCase):
         final = self.chooser.requests[-1]['questions']
         winners = [r['value'] for r in self.group_records]
         (question,) = final.values()
-        self.assertEqual(set(question['criteria']), set(winners))
+        self.assertEqual(set(question.criteria), set(winners))
         self.assertEqual(len(winners), len(self.group_records))
 
     def test_groups_hold_every_legal_species_exactly_once(self):

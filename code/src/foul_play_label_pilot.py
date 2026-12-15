@@ -1,7 +1,8 @@
 """Foul Play deterministic argmax labels for 500 training teams, and the meta x meta baseline (issue #447, map #416).
 
-Two battle sets under the Rust labeler's own policy_id (src/rust_matchup_runner.py, `rust_foulplay_det`, 30,000
-iterations, 1 sample, both sides, Pokémon order shuffled every battle):
+Two battle sets under the Rust labeler's own policy_id (src/rust_matchup_runner.py, `rust_foulplay_det`, default
+10,000 turn iterations, leads-first Team Preview 2,500 + 500, lazy node expansion, early stop, 1 sample, both sides,
+Pokémon order shuffled every battle):
 
   meta    all 1,176 pairs of the 49 distinct meta teams, 8 battles each: the Matchup ICC beside behaviour
           cloning's on the same pairs (policy_id 8, 0.063 when #416 was charted).
@@ -119,11 +120,11 @@ def sample(con, out=OUT, n=N_TEAMS, seed=SEED, extends=None):
 
 
 # ---------------------------------------------------------------- battles
-RUST_POLICY, ITERATIONS = "rust_foulplay_det", 30000
+RUST_POLICY, ITERATIONS = "rust_foulplay_det", 10000
 
 
 def rust_runner(workers=8, iterations=ITERATIONS, **search):
-    """search: RustMatchupRunner's Team Preview and lazy-expansion keywords (issue #653); unset keeps today's row."""
+    """search: RustMatchupRunner's Team Preview and lazy-expansion keywords (issues #653, #712); unset uses the verified defaults."""
     import rust_matchup_runner as R
     return R.RustMatchupRunner(RUST_POLICY, samples=1, iterations=iterations, workers=workers, **search)
 
@@ -882,13 +883,15 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--n", type=int, default=N_TEAMS, help="teams in the draw (default %(default)s)")
     ap.add_argument("--extends", help="pilot_teams.json of a smaller same-seed draw; battle only the teams it lacks")
-    search = ap.add_argument_group("Foul Play search (issue #653); unset keeps today's policy row")
+    search = ap.add_argument_group("Foul Play search (issues #653, #712); defaults use 10,000 turns, leads-first preview, lazy expansion, early stop")
     search.add_argument("--iterations", type=int, default=ITERATIONS, help="search iterations per turn (%(default)s)")
-    search.add_argument("--preview-iterations", type=int, help="Team Preview iterations (default: --iterations)")
-    search.add_argument("--preview-leads-first", action="store_true", help="choose the two leads, then the back two")
+    search.add_argument("--preview-iterations", type=int, help="Team Preview iterations (disables leads-first unless --preview-leads-first is also set)")
+    search.add_argument("--preview-leads-first", action=argparse.BooleanOptionalAction, default=None,
+                        help="choose the two leads, then the back two (default: enabled unless --preview-iterations is set)")
     search.add_argument("--preview-lead-iters", type=int, help="leads-first lead stage (engine default 2,500)")
     search.add_argument("--preview-back-iters", type=int, help="leads-first back stage (engine default 500)")
-    search.add_argument("--lazy-expand", action="store_true", help="expand search nodes lazily")
+    search.add_argument("--lazy-expand", action=argparse.BooleanOptionalAction, default=None,
+                        help="expand search nodes lazily (default: enabled; pass --no-lazy-expand for legacy eager runs)")
     ap.add_argument("--battle-seed", type=int, default=SEED,
                     help="sets only the battle seed (default %(default)s); the team draw and the split-half "
                          "bootstrap stay on 447 (compare has its own --boot-seed)")
@@ -907,9 +910,14 @@ def run_pilot_command(a):
     """Every subcommand but `compare`: they open --db with matchup_db.connect."""
     import matchup_db as M
     import rust_matchup_runner as R
-    search = {"preview_iterations": a.preview_iterations, "preview_leads_first": a.preview_leads_first,
-              "preview_lead_iters": a.preview_lead_iters, "preview_back_iters": a.preview_back_iters,
-              "lazy_expand": a.lazy_expand}
+    search = R.resolve_search_options(
+        RUST_POLICY,
+        preview_iterations=a.preview_iterations,
+        preview_leads_first=a.preview_leads_first,
+        preview_lead_iters=a.preview_lead_iters,
+        preview_back_iters=a.preview_back_iters,
+        lazy_expand=a.lazy_expand,
+    )
     R.search_options(RUST_POLICY, a.iterations, **search)     # a bad combination fails before --db is opened
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     con = M.connect(a.db)

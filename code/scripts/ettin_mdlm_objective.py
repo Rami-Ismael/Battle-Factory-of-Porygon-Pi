@@ -13,7 +13,7 @@ import sys
 import time
 from collections import OrderedDict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -73,9 +73,10 @@ def mask_noise_source(masked_token_selection: str) -> str:
 _T_BAND_NAMES: tuple[str, ...] = ('low_t', 'mid_t', 'high_t')
 
 
-@dataclass(frozen=True)
-class _MaskedTokens:
+class _MaskedTokens(BaseModel):
     """Coordinates of the tokens a step scores; entries with `labels == IGNORE_LABEL` are fixed-shape padding."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     row_idx: torch.Tensor  # [N] int64
     col_idx: torch.Tensor  # [N] int64
@@ -166,9 +167,10 @@ def _host_masked_tokens(
     )
 
 
-@dataclass(frozen=True)
-class _HostMaskedStep:
+class _HostMaskedStep(BaseModel):
     """Host-drawn masking for one micro-batch: device mask for `[MASK]` substitution plus prebuilt token indices."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     t: torch.Tensor            # [B] float32 on device
     masked_mask: torch.Tensor  # [B, L] bool on device
@@ -180,9 +182,10 @@ def _acc_float_dtype(device: torch.device) -> torch.dtype:
     return torch.float32 if device.type == 'mps' else torch.float64
 
 
-@dataclass(frozen=True)
-class EttinLossOutput:
+class EttinLossOutput(BaseModel):
     """Scalar MDLM loss plus separated value-token, `[PAD]`-token, and `(t_band, field_type)` diagnostics."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     loss: torch.Tensor
     weighted_nll_sum: float
@@ -199,9 +202,10 @@ class EttinLossOutput:
     t_band_field_sums: dict[str, tuple[float, int]] | None = None
 
 
-@dataclass(frozen=True)
-class _DeviceLossOutput:
+class _DeviceLossOutput(BaseModel):
     """Device-resident MDLM loss and scalar/stratum/field totals accumulated with zero GPU-CPU syncs."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     loss: torch.Tensor
     float_sums: torch.Tensor  # [6]: wnll, unw_ce, val_ce, val_wnll, pad_ce, pad_wnll
@@ -213,9 +217,10 @@ class _DeviceLossOutput:
     t_band_field_counts: torch.Tensor | None = None  # [3, F] int64
 
 
-@dataclass(frozen=True)
-class StepResult:
+class StepResult(BaseModel):
     """Aggregate outcome of one global-step `EttinMdlmObjective.accumulate_step` call."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     finite: bool
     loss: float
@@ -227,9 +232,10 @@ class StepResult:
     metrics: dict[str, Any]
 
 
-@dataclass(frozen=True)
-class _StepNoiseDraw:
+class _StepNoiseDraw(BaseModel):
     """Internal global-step `(t, u)` draw sliced across micro-batches to preserve exact invariance."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     t: torch.Tensor
     u: torch.Tensor
@@ -1177,9 +1183,10 @@ def _nan_step_result() -> StepResult:
 _VAL_CACHE_MAX_ENTRIES = 4
 
 
-@dataclass(frozen=True)
-class _CachedValStratum:
+class _CachedValStratum(BaseModel):
     """Precomputed static per-stratum mask and CSR-indexed masked positions for zero-sync validation (`#624`)."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     t_val: float
     masked_mask: torch.Tensor   # [N, L] bool (pinned on CUDA)
@@ -1190,9 +1197,10 @@ class _CachedValStratum:
     row_offsets: np.ndarray     # [N + 1] int64 CPU offsets into [M]
 
 
-@dataclass(frozen=True)
-class _CachedValDataset:
+class _CachedValDataset(BaseModel):
     """Static deterministic validation dataset cached once per run (`#624`)."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     input_ids: torch.Tensor              # [N, L] int64 (pinned on CUDA)
     eligible_offsets: np.ndarray         # [N + 1] int64 CPU cumulative eligible counts

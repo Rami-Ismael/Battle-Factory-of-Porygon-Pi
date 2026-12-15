@@ -55,7 +55,6 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -119,8 +118,7 @@ def _resolve_fill_setting(setting: SamplerSetting | None, steps: StepCount | Non
                           temperature: float | None) -> SamplerSetting:
     if setting is not None and (steps is not None or temperature is not None):
         raise ValueError('pass either setting or steps/temperature, not both')
-    active = (setting if setting is not None else replace(
-        SHARED_SAMPLER,
+    active = (setting if setting is not None else SHARED_SAMPLER.with_updates(
         steps=SHARED_SAMPLER.steps if steps is None else steps,
         temperature=SHARED_SAMPLER.temperature if temperature is None else temperature,
     ))
@@ -297,14 +295,14 @@ def canvas_sampler(canvas: dict[str, Any]) -> SamplerSetting:
     if 'sampler_setting' in info:
         setting = SamplerSetting.from_dict(info['sampler_setting'])
         if canvas.get('start_token') is not None and not setting.start_token:
-            setting = replace(setting, start_token=True)
+            setting = setting.with_updates(start_token=True)
         return setting
     try:
         base = candidate_sampler(info['key'])
     except (KeyError, TypeError):
-        base = replace(SHARED_SAMPLER, right_shift=canvas['family'] in SHIFTED)
+        base = SHARED_SAMPLER.with_updates(right_shift=canvas['family'] in SHIFTED)
     has_start = bool(canvas.get('start_token') is not None or info.get('start_token', False))
-    return replace(base, start_token=has_start)
+    return base.with_updates(start_token=has_start)
 
 
 def with_start_token(canvas: dict[str, Any], start_id: int) -> dict[str, Any]:
@@ -587,9 +585,9 @@ def run_sampler(canvas: dict[str, Any], steps: StepCount | None = None, temperat
     """Resolve the SamplerSetting for one benchmark run, applying any explicit named or parameter overrides."""
     active = resolve_sampler(canvas_sampler(canvas) if sampler is None else sampler, sampler_name)
     if steps is not None:
-        active = replace(active, steps=steps)
+        active = active.with_updates(steps=steps)
     if temperature is not None:
-        active = replace(active, temperature=temperature)
+        active = active.with_updates(temperature=temperature)
     return active
 
 
@@ -702,8 +700,7 @@ def _cached_sampler_setting(result: dict[str, Any], expected_sampler: SamplerSet
         has_start = expected_sampler.start_token
     else:
         has_start = False
-    return replace(
-        SHARED_SAMPLER,
+    return SHARED_SAMPLER.with_updates(
         steps=result.get('steps', SHARED_SAMPLER.steps),
         temperature=result.get('temperature', SHARED_SAMPLER.temperature),
         right_shift=result.get('family') in SHIFTED,

@@ -5,7 +5,6 @@ original run seed. Results are separate from the completed temperature campaign.
 """
 import argparse
 from contextlib import contextmanager
-from dataclasses import asdict
 import importlib.metadata
 import json
 import os
@@ -39,7 +38,7 @@ class BaselineEngine(BattleEngine):
 
 def run_baseline(config, output, engine, inputs, source_sha256):
     ref = engine.diversity_reference
-    manifest = json.loads(json.dumps(dict(protocol="diversity-baseline-v1", config=asdict(config),
+    manifest = json.loads(json.dumps(dict(protocol="diversity-baseline-v1", config=config.model_dump(),
         inputs=inputs, source_campaign_sha256=source_sha256, opponents=engine.opponents,
         reference=dict(metadata=ref.metadata, normalized_records=ref.snapshot),
         generator_refit_steps=0,
@@ -189,7 +188,7 @@ def main():
     settings["ports"] = tuple(int(x) for x in args.ports.split(","))
     settings["seeds"] = tuple(settings["seeds"])
     config = Config(**settings)
-    config.validate()
+    config.validate_config()
     reference, _ = load_reference(args.training_manifest, settings, data["manifest"]["inputs"])
     # All historical non-source inputs, including opponents and battle policy,
     # must match; code changes are fingerprinted explicitly in the new output.

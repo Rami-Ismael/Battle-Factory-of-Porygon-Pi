@@ -685,7 +685,8 @@ def _check_controls(con, pilot, out_dir, *, pilot_dir=FPM.PILOT_DIR, run_smoke=T
                 for t in meta[:2]
             ]
             runner = RMR.RustMatchupRunner(
-                "rust_foulplay_det", samples=1, iterations=30000, workers=2, evidence=sdir / "evidence"
+                "rust_foulplay_det", samples=1, iterations=30000, workers=2, evidence=sdir / "evidence",
+                preview_leads_first=False, lazy_expand=False,
             )
             spid = runner.register(scon)
             ran = MDB.ensure(scon, spid, ids, ids, 2, seed=SEED, runner=runner, note="issue 474 smoke")
@@ -871,6 +872,8 @@ def battle_fp_all(con, ds, *, out_dir=DEFAULT_OUT, workers=8, chunk=32, allow_ot
         workers=workers,
         evidence_root=Path(out_dir) / "evidence",
         allow_errors=False,
+        preview_leads_first=False,
+        lazy_expand=False,
     )
     pid = runner.register(con)
     if not allow_other_policy and pid != FP_POLICY:

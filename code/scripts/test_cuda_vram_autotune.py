@@ -189,9 +189,18 @@ class CudaVramAutotuneTest(unittest.TestCase):
 
         adapter = FakeCudaMemoryAdapter(gpu_name='Tesla T4', total_bytes=16 * gib, peak_for_tag=_peaks)
         knobs = [
-            vram_tune.BatchKnob('micro_batch', 8, tuple(vram_tune.exact_divisors(128)), _tag_workload(adapter, 'micro_batch')),
-            vram_tune.BatchKnob('val_batch', 32, tuple(vram_tune.eval_batch_ladder(32, 256)), _tag_workload(adapter, 'val_batch')),
-            vram_tune.BatchKnob('legality_batch', 16, tuple(vram_tune.eval_batch_ladder(16, 64)), _tag_workload(adapter, 'legality_batch')),
+            vram_tune.BatchKnob(
+                name='micro_batch', base=8, candidates=tuple(vram_tune.exact_divisors(128)),
+                workload=_tag_workload(adapter, 'micro_batch'),
+            ),
+            vram_tune.BatchKnob(
+                name='val_batch', base=32, candidates=tuple(vram_tune.eval_batch_ladder(32, 256)),
+                workload=_tag_workload(adapter, 'val_batch'),
+            ),
+            vram_tune.BatchKnob(
+                name='legality_batch', base=16, candidates=tuple(vram_tune.eval_batch_ladder(16, 64)),
+                workload=_tag_workload(adapter, 'legality_batch'),
+            ),
         ]
         report = vram_tune.autotune_cuda_batches(knobs, target_vram_frac=0.85, adapter=adapter)
         rec = report.to_receipt_dict()
@@ -204,7 +213,10 @@ class CudaVramAutotuneTest(unittest.TestCase):
 
         oom_adapter = FakeCudaMemoryAdapter(gpu_name='Tesla T4', total_bytes=16 * gib, peak_for_tag=lambda _t: None)
         oom_knobs = [
-            vram_tune.BatchKnob('micro_batch', 8, (1, 2, 4, 8), _tag_workload(oom_adapter, 'micro_batch')),
+            vram_tune.BatchKnob(
+                name='micro_batch', base=8, candidates=(1, 2, 4, 8),
+                workload=_tag_workload(oom_adapter, 'micro_batch'),
+            ),
         ]
         with self.assertRaises(RuntimeError):
             vram_tune.autotune_cuda_batches(oom_knobs, target_vram_frac=0.85, adapter=oom_adapter)
@@ -217,8 +229,11 @@ class CudaVramAutotuneTest(unittest.TestCase):
             peak_for_tag=lambda tag: (int(tag[1] * 0.2 * gib), int(tag[1] * 0.2 * gib)),
         )
         knobs = [
-            vram_tune.BatchKnob('micro_batch', 32, (16, 32, 64), workload=None, tune=False),
-            vram_tune.BatchKnob('val_batch', 16, (16, 32, 64), workload=_tag_workload(adapter, 'val_batch'), tune=True),
+            vram_tune.BatchKnob(name='micro_batch', base=32, candidates=(16, 32, 64), workload=None, tune=False),
+            vram_tune.BatchKnob(
+                name='val_batch', base=16, candidates=(16, 32, 64),
+                workload=_tag_workload(adapter, 'val_batch'), tune=True,
+            ),
         ]
         report = vram_tune.autotune_cuda_batches(knobs, target_vram_frac=0.85, adapter=adapter)
         self.assertEqual(report.batch_for('micro_batch'), 32)

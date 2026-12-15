@@ -54,9 +54,9 @@ class ColabTransportTests(unittest.TestCase):
 
     def test_wait_for_free_slot_fails_closed_on_cli_error(self) -> None:
         responses = [
-            ct.CliResult(('sessions',), 1, '', 'transient network error'),
-            ct.CliResult(('sessions',), 0, '[a] L4\n[b] L4\n', ''),
-            ct.CliResult(('sessions',), 0, '[a] L4\n', ''),
+            ct.CliResult(argv=('sessions',), returncode=1, stdout='', stderr='transient network error'),
+            ct.CliResult(argv=('sessions',), returncode=0, stdout='[a] L4\n[b] L4\n', stderr=''),
+            ct.CliResult(argv=('sessions',), returncode=0, stdout='[a] L4\n', stderr=''),
         ]
         idx = {'n': 0}
 
@@ -197,8 +197,8 @@ class ColabTransportTests(unittest.TestCase):
 
             def _chunk_ok(args, **_kw):
                 if args[0] == 'exec' and 'UPLOAD_OK' in (_kw.get('stdin_text') or ''):
-                    return ct.CliResult(tuple(args), 0, f'UPLOAD_OK {len(big_bytes)}\n', '')
-                return ct.CliResult(tuple(args), 0, '', '')
+                    return ct.CliResult(argv=tuple(args), returncode=0, stdout=f'UPLOAD_OK {len(big_bytes)}\n', stderr='')
+                return ct.CliResult(argv=tuple(args), returncode=0, stdout='', stderr='')
 
             cli_big = ct.FakeColabCli(_chunk_ok)
             vm_big = ct.ColabSession('s1', cli_big)
@@ -206,7 +206,7 @@ class ColabTransportTests(unittest.TestCase):
             # 1 mkdir + 3 part uploads + 1 reassembly = 5 calls
             self.assertEqual([c.argv[0] for c in cli_big.calls], ['exec', 'upload', 'upload', 'upload', 'exec'])
 
-            cli_bad = ct.FakeColabCli(lambda args, **_kw: ct.CliResult(tuple(args), 0, '', ''))
+            cli_bad = ct.FakeColabCli(lambda args, **_kw: ct.CliResult(argv=tuple(args), returncode=0, stdout='', stderr=''))
             vm_bad = ct.ColabSession('s1', cli_bad)
             with self.assertRaises(ct.ColabTransferError):
                 vm_bad.upload(big, '/content/big.bin', chunk_bytes=1024)
@@ -257,7 +257,7 @@ class ColabTransportTests(unittest.TestCase):
 
             def _partial_fail(args, **_kw):
                 Path(args[4]).write_bytes(b'par')
-                return ct.CliResult(tuple(args), 1, '', 'interrupted')
+                return ct.CliResult(argv=tuple(args), returncode=1, stdout='', stderr='interrupted')
 
             vm_fail = ct.ColabSession('s1', ct.FakeColabCli(_partial_fail))
             self.assertFalse(vm_fail.download('/content/best.pt', best, required=False))
@@ -266,7 +266,7 @@ class ColabTransportTests(unittest.TestCase):
 
             def _empty_ok(args, **_kw):
                 Path(args[4]).write_bytes(b'')
-                return ct.CliResult(tuple(args), 0, '', '')
+                return ct.CliResult(argv=tuple(args), returncode=0, stdout='', stderr='')
 
             vm_empty = ct.ColabSession('s1', ct.FakeColabCli(_empty_ok))
             with self.assertRaises(ct.ColabTransferError):
@@ -313,18 +313,18 @@ class ColabTransportTests(unittest.TestCase):
 
             # launch_detached raises if remote output contains neither LAUNCHED_PID nor ALREADY_RUNNING.
             vm_garbled = ct.ColabSession(
-                's1', ct.FakeColabCli(lambda a, **_kw: ct.CliResult(tuple(a), 0, 'unexpected banner only\n', '')),
+                's1', ct.FakeColabCli(lambda a, **_kw: ct.CliResult(argv=tuple(a), returncode=0, stdout='unexpected banner only\n', stderr='')),
             )
             with self.assertRaises(RuntimeError):
                 vm_garbled.launch_detached(['echo', 'hi'], log_path='/tmp/x.log', cwd='/tmp')
 
     def test_wait_pid_done_failure_cap_timeout_and_local_probe(self) -> None:
         # 1) DONE returns immediately after one poll.
-        vm_done = ct.ColabSession('s1', ct.FakeColabCli(lambda a, **_kw: ct.CliResult(tuple(a), 0, 'DONE ok\n', '')))
+        vm_done = ct.ColabSession('s1', ct.FakeColabCli(lambda a, **_kw: ct.CliResult(argv=tuple(a), returncode=0, stdout='DONE ok\n', stderr='')))
         vm_done.wait_pid('123', log_path='/tmp/x.log', label='job', poll_sec=0, sleep=lambda _s: None)
 
         # 2) 3 consecutive failures raise RuntimeError when max_failures=3.
-        cli_err = ct.FakeColabCli(lambda a, **_kw: ct.CliResult(tuple(a), 1, '', 'gone'))
+        cli_err = ct.FakeColabCli(lambda a, **_kw: ct.CliResult(argv=tuple(a), returncode=1, stdout='', stderr='gone'))
         vm_err = ct.ColabSession('s1', cli_err)
         with self.assertRaises(RuntimeError):
             vm_err.wait_pid('123', log_path='/tmp/x.log', label='job', poll_sec=0, max_failures=3, sleep=lambda _s: None)
@@ -351,7 +351,7 @@ class ColabTransportTests(unittest.TestCase):
 
     def test_provision_reuse_fallback_and_exhaustion(self) -> None:
         # 1) Existing session is reused with zero `new` calls.
-        cli_reuse = ct.FakeColabCli(lambda a, **_kw: ct.CliResult(tuple(a), 0, '[s1] active\n', ''))
+        cli_reuse = ct.FakeColabCli(lambda a, **_kw: ct.CliResult(argv=tuple(a), returncode=0, stdout='[s1] active\n', stderr=''))
         vm_reuse = ct.ColabSession('s1', cli_reuse)
         pr = vm_reuse.provision(['L4', 'A100'])
         self.assertEqual(pr, ct.ProvisionResult(gpu=None, reused=True))
@@ -360,17 +360,17 @@ class ColabTransportTests(unittest.TestCase):
         # 2) L4 refusal followed by A100 success returns gpu='A100'.
         def _fallback(args, **_kw):
             if args[0] == 'status':
-                return ct.CliResult(tuple(args), 1, '', 'session not found')
+                return ct.CliResult(argv=tuple(args), returncode=1, stdout='', stderr='session not found')
             if args[0] == 'new' and 'L4' in args:
-                return ct.CliResult(tuple(args), 1, '', 'L4 quota exhausted')
-            return ct.CliResult(tuple(args), 0, 'ok\n', '')
+                return ct.CliResult(argv=tuple(args), returncode=1, stdout='', stderr='L4 quota exhausted')
+            return ct.CliResult(argv=tuple(args), returncode=0, stdout='ok\n', stderr='')
 
         vm_fb = ct.ColabSession('s1', ct.FakeColabCli(_fallback))
         self.assertEqual(vm_fb.provision(['L4', 'A100']), ct.ProvisionResult(gpu='A100', reused=False))
 
         # 3) All GPUs refuse -> ColabCommandError.
         def _all_fail(args, **_kw):
-            return ct.CliResult(tuple(args), 1, '', 'unavailable')
+            return ct.CliResult(argv=tuple(args), returncode=1, stdout='', stderr='unavailable')
 
         vm_fail = ct.ColabSession('s1', ct.FakeColabCli(_all_fail))
         with self.assertRaises(ct.ColabCommandError):
@@ -378,7 +378,7 @@ class ColabTransportTests(unittest.TestCase):
 
         # 4) Timed-out `status` fails closed (raises ColabCommandError) and never issues `new`.
         cli_timeout = ct.FakeColabCli(
-            lambda a, **_kw: ct.CliResult(tuple(a), ct.TIMEOUT_RETURNCODE, '', 'timeout', timed_out=True),
+            lambda a, **_kw: ct.CliResult(argv=tuple(a), returncode=ct.TIMEOUT_RETURNCODE, stdout='', stderr='timeout', timed_out=True),
         )
         vm_timeout = ct.ColabSession('s1', cli_timeout)
         with self.assertRaises(ct.ColabCommandError):
@@ -397,7 +397,7 @@ class ColabTransportTests(unittest.TestCase):
 
             def _fake_runner(argv: list[str]) -> ct.CliResult:
                 invoked.append(argv)
-                return ct.CliResult(tuple(argv), 0, 'Syncing run\nView run https://wandb.ai/x\n', '')
+                return ct.CliResult(argv=tuple(argv), returncode=0, stdout='Syncing run\nView run https://wandb.ai/x\n', stderr='')
 
             synced = ct.sync_offline_wandb([run_a, link_a], wandb_bin='/fake/wandb', runner=_fake_runner)
             self.assertEqual(len(synced), 1)
@@ -413,11 +413,11 @@ class ColabTransportTests(unittest.TestCase):
             # pull_offline_wandb downloads remote .wandb files into local_root/<run_dir>/.
             def _wb_cli(args, **_kw):
                 if args[0] == 'exec':
-                    return ct.CliResult(tuple(args), 0, '/content/outputs/wandb/offline-run-9/run-9.wandb\n', '')
+                    return ct.CliResult(argv=tuple(args), returncode=0, stdout='/content/outputs/wandb/offline-run-9/run-9.wandb\n', stderr='')
                 if args[0] == 'download':
                     Path(args[4]).write_bytes(b'wandb-binary-data')
-                    return ct.CliResult(tuple(args), 0, '', '')
-                return ct.CliResult(tuple(args), 0, '', '')
+                    return ct.CliResult(argv=tuple(args), returncode=0, stdout='', stderr='')
+                return ct.CliResult(argv=tuple(args), returncode=0, stdout='', stderr='')
 
             vm = ct.ColabSession('s1', ct.FakeColabCli(_wb_cli))
             local_wb = root / 'wb_local'

@@ -1,7 +1,7 @@
 """Jev, TypeSafe AI's decision model, behind the jev_fill.Chooser interface.
 
 JevChooser sends each request through TypeSafe's own SDK (typesafe-sdk 0.7.5, MIT,
-github.com/typesafe-ai/typesafe-sdk-python) and returns plain Answer dicts, so the fill loop
+github.com/typesafe-ai/typesafe-sdk-python) and returns Answer models, so the fill loop
 cannot tell it from FakeChooser. The model, address and option limit are settings: a later run
 could point the same code at another decision model that copies TypeSafe's request shape.
 
@@ -47,9 +47,9 @@ class OutOfCredits(RuntimeError):
 
 def sdk_question(question: jev_fill.Question) -> Choice | Score:
     """A Choice, or a Score whose criteria are its levels keyed "0", "1", ... in order."""
-    if question['type'] == 'score':
-        return Score(instructions=question['instructions'], criteria=list(question['criteria'].values()))
-    return Choice(instructions=question['instructions'], criteria=question['criteria'])
+    if question.type == 'score':
+        return Score(instructions=question.instructions, criteria=list(question.criteria.values()))
+    return Choice(instructions=question.instructions, criteria=question.criteria)
 
 
 class JevChooser:
@@ -64,8 +64,8 @@ class JevChooser:
 
     def choose(self, state: dict[str, Any], questions: dict[str, jev_fill.Question]) -> dict[str, jev_fill.Answer]:
         for name, question in questions.items():
-            if len(question['criteria']) > self.option_limit:
-                raise jev_fill.QuestionTooLarge(f'{name}: {len(question["criteria"])} options, over {self.option_limit}')
+            if len(question.criteria) > self.option_limit:
+                raise jev_fill.QuestionTooLarge(f'{name}: {len(question.criteria)} options, over {self.option_limit}')
         started = time.monotonic()
         sdk_questions = {n: sdk_question(q) for n, q in questions.items()}
         try:
@@ -76,18 +76,26 @@ class JevChooser:
             raise jev_fill.TransportError(f'{type(error).__name__}: {error}') from error
         answers: dict[str, jev_fill.Answer] = {}
         for name, question in questions.items():
-            if question['type'] == 'score':
+            if question.type == 'score':
                 if name not in response.scores:
                     raise ValueError(f'{name}: Jev returned no Score answer')
                 s = response.scores[name]
                 levels = {str(k): v for k, v in s.probabilities.items()}
-                answers[name] = {'choice': max(levels, key=levels.__getitem__), 'confidence': s.confidence,
-                                 'probabilities': levels, 'score': s.score}
+                answers[name] = jev_fill.Answer(
+                    choice=max(levels, key=levels.__getitem__),
+                    confidence=s.confidence,
+                    probabilities=levels,
+                    score=s.score,
+                )
                 continue
             if name not in response.choices:
                 raise ValueError(f'{name}: Jev returned no Choice answer')
             a = response.choices[name]
-            answers[name] = {'choice': a.choice, 'confidence': a.confidence, 'probabilities': dict(a.probabilities)}
+            answers[name] = jev_fill.Answer(
+                choice=a.choice,
+                confidence=a.confidence,
+                probabilities=dict(a.probabilities),
+            )
         usage = response.usage.model_dump() if response.usage else {}
         self.usage['calls'] += 1
         for key in ('input_tokens', 'output_tokens'):
@@ -99,9 +107,9 @@ class JevChooser:
                model: str, usage: dict[str, Any], seconds: float) -> None:
         q_log = {}
         for n, q in questions.items():
-            entry: dict[str, Any] = {'instructions': q['instructions'], 'options': list(q['criteria'])}
-            if any(isinstance(v, str) and v for v in q['criteria'].values()):
-                entry['criteria_sha1'] = {k: hashlib.sha1(str(v).encode()).hexdigest()[:10] for k, v in q['criteria'].items()}
+            entry: dict[str, Any] = {'instructions': q.instructions, 'options': list(q.criteria)}
+            if any(isinstance(v, str) and v for v in q.criteria.values()):
+                entry['criteria_sha1'] = {k: hashlib.sha1(str(v).encode()).hexdigest()[:10] for k, v in q.criteria.items()}
             q_log[n] = entry
         record: dict[str, Any] = {'time': time.strftime('%Y-%m-%dT%H:%M:%S'), 'model': model, 'seconds': round(seconds, 3),
                                   'usage': usage, 'asking_about': state.get('asking_about'), 'team': state.get('team'),
@@ -112,7 +120,7 @@ class JevChooser:
             record['project_sha1'] = hashlib.sha1(str(state['project']).encode()).hexdigest()[:12]
         self.log.parent.mkdir(parents=True, exist_ok=True)
         with self.log.open('a') as f:
-            f.write(json.dumps(record, ensure_ascii=False) + '\n')
+            f.write(json.dumps(record, ensure_ascii=False, default=jev_fill.json_default) + '\n')
 
     def dollars(self) -> float:
         return self.usage['input_tokens'] * PRICE_PER_MILLION_INPUT / 1_000_000

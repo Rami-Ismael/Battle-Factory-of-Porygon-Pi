@@ -1,12 +1,12 @@
 """Compare corpus-free uniform legal mutation schedules for No surrogate, random mutation (issue #645, map #497).
 
 Stages:
-  preflight  Verify 500 pilot teams (Foul Play policy 11 labels), 49 top-50 opponents, 8x8 bin edges, and that
-             the live engine, dex, spreads, agent and runtime hash to the battle policy (--policy-id, default 13;
+  preflight  Verify 500 pilot teams (Foul Play policy 15 labels), 49 top-50 opponents, 8x8 bin edges, and that
+             the live engine, dex, spreads, agent and runtime hash to the battle policy (--policy-id, default 15;
              looked up, never inserted).
   prescreen  Battle-free 5-seed x 10-round x 32-child screen across the 13 schedule variants, scored by the
-             species-bound ridge surrogate fitted on the policy-11 pilot labels.
-  battle     Resumable real Foul Play (policy_id=11) 10x32 runs for shortlisted schedules (1 battle/opponent).
+             species-bound ridge surrogate fitted on the pilot labels.
+  battle     Resumable real Foul Play (default policy_id=15) 10x32 runs for shortlisted schedules (1 battle/opponent).
   verify     4-battle fresh deep evaluation of each shortlisted run's top-8 distinct discovered line-ups.
   figures    Render interactive ECharts HTML figures (pre-screen and/or real Foul Play results).
 
@@ -28,7 +28,7 @@ import os
 import sys
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -45,8 +45,8 @@ import matchup_db as MDB
 import showdown_validator as SV
 import uniform_legal_mutation as ULM
 
-# Same 500 pilot teams as foul_play_label_pilot_447, re-battled under policy 11 (#646).
-PILOT_DIR = Path(os.environ.get("FP_PILOT_OUT", Path.home() / "vgc-data" / "foul_play_label_pilot_p11"))
+# Same 500 pilot teams as foul_play_label_pilot_447, re-battled under policy 15 (#712).
+PILOT_DIR = Path(os.environ.get("FP_PILOT_OUT", Path.home() / "vgc-data" / "foul_play_label_pilot_p15"))
 OUT_DIR = Path(os.environ.get("NOSURR_645_OUT", Path.home() / "vgc-data" / "nosurr_schedule_645"))
 GRID_SIZE = 8
 N_ROUNDS = 10
@@ -54,10 +54,11 @@ CHILDREN_PER_ROUND = 32
 ELITE_CUT = 0.500
 VERIFY_TOPK = 8
 VERIFY_PER_CELL = 4
-DEFAULT_BATTLE_POLICY_ID = 13  # owner 2026-12-10: PR #651 engine + early stop, 1.4-1.6x faster than policy 11
-# Policies whose battles are identical, so their labels can seed the same archive: policy 13 matched
-# policy 11's winner, turn count and decision count on all 980 same-seed battles (2026-12-10).
-INTERCHANGEABLE_POLICIES = frozenset({11, 13})
+DEFAULT_BATTLE_POLICY_ID = 15  # #712: 10,000 turns, leads-first 2,500+500, lazy node expansion, early stop
+# Policy groups whose battles are identical within a group (never mixed across groups):
+# - {11, 13}: historical 30,000-iteration eager search (matched on 980 same-seed battles, 2026-12-10)
+# - {15}: #712 fastest verified default stack (10k turns, leads-first preview, lazy expand, early stop)
+INTERCHANGEABLE_POLICY_GROUPS = (frozenset({11, 13}), frozenset({15}))
 
 NATURE_MODS = {
     "adamant": ("Atk", "SpA"), "bold": ("Def", "Atk"), "brave": ("Atk", "Spe"),
@@ -70,8 +71,9 @@ NATURE_MODS = {
 }
 
 
-@dataclass(frozen=True)
-class PrescreenArm:
+class PrescreenArm(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     arm_id: str
     schedule_id: str
     reader_name: str
@@ -80,19 +82,19 @@ class PrescreenArm:
 
 
 PRESCREEN_ARMS: tuple[PrescreenArm, ...] = (
-    PrescreenArm("nosurr_sched_fixed1", "nosurr_sched_fixed1", "Fixed single atomic edit (k=1)", {}, "#2563eb"),
-    PrescreenArm("nosurr_sched_geom05", "nosurr_sched_geom05", "Geometric-k atomic edits (mean 2.0)", {"mean_k": 2.0}, "#0f766e"),
-    PrescreenArm("nosurr_sched_frac_p005", "nosurr_sched_frac", "Per-field masking fraction (p=0.05)", {"mask_prob": 0.05}, "#7c3aed"),
-    PrescreenArm("nosurr_sched_frac_p015", "nosurr_sched_frac", "Per-field masking fraction (p=0.15)", {"mask_prob": 0.15}, "#9333ea"),
-    PrescreenArm("nosurr_sched_frac_p030", "nosurr_sched_frac", "Per-field masking fraction (p=0.30)", {"mask_prob": 0.30}, "#c026d3"),
-    PrescreenArm("nosurr_sched_anneal_geom", "nosurr_sched_anneal", "Annealed coarse-to-fine (Geom 4.0->1.0)", {"mode": "geom", "start_mean_k": 4.0, "end_mean_k": 1.0}, "#ea580c"),
-    PrescreenArm("nosurr_sched_anneal_frac", "nosurr_sched_anneal", "Annealed coarse-to-fine (Mask 0.30->0.05)", {"mode": "frac", "start_prob": 0.30, "end_prob": 0.05}, "#f97316"),
-    PrescreenArm("nosurr_sched_adapt_r10", "nosurr_sched_adapt", "Global archive-adaptive (target 10%)", {"target_rate": 0.10}, "#dc2626"),
-    PrescreenArm("nosurr_sched_adapt_r20", "nosurr_sched_adapt", "Global archive-adaptive (target 20%)", {"target_rate": 0.20}, "#ef4444"),
-    PrescreenArm("nosurr_sched_cell_age_det", "nosurr_sched_cell_age", "Per-cell stagnation (det k=1->4)", {"mode": "deterministic", "step_threshold": 2, "max_k": 4}, "#ca8a04"),
-    PrescreenArm("nosurr_sched_cell_age_geom", "nosurr_sched_cell_age", "Per-cell stagnation (Geom 1->4)", {"mode": "geom", "step_threshold": 2, "max_k": 4}, "#eab308"),
-    PrescreenArm("nosurr_sched_macro_micro_k1", "nosurr_sched_macro_micro", "Macro-to-micro operator weights (k=1)", {"step_mode": "fixed1"}, "#16a34a"),
-    PrescreenArm("nosurr_sched_macro_micro_geom", "nosurr_sched_macro_micro", "Macro-to-micro operator weights (Geom 2.0)", {"step_mode": "geom", "mean_k": 2.0}, "#15803d"),
+    PrescreenArm(arm_id="nosurr_sched_fixed1", schedule_id="nosurr_sched_fixed1", reader_name="Fixed single atomic edit (k=1)", params={}, color="#2563eb"),
+    PrescreenArm(arm_id="nosurr_sched_geom05", schedule_id="nosurr_sched_geom05", reader_name="Geometric-k atomic edits (mean 2.0)", params={"mean_k": 2.0}, color="#0f766e"),
+    PrescreenArm(arm_id="nosurr_sched_frac_p005", schedule_id="nosurr_sched_frac", reader_name="Per-field masking fraction (p=0.05)", params={"mask_prob": 0.05}, color="#7c3aed"),
+    PrescreenArm(arm_id="nosurr_sched_frac_p015", schedule_id="nosurr_sched_frac", reader_name="Per-field masking fraction (p=0.15)", params={"mask_prob": 0.15}, color="#9333ea"),
+    PrescreenArm(arm_id="nosurr_sched_frac_p030", schedule_id="nosurr_sched_frac", reader_name="Per-field masking fraction (p=0.30)", params={"mask_prob": 0.30}, color="#c026d3"),
+    PrescreenArm(arm_id="nosurr_sched_anneal_geom", schedule_id="nosurr_sched_anneal", reader_name="Annealed coarse-to-fine (Geom 4.0->1.0)", params={"mode": "geom", "start_mean_k": 4.0, "end_mean_k": 1.0}, color="#ea580c"),
+    PrescreenArm(arm_id="nosurr_sched_anneal_frac", schedule_id="nosurr_sched_anneal", reader_name="Annealed coarse-to-fine (Mask 0.30->0.05)", params={"mode": "frac", "start_prob": 0.30, "end_prob": 0.05}, color="#f97316"),
+    PrescreenArm(arm_id="nosurr_sched_adapt_r10", schedule_id="nosurr_sched_adapt", reader_name="Global archive-adaptive (target 10%)", params={"target_rate": 0.10}, color="#dc2626"),
+    PrescreenArm(arm_id="nosurr_sched_adapt_r20", schedule_id="nosurr_sched_adapt", reader_name="Global archive-adaptive (target 20%)", params={"target_rate": 0.20}, color="#ef4444"),
+    PrescreenArm(arm_id="nosurr_sched_cell_age_det", schedule_id="nosurr_sched_cell_age", reader_name="Per-cell stagnation (det k=1->4)", params={"mode": "deterministic", "step_threshold": 2, "max_k": 4}, color="#ca8a04"),
+    PrescreenArm(arm_id="nosurr_sched_cell_age_geom", schedule_id="nosurr_sched_cell_age", reader_name="Per-cell stagnation (Geom 1->4)", params={"mode": "geom", "step_threshold": 2, "max_k": 4}, color="#eab308"),
+    PrescreenArm(arm_id="nosurr_sched_macro_micro_k1", schedule_id="nosurr_sched_macro_micro", reader_name="Macro-to-micro operator weights (k=1)", params={"step_mode": "fixed1"}, color="#16a34a"),
+    PrescreenArm(arm_id="nosurr_sched_macro_micro_geom", schedule_id="nosurr_sched_macro_micro", reader_name="Macro-to-micro operator weights (Geom 2.0)", params={"step_mode": "geom", "mean_k": 2.0}, color="#15803d"),
 )
 ARM_BY_ID = {a.arm_id: a for a in PRESCREEN_ARMS}
 
@@ -320,10 +322,9 @@ def round0_setup(
 
 
 def shared_policy_id(con, runner) -> int | None:
-    """policy_id whose hashes match the runner's live engine, dex, spreads, agent and runtime, looked up
+    """policy_id whose hashes and search options match the runner's live inputs, looked up
     in the shared database without inserting a row; None when no row matches."""
-    import rust_matchup_runner as R
-    row, sim = R.policy_strings(runner.policy, runner.iterations, runner.samples, runner.preflight())
+    row, sim = runner.policy_strings()
     hit = con.execute(
         "SELECT policy_id FROM policy WHERE row_policy = ? AND col_policy = ? AND simulator = ?", (row, row, sim)
     ).fetchone()
@@ -397,9 +398,9 @@ def load_pilot_dataset(con, pilot_dir: Path = PILOT_DIR) -> dict[str, Any]:
     saved = json.loads((pilot_dir / "pilot_teams.json").read_text())
     # One policy id, or several that play identical battles ("11,13" for the 1,000-team set).
     policy_ids = sorted({int(x) for x in (pilot_dir / "policy_id").read_text().strip().split(",") if x.strip()})
-    if not set(policy_ids) <= INTERCHANGEABLE_POLICIES:
-        raise SystemExit(f"pilot labels in {pilot_dir} are policies {policy_ids}; the archive incumbents must be "
-                         f"scored by a policy that plays the same battles as the children {sorted(INTERCHANGEABLE_POLICIES)}")
+    if not any(set(policy_ids) <= group for group in INTERCHANGEABLE_POLICY_GROUPS):
+        raise SystemExit(f"pilot labels in {pilot_dir} are policies {policy_ids}; the archive incumbents must come "
+                         f"from one consistent policy group ({[sorted(g) for g in INTERCHANGEABLE_POLICY_GROUPS]})")
     policy_id = policy_ids[0] if len(policy_ids) == 1 else ",".join(map(str, policy_ids))
     team_ids = [int(t) for t in saved["team_ids"]]
     top50 = {
@@ -669,11 +670,10 @@ def cmd_preflight(args: argparse.Namespace) -> None:
     s0 = archive_summary(arch0, pilot["known_lineups"])
     unknown_sp = {ULM.norm(slot["species"]) for t in pilot["teams"] for slot in t if ULM.norm(slot["species"]) not in tables.moves_of}
 
-    import rust_matchup_runner as R
     pid = None
     rust_err = None
     try:
-        runner = R.RustMatchupRunner("rust_foulplay_det", samples=1, iterations=30000, workers=1)
+        runner = _make_runner(1, None, args=args, allow_errors=False)
         pid = shared_policy_id(con, runner)
     except FileNotFoundError as exc:
         rust_err = str(exc)
@@ -1151,12 +1151,23 @@ def battle_ckpt_path(out_dir: Path, arm_id: str, seed: int, args: argparse.Names
     return out_dir / f"battle_{arm_id}_{suffix}_r{args.rounds}x{args.children_per_round}_s{seed}.json"
 
 
-def _make_runner(workers: int, evidence_root: Path):
+def _make_runner(workers: int, evidence_root: Path | None, *, args: argparse.Namespace | None = None,
+                 allow_errors: bool = True):
     import rust_matchup_runner as R
-    return R.RustMatchupRunner(
-        "rust_foulplay_det", samples=1, iterations=30000, workers=workers, evidence_root=evidence_root,
-        allow_errors=True,  # failed battles are replayed by ensure_complete instead of killing the run
-    )
+    kw: dict[str, Any] = {
+        "samples": 1,
+        "workers": workers,
+        "evidence_root": evidence_root,
+        "allow_errors": allow_errors,
+    }
+    if args is not None:
+        if getattr(args, "iterations", None) is not None:
+            kw["iterations"] = args.iterations
+        if getattr(args, "preview_leads_first", None) is not None:
+            kw["preview_leads_first"] = args.preview_leads_first
+        if getattr(args, "lazy_expand", None) is not None:
+            kw["lazy_expand"] = args.lazy_expand
+    return R.RustMatchupRunner("rust_foulplay_det", **kw)
 
 
 def cmd_battle(args: argparse.Namespace) -> None:
@@ -1166,7 +1177,7 @@ def cmd_battle(args: argparse.Namespace) -> None:
     out_dir = Path(args.out_dir)
     ev_root = out_dir / "evidence"
     ev_root.mkdir(parents=True, exist_ok=True)
-    runner = _make_runner(args.workers, ev_root)
+    runner = _make_runner(args.workers, ev_root, args=args)
     require_policy(con, runner, args.policy_id, "battle")
     pid = args.policy_id
 
@@ -1367,7 +1378,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
         meta_map[int(vtid)] = float(wt)
     meta_ids = sorted(meta_map.keys())
 
-    runner = _make_runner(args.workers, ev_root)
+    runner = _make_runner(args.workers, ev_root, args=args)
     results: dict[str, Any] = {}
     for data in runs:
         if int(data["policy_id"]) != args.policy_id:
@@ -1535,7 +1546,8 @@ def _write_battle_figures(runs: list[dict[str, Any]], verify: dict[str, Any], fi
         opt,
         fig_dir / f"foulplay_trajectories_{suffix}.html",
         title="Real Foul Play battles: archive QD-score gain of the shortlisted mutation schedules",
-        subtitle=(f"Foul Play deterministic search, 30,000 iterations | 8×8 archive seeded from "
+        subtitle=(f"Foul Play deterministic argmax (policy {first.get('policy_id', DEFAULT_BATTLE_POLICY_ID)}) | "
+                  f"8×8 archive seeded from "
                   f"{first.get('start_teams', 500)} {'random legal' if first.get('start') == 'random' else 'pilot'} teams | "
                   f"{first['rounds_planned']} rounds × {first['children_per_round']} children, "
                   f"1 battle per top-50 meta team"),
@@ -1695,7 +1707,7 @@ def cmd_label_teams(args: argparse.Namespace) -> None:
     print(f"[label] {len(sel)} teams {counts}", flush=True)
 
     con = MDB.connect()
-    runner = _make_runner(args.workers, out / "evidence")
+    runner = _make_runner(args.workers, out / "evidence", args=args)
     require_policy(con, runner, args.policy_id, "label-teams")
     top50 = load_top50(con)
     meta_ids = sorted(top50)
@@ -1802,7 +1814,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--start-teams", type=int, default=500, help="number of random starting teams (--start random)")
     ap.add_argument("--start-seed", type=int, default=447, help="seed for the random starting teams (--start random)")
     ap.add_argument("--policy-id", type=int, default=DEFAULT_BATTLE_POLICY_ID,
-                    help="Foul Play policy the battles must hash to (11 or 13 play identical battles)")
+                    help="Foul Play policy the battles must hash to")
+    ap.add_argument("--iterations", type=int, default=None,
+                    help="Rust search iterations per turn (default: RustMatchupRunner default 10,000)")
+    ap.add_argument("--preview-leads-first", action=argparse.BooleanOptionalAction, default=None,
+                    help="leads-first Team Preview (default: RustMatchupRunner default, enabled)")
+    ap.add_argument("--lazy-expand", action=argparse.BooleanOptionalAction, default=None,
+                    help="lazy node expansion (default: RustMatchupRunner default, enabled)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("preflight")

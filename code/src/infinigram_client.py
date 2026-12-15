@@ -13,7 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -22,12 +22,13 @@ RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_SKIFF_DISJUNCTS = 4
 
 
-@dataclass(frozen=True)
-class IndexSpec:
+class IndexSpec(BaseModel):
     """Metadata and protocol settings for one hosted Infini-gram corpus index.
 
     `documented_corpus_size` records the index's documented size in tokens.
     """
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     index_id: str
     reader_name: str
@@ -83,9 +84,10 @@ INDEX_SPECS: dict[str, IndexSpec] = {
 }
 
 
-@dataclass(frozen=True)
-class TransportResponse:
+class TransportResponse(BaseModel):
     """Minimal HTTP response returned by a pluggable transport callable."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     status: int
     body: str

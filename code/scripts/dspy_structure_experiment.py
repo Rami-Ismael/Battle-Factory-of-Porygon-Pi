@@ -176,7 +176,7 @@ def run(args):
     for index in range(len(runs[0][2]['trials'])):
         order = list(runs)
         rng.shuffle(order)
-        jobs += [Job(folder, m, m['trials'][index]) for _, folder, m in order]
+        jobs += [Job(folder=folder, manifest=m, trial=m['trials'][index]) for _, folder, m in order]
     options = Options(initial=args.concurrency, maximum=args.max_concurrency,
                       min_interval=args.request_interval, max_attempts=args.max_attempts)
     return asyncio.run(generate(jobs, args.output, options, install_signals=True))

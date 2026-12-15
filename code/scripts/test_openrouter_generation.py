@@ -23,7 +23,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.jobs = [G.Job(self.root, {}, {'id': str(i)}) for i in range(8)]
+        self.jobs = [G.Job(folder=self.root, manifest={}, trial={'id': str(i)}) for i in range(8)]
         self.payload = patch.object(llm_completion, 'completion_payload', side_effect=lambda m, t: {'id': t['id']})
         self.payload.start()
         self.addCleanup(self.payload.stop)
@@ -40,7 +40,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def ok():
-        return G.Reply(200, {}, b'{"choices": []}')
+        return G.Reply(status=200, headers={}, body=b'{"choices": []}')
 
     async def test_overlapping_bounded_dispatch_and_resume(self):
         lock = threading.Lock()
@@ -84,7 +84,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
             calls.append((ident, time.monotonic()))
             counts[ident] += 1
             if ident == '0' and counts[ident] == 1:
-                return G.Reply(429, {'Retry-After': '.08'}, b'limited')
+                return G.Reply(status=429, headers={'Retry-After': '.08'}, body=b'limited')
             time.sleep(.005)
             return self.ok()
         result = await self.run_jobs(transport, jobs=self.jobs[:4])
@@ -94,7 +94,7 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(counts, {'0': 2, '1': 1, '2': 1, '3': 1})
         # Only a confirmed rejection is retried; exhaust without a pending marker.
         with self.assertRaisesRegex(RuntimeError, 'exhausted'):
-            await self.run_jobs(lambda *a: G.Reply(429, {'Retry-After': '0'}, b''),
+            await self.run_jobs(lambda *a: G.Reply(status=429, headers={'Retry-After': '0'}, body=b''),
                                 jobs=self.jobs[4:5], max_attempts=2)
         self.assertFalse(self.jobs[4].path.with_suffix('.pending').exists())
 
@@ -158,11 +158,11 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_http_unknown_outcome_and_definite_rejection(self):
         for index, status in enumerate([500, 408, 401]):
             with self.assertRaisesRegex(RuntimeError, str(status)):
-                await self.run_jobs(lambda *a: G.Reply(status, {}, b'error'), jobs=self.jobs[index:index+1])
+                await self.run_jobs(lambda *a: G.Reply(status=status, headers={}, body=b'error'), jobs=self.jobs[index:index+1])
             self.assertEqual(self.jobs[index].path.with_suffix('.pending').exists(), status != 401)
 
     async def test_malformed_response_saved_once(self):
-        await self.run_jobs(lambda *a: G.Reply(200, {}, b'not json'), jobs=self.jobs[:1])
+        await self.run_jobs(lambda *a: G.Reply(status=200, headers={}, body=b'not json'), jobs=self.jobs[:1])
         record = json.loads(self.jobs[0].path.read_text())
         self.assertEqual(record['raw_response'], 'not json')
         await self.run_jobs(lambda *a: self.fail('re-sent malformed response'), jobs=self.jobs[:1])

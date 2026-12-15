@@ -121,7 +121,7 @@ def run(args):
         order = list(runs)
         rng.shuffle(order)
         for _, folder, m in order:
-            jobs.append(Job(folder, m, m['trials'][index]))
+            jobs.append(Job(folder=folder, manifest=m, trial=m['trials'][index]))
     options = Options(initial=getattr(args, 'concurrency', 2), maximum=getattr(args, 'max_concurrency', 4),
                       min_interval=getattr(args, 'request_interval', 1.0),
                       max_attempts=getattr(args, 'max_attempts', 6))

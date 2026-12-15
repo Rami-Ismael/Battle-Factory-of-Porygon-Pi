@@ -30,7 +30,7 @@ import pstats
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, replace
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -79,9 +79,10 @@ _SYNC_SUBSTRINGS: tuple[str, ...] = (
 )
 
 
-@dataclass(frozen=True)
-class ProfileConfig:
+class ProfileConfig(BaseModel):
     """Repeatable configuration for Ettin MDLM diagnostic profiling."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     scale: str = '17m'
     init_mode: str = 'pretrained'
@@ -133,6 +134,10 @@ class ProfileConfig:
     top_n: int = 20
     smoke: bool = False
     seed: int = 0
+
+    def with_updates(self, **updates: Any) -> ProfileConfig:
+        """Return a new validated `ProfileConfig` with `updates` applied."""
+        return type(self).model_validate({**self.model_dump(), **updates})
 
 
 def _timed_block(device: torch.device, fn: Callable[[], Any]) -> tuple[Any, float, float | None]:
@@ -1135,7 +1140,7 @@ def _profile_checkpoint_phase(
         device,
         lambda: eckpt.save_ema_checkpoint(
             ema_path, ema_model, scale=cfg.scale, init_mode=cfg.init_mode, epoch=1, step=1,
-            best_epoch=1, best_val_loss=1.0, config=asdict(cfg),
+            best_epoch=1, best_val_loss=1.0, config=cfg.model_dump(),
             global_attn_every_n_layers=cfg.global_attn_every_n_layers,
         ),
     )
@@ -1172,14 +1177,15 @@ UNSAFE_BF16_REFERENCE_MODE = 'bf16_unsafe_reference'
 _COPY_OP_NAMES: frozenset[str] = frozenset({'aten::copy_', 'aten::to', 'aten::_to_copy'})
 
 
-@dataclass
-class UnsafeBf16Reference:
+class UnsafeBf16Reference(BaseModel):
     """`#620`'s "pure BF16 weights" arm, unchanged: bf16 weights, bf16 AdamW state, round to nearest (unsafe reference).
 
     `model.to(bfloat16)` casts parameters and floating buffers, `build_optimizer` keeps bf16 AdamW moments, the EMA
     is a bf16 `deepcopy`, and every update rounds to nearest. Kept only as the number the `#629` weights modes are
     timed against; not safe to train with. Same call surface as `ettin_mdlm_precision.WeightPrecision`.
     """
+
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
 
     model: torch.nn.Module
     optimizer: torch.optim.Optimizer
@@ -1960,7 +1966,7 @@ def _resolve_profile_batches(
         and ((explicit_auto is True) or (explicit_auto is None and device.type == 'cuda' and bool(omitted) and not cfg.smoke))
     )
     if not (should_auto and device.type == 'cuda'):
-        return replace(cfg, micro_batch=base_micro, val_batch=base_val, legality_batch=base_leg), None
+        return cfg.with_updates(micro_batch=base_micro, val_batch=base_val, legality_batch=base_leg), None
     tune_fields = tuple(omitted) if omitted else etrain.ALL_AUTOBATCH_FIELDS
     knobs = etrain.make_cuda_vram_knobs(
         model, batcher, train_x, train_w, val_x, val_w, objective=objective,
@@ -1973,8 +1979,7 @@ def _resolve_profile_batches(
         knobs, device=device, target_vram_frac=cfg.target_vram_frac, metadata={'global_batch': int(cfg.global_batch)},
     )
     tuned = report.to_receipt_dict()
-    updated = replace(
-        cfg,
+    updated = cfg.with_updates(
         micro_batch=report.batch_for('micro_batch'),
         val_batch=report.batch_for('val_batch'),
         legality_batch=report.batch_for('legality_batch'),
@@ -2227,7 +2232,7 @@ def _write_profile_receipt(
         },
         'vram_autotune': vram_autotune,
         'elapsed_seconds': round(time.perf_counter() - t_start, 2),
-        'config': asdict(cfg),
+        'config': cfg.model_dump(),
         'phases': phases_out,
         'train_sweep': train_sweep,
         'weights_mode_sweep': list(weights_mode_sweep or ()),

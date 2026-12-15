@@ -7,10 +7,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import jev_fill as J
 import jev_shuffle as S
 
-QUESTION = {'type': 'choice', 'instructions': 'Which move?', 'criteria': {m: {'power': 1} for m in
-            ['Aqua Jet', 'Brick Break', 'Crunch', 'Dig', 'Earthquake', 'Facade', 'Giga Impact', 'Hail']}}
+QUESTION = J.Question(type='choice', instructions='Which move?', criteria={m: {'power': 1} for m in
+           ['Aqua Jet', 'Brick Break', 'Crunch', 'Dig', 'Earthquake', 'Facade', 'Giga Impact', 'Hail']})
 Q = {'id': 'abc:team[0].moves[1]', 'grid': 'test', 'task_id': 'abc', 'source': 'MB1', 'path': 'team[0].moves[1]',
      'team': [], 'state': {'team': []}, 'question': QUESTION, 'main': 'Crunch'}
 
@@ -18,21 +19,21 @@ Q = {'id': 'abc:team[0].moves[1]', 'grid': 'test', 'task_id': 'abc', 'source': '
 class ShuffleTest(unittest.TestCase):
     def test_the_shuffle_keeps_every_option_and_only_reorders(self):
         _, qs = S.request(Q)
-        a, s = list(qs['alphabetical']['criteria']), list(qs['shuffled']['criteria'])
+        a, s = list(qs['alphabetical'].criteria), list(qs['shuffled'].criteria)
         self.assertEqual(a, sorted(a))
         self.assertEqual(sorted(s), a)
         self.assertNotEqual(s, a)
-        self.assertEqual(qs['shuffled']['criteria']['Dig'], QUESTION['criteria']['Dig'])
+        self.assertEqual(qs['shuffled'].criteria['Dig'], QUESTION.criteria['Dig'])
 
     def test_the_shuffle_is_seeded_by_question(self):
-        self.assertEqual(list(S.shuffled(QUESTION['criteria'], 'x')), list(S.shuffled(QUESTION['criteria'], 'x')))
-        self.assertNotEqual(list(S.shuffled(QUESTION['criteria'], 'x')), list(S.shuffled(QUESTION['criteria'], 'y')))
+        self.assertEqual(list(S.shuffled(QUESTION.criteria, 'x')), list(S.shuffled(QUESTION.criteria, 'x')))
+        self.assertNotEqual(list(S.shuffled(QUESTION.criteria, 'x')), list(S.shuffled(QUESTION.criteria, 'y')))
 
     def test_the_fakes_bracket_the_measurement(self):
         _, qs = S.request(Q)
         first, name = S.FirstOption().choose({}, qs), S.ByName().choose({}, qs)
-        self.assertNotEqual(first['alphabetical']['choice'], first['shuffled']['choice'])
-        self.assertEqual(name['alphabetical']['choice'], name['shuffled']['choice'])
+        self.assertNotEqual(first['alphabetical'].choice, first['shuffled'].choice)
+        self.assertEqual(name['alphabetical'].choice, name['shuffled'].choice)
 
     def test_an_answer_row_records_the_position_in_its_own_order(self):
         _, qs = S.request(Q)

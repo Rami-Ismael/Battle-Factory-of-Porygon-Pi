@@ -157,7 +157,7 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         labels[:, 1:7] = ids[:, 1:7]
         attn = torch.ones_like(ids)
         pad_mask = (labels != -100) & (ids == 0)
-        batch = edata.EttinBatch(ids, labels, attn, pad_mask)
+        batch = edata.EttinBatch(input_ids=ids, labels=labels, attention_mask=attn, slot_pad_mask=pad_mask)
         t = torch.tensor([0.5, 0.7])
         u = torch.full_like(ids, 0.1, dtype=torch.float32)
 
@@ -209,7 +209,9 @@ class EttinMdlmObjectiveTest(unittest.TestCase):
         ids = torch.tensor([[3, 4, 5, 6, 7, 8, 9, 10]])
         labels = ids.clone()
         attn = torch.ones_like(ids)
-        batch = edata.EttinBatch(ids, labels, attn, torch.zeros_like(ids, dtype=torch.bool))
+        batch = edata.EttinBatch(
+            input_ids=ids, labels=labels, attention_mask=attn, slot_pad_mask=torch.zeros_like(ids, dtype=torch.bool),
+        )
         t = torch.tensor([0.6])
         u = torch.linspace(0.0, 0.9, 8).unsqueeze(0)
         for chunk in (0, 3):

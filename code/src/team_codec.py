@@ -26,7 +26,7 @@ import hashlib
 import json
 import re
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -171,37 +171,67 @@ def _extract_stats_from_mapping(data: Mapping[str, Any]) -> Mapping[str, int] | 
     return None
 
 
-@dataclass(frozen=True)
-class PokemonSlot:
+class PokemonSlot(BaseModel):
     """Canonical immutable, hashable representation of one Pokémon set on a team."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     species: str
     item: str = ''
     ability: str = ''
     nature: str = ''
     moves: tuple[str, ...] = ()
-    stats: Mapping[str, int] = field(default_factory=lambda: _EMPTY_STATS)
+    stats: Mapping[str, int] = Field(default_factory=lambda: _EMPTY_STATS)
     tera: str = ''
-    ivs: Mapping[str, int] = field(default_factory=lambda: _EMPTY_IVS)
+    ivs: Mapping[str, int] = Field(default_factory=lambda: _EMPTY_IVS)
     level: int = 50
-    slot: int | None = field(default=None, compare=False)
+    slot: int | None = None
 
-    def __post_init__(self) -> None:
-        if self.species is None:
-            raise ValueError("field 'species' cannot be None")
-        if self.moves is None or any(m is None for m in self.moves):
-            raise ValueError("field 'moves' cannot contain None")
-        object.__setattr__(self, 'species', str(self.species).strip())
-        object.__setattr__(self, 'item', str(self.item).strip())
-        object.__setattr__(self, 'ability', str(self.ability).strip())
-        object.__setattr__(self, 'nature', str(self.nature).strip())
-        object.__setattr__(self, 'tera', str(self.tera).strip())
-        object.__setattr__(self, 'level', int(self.level))
-        object.__setattr__(self, 'slot', None if self.slot is None else int(self.slot))
-        object.__setattr__(self, 'moves', tuple(str(m).strip() for m in self.moves))
+    @field_validator('species', 'item', 'ability', 'nature', 'tera', mode='after')
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator('moves', mode='after')
+    @classmethod
+    def _strip_moves(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(m.strip() for m in value)
+
+    @field_validator('stats', mode='after')
+    @classmethod
+    def _freeze_stats_field(cls, value: Mapping[str, int]) -> FrozenIntMap:
         # Always defensively copy into FrozenIntMap so external dict/MappingProxy mutations never leak.
-        object.__setattr__(self, 'stats', _freeze_stats(self.stats))
-        object.__setattr__(self, 'ivs', _freeze_ivs(self.ivs))
+        return _freeze_stats(value)
+
+    @field_validator('ivs', mode='after')
+    @classmethod
+    def _freeze_ivs_field(cls, value: Mapping[str, int]) -> FrozenIntMap:
+        return _freeze_ivs(value)
+
+    @field_serializer('stats', 'ivs')
+    def _serialize_frozen_map(self, value: Mapping[str, int]) -> dict[str, int]:
+        return dict(value)
+
+    def _identity_tuple(self) -> tuple[Any, ...]:
+        return (
+            self.species,
+            self.item,
+            self.ability,
+            self.nature,
+            self.moves,
+            self.stats,
+            self.tera,
+            self.ivs,
+            self.level,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, PokemonSlot):
+            return NotImplemented
+        return self._identity_tuple() == other._identity_tuple()
+
+    def __hash__(self) -> int:
+        return hash(self._identity_tuple())
 
     @classmethod
     def from_mapping(cls, data: PokemonSlot | Mapping[str, Any]) -> PokemonSlot:
@@ -644,9 +674,10 @@ def slots_from_json(text: str) -> TeamSlots:
 # Regulation M-B vocabulary and 84-field .npz row decoding
 # ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class RegMBVocab:
+class RegMBVocab(BaseModel):
     """Regulation M-B token-ID to display-name tables from `code/data/regmb-vocabulary.json`."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     itos: dict[str, list[str]]
     names: dict[str, str]

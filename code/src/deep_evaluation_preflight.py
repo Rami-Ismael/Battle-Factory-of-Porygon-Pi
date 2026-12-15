@@ -9,8 +9,8 @@ generation probes are skipped with the reason written.
     LY_POLICY=foulplay LY_PER_CELL=16 LY_MODEL=sched_species_first python line_up_yield.py preflight   (issue #460)
 
 Under Foul Play the probes battle at 4 per meta team in private databases under ~/vgc-data/deep_evaluation_foulplay/, check the
-Rust runner lands under the reference Foul Play policy (`LY_FP_REFERENCE_POLICY`, default 11 from PR #642 / #644), recompute the
-elite cut from complete meta x meta cells (falling back to historical policy 10 from #447 until policy 11 has all 1,176 pairs),
+Rust runner lands under the reference Foul Play policy (`LY_FP_REFERENCE_POLICY`, default 15 from #712), recompute the
+elite cut from complete meta x meta cells (falling back to historical policy 10 from #447 if the reference policy lacks all 1,176 pairs),
 and save under `preflight` in line_up_yield_<model>_fp_d16.json. The prediction moves to `line_up_yield.py predict`, after the
 4-battle re-battle, because the stored 4-battle scores are behaviour cloning's.
 """

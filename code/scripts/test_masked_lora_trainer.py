@@ -203,8 +203,14 @@ class RowAndMaskTest(unittest.TestCase):
         self.assertIn('Target win rate vs top meta teams: unknown.\n', row.target_text)
 
     def test_collate_right_pads_with_ignored_labels_and_valid_mask(self):
-        r1 = trainer.EncodedRow([10, 11, 12], [-100, 11, -100], [False, True, False], '', (), 0.5)
-        r2 = trainer.EncodedRow([10, 11, 12, 13, 14], [-100, -100, 12, 13, -100], [False, False, True, True, False], '', (), None)
+        r1 = trainer.EncodedRow(
+            input_ids=[10, 11, 12], labels=[-100, 11, -100], slot_pad_mask=[False, True, False],
+            target_text='', slots=(), ask=0.5,
+        )
+        r2 = trainer.EncodedRow(
+            input_ids=[10, 11, 12, 13, 14], labels=[-100, -100, 12, 13, -100],
+            slot_pad_mask=[False, False, True, True, False], target_text='', slots=(), ask=None,
+        )
         batch = trainer.collate_rows([r1, r2], batch_pad_id=1)
         self.assertEqual(batch.input_ids.tolist(), [[10, 11, 12, 1, 1], [10, 11, 12, 13, 14]])
         self.assertEqual(batch.labels.tolist(), [[-100, 11, -100, -100, -100], [-100, -100, 12, 13, -100]])
@@ -374,7 +380,10 @@ class LoRAWeightInvarianceTest(unittest.TestCase):
         labels = torch.full((2, 10), -100, dtype=torch.long)
         labels[:, 3:8] = input_ids[:, 3:8]
         batch = trainer.Batch(
-            input_ids, labels, torch.ones((2, 10), dtype=torch.bool), torch.zeros((2, 10), dtype=torch.bool)
+            input_ids=input_ids,
+            labels=labels,
+            valid_mask=torch.ones((2, 10), dtype=torch.bool),
+            slot_pad_mask=torch.zeros((2, 10), dtype=torch.bool),
         )
 
         opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=1e-2)
@@ -424,7 +433,10 @@ class LoRAWeightInvarianceTest(unittest.TestCase):
         labels = torch.full((2, 12), -100, dtype=torch.long)
         labels[:, 4:10] = input_ids[:, 4:10]
         batch = trainer.Batch(
-            input_ids, labels, torch.ones((2, 12), dtype=torch.bool), torch.zeros((2, 12), dtype=torch.bool)
+            input_ids=input_ids,
+            labels=labels,
+            valid_mask=torch.ones((2, 12), dtype=torch.bool),
+            slot_pad_mask=torch.zeros((2, 12), dtype=torch.bool),
         )
         opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=1e-2)
         trainer.train_step(model, opt, batch, mask_token_id=0, right_shift_logits=True,

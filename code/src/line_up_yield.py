@@ -19,7 +19,7 @@ LY_POLICY=foulplay re-battles under Foul Play deterministic argmax (the Rust lab
 issue #460: both depths battle afresh (the stored 4-battle re-battles are behaviour cloning), each in its own database
 (~/vgc-data/deep_evaluation_foulplay/fresh_fp_d<depth>.sqlite) on its own seed, results "..._fp_d<depth>.json". A line-up holds at
 the Foul Play elite cut, FP_CUT; the grid's candidates are still the teams at or above the behaviour-cloning cut, as #345 chose them.
-Every battle must land under the same Rust policy row as `LY_FP_REFERENCE_POLICY` (default `11`, the PR #642 updated Foul Play deterministic argmax policy in `~/vgc-data/matchup_regmb.sqlite`, #644; historical pre-PR-#642 runs used `10`).
+Every battle must land under the same Rust policy row as `LY_FP_REFERENCE_POLICY` (default `15`, the #712 fastest verified Foul Play deterministic argmax policy in `~/vgc-data/matchup_regmb.sqlite`: 10,000 turn iterations, leads-first Team Preview 2,500 + 500, lazy node expansion, early stop; historical 30,000-iteration runs used `10`, `11`, `13`, `14`).
 
     LY_POLICY=foulplay LY_PER_CELL=16 LY_MODEL=sched_species_first python line_up_yield.py preflight
     LY_POLICY=foulplay LY_PER_CELL=4  LY_MODEL=sched_species_first python line_up_yield.py rebattle | predict
@@ -63,7 +63,7 @@ if POLICY not in ("bc", "foulplay"):
 FOUL_PLAY = POLICY == "foulplay"
 FP_DIR = Path.home() / "vgc-data" / "deep_evaluation_foulplay"
 LABELS_DB = Path(os.environ.get("LY_LABELS_DB", Path.home() / "vgc-data" / "matchup_regmb.sqlite"))   # holds registered Foul Play policies
-FP_REFERENCE_POLICY = int(os.environ.get("LY_FP_REFERENCE_POLICY", 11))   # PR #642 / #644 updated Foul Play deterministic argmax (historical pre-PR-#642: 10)
+FP_REFERENCE_POLICY = int(os.environ.get("LY_FP_REFERENCE_POLICY", 15))   # #712 fastest verified Foul Play defaults (10k turns, leads-first 2500+500, lazy expand, early stop; historical 30k: 10, 11, 13, 14)
 FP_HISTORICAL_CUT_POLICY = 10                             # #447's 1,176 meta x meta round-robin cells (fallback for fp_cut before policy 11 has full meta x meta)
 SHALLOW_DB = Path.home() / "vgc-data" / "masking_rate_battles" / "fresh.sqlite"   # the 4-battle re-battles of DEEP_GRIDS
 DEEP_GRIDS = {"sched_species_first": 2, "sched_species_first_g4": 4, "sched_species_first_g8": 8}   # grid ID: guidance
@@ -164,10 +164,28 @@ def shallow_seed():
     return FP_SEEDS[PER_CELL] if FOUL_PLAY else SHALLOW_SEED
 
 
-def rust_runner(workers=None):
+def _env_bool(name):
+    val = os.environ.get(name)
+    if val is None or val == "":
+        return None
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+def rust_runner(workers=None, **search):
     import rust_matchup_runner as R
-    return R.RustMatchupRunner("rust_foulplay_det", samples=1, iterations=30000,
-                               workers=int(workers or os.environ.get("LY_WORKERS", 8)))
+    kw = dict(search)
+    if "iterations" not in kw and os.environ.get("LY_FP_ITERATIONS"):
+        kw["iterations"] = int(os.environ["LY_FP_ITERATIONS"])
+    if "preview_leads_first" not in kw:
+        env_lf = _env_bool("LY_FP_PREVIEW_LEADS_FIRST")
+        if env_lf is not None:
+            kw["preview_leads_first"] = env_lf
+    if "lazy_expand" not in kw:
+        env_le = _env_bool("LY_FP_LAZY_EXPAND")
+        if env_le is not None:
+            kw["lazy_expand"] = env_le
+    return R.RustMatchupRunner("rust_foulplay_det", samples=1,
+                               workers=int(workers or os.environ.get("LY_WORKERS", 8)), **kw)
 
 
 def reference_policy(policy_id=None):

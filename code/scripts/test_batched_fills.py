@@ -15,7 +15,6 @@ import json
 import tempfile
 import unittest
 import unittest.mock
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -73,8 +72,12 @@ def fill_alone(ids: list[int], where: list[int], seed: int, setting: MS.SamplerS
 
 
 class FillRowsTest(unittest.TestCase):
-    SETTINGS = (MS.SHARED_SAMPLER, replace(MS.SHARED_SAMPLER, steps=6), replace(MS.SHARED_SAMPLER, steps='per_mask'),
-                replace(MS.SHARED_SAMPLER, steps=6, temperature=0.0))
+    SETTINGS = (
+        MS.SHARED_SAMPLER,
+        MS.SHARED_SAMPLER.with_updates(steps=6),
+        MS.SHARED_SAMPLER.with_updates(steps='per_mask'),
+        MS.SHARED_SAMPLER.with_updates(steps=6, temperature=0.0),
+    )
 
     def test_each_row_gets_the_fill_it_gets_alone(self):
         rows, slots = make_rows()
@@ -103,7 +106,7 @@ class FillRowsTest(unittest.TestCase):
     def test_finished_rows_leave_the_batch(self):
         rows, slots = make_rows()
         served = []
-        B.fill_rows(row_forward, rows, slots, MASK_ID, replace(MS.SHARED_SAMPLER, steps='per_mask'),
+        B.fill_rows(row_forward, rows, slots, MASK_ID, MS.SHARED_SAMPLER.with_updates(steps='per_mask'),
                     [None] * len(rows), on_step=served.append)
         self.assertEqual(len(served), max(map(len, slots)))
         self.assertEqual([sum(n in live for live in served) for n in range(len(rows))], [len(s) for s in slots])
@@ -131,7 +134,7 @@ class FillRowsTest(unittest.TestCase):
 
         canvas = torch.tensor([[1, 0, 0]])
         slots = torch.tensor([1, 2])
-        setting = replace(MS.SHARED_SAMPLER, steps=2, temperature=0.0)
+        setting = MS.SHARED_SAMPLER.with_updates(steps=2, temperature=0.0)
         out_single = B.fill(step_logits, canvas, slots, 0, setting=setting, eos_gate_ids=(2,))
         self.assertEqual(order_seen, [5])
         self.assertEqual(out_single[0].tolist(), [1, 2, 5])
