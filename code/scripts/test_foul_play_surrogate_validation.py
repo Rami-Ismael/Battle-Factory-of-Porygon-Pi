@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -160,6 +161,7 @@ class TestSurrogateValidation(unittest.TestCase):
             np.testing.assert_allclose(head_primal.w_pen, wp_d, atol=1e-9)
 
     def test_sql_turns_loader_contamination_and_overwrite_guard(self):
+        import heldout as HO
         import matchup_db as M
         import foul_play_surrogate_scale_p15 as SC
 
@@ -196,29 +198,31 @@ class TestSurrogateValidation(unittest.TestCase):
                 self.assertAlmostEqual(panel["wr49"][t_row], 1.0)
 
                 # Fail-closed check_contamination raises when require_benchmark_files=True and files are missing
-                with self.assertRaises(FileNotFoundError):
-                    FSV.check_contamination(
+                with mock.patch.object(HO, "identities", return_value=frozenset()):
+                    with self.assertRaises(FileNotFoundError) as ctx:
+                        FSV.check_contamination(
+                            con, {t_row: panel["grid_hashes"][t_row]}, {t_row: panel["pastes"][t_row]},
+                            mask_lab_json=Path(td) / "missing_ml.json",
+                            olmo_bench_json=Path(td) / "missing_olmo.json",
+                            olmo_csv=Path(td) / "missing_522.csv",
+                            require_benchmark_files=True,
+                        )
+                    self.assertIn("Required benchmark contamination file(s) missing", str(ctx.exception))
+
+                    # #522 fill overlap is caught by check_contamination
+                    olmo_csv = Path(td) / "battles_per_team.csv"
+                    olmo_csv.write_text(
+                        "format,team_id,task_id,n_visible,predictor_team_only,win_rate,canon_hash\n"
+                        f"{FSV.REGMB_FORMAT},{t_row},task0,5,0.2,0.5,dummyhash\n"
+                    )
+                    c_res = FSV.check_contamination(
                         con, {t_row: panel["grid_hashes"][t_row]}, {t_row: panel["pastes"][t_row]},
                         mask_lab_json=Path(td) / "missing_ml.json",
                         olmo_bench_json=Path(td) / "missing_olmo.json",
-                        olmo_csv=Path(td) / "missing_522.csv",
-                        require_benchmark_files=True,
+                        olmo_csv=olmo_csv,
                     )
-
-                # #522 fill overlap is caught by check_contamination
-                olmo_csv = Path(td) / "battles_per_team.csv"
-                olmo_csv.write_text(
-                    "format,team_id,task_id,n_visible,predictor_team_only,win_rate,canon_hash\n"
-                    f"{FSV.REGMB_FORMAT},{t_row},task0,5,0.2,0.5,dummyhash\n"
-                )
-                c_res = FSV.check_contamination(
-                    con, {t_row: panel["grid_hashes"][t_row]}, {t_row: panel["pastes"][t_row]},
-                    mask_lab_json=Path(td) / "missing_ml.json",
-                    olmo_bench_json=Path(td) / "missing_olmo.json",
-                    olmo_csv=olmo_csv,
-                )
-                self.assertFalse(c_res["passed"])
-                self.assertGreater(c_res["olmo_522_fills_hits"], 0)
+                    self.assertFalse(c_res["passed"])
+                    self.assertGreater(c_res["olmo_522_fills_hits"], 0)
             finally:
                 con.close()
 
