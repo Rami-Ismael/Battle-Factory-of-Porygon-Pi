@@ -1,9 +1,9 @@
 {
   "utc_date": "2026-12-15",
   "cap_usd": 1.0,
-  "openrouter_billed_usd": 0.52819,
+  "openrouter_billed_usd": 0.549703,
   "typesafe_native_estimated_usd": 0.005781,
-  "total_estimated_usd": 0.533971,
+  "total_estimated_usd": 0.555484,
   "jev_fixture_sha256": "36525c4bbecba027e791e2ef4aeb4bf3e0092f8425730c81aad9a956f1f9d90d",
   "chat_compat_checks": [
     {
@@ -691,7 +691,7 @@
         "max_accepted_bytes": 183306,
         "first_rejected_est_tokens": 66598,
         "first_rejected_bytes": 187118,
-        "first_rejected_category": "bytes_limit",
+        "first_rejected_category": "context_limit",
         "first_rejected_error": "HTTP 422: {\"error\":{\"message\":\"The prompt for question `pick` is over the model's input limit of 65536 tokens, images included, or 250000 bytes of text.\",\"type\":\"invalid_request_error\",\"param\":\"questions.pick\",\"code\":null}}",
         "silent_truncation": false,
         "tail_marker_matched": true,
@@ -754,7 +754,7 @@
             "option_count": 2,
             "valid_response": false,
             "validation_issues": [],
-            "error_category": "bytes_limit",
+            "error_category": "context_limit",
             "error_message": "HTTP 422: {\"error\":{\"message\":\"The prompt for question `pick` is over the model's input limit of 65536 tokens, images included, or 250000 bytes of text.\",\"type\":\"invalid_request_error\",\"param\":\"questions.pick\",\"code\":null}}",
             "latency_s": 0.516
           },
@@ -772,7 +772,7 @@
             "option_count": 2,
             "valid_response": false,
             "validation_issues": [],
-            "error_category": "bytes_limit",
+            "error_category": "context_limit",
             "error_message": "HTTP 422: {\"error\":{\"message\":\"The prompt for question `pick` is over the model's input limit of 65536 tokens, images included, or 250000 bytes of text.\",\"type\":\"invalid_request_error\",\"param\":\"questions.pick\",\"code\":null}}",
             "latency_s": 0.536
           },
@@ -790,7 +790,7 @@
             "option_count": 2,
             "valid_response": false,
             "validation_issues": [],
-            "error_category": "bytes_limit",
+            "error_category": "context_limit",
             "error_message": "HTTP 422: {\"error\":{\"message\":\"The prompt for question `pick` is over the model's input limit of 65536 tokens, images included, or 250000 bytes of text.\",\"type\":\"invalid_request_error\",\"param\":\"questions.pick\",\"code\":null}}",
             "latency_s": 0.811
           },
@@ -808,7 +808,7 @@
             "option_count": 2,
             "valid_response": false,
             "validation_issues": [],
-            "error_category": "bytes_limit",
+            "error_category": "context_limit",
             "error_message": "HTTP 422: {\"error\":{\"message\":\"The prompt for question `pick` is over the model's input limit of 65536 tokens, images included, or 250000 bytes of text.\",\"type\":\"invalid_request_error\",\"param\":\"questions.pick\",\"code\":null}}",
             "latency_s": 0.557
           },
@@ -826,7 +826,7 @@
             "option_count": 2,
             "valid_response": false,
             "validation_issues": [],
-            "error_category": "bytes_limit",
+            "error_category": "context_limit",
             "error_message": "HTTP 422: {\"error\":{\"message\":\"The prompt for question `pick` is over the model's input limit of 65536 tokens, images included, or 250000 bytes of text.\",\"type\":\"invalid_request_error\",\"param\":\"questions.pick\",\"code\":null}}",
             "latency_s": 0.538
           }
@@ -1525,7 +1525,7 @@
         "max_accepted_options": 255,
         "first_rejected_options": 256,
         "first_rejected_category": "options_limit",
-        "first_rejected_error": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request body failed validation: questions.pick.choice.criteria: Dictionary should have at most 255 items after validation, not 256 (a4d36edb-0200-4721-88f8-8af09eedf65d)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
+        "first_rejected_error": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request body failed validation: questions.pick.choice.criteria: Dictionary should have at most 255 items after validation, not 256 (<request-id>)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
         "exact_boundary": true,
         "stopped_reason": "complete",
         "probes": [
@@ -2027,7 +2027,7 @@
             "valid_response": false,
             "validation_issues": [],
             "error_category": "options_limit",
-            "error_message": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request body failed validation: questions.pick.choice.criteria: Dictionary should have at most 255 items after validation, not 256 (a4d36edb-0200-4721-88f8-8af09eedf65d)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
+            "error_message": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request body failed validation: questions.pick.choice.criteria: Dictionary should have at most 255 items after validation, not 256 (<request-id>)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
             "latency_s": 0.554
           }
         ]
@@ -2171,7 +2171,7 @@
         "first_rejected_est_tokens": 66442,
         "first_rejected_bytes": 190037,
         "first_rejected_category": "context_limit",
-        "first_rejected_error": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request requires 66439 tokens; the maximum is 65529 (5007a9f3-e721-417e-ad2b-4b3982a0e09a)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
+        "first_rejected_error": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request requires 66439 tokens; the maximum is 65529 (<request-id>)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
         "silent_truncation": false,
         "tail_marker_matched": true,
         "bytes_per_token": 2.86,
@@ -2234,7 +2234,7 @@
             "valid_response": false,
             "validation_issues": [],
             "error_category": "context_limit",
-            "error_message": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request requires 81735 tokens; the maximum is 65529 (0cbafe53-791c-411a-980b-e35d79a01eb5)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
+            "error_message": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request requires 81735 tokens; the maximum is 65529 (<request-id>)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
             "latency_s": 0.841
           },
           {
@@ -2252,7 +2252,7 @@
             "valid_response": false,
             "validation_issues": [],
             "error_category": "context_limit",
-            "error_message": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request requires 71536 tokens; the maximum is 65529 (af18ca99-57c0-48c4-9ea9-ecfccc418ced)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
+            "error_message": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request requires 71536 tokens; the maximum is 65529 (<request-id>)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
             "latency_s": 1.619
           },
           {
@@ -2270,7 +2270,7 @@
             "valid_response": false,
             "validation_issues": [],
             "error_category": "context_limit",
-            "error_message": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request requires 66439 tokens; the maximum is 65529 (5007a9f3-e721-417e-ad2b-4b3982a0e09a)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
+            "error_message": "HTTP 422: {\"errors\":[{\"message\":\"AiError: AiError: Request requires 66439 tokens; the maximum is 65529 (<request-id>)\",\"code\":3030}],\"success\":false,\"result\":{},\"messages\":[]}",
             "latency_s": 0.616
           },
           {
@@ -4700,7 +4700,7 @@
         "option_count": 114,
         "valid_response": false,
         "validation_issues": [],
-        "error_category": "bytes_limit",
+        "error_category": "context_limit",
         "error_message": "HTTP 413: {\"error\":\"question_context_limit\",\"detail\":\"question_context_limit\",\"processed_input_tokens\":49470,\"question_processed_input_tokens\":49470,\"max_question_processed_input_tokens\":32767}",
         "latency_s": 0.63
       },
@@ -4709,7 +4709,7 @@
         "max_accepted_bytes": 94709,
         "first_rejected_est_tokens": 33075,
         "first_rejected_bytes": 96675,
-        "first_rejected_category": "bytes_limit",
+        "first_rejected_category": "context_limit",
         "first_rejected_error": "HTTP 413: {\"error\":\"question_context_limit\",\"detail\":\"question_context_limit\",\"processed_input_tokens\":33010,\"question_processed_input_tokens\":33010,\"max_question_processed_input_tokens\":32767}",
         "silent_truncation": false,
         "tail_marker_matched": false,
@@ -4772,7 +4772,7 @@
             "option_count": 2,
             "valid_response": false,
             "validation_issues": [],
-            "error_category": "bytes_limit",
+            "error_category": "context_limit",
             "error_message": "HTTP 413: {\"error\":\"question_context_limit\",\"detail\":\"question_context_limit\",\"processed_input_tokens\":43113,\"question_processed_input_tokens\":43113,\"max_question_processed_input_tokens\":32767}",
             "latency_s": 0.489
           },
@@ -4790,7 +4790,7 @@
             "option_count": 2,
             "valid_response": false,
             "validation_issues": [],
-            "error_category": "bytes_limit",
+            "error_category": "context_limit",
             "error_message": "HTTP 413: {\"error\":\"question_context_limit\",\"detail\":\"question_context_limit\",\"processed_input_tokens\":37724,\"question_processed_input_tokens\":37724,\"max_question_processed_input_tokens\":32767}",
             "latency_s": 0.58
           },
@@ -4808,7 +4808,7 @@
             "option_count": 2,
             "valid_response": false,
             "validation_issues": [],
-            "error_category": "bytes_limit",
+            "error_category": "context_limit",
             "error_message": "HTTP 413: {\"error\":\"question_context_limit\",\"detail\":\"question_context_limit\",\"processed_input_tokens\":35033,\"question_processed_input_tokens\":35033,\"max_question_processed_input_tokens\":32767}",
             "latency_s": 0.509
           },
@@ -4826,7 +4826,7 @@
             "option_count": 2,
             "valid_response": false,
             "validation_issues": [],
-            "error_category": "bytes_limit",
+            "error_category": "context_limit",
             "error_message": "HTTP 413: {\"error\":\"question_context_limit\",\"detail\":\"question_context_limit\",\"processed_input_tokens\":33686,\"question_processed_input_tokens\":33686,\"max_question_processed_input_tokens\":32767}",
             "latency_s": 0.692
           },
@@ -4844,7 +4844,7 @@
             "option_count": 2,
             "valid_response": false,
             "validation_issues": [],
-            "error_category": "bytes_limit",
+            "error_category": "context_limit",
             "error_message": "HTTP 413: {\"error\":\"question_context_limit\",\"detail\":\"question_context_limit\",\"processed_input_tokens\":33010,\"question_processed_input_tokens\":33010,\"max_question_processed_input_tokens\":32767}",
             "latency_s": 0.726
           }
@@ -5736,7 +5736,8 @@
             "latency_s": 3.889
           }
         ]
-      }
+      },
+      "typesafe_header_mode": "openrouter_managed_262k_long_context"
     },
     {
       "spec": {
@@ -7431,7 +7432,17 @@
             "latency_s": 0.607
           }
         ]
-      }
+      },
+      "typesafe_header_mode": "default_32k_no_long_context_header"
     }
-  ]
+  ],
+  "client_metadata": {
+    "adapter": "decision_model_smoke.py (Python stdlib urllib.request; zero LiteLLM; no automatic retries)",
+    "openrouter_decisions_endpoint": "https://openrouter.ai/api/v1/decisions",
+    "openrouter_chat_endpoint": "https://openrouter.ai/api/v1/chat/completions",
+    "typesafe_native_endpoint": "https://api.typesafe.ai/v1/systemone",
+    "provider_pinning": "allow_fallbacks=False with pinned upstream provider tag",
+    "token_count_source": "provider-reported usage.input_tokens on HTTP 200 responses",
+    "local_vllm_lm15_integration": "unverified (Mammoth 1 54.7 GB and Clef 55.0 GB weights exceed local 24 GiB RAM and 26 GiB free disk)"
+  }
 }

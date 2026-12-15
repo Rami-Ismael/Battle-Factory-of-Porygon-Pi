@@ -43,11 +43,12 @@ SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r'AIza[0-9A-Za-z_-]{20,}'), '<redacted-google-key>'),
     (re.compile(r'Bearer\s+[A-Za-z0-9._-]+'), 'Bearer <redacted>'),
     (re.compile(r'\b(?:gen-dec|gen|req)-[A-Za-z0-9_-]+\b'), '<request-id>'),
+    (re.compile(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', re.IGNORECASE), '<request-id>'),
 )
 ERROR_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('options_limit', ('option', 'choice', 'criteria', '255', 'too many', 'maxitems')),
+    ('context_limit', ('context', 'token', 'max_length', 'max_len', 'length', 'too long', 'exceeds maximum')),
     ('bytes_limit', ('byte', 'kib', 'mib', 'payload', 'body too large', 'entity too large', 'size limit')),
-    ('context_limit', ('context', 'token', 'max_length', 'length', 'too long', 'exceeds maximum')),
     ('route_unsupported', ('not supported', 'unsupported', 'modalit', 'no endpoints', 'invalid model')),
     ('rate_limit', ('rate limit', 'too many requests')),
     ('quota', ('credit', 'quota', 'insufficient', 'billing', 'payment')),
@@ -103,6 +104,12 @@ class SpendGuard:
         self.reserved_usd = max(0.0, self.reserved_usd - reservation.amount_usd)
         charged = reservation.amount_usd if actual_usd is None else max(0.0, actual_usd)
         self.spent_usd += charged
+
+    def record_settled(self, amount_usd: float) -> None:
+        """Fold settled spend from a child per-model guard into this parent guard."""
+        if amount_usd < 0:
+            raise ValueError('amount_usd must be non-negative')
+        self.spent_usd += amount_usd
 
 
 def build_option_probe(option_count: int) -> ChoiceProbe:
@@ -237,13 +244,13 @@ def classify_error(status_code: int | None, message: str) -> str:
         return 'auth'
     if status_code == 402:
         return 'quota'
-    if status_code == 413:
-        return 'bytes_limit'
     if status_code == 429:
         return 'rate_limit'
     for category, needles in ERROR_RULES:
         if any(needle in low for needle in needles):
             return category
+    if status_code == 413:
+        return 'bytes_limit'
     if status_code is not None and status_code >= 500:
         return 'provider_error'
     return 'transport' if status_code is None else 'schema_or_other'
@@ -258,7 +265,19 @@ class ModelSpec(BaseModel):
     provider_tag: str
     price_per_million_input: float
     advertised_context: int
-    max_probe_tokens: int | None = None
+
+
+class ChatCompatResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
+    model_id: str
+    provider_tag: str
+    status_code: int | None = None
+    ok: bool
+    returned_model: str | None = None
+    usage: dict[str, Any] | None = None
+    error: str | None = None
+    latency_s: float | None = None
 
 
 class ProbeOutcome(BaseModel):
@@ -409,8 +428,12 @@ DEFAULT_ROSTER: tuple[ModelSpec, ...] = (
 )
 
 
-def payload_utf8_bytes(probe: ChoiceProbe) -> int:
-    body = {
+def _clamp_bpt(bpt: float) -> float:
+    return max(1.5, min(6.0, bpt))
+
+
+def _build_choice_payload(probe: ChoiceProbe) -> dict[str, Any]:
+    return {
         'state': probe.state,
         'questions': {
             probe.question_key: {
@@ -420,7 +443,10 @@ def payload_utf8_bytes(probe: ChoiceProbe) -> int:
             }
         },
     }
-    return len(json.dumps(body, ensure_ascii=False).encode('utf-8'))
+
+
+def payload_utf8_bytes(probe: ChoiceProbe) -> int:
+    return len(json.dumps(_build_choice_payload(probe), ensure_ascii=False).encode('utf-8'))
 
 
 def estimate_worst_case_usd(spec: ModelSpec, probe: ChoiceProbe) -> float:
@@ -526,7 +552,7 @@ def _is_silently_truncated(outcome: ProbeOutcome, expected_tokens: float) -> boo
 
 
 def _context_targets(spec: ModelSpec, bytes_per_token: float) -> list[int]:
-    cap = spec.max_probe_tokens or spec.advertised_context
+    cap = spec.advertised_context
     if cap >= 400_000:
         raw_tokens = [45_000, 80_000, 260_000, 600_000, int(cap * 0.95), int(cap * 1.15)]
     else:
@@ -606,18 +632,17 @@ def _calibrate_context_probe(
         p2 = send_with_budget(spec, build_context_probe(10_000), client, guard)
     except BudgetExceeded:
         bpt = (p1.request_bytes / p1.input_tokens) if p1.input_tokens else 4.0
-        return cal_probes, p1, max(1.5, min(6.0, bpt)), 0.0, 'budget'
+        return cal_probes, p1, _clamp_bpt(bpt), 0.0, 'budget'
     cal_probes.append(p2)
     if not p2.ok:
         bpt = (p1.request_bytes / p1.input_tokens) if p1.input_tokens else 4.0
-        return cal_probes, p1, max(1.5, min(6.0, bpt)), 0.0, 'ok'
+        return cal_probes, p1, _clamp_bpt(bpt), 0.0, 'ok'
     if p1.input_tokens and p2.input_tokens and p2.input_tokens > p1.input_tokens:
-        bpt = (p2.request_bytes - p1.request_bytes) / (p2.input_tokens - p1.input_tokens)
-        bpt = max(1.5, min(6.0, bpt))
+        bpt = _clamp_bpt((p2.request_bytes - p1.request_bytes) / (p2.input_tokens - p1.input_tokens))
         overhead = max(0.0, p1.input_tokens - p1.request_bytes / bpt)
         return cal_probes, p2, bpt, overhead, 'ok'
     bpt = (p2.request_bytes / p2.input_tokens) if p2.input_tokens else 4.0
-    return cal_probes, p2, max(1.5, min(6.0, bpt)), 0.0, 'ok'
+    return cal_probes, p2, _clamp_bpt(bpt), 0.0, 'ok'
 
 
 def _bracket_context(
@@ -651,7 +676,7 @@ def _bracket_context(
             return lo_chars, outcome, None, None, True, bpt, stopped
         lo_chars, best_ok = target_chars, outcome
         if outcome.input_tokens and outcome.input_tokens > overhead:
-            bpt = max(1.5, min(6.0, outcome.request_bytes / (outcome.input_tokens - overhead)))
+            bpt = _clamp_bpt(outcome.request_bytes / (outcome.input_tokens - overhead))
     return lo_chars, best_ok, hi_chars, first_fail, silent_trunc, bpt, stopped
 
 
@@ -783,8 +808,58 @@ def _extract_error_message(raw_text: str) -> str:
     return scrub_error_text(raw_text)
 
 
+def _parse_decision_response(
+    spec: ModelSpec,
+    probe: ChoiceProbe,
+    status: int | None,
+    body: dict[str, Any] | None,
+    raw: str,
+    elapsed: float,
+    req_bytes: int,
+    default_provider: str | None = None,
+) -> ProbeOutcome:
+    if status != 200 or not isinstance(body, dict):
+        msg = _extract_error_message(raw)
+        return ProbeOutcome(
+            ok=False,
+            status_code=status,
+            error_category=classify_error(status, msg),
+            error_message=msg,
+            request_bytes=req_bytes,
+            option_count=len(probe.criteria),
+            latency_s=round(elapsed, 3),
+        )
+    ans = (body.get('answers') or {}).get(probe.question_key) or {}
+    usage = body.get('usage') or {}
+    choice = ans.get('choice')
+    probs = ans.get('probabilities')
+    in_tok = usage.get('input_tokens')
+    cost = usage.get('cost')
+    if cost is None and in_tok is not None:
+        cost = in_tok * spec.price_per_million_input / 1_000_000.0
+    valid, issues = validate_choice_answer(choice, probs, list(probe.criteria))
+    return ProbeOutcome(
+        ok=valid,
+        status_code=status,
+        returned_model=body.get('model'),
+        provider_name=body.get('provider') or default_provider,
+        choice=choice,
+        probabilities=probs,
+        input_tokens=in_tok,
+        output_tokens=usage.get('output_tokens'),
+        cost_usd=cost,
+        request_bytes=req_bytes,
+        option_count=len(probe.criteria),
+        valid_response=valid,
+        validation_issues=issues,
+        error_category=None if valid else 'invalid_response',
+        error_message=None if valid else '; '.join(issues),
+        latency_s=round(elapsed, 3),
+    )
+
+
 class OpenRouterDecisionsClient:
-    """HTTP client for OpenRouter's GA Decisions endpoint (POST /api/v1/decisions)."""
+    """HTTP client for OpenRouter's general-availability Decisions endpoint (POST /api/v1/decisions)."""
 
     def __init__(self, api_key: str, timeout_s: float = 120.0) -> None:
         self._api_key = api_key
@@ -794,55 +869,12 @@ class OpenRouterDecisionsClient:
         payload: dict[str, Any] = {
             'model': spec.model_id,
             'provider': {'order': [spec.provider_tag], 'allow_fallbacks': False},
-            'state': probe.state,
-            'questions': {
-                probe.question_key: {
-                    'type': 'choice',
-                    'instructions': probe.instructions,
-                    'criteria': probe.criteria,
-                }
-            },
+            **_build_choice_payload(probe),
         }
-        headers = {
-            'Authorization': f'Bearer {self._api_key}',
-            'Content-Type': 'application/json',
-        }
+        headers = {'Authorization': f'Bearer {self._api_key}', 'Content-Type': 'application/json'}
         req_bytes = len(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
         status, body, raw, elapsed = _post_json(OPENROUTER_DECISIONS_URL, headers, payload, self._timeout_s)
-        if status != 200 or not isinstance(body, dict):
-            msg = _extract_error_message(raw)
-            return ProbeOutcome(
-                ok=False,
-                status_code=status,
-                error_category=classify_error(status, msg),
-                error_message=msg,
-                request_bytes=req_bytes,
-                option_count=len(probe.criteria),
-                latency_s=round(elapsed, 3),
-            )
-        ans = (body.get('answers') or {}).get(probe.question_key) or {}
-        usage = body.get('usage') or {}
-        choice = ans.get('choice')
-        probs = ans.get('probabilities')
-        valid, issues = validate_choice_answer(choice, probs, list(probe.criteria))
-        return ProbeOutcome(
-            ok=valid,
-            status_code=status,
-            returned_model=body.get('model'),
-            provider_name=body.get('provider'),
-            choice=choice,
-            probabilities=probs,
-            input_tokens=usage.get('input_tokens'),
-            output_tokens=usage.get('output_tokens'),
-            cost_usd=usage.get('cost'),
-            request_bytes=req_bytes,
-            option_count=len(probe.criteria),
-            valid_response=valid,
-            validation_issues=issues,
-            error_category=None if valid else 'invalid_response',
-            error_message=None if valid else '; '.join(issues),
-            latency_s=round(elapsed, 3),
-        )
+        return _parse_decision_response(spec, probe, status, body, raw, elapsed, req_bytes)
 
 
 class TypeSafeNativeClient:
@@ -853,66 +885,23 @@ class TypeSafeNativeClient:
         self._timeout_s = timeout_s
 
     def send(self, spec: ModelSpec, probe: ChoiceProbe) -> ProbeOutcome:
-        payload = {
-            'model': spec.model_id,
-            'state': probe.state,
-            'questions': {
-                probe.question_key: {
-                    'type': 'choice',
-                    'instructions': probe.instructions,
-                    'criteria': probe.criteria,
-                }
-            },
-        }
-        headers = {
-            'Authorization': f'Bearer {self._api_key}',
-            'Content-Type': 'application/json',
-        }
+        payload = {'model': spec.model_id, **_build_choice_payload(probe)}
+        headers = {'Authorization': f'Bearer {self._api_key}', 'Content-Type': 'application/json'}
         req_bytes = len(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
         status, body, raw, elapsed = _post_json(TYPESAFE_URL, headers, payload, self._timeout_s)
-        if status != 200 or not isinstance(body, dict):
-            msg = _extract_error_message(raw)
-            return ProbeOutcome(
-                ok=False,
-                status_code=status,
-                error_category=classify_error(status, msg),
-                error_message=msg,
-                request_bytes=req_bytes,
-                option_count=len(probe.criteria),
-                latency_s=round(elapsed, 3),
-            )
-        ans = (body.get('answers') or {}).get(probe.question_key) or {}
-        usage = body.get('usage') or {}
-        choice = ans.get('choice')
-        probs = ans.get('probabilities')
-        in_tok = usage.get('input_tokens')
-        cost = (in_tok * spec.price_per_million_input / 1_000_000.0) if in_tok is not None else None
-        valid, issues = validate_choice_answer(choice, probs, list(probe.criteria))
-        return ProbeOutcome(
-            ok=valid,
-            status_code=status,
-            returned_model=body.get('model'),
-            provider_name='TypeSafe',
-            choice=choice,
-            probabilities=probs,
-            input_tokens=in_tok,
-            output_tokens=usage.get('output_tokens'),
-            cost_usd=cost,
-            request_bytes=req_bytes,
-            option_count=len(probe.criteria),
-            valid_response=valid,
-            validation_issues=issues,
-            error_category=None if valid else 'invalid_response',
-            error_message=None if valid else '; '.join(issues),
-            latency_s=round(elapsed, 3),
-        )
+        return _parse_decision_response(spec, probe, status, body, raw, elapsed, req_bytes, default_provider='TypeSafe')
 
 
-def check_openrouter_chat_compat(api_key: str, model_id: str, provider_tag: str) -> dict[str, Any]:
-    """Minimal 2-option compatibility check on OpenRouter Chat Completions (lm15 route)."""
+def check_openrouter_chat_compat(
+    api_key: str,
+    spec: ModelSpec,
+    guard: SpendGuard,
+) -> ChatCompatResult:
+    """Minimal 2-option compatibility check on OpenRouter Chat Completions."""
+    reservation = guard.reserve(0.001)
     payload = {
-        'model': model_id,
-        'provider': {'order': [provider_tag], 'allow_fallbacks': False},
+        'model': spec.model_id,
+        'provider': {'order': [spec.provider_tag], 'allow_fallbacks': False},
         'messages': [{'role': 'user', 'content': 'Pick the first option: o0000 or o0001.'}],
         'response_format': {
             'type': 'json_schema',
@@ -930,17 +919,25 @@ def check_openrouter_chat_compat(api_key: str, model_id: str, provider_tag: str)
         'max_tokens': 32,
     }
     headers = {'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'}
-    status, body, raw, elapsed = _post_json(OPENROUTER_CHAT_URL, headers, payload, timeout_s=60.0)
-    return {
-        'model_id': model_id,
-        'provider_tag': provider_tag,
-        'status_code': status,
-        'ok': status == 200 and isinstance(body, dict),
-        'returned_model': body.get('model') if isinstance(body, dict) else None,
-        'usage': body.get('usage') if isinstance(body, dict) else None,
-        'error': None if (status == 200 and isinstance(body, dict)) else _extract_error_message(raw),
-        'latency_s': round(elapsed, 3),
-    }
+    try:
+        status, body, raw, elapsed = _post_json(OPENROUTER_CHAT_URL, headers, payload, timeout_s=60.0)
+    except Exception:
+        guard.settle(reservation, actual_usd=None)
+        raise
+    ok = status == 200 and isinstance(body, dict)
+    usage = body.get('usage') if isinstance(body, dict) else None
+    cost = (usage or {}).get('cost') if isinstance(usage, dict) else None
+    guard.settle(reservation, actual_usd=0.0 if (not ok and status is not None and 400 <= status < 500) else cost)
+    return ChatCompatResult(
+        model_id=spec.model_id,
+        provider_tag=spec.provider_tag,
+        status_code=status,
+        ok=ok,
+        returned_model=body.get('model') if isinstance(body, dict) else None,
+        usage=usage,
+        error=None if ok else _extract_error_message(raw),
+        latency_s=round(elapsed, 3),
+    )
 
 
 def _load_secret(env_var: str, key_file: Path | None, keychain_service: str | None) -> str | None:
@@ -1012,7 +1009,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             skip_options=args.skip_options,
             skip_context=args.skip_context,
         )
-        guard.spent_usd += model_guard.spent_usd
+        guard.record_settled(model_guard.spent_usd)
         reports.append(report.model_dump())
         print(
             f'{spec.name:32s} opts={report.option_result.max_accepted_options}/{report.option_result.first_rejected_options} '
@@ -1025,7 +1022,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if or_key and args.chat_compat_model:
         spec_match = next((s for s in DEFAULT_ROSTER if s.model_id == args.chat_compat_model), None)
         if spec_match:
-            compat = check_openrouter_chat_compat(or_key, spec_match.model_id, spec_match.provider_tag)
+            compat = check_openrouter_chat_compat(or_key, spec_match, guard).model_dump()
             print('chat_compat:', compat)
 
     out = {

@@ -87,11 +87,20 @@ class ValidationAndErrorTest(unittest.TestCase):
             S.classify_error(413, 'Request body exceeds 256 KiB payload limit'),
             'bytes_limit',
         )
+        self.assertEqual(
+            S.classify_error(413, '{"error":"question_context_limit","processed_input_tokens":33010}'),
+            'context_limit',
+        )
+        self.assertEqual(
+            S.classify_error(422, "over the model's input limit of 65536 tokens, or 250000 bytes of text."),
+            'context_limit',
+        )
         scrubbed = S.scrub_error_text(
-            'Bearer sk-or-v1-abc1234567890 failed id=gen-dec-1791209504-abcXYZ123'
+            'Bearer sk-or-v1-abc1234567890 failed id=gen-dec-1791209504-abcXYZ123 (5007a9f3-e721-417e-ad2b-4b3982a0e09a)'
         )
         self.assertNotIn('sk-or-v1-', scrubbed)
         self.assertNotIn('gen-dec-1791209504', scrubbed)
+        self.assertNotIn('5007a9f3-e721-417e-ad2b-4b3982a0e09a', scrubbed)
 
 
 class FakeProbeClient:
