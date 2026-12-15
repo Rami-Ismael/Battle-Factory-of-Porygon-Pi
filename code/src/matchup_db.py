@@ -1067,8 +1067,15 @@ def main(argv=None):  # noqa: C901
     ap.add_argument("--format", default=None, help="VGC format_id (inferred from existing DB, or default Reg M-B for a new DB)")
     ap.add_argument("--labeler", default="bc", choices=("bc", "rust_foulplay_det", "rust_uct_rollout"),
                     help="battle policy whose cells to read and write: behaviour cloning, or Rust search (#418)")
-    ap.add_argument("--iterations", type=int, default=30000, help="Rust search iterations per decision")
+    ap.add_argument("--iterations", type=int, default=10000, help="Rust search iterations per turn (default %(default)s)")
     ap.add_argument("--samples", type=int, default=1, help="Rust search sampled battles per decision")
+    ap.add_argument("--preview-iterations", type=int, help="Team Preview iterations (disables leads-first unless --preview-leads-first is also set)")
+    ap.add_argument("--preview-leads-first", action=argparse.BooleanOptionalAction, default=None,
+                    help="leads-first Team Preview (default: enabled for rust_foulplay_det unless --preview-iterations is set)")
+    ap.add_argument("--preview-lead-iters", type=int, help="leads-first Team Preview lead stage budget (default 2,500)")
+    ap.add_argument("--preview-back-iters", type=int, help="leads-first Team Preview back stage budget (default 500)")
+    ap.add_argument("--lazy-expand", action=argparse.BooleanOptionalAction, default=None,
+                    help="expand search nodes lazily (default: enabled; pass --no-lazy-expand for legacy eager runs)")
     ap.add_argument("--workers", type=int, default=8, help="Rust labeler node processes")
     ap.add_argument("--concurrency", type=int, default=1, help="Rust labeler battles at once per process")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1108,7 +1115,12 @@ def main(argv=None):  # noqa: C901
     if a.labeler != "bc":
         import rust_matchup_runner as R
         runner = R.RustMatchupRunner(a.labeler, samples=a.samples, iterations=a.iterations,
-                                     workers=a.workers, concurrency=a.concurrency, format_id=db_format(con))
+                                     workers=a.workers, concurrency=a.concurrency, format_id=db_format(con),
+                                     preview_iterations=a.preview_iterations,
+                                     preview_leads_first=a.preview_leads_first,
+                                     preview_lead_iters=a.preview_lead_iters,
+                                     preview_back_iters=a.preview_back_iters,
+                                     lazy_expand=a.lazy_expand)
     get_policy_for = lambda con: runner.register(con) if runner else get_policy(con)
     if a.cmd == "seed":
         print(json.dumps(seed(con, validate=not a.no_validate), indent=1))

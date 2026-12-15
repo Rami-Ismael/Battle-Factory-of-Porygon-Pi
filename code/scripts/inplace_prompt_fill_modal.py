@@ -67,7 +67,7 @@ TIMEOUT_BY_KEY = {'illada': 3 * 60 * 60}
 HF_CACHE_VOLUME = 'vgc-hf-cache'
 DEFERRED = 'deferred: Showdown judges this fill on the laptop'
 IMAGE_PACKAGES = ('torch==2.15.0', 'transformers==4.57.3', 'accelerate==1.15.0', 'safetensors==0.8.0',
-                  'numpy==2.4.6', 'huggingface_hub==0.36.2')
+                  'numpy==2.4.6', 'huggingface_hub==0.36.2', 'pydantic>=2.0')
 PACKAGED_FILES = ('scripts/inplace_prompt_grid.py', 'scripts/masked_diffusion_text.py',
                   'scripts/masked_diffusion_memory_bench.py', 'scripts/count_masked_diffusion_text.py',
                   'scripts/masked_diffusion_sampler.py', 'scripts/jev_fill.py', 'scripts/mask_paste.py',

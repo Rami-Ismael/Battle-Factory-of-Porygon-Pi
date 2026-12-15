@@ -9,7 +9,7 @@ from __future__ import annotations
 import gc
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -77,9 +77,10 @@ class TorchCudaMemoryAdapter:
         torch.cuda.empty_cache()
 
 
-@dataclass(frozen=True)
-class BatchKnob:
+class BatchKnob(BaseModel):
     """One named batch-size knob tuned against the CUDA VRAM ceiling."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     name: str
     base: int
@@ -88,7 +89,8 @@ class BatchKnob:
     extra_overhead_bytes: int = 0
     tune: bool = True
 
-    def __post_init__(self) -> None:
+    @model_validator(mode='after')
+    def _validate_knob(self) -> BatchKnob:
         if not self.name:
             raise ValueError('BatchKnob.name must be non-empty')
         if int(self.base) < 1:
@@ -101,11 +103,13 @@ class BatchKnob:
             raise ValueError(f'BatchKnob {self.name!r}: workload is required when tune=True')
         if self.tune and len(self.candidates) == 0:
             raise ValueError(f'BatchKnob {self.name!r}: candidates must be non-empty when tune=True')
+        return self
 
 
-@dataclass(frozen=True)
-class KnobResult:
+class KnobResult(BaseModel):
     """Measured outcome for one `BatchKnob`."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     name: str
     batch_size: int
@@ -128,9 +132,10 @@ def _pct(n_bytes: int, total_bytes: int) -> float:
     return round(100.0 * n_bytes / max(total_bytes, 1), 1)
 
 
-@dataclass(frozen=True)
-class AutotuneReport:
+class AutotuneReport(BaseModel):
     """Structured result of `autotune_cuda_batches`, serializable to the flat receipt JSON format."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     passed: bool
     gpu_name: str
@@ -138,7 +143,7 @@ class AutotuneReport:
     target_vram_frac: float
     target_bytes: int
     results: dict[str, KnobResult]
-    metadata: dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
     def batch_for(self, name: str) -> int:
         return int(self.results[name].batch_size)
@@ -360,9 +365,25 @@ def _tune_single_knob(
         )
         rows.extend(down_rows)
     if best_b is not None:
-        return KnobResult(knob.name, best_b, best_pair[0], best_pair[1], True, True, tuple(rows))
+        return KnobResult(
+            name=knob.name,
+            batch_size=best_b,
+            peak_alloc_bytes=best_pair[0],
+            peak_reserved_bytes=best_pair[1],
+            fits_target=True,
+            tuned=True,
+            probes=tuple(rows),
+        )
     if fb_b is not None:
-        return KnobResult(knob.name, fb_b, fb_pair[0], fb_pair[1], False, True, tuple(rows))
+        return KnobResult(
+            name=knob.name,
+            batch_size=fb_b,
+            peak_alloc_bytes=fb_pair[0],
+            peak_reserved_bytes=fb_pair[1],
+            fits_target=False,
+            tuned=True,
+            probes=tuple(rows),
+        )
     raise RuntimeError(
         f'CUDA VRAM autotune failed for {knob.name}: every candidate batch {ordered} ran out of memory'
     )

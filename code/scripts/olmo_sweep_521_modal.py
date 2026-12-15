@@ -34,6 +34,7 @@ IMAGE_PACKAGES = (
     "numpy==2.4.6",
     "huggingface_hub==0.36.2",
     "hf_xet",
+    "pydantic>=2.0",
 )
 
 

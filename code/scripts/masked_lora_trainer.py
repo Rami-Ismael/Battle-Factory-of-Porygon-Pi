@@ -50,7 +50,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict, Field
 from pathlib import Path
 from typing import Any
 
@@ -102,9 +102,10 @@ DIFFUGPT_S_INFO: dict[str, Any] = {
 }
 
 
-@dataclass(frozen=True)
-class EncodedRow:
+class EncodedRow(BaseModel):
     """One tokenized in-place training row."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     input_ids: list[int]
     labels: list[int]               # token id on hidden slot positions, -100 elsewhere
@@ -114,9 +115,10 @@ class EncodedRow:
     ask: float | None
 
 
-@dataclass(frozen=True)
-class Batch:
+class Batch(BaseModel):
     """Right-padded minibatch ready for mdlm_loss."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     input_ids: torch.Tensor         # [B, L] int64
     labels: torch.Tensor            # [B, L] int64 (-100 outside hidden slots and on batch padding)
@@ -125,16 +127,17 @@ class Batch:
 
     def to(self, device: str | torch.device) -> Batch:
         return Batch(
-            self.input_ids.to(device),
-            self.labels.to(device),
-            self.valid_mask.to(device),
-            self.slot_pad_mask.to(device),
+            input_ids=self.input_ids.to(device),
+            labels=self.labels.to(device),
+            valid_mask=self.valid_mask.to(device),
+            slot_pad_mask=self.slot_pad_mask.to(device),
         )
 
 
-@dataclass(frozen=True)
-class LossBreakdown:
+class LossBreakdown(BaseModel):
     """Scalar MDLM loss plus unweighted diagnostics for reporting and parity checks."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     loss: torch.Tensor
     weighted_nll_sum: float
@@ -226,9 +229,10 @@ def _union_excluded(groups: dict[str, frozenset[str]]) -> frozenset[str]:
     return frozenset(out)
 
 
-@dataclass(frozen=True)
-class SplitRecord:
+class SplitRecord(BaseModel):
     """Deterministic training/validation split with row IDs, SHA-256 split hash, seed, and exclusion counts."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     train_positions: tuple[int, ...]
     val_positions: tuple[int, ...]
@@ -776,9 +780,10 @@ def _accumulate_eval_totals(totals: dict[str, Any], step_out: LossBreakdown) -> 
     totals['weight_masked'] += step_out.weight_masked_sum
 
 
-@dataclass(frozen=True)
-class FixedValidationBatch:
+class FixedValidationBatch(BaseModel):
     """One validation minibatch paired with pre-drawn fixed noise tensors (common random numbers)."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     batch: Batch
     u_t: torch.Tensor
@@ -1076,9 +1081,10 @@ def derive_seeds(base_seed: int, *, split_seed: int | None = None) -> dict[str, 
     }
 
 
-@dataclass(frozen=True)
-class TrainConfig:
+class TrainConfig(BaseModel):
     """Hyperparameters and stopping rule for one masked LoRA training run (#409)."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     max_updates: int
     eval_every: int
@@ -1242,29 +1248,25 @@ def load_training_checkpoint(path: Path) -> dict[str, Any]:
     return ckpt_io.load_checkpoint(path, map_location='cpu')
 
 
-@dataclass
-class _RunState:
+class _RunState(BaseModel):
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
+
     update: int = 0
     val_index: int = 0
     prior_elapsed: float = 0.0
     stopped_early: bool = False
     stop_reason: str | None = None
-    train_curve: list[dict[str, Any]] | None = None
-    val_curve: list[dict[str, Any]] | None = None
-    interval_losses: list[float] | None = None
-    interval_grad_norms: list[float] | None = None
+    train_curve: list[dict[str, Any]] = Field(default_factory=list)
+    val_curve: list[dict[str, Any]] = Field(default_factory=list)
+    interval_losses: list[float] = Field(default_factory=list)
+    interval_grad_norms: list[float] = Field(default_factory=list)
     best_lora_state: dict[str, torch.Tensor] | None = None
 
-    def __post_init__(self) -> None:
-        self.train_curve = [] if self.train_curve is None else self.train_curve
-        self.val_curve = [] if self.val_curve is None else self.val_curve
-        self.interval_losses = [] if self.interval_losses is None else self.interval_losses
-        self.interval_grad_norms = [] if self.interval_grad_norms is None else self.interval_grad_norms
 
-
-@dataclass
-class _TrainingSession:
+class _TrainingSession(BaseModel):
     """Bundled mutable state for one masked LoRA training run so helpers share one session object."""
+
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
 
     model: torch.nn.Module
     optimizer: torch.optim.Optimizer

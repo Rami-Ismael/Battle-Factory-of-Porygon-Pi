@@ -6,7 +6,6 @@ so the existing urllib transport needs no new dependency.
 """
 import asyncio
 from collections import deque
-from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import json
 import math
@@ -18,13 +17,16 @@ import time
 import urllib.error
 import urllib.request
 
+from pydantic import BaseModel, ConfigDict, model_validator
+
 import repo_paths  # noqa: F401 -- puts src/ first on sys.path
 import llm_completion
 import results
 
 
-@dataclass(frozen=True)
-class Options:
+class Options(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     initial: int = 2
     maximum: int = 4
     min_interval: float = 1.0
@@ -33,7 +35,8 @@ class Options:
     backoff_base: float = 20.0
     backoff_cap: float = 300.0
 
-    def __post_init__(self):
+    @model_validator(mode='after')
+    def _validate_options(self):
         if not 1 <= self.initial <= self.maximum <= 32:
             raise ValueError('require 1 <= initial concurrency <= maximum <= 32')
         if self.healthy_responses < 1 or self.max_attempts < 1:
@@ -41,10 +44,12 @@ class Options:
         if any(not math.isfinite(x) or x < 0 for x in
                (self.min_interval, self.backoff_base, self.backoff_cap)):
             raise ValueError('timings must be finite and nonnegative')
+        return self
 
 
-@dataclass(frozen=True)
-class Job:
+class Job(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     folder: Path
     manifest: dict
     trial: dict
@@ -54,8 +59,9 @@ class Job:
         return self.folder / 'completions' / (self.trial['id'] + '.json')
 
 
-@dataclass(frozen=True)
-class Reply:
+class Reply(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     status: int
     headers: dict
     body: bytes
@@ -68,10 +74,10 @@ def send(payload, key, timeout):
                                                    'Content-Type': 'application/json'})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return Reply(response.status, dict(response.headers), response.read())
+            return Reply(status=response.status, headers=dict(response.headers), body=response.read())
     except urllib.error.HTTPError as exc:
         with exc:
-            return Reply(exc.code, dict(exc.headers), exc.read())
+            return Reply(status=exc.code, headers=dict(exc.headers), body=exc.read())
 
 
 def retry_after(headers, now=None):

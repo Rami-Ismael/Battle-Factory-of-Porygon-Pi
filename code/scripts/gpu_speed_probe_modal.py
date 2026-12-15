@@ -46,7 +46,7 @@ TIMEOUT_BY_KEY = {'illada': 45 * 60}   # 15 GB of weights to load, and every for
 HF_CACHE_VOLUME = 'vgc-hf-cache'
 REMOTE_CODE = '/root/code'
 IMAGE_PACKAGES = ('torch==2.15.0', 'transformers==4.57.3', 'accelerate==1.15.0', 'safetensors==0.8.0',
-                  'numpy==2.4.6', 'huggingface_hub==0.36.2')
+                  'numpy==2.4.6', 'huggingface_hub==0.36.2', 'pydantic>=2.0')
 PACKAGED_FILES = ('scripts/inplace_prompt_grid.py', 'scripts/masked_diffusion_text.py',
                   'scripts/masked_diffusion_memory_bench.py', 'scripts/count_masked_diffusion_text.py',
                   'scripts/masked_diffusion_sampler.py', 'scripts/jev_fill.py', 'scripts/mask_paste.py',
@@ -90,7 +90,6 @@ def probe_remote(key: str, tasks: list[dict[str, Any]], batches: list[int], full
     whole fill per batch in full_batches at the precision the fills ran at. variants False times only the whole fills,
     as iLLaDA needs: its float32 weights alone would take 28 GiB."""
     sys.path.insert(0, f'{REMOTE_CODE}/scripts')
-    from dataclasses import replace
 
     import torch
 
@@ -131,13 +130,13 @@ def probe_remote(key: str, tasks: list[dict[str, Any]], batches: list[int], full
             return {'batch': batch, 'status': f'only {len(order)} masks'}
         ids = median_rows(order, batch)
         chosen = [texts[i] for i in ids]
-        setting = active if steps is None else replace(active, steps=steps)
+        setting = active if steps is None else active.with_updates(steps=steps)
         rows, slots = [c['ids'] for c in chosen], [c['slots'] for c in chosen]
         seeds = [G.mask_seed(G.SETTING['seed'], i) for i in ids]
         generators = lambda: [torch.Generator(device='cuda').manual_seed(s) for s in seeds]
         torch.cuda.empty_cache()
         try:
-            B.fill_rows(timed, rows, slots, candidate.mask_id, replace(active, steps=1), generators(), 'cuda')
+            B.fill_rows(timed, rows, slots, candidate.mask_id, active.with_updates(steps=1), generators(), 'cuda')
             clock.update(seconds=0.0, calls=0, tokens=0)
             torch.cuda.reset_peak_memory_stats()
             torch.cuda.synchronize()

@@ -69,6 +69,7 @@ test_matchup_db.py
 test_foul_play_matchup_predictor.py
 test_foul_play_surrogates.py
 test_foul_play_surrogate_validation.py
+test_foul_play_surrogate_scale_p15.py
 test_foul_play_stat_points.py
 test_cuda_vram_autotune.py
 test_team_codec.py
@@ -91,3 +92,4 @@ test_olmo_sweep_521.py
 test_phema.py
 test_net84_bpe.py
 test_shape_checks.py
+test_bpe_decoding_orders.py

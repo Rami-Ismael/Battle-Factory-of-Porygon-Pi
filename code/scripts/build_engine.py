@@ -40,8 +40,11 @@ from pathlib import Path
 CODE = Path(__file__).resolve().parents[1]
 CRATE = CODE / "rust/poke-engine-doubles"
 BINARY = CRATE / "target/release/poke-engine-doubles"
+REFEREE_CRATE = CODE / "rust/rust-battle-runner"
+REFEREE_BINARY = REFEREE_CRATE / "target/release/rust-battle-runner"
 TRAIN = CRATE / "testdata/turn_search_117.jsonl"
 DEX = CODE / "data/regmb-dex.json"
+SPREADS = CODE / "data/foul-play-doubles-spreads.json"
 PGO_DIR = CRATE / "target/pgo"
 GEN_TARGET = CRATE / "target/pgo-gen"
 TRAIN_SEED_SALT = b"pgo-train"
@@ -81,6 +84,7 @@ def input_hash():
         h.update(str(p.relative_to(CODE)).encode() + b"\0" + sha256_file(p).encode())
     h.update(json.dumps(rustc_version(), sort_keys=True).encode())
     h.update(os.environ.get("RUSTFLAGS", "").encode())
+    h.update(b"\0" + os.environ.get("CARGO_ENCODED_RUSTFLAGS", "").encode())
     return h.hexdigest()
 
 
@@ -96,7 +100,12 @@ def training_requests():
 
 def flags_env(extra):
     env = dict(os.environ)
-    env["RUSTFLAGS"] = " ".join(f for f in (os.environ.get("RUSTFLAGS", ""), extra) if f)
+    existing = env.pop("RUSTFLAGS", "").split()
+    encoded = env.get("CARGO_ENCODED_RUSTFLAGS", "")
+    parts = [p for p in (encoded.split("\x1f") if encoded else existing) if p]
+    if extra:
+        parts.append(extra)
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(parts)
     return env
 
 
@@ -162,5 +171,142 @@ def build():
     return BINARY
 
 
+def _referee_training_requests():
+    """Self-contained Reg M-B battles used only to collect PGO branch counts for rust-battle-runner."""
+    team_a = (
+        "Incineroar @ Sitrus Berry\nAbility: Intimidate\nLevel: 50\nEVs: 28 HP / 4 Atk / 12 Def / 12 SpD / 10 Spe\nCareful Nature\n"
+        "- Fake Out\n- Flare Blitz\n- Knock Off\n- Parting Shot\n\n"
+        "Whimsicott @ Focus Sash\nAbility: Prankster\nLevel: 50\nEVs: 2 HP / 32 SpA / 32 Spe\nTimid Nature\n"
+        "- Moonblast\n- Tailwind\n- Encore\n- Protect\n\n"
+        "Garchomp @ Life Orb\nAbility: Rough Skin\nLevel: 50\nEVs: 2 HP / 32 Atk / 32 Spe\nJolly Nature\n"
+        "- Earthquake\n- Dragon Claw\n- Stomping Tantrum\n- Protect\n\n"
+        "Blastoise-Mega @ Blastoisinite\nAbility: Mega Launcher\nLevel: 50\nEVs: 4 HP / 32 SpA / 30 Spe\nModest Nature\n"
+        "- Water Spout\n- Dark Pulse\n- Ice Beam\n- Protect\n\n"
+        "Farigiraf @ Safety Goggles\nAbility: Armor Tail\nLevel: 50\nEVs: 32 HP / 16 Def / 18 SpD\nBold Nature\n"
+        "- Psychic Noise\n- Hyper Voice\n- Trick Room\n- Helping Hand\n\n"
+        "Gholdengo @ Choice Specs\nAbility: Good as Gold\nLevel: 50\nEVs: 4 HP / 30 SpA / 32 Spe\nTimid Nature\n"
+        "- Make It Rain\n- Shadow Ball\n- Thunderbolt\n- Trick\n"
+    )
+    team_b = (
+        "Floette-Mega @ Floettite\nAbility: Fairy Aura\nLevel: 50\nEVs: 4 HP / 30 SpA / 32 Spe\nTimid Nature\n"
+        "- Moonblast\n- Light of Ruin\n- Protect\n- Tailwind\n\n"
+        "Staraptor-Mega @ Staraptite\nAbility: Contrary\nLevel: 50\nEVs: 32 Atk / 2 Def / 32 Spe\nJolly Nature\n"
+        "- Brave Bird\n- Close Combat\n- U-turn\n- Quick Attack\n\n"
+        "Archaludon @ Leftovers\nAbility: Sturdy\nLevel: 50\nEVs: 32 HP / 18 Def / 16 SpD\nBold Nature\n"
+        "- Flash Cannon\n- Draco Meteor\n- Body Press\n- Protect\n\n"
+        "Pelipper @ Focus Sash\nAbility: Drizzle\nLevel: 50\nEVs: 2 HP / 32 SpA / 32 Spe\nModest Nature\n"
+        "- Hurricane\n- Weather Ball\n- Wide Guard\n- Tailwind\n\n"
+        "Basculegion @ Choice Scarf\nAbility: Swift Swim\nLevel: 50\nEVs: 2 HP / 32 Atk / 32 Spe\nAdamant Nature\n"
+        "- Last Respects\n- Wave Crash\n- Aqua Jet\n- Flip Turn\n\n"
+        "Sinistcha @ Sitrus Berry\nAbility: Hospitality\nLevel: 50\nEVs: 32 HP / 20 Def / 14 SpD\nCalm Nature\n"
+        "- Matcha Gotcha\n- Shadow Ball\n- Rage Powder\n- Trick Room\n"
+    )
+    spec = {
+        "policy": "rust_foulplay_det", "samples": 1, "ms": 1000, "previewMs": 1000,
+        "iterations": 3000, "previewLeadsFirst": True, "previewLeadIters": 1000,
+        "previewBackIters": 300, "lazyExpand": True,
+    }
+    return "\n".join(
+        json.dumps({"kind": "start", "id": f"pgo-{i}", "a": team_a, "b": team_b, "seed": 100 + i, "p1": spec, "p2": spec})
+        for i in range(6)
+    ) + "\n"
+
+
+def _referee_input_hash():
+    h = hashlib.sha256()
+    files = [
+        *sorted((CRATE / "src").rglob("*.rs")),
+        CRATE / "Cargo.toml",
+        CRATE / "Cargo.lock",
+        *sorted((REFEREE_CRATE / "src").rglob("*.rs")),
+        REFEREE_CRATE / "Cargo.toml",
+        REFEREE_CRATE / "Cargo.lock",
+        DEX,
+        SPREADS,
+        Path(__file__),
+    ]
+    for p in files:
+        h.update(str(p.relative_to(CODE)).encode() + b"\0" + sha256_file(p).encode())
+    h.update(json.dumps(rustc_version(), sort_keys=True).encode())
+    h.update(os.environ.get("RUSTFLAGS", "").encode())
+    h.update(b"\0" + os.environ.get("CARGO_ENCODED_RUSTFLAGS", "").encode())
+    return h.hexdigest()
+
+
+def _train_referee_profile(profdata_tool, pgo_dir, gen_target):
+    """Instrumented referee build, replay on Reg M-B battles, and profile merge."""
+    print("build_engine: training referee profile on Reg M-B battles", file=sys.stderr)
+    raw = pgo_dir / "raw"
+    for f in raw.glob("*.profraw"):
+        f.unlink()
+    raw.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["cargo", "build", "--release", "--target-dir", str(gen_target)],
+                   cwd=REFEREE_CRATE, env=flags_env(f"-Cprofile-generate={raw}"), check=True)
+    gen_bin = gen_target / "release/rust-battle-runner"
+    env = {**os.environ, "LLVM_PROFILE_FILE": str(raw / "train-%p.profraw"),
+           "VGC_DEX": str(DEX), "FOUL_PLAY_SPREADS": str(SPREADS)}
+    res = subprocess.run([str(gen_bin)], cwd=REFEREE_CRATE, env=env,
+                         input=_referee_training_requests(), capture_output=True, text=True, check=True)
+    lines = res.stdout.splitlines()
+    if len(lines) != 7:
+        raise RuntimeError(f"referee PGO training answered {len(lines) - 1} of 6 battles:\n{res.stderr[-2000:]}")
+    msgs = [json.loads(line) for line in lines]
+    if msgs[0].get("kind") != "ready":
+        raise RuntimeError(f"referee PGO training did not emit ready: {msgs[0]!r}")
+    bad = [m for m in msgs[1:] if m.get("kind") != "result"]
+    if bad:
+        raise RuntimeError(f"referee PGO training had {len(bad)} failed battle(s): {bad[0]!r}")
+    tmp = pgo_dir / "merged.tmp"
+    subprocess.run([str(profdata_tool), "merge", "-o", str(tmp), *map(str, sorted(raw.glob("train-*.profraw")))],
+                   cwd=REFEREE_CRATE, check=True)
+    profile = pgo_dir / f"{sha256_file(tmp)[:16]}.profdata"
+    tmp.replace(profile)
+    return profile
+
+
+def _build_referee_pgo(tool):
+    pgo_dir = REFEREE_CRATE / "target/pgo"
+    gen_target = REFEREE_CRATE / "target/pgo-gen"
+    pgo_dir.mkdir(parents=True, exist_ok=True)
+    stamp_path = pgo_dir / "stamp.json"
+    key = _referee_input_hash()
+    try:
+        stamp = json.loads(stamp_path.read_text())
+    except (OSError, ValueError):
+        stamp = {}
+    fresh = stamp.get("inputs") == key
+    if fresh and REFEREE_BINARY.is_file() and sha256_file(REFEREE_BINARY) == stamp.get("binary_sha256"):
+        print(f"build_engine: profile-guided referee is up to date ({stamp['binary_sha256'][:16]})", file=sys.stderr)
+        return
+    profile = pgo_dir / stamp.get("profile", "none")
+    if not (fresh and profile.is_file()):
+        profile = _train_referee_profile(tool, pgo_dir, gen_target)
+    subprocess.run(["cargo", "build", "--release"], cwd=REFEREE_CRATE,
+                   env=flags_env(f"-Cprofile-use={profile}"), check=True)
+    for old in pgo_dir.glob("*.profdata"):
+        if old != profile:
+            old.unlink()
+    stamp_path.write_text(json.dumps({"inputs": key, "binary_sha256": sha256_file(REFEREE_BINARY),
+                                      "profile": profile.name}, indent=1) + "\n")
+    print(f"build_engine: built profile-guided referee ({sha256_file(REFEREE_BINARY)[:16]})", file=sys.stderr)
+
+
+def build_referee():
+    """Build the pure-Rust showdown-core battle runner at REFEREE_BINARY (profile-guided when possible)."""
+    (REFEREE_CRATE / "target").mkdir(exist_ok=True)
+    with open(REFEREE_CRATE / "target/.build_referee.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        no_pgo = os.environ.get("BUILD_ENGINE_NO_PGO")
+        tool = None if no_pgo else llvm_profdata()
+        if tool is None:
+            msg = ("build_engine: BUILD_ENGINE_NO_PGO set; building plain release referee" if no_pgo
+                   else "build_engine: WARNING: llvm-profdata not found (rustup component add llvm-tools); building plain release referee")
+            print(msg, file=sys.stderr)
+            subprocess.run(["cargo", "build", "--release"], cwd=REFEREE_CRATE, check=True)
+        else:
+            _build_referee_pgo(tool)
+    return REFEREE_BINARY
+
+
 if __name__ == "__main__":
-    print(build())
+    print(build_referee() if sys.argv[1:] == ["--referee"] else build())

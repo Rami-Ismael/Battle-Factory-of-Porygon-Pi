@@ -56,7 +56,9 @@ class ReplayChooser:
         assert rec['path'] == name, f'replay out of step: asked {name}, recorded {rec["path"]}'
         if '.moves[' in name:
             self.moves.append({'path': name, 'state': state, 'question': question, 'main': rec['choice']})
-        return {name: {'choice': rec['choice'], 'confidence': rec['confidence'], 'probabilities': rec['probabilities']}}
+        return {name: jev_fill.Answer(
+            choice=rec['choice'], confidence=rec['confidence'], probabilities=rec['probabilities'],
+        )}
 
 
 def results_path(grid: str) -> Path:
@@ -92,11 +94,11 @@ def replay(grid: str, meta: list[str]) -> list[dict[str, Any]]:
 
 def request(q: dict[str, Any]) -> tuple[dict[str, Any], dict[str, jev_fill.Question]]:
     base = q['question']
-    alpha = dict(sorted(base['criteria'].items()))
-    assert list(alpha) == list(base['criteria']), f"{q['id']}: the main run's options were not alphabetical"
+    alpha = dict(sorted(base.criteria.items()))
+    assert list(alpha) == list(base.criteria), f"{q['id']}: the main run's options were not alphabetical"
     mixed = shuffled(alpha, q['id'])
     def ask(criteria: jev_fill.Criteria) -> jev_fill.Question:
-        return {'type': base['type'], 'instructions': base['instructions'], 'criteria': criteria}
+        return jev_fill.Question(type=base.type, instructions=base.instructions, criteria=criteria)
     return q['state'], {'alphabetical': ask(alpha), 'shuffled': ask(mixed)}
 
 
@@ -109,12 +111,12 @@ def pending(grid: str, meta: list[str]) -> list[dict[str, Any]]:
 def answer_row(q: dict[str, Any], questions: dict[str, jev_fill.Question],
                answers: dict[str, jev_fill.Answer]) -> dict[str, Any]:
     row = {'id': q['id'], 'grid': q['grid'], 'task_id': q['task_id'], 'source': q['source'], 'path': q['path'],
-           'options': len(questions['alphabetical']['criteria']), 'main': q['main']}
+           'options': len(questions['alphabetical'].criteria), 'main': q['main']}
     for name, question in questions.items():
         a = answers[name]
-        order = list(question['criteria'])
-        row[name] = {'choice': a['choice'], 'position': order.index(a['choice']), 'confidence': a['confidence'],
-                     'probabilities': a['probabilities']}
+        order = list(question.criteria)
+        row[name] = {'choice': a.choice, 'position': order.index(a.choice), 'confidence': a.confidence,
+                     'probabilities': a.probabilities}
     return row
 
 
@@ -226,7 +228,7 @@ class FirstOption:
     """A fake that always takes the first option: it must follow the shuffle almost every time."""
 
     def choose(self, state: dict[str, Any], questions: dict[str, jev_fill.Question]) -> dict[str, jev_fill.Answer]:  # noqa: ARG002 -- the Chooser signature
-        return {n: {'choice': next(iter(q['criteria'])), 'confidence': 1.0, 'probabilities': {next(iter(q['criteria'])): 1.0}}
+        return {n: jev_fill.Answer(choice=next(iter(q.criteria)), confidence=1.0, probabilities={next(iter(q.criteria)): 1.0})
                 for n, q in questions.items()}
 
 
@@ -234,7 +236,7 @@ class ByName:
     """A fake that takes the option whose name sorts last: the shuffle must never move it."""
 
     def choose(self, state: dict[str, Any], questions: dict[str, jev_fill.Question]) -> dict[str, jev_fill.Answer]:  # noqa: ARG002 -- the Chooser signature
-        return {n: {'choice': max(q['criteria']), 'confidence': 1.0, 'probabilities': {max(q['criteria']): 1.0}}
+        return {n: jev_fill.Answer(choice=max(q.criteria), confidence=1.0, probabilities={max(q.criteria): 1.0})
                 for n, q in questions.items()}
 
 
@@ -245,16 +247,16 @@ def verify(grid: str, meta: list[str], limit: int = 300) -> dict[str, Any]:
     orders = set()
     for q in qs:
         _, questions = request(q)
-        a, s = list(questions['alphabetical']['criteria']), list(questions['shuffled']['criteria'])
+        a, s = list(questions['alphabetical'].criteria), list(questions['shuffled'].criteria)
         assert sorted(a) == sorted(s) and len(set(s)) == len(s), f"{q['id']}: the shuffle dropped or repeated an option"
-        assert list(request(q)[1]['shuffled']['criteria']) == s, f"{q['id']}: the shuffle is not reproducible"
+        assert list(request(q)[1]['shuffled'].criteria) == s, f"{q['id']}: the shuffle is not reproducible"
         orders.add(tuple(s))
-    checks['not_alphabetical'] = share([list(request(q)[1]['shuffled']['criteria']) != sorted(q['question']['criteria']) for q in qs])
+    checks['not_alphabetical'] = share([list(request(q)[1]['shuffled'].criteria) != sorted(q['question'].criteria) for q in qs])
     checks['distinct_orders'] = len(orders)
     for name, fake in (('first_option', FirstOption()), ('by_name', ByName())):
-        changed = [fake.choose({}, request(q)[1])['alphabetical']['choice'] != fake.choose({}, request(q)[1])['shuffled']['choice'] for q in qs]
+        changed = [fake.choose({}, request(q)[1])['alphabetical'].choice != fake.choose({}, request(q)[1])['shuffled'].choice for q in qs]
         checks[f'{name}_change'] = share(changed)
-    checks['chance_same_first'] = round(statistics.mean(1 / len(q['question']['criteria']) for q in qs), 4)
+    checks['chance_same_first'] = round(statistics.mean(1 / len(q['question'].criteria) for q in qs), 4)
     return checks
 
 

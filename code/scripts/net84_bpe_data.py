@@ -23,7 +23,7 @@ import math
 import sys
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -161,9 +161,10 @@ def resolve_cls_token(tokenizer: Any) -> tuple[str, int]:
     raise ValueError('tokenizer defines neither cls_token nor bos_token')
 
 
-@dataclass(frozen=True)
-class CompactBpeLengthStats:
+class CompactBpeLengthStats(BaseModel):
     """Exact token-length statistics over an 84-field dataset table."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     n_rows: int
     min_len: int

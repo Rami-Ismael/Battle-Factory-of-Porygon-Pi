@@ -29,7 +29,7 @@ import math
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, replace
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +46,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
 
 import checkpoints as ckpt_io
 import ettin_mdlm_data as edata
+import ettin_mdlm_sample as esamp
 import inplace_prompt_grid as ipg
 import lr_schedule84 as lr_sched
 import net84_bpe_data as bdata
@@ -72,7 +73,18 @@ DEFAULT_LEGALITY_TEAMS = 64
 DEFAULT_LEGALITY_ASK = 0.53
 DEFAULT_LEGALITY_GUIDANCE = 2.0
 DEFAULT_LEGALITY_SEED = 12345
-DECODING_ORDERS: tuple[str, ...] = ('confidence', 'random')
+LAYOUT_AGNOSTIC_DECODING_ORDERS: tuple[str, ...] = esamp.LAYOUT_AGNOSTIC_DECODING_ORDERS
+DECODING_ORDERS: tuple[str, ...] = (
+    'confidence',
+    'random',
+    'margin',
+    'entropy',
+    'cond_margin',
+    'cond_entropy',
+    'tempered_confidence_t1',
+    'random_perm',
+    'left_to_right',
+)
 DEFAULT_GUIDED_DECODING_ORDER = 'confidence'
 DEFAULT_UNGUIDED_DECODING_ORDER = 'random'
 DEFAULT_TARGET_VRAM_FRAC = 0.85
@@ -87,7 +99,7 @@ NAN = float('nan')
 
 
 def validate_decoding_order(decoding_order: str) -> str:
-    """Validate and return a decoding order from `DECODING_ORDERS` (`'confidence'` or `'random'`)."""
+    """Validate and return a layout-agnostic decoding order from `DECODING_ORDERS`."""
     if decoding_order not in DECODING_ORDERS:
         raise ValueError(f'decoding_order must be one of {DECODING_ORDERS}, got {decoding_order!r}')
     return decoding_order
@@ -113,9 +125,10 @@ def _deterministic_order_permutations(
     return perms.to(device=device)
 
 
-@dataclass(frozen=True)
-class RunConfig:
+class RunConfig(BaseModel):
     """Full configuration for one `#566` training or preflight run."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     arm: str = 'net84_atomic_shuffled_moves'
     table_path: str = ''
@@ -168,6 +181,10 @@ class RunConfig:
 
     def effective_run_name(self) -> str:
         return self.run_name.strip() or self.arm
+
+    def with_updates(self, **updates: Any) -> RunConfig:
+        """Return a new validated `RunConfig` with `updates` applied."""
+        return type(self).model_validate({**self.model_dump(), **updates})
 
     def effective_reader_name(self) -> str:
         if self.reader_name.strip():
@@ -248,8 +265,9 @@ def prepare_noisy_asks(
 # Unified Loss (Atomic 6-Head, BPE 50k 1-Head, Atomic Union 1-Head)
 # ---------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class StepLossOut:
+class StepLossOut(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
+
     loss: torch.Tensor
     weighted_nll_sum: float
     eligible_count: int
@@ -280,7 +298,7 @@ def atomic6_elbo_loss(
     n_masked = int(masked.sum().item())
     if n_masked == 0:
         zero = torch.zeros((), device=device, dtype=torch.float32, requires_grad=True)
-        return StepLossOut(zero, 0.0, eligible, 0, 0.0)
+        return StepLossOut(loss=zero, weighted_nll_sum=0.0, eligible_count=eligible, masked_count=0, unweighted_ce_sum=0.0)
 
     x_in = x_clean.masked_fill(masked, 0)
     with _amp_ctx(device, use_amp_bf16):
@@ -334,7 +352,7 @@ def single_head_elbo_loss(
     n_masked = int(masked.sum().item())
     if n_masked == 0:
         zero = torch.zeros((), device=device, dtype=torch.float32, requires_grad=True)
-        return StepLossOut(zero, 0.0, eligible, 0, 0.0)
+        return StepLossOut(loss=zero, weighted_nll_sum=0.0, eligible_count=eligible, masked_count=0, unweighted_ce_sum=0.0)
 
     x_in = torch.where(masked, torch.full_like(x_clean, int(mask_id)), x_clean)
     with _amp_ctx(device, use_amp_bf16):
@@ -677,7 +695,7 @@ def _init_single_head_canvas(
     return x, commit_rank, prefix_len, seq_len - prefix_len
 
 
-def _project_single_head_guided_logits(
+def _project_single_head_branch_logits(
     model: bmodels.Net84Bpe50k | bmodels.Net84AtomicOneHead,
     x: torch.Tensor,
     t: torch.Tensor,
@@ -688,10 +706,15 @@ def _project_single_head_guided_logits(
     mask_id: int,
     guidance: float,
     use_cfg: bool,
+    need_cond_branch: bool,
     device: torch.device,
     use_amp_bf16: bool,
-) -> torch.Tensor:
-    """Project hidden states strictly at `pos_idx` (`[B, K]`) and apply CFG + post-CFG `[MASK]` ban."""
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Project hidden states strictly at `pos_idx` (`[B, K]`), applying CFG + post-CFG `[MASK]` ban.
+
+    When `need_cond_branch` is True (for `cond_margin` / `cond_entropy`), also returns normalized
+    unguided conditional log-probabilities `lp_cond_nomask` with `mask_id` forbidden.
+    """
     n_teams = x.shape[0]
     weight = model.lm_head.weight
     bias = model.lm_head.bias
@@ -712,6 +735,11 @@ def _project_single_head_guided_logits(
 
     lp_c = F.log_softmax(lg_cond.float(), dim=-1)
     del lg_cond
+    lp_cond_nomask: torch.Tensor | None = None
+    if need_cond_branch:
+        lp_cond_nomask = lp_c.clone()
+        lp_cond_nomask[..., int(mask_id)] = -math.inf
+        lp_cond_nomask = F.log_softmax(lp_cond_nomask, dim=-1)
     if lg_uncond is not None:
         lp_u = F.log_softmax(lg_uncond.float(), dim=-1)
         del lg_uncond
@@ -720,7 +748,201 @@ def _project_single_head_guided_logits(
     else:
         guided = lp_c
     guided[..., int(mask_id)] = -math.inf  # forbid [MASK] strictly AFTER CFG subtraction
+    return guided, lp_cond_nomask
+
+
+def _project_single_head_guided_logits(
+    model: bmodels.Net84Bpe50k | bmodels.Net84AtomicOneHead,
+    x: torch.Tensor,
+    t: torch.Tensor,
+    ask_w: torch.Tensor,
+    null_w: torch.Tensor,
+    pos_idx: torch.Tensor,
+    *,
+    mask_id: int,
+    guidance: float,
+    use_cfg: bool,
+    device: torch.device,
+    use_amp_bf16: bool,
+) -> torch.Tensor:
+    """Project hidden states strictly at `pos_idx` (`[B, K]`) and apply CFG + post-CFG `[MASK]` ban."""
+    guided, _ = _project_single_head_branch_logits(
+        model, x, t, ask_w, null_w, pos_idx,
+        mask_id=mask_id, guidance=guidance, use_cfg=use_cfg,
+        need_cond_branch=False, device=device, use_amp_bf16=use_amp_bf16,
+    )
     return guided
+
+
+def _make_ask_tensor(ask: float | Sequence[float] | None, n_teams: int, device: torch.device) -> tuple[torch.Tensor, bool]:
+    if ask is None:
+        return torch.full((n_teams,), NAN, device=device, dtype=torch.float32), False
+    if isinstance(ask, (int, float)):
+        return torch.full((n_teams,), float(ask), device=device, dtype=torch.float32), math.isfinite(float(ask))
+    vals = [NAN if v is None else float(v) for v in ask]
+    if len(vals) != n_teams:
+        raise ValueError(f'ask sequence length ({len(vals)}) != n_teams ({n_teams})')
+    t = torch.tensor(vals, device=device, dtype=torch.float32)
+    return t, bool(torch.isfinite(t).any().item())
+
+
+def _sample_single_head_fixed(
+    model: bmodels.Net84Bpe50k | bmodels.Net84AtomicOneHead,
+    x: torch.Tensor,
+    commit_rank: torch.Tensor,
+    schedule: torch.Tensor,
+    ask_w: torch.Tensor,
+    null_w: torch.Tensor,
+    row_seeds_t: torch.Tensor,
+    *,
+    mask_id: int,
+    guidance: float,
+    use_cfg: bool,
+    temperature: float,
+    device: torch.device,
+    use_amp_bf16: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    n_teams = int(x.shape[0])
+    n_steps = int(schedule.shape[1])
+    row_arange = torch.arange(n_teams, device=device)
+    for step in range(n_steps):
+        t = torch.full((n_teams,), 1.0 - step / float(n_steps), device=device, dtype=torch.float32)
+        chosen_pos = schedule[:, step]
+        guided, _ = _project_single_head_branch_logits(
+            model, x, t, ask_w, null_w, chosen_pos.unsqueeze(1),
+            mask_id=mask_id, guidance=guidance, use_cfg=use_cfg,
+            need_cond_branch=False, device=device, use_amp_bf16=use_amp_bf16,
+        )
+        drawn, _, _ = esamp._draw_tokens_and_conf(
+            guided,
+            temperature=temperature,
+            row_seeds_t=row_seeds_t,
+            slot_ids=chosen_pos.unsqueeze(1),
+            generator=None,
+            step_idx=step,
+            need_guided_conf=False,
+        )
+        del guided
+        x[row_arange, chosen_pos] = drawn[:, 0]
+        commit_rank[row_arange, chosen_pos] = step
+        if device.type == 'mps' and (step & 3) == 3:
+            torch.mps.synchronize()
+    return x, commit_rank
+
+
+def _sample_single_head_adaptive(
+    model: bmodels.Net84Bpe50k | bmodels.Net84AtomicOneHead,
+    x: torch.Tensor,
+    commit_rank: torch.Tensor,
+    n_steps: int,
+    ask_w: torch.Tensor,
+    null_w: torch.Tensor,
+    row_seeds_t: torch.Tensor,
+    *,
+    decoding_order: str,
+    mask_id: int,
+    guidance: float,
+    use_cfg: bool,
+    temperature: float,
+    device: torch.device,
+    use_amp_bf16: bool,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    n_teams = int(x.shape[0])
+    row_arange = torch.arange(n_teams, device=device)
+    uses_cond_branch = decoding_order in ('cond_margin', 'cond_entropy')
+    need_guided_conf = decoding_order == 'confidence'
+    need_probs_for_score = decoding_order in ('margin', 'entropy', 'tempered_confidence_t1')
+    pos_tag = torch.full((1, 1), esamp._POS_SAMPLE_TAG, dtype=torch.int64, device=device)
+
+    for step in range(n_steps):
+        rem = n_steps - step
+        t = torch.full((n_teams,), 1.0 - step / float(n_steps), device=device, dtype=torch.float32)
+        still_masked = x == int(mask_id)
+        masked_pos = still_masked.nonzero(as_tuple=False)[:, 1].view(n_teams, rem)
+        guided, lp_cond_nomask = _project_single_head_branch_logits(
+            model, x, t, ask_w, null_w, masked_pos,
+            mask_id=mask_id, guidance=guidance, use_cfg=use_cfg,
+            need_cond_branch=uses_cond_branch, device=device, use_amp_bf16=use_amp_bf16,
+        )
+        drawn, guided_conf, probs_t1 = esamp._draw_tokens_and_conf(
+            guided,
+            temperature=temperature,
+            row_seeds_t=row_seeds_t,
+            slot_ids=masked_pos,
+            generator=None,
+            step_idx=step,
+            need_guided_conf=need_guided_conf,
+            need_drawn_probs=need_probs_for_score,
+        )
+        score = esamp._compute_step_scores(
+            guided, drawn, guided_conf, probs_t1, lp_cond_nomask, None,
+            decoding_order=decoding_order, confidence_source='guided',
+        )
+        del guided, lp_cond_nomask, probs_t1
+
+        if decoding_order == 'tempered_confidence_t1':
+            weights = score.clamp_min(1e-30)
+            pos_probs = weights / weights.sum(dim=-1, keepdim=True).clamp_min(1e-30)
+            u_pos = esamp._stateless_uniform_for_slots(row_seeds_t, step, pos_tag).squeeze(1)
+            best_local = esamp._sample_from_probs(pos_probs, u_pos)
+        else:
+            best_local = score.argmax(dim=1)
+        chosen_pos = masked_pos[row_arange, best_local]
+        x[row_arange, chosen_pos] = drawn[row_arange, best_local]
+        commit_rank[row_arange, chosen_pos] = step
+        if device.type == 'mps' and (step & 3) == 3:
+            torch.mps.synchronize()
+    return x, commit_rank
+
+
+@torch.no_grad()
+def sample_single_head(
+    model: bmodels.Net84Bpe50k | bmodels.Net84AtomicOneHead,
+    n_teams: int,
+    *,
+    seq_len: int,
+    mask_id: int,
+    device: torch.device,
+    ask: float | Sequence[float] | None,
+    guidance: float,
+    decoding_order: str = 'confidence',
+    temperature: float = 1.0,
+    row_seeds: Sequence[int],
+    prefix_ids: Sequence[int] = (),
+    use_amp_bf16: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Unified 1-token-per-pass table-free sampler supporting all 8 layout-agnostic BPE decoding orders.
+
+    Supports `confidence`, `margin`, `entropy`, `cond_margin`, `cond_entropy`, `tempered_confidence_t1`,
+    `random_perm` (`random`), and `left_to_right` with strict batch-size invariance via vectorized
+    stateless per-`(row_seed, step, pos)` draws (citing Kim et al. ICML 2025, Dream 7B, Pynadath & Zhang
+    2026 `sddc`, and Olausson et al. COLM 2026).
+    """
+    validate_decoding_order(decoding_order)
+    if len(row_seeds) != n_teams:
+        raise ValueError(f'row_seeds length ({len(row_seeds)}) != n_teams ({n_teams})')
+    x, commit_rank, prefix_len, n_steps = _init_single_head_canvas(n_teams, seq_len, mask_id, prefix_ids, device)
+    ask_w, has_finite_ask = _make_ask_tensor(ask, n_teams, device)
+    use_cfg = has_finite_ask and float(guidance) != 1.0
+    null_w = torch.full((n_teams,), NAN, device=device, dtype=torch.float32)
+    row_seeds_t = torch.tensor([int(s) for s in row_seeds], dtype=torch.int64, device=device).unsqueeze(1)
+
+    if decoding_order in ('random', 'random_perm', 'left_to_right'):
+        schedule = (
+            torch.arange(prefix_len, seq_len, dtype=torch.long, device=device).unsqueeze(0).expand(n_teams, -1)
+            if decoding_order == 'left_to_right'
+            else (_deterministic_order_permutations(n_steps, row_seeds, device=device) + prefix_len)
+        )
+        return _sample_single_head_fixed(
+            model, x, commit_rank, schedule, ask_w, null_w, row_seeds_t,
+            mask_id=mask_id, guidance=guidance, use_cfg=use_cfg,
+            temperature=temperature, device=device, use_amp_bf16=use_amp_bf16,
+        )
+    return _sample_single_head_adaptive(
+        model, x, commit_rank, n_steps, ask_w, null_w, row_seeds_t,
+        decoding_order=decoding_order, mask_id=mask_id, guidance=guidance,
+        use_cfg=use_cfg, temperature=temperature, device=device, use_amp_bf16=use_amp_bf16,
+    )
 
 
 @torch.no_grad()
@@ -738,40 +960,12 @@ def sample_single_head_confidence(
     prefix_ids: Sequence[int] = (),
     use_amp_bf16: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """1-token-per-pass (`seq_len - len(prefix_ids)` passes) table-free confidence-order sampler.
-
-    Projects only currently masked positions (`rem = n_steps - step` per team) at each pass,
-    cutting sampling VRAM and LM-head FLOPs by 2x with exact numerical parity to dense projection.
-    """
-    x, commit_rank, _, n_steps = _init_single_head_canvas(n_teams, seq_len, mask_id, prefix_ids, device)
-    use_cfg = ask is not None and float(guidance) != 1.0
-    ask_w = torch.full((n_teams,), NAN if ask is None else float(ask), device=device, dtype=torch.float32)
-    null_w = torch.full((n_teams,), NAN, device=device, dtype=torch.float32)
-    row_arange = torch.arange(n_teams, device=device)
-
-    for step in range(n_steps):
-        rem = n_steps - step
-        t = torch.full((n_teams,), 1.0 - step / float(n_steps), device=device, dtype=torch.float32)
-        still_masked = x == int(mask_id)
-        masked_pos = still_masked.nonzero(as_tuple=False)[:, 1].view(n_teams, rem)
-        guided = _project_single_head_guided_logits(
-            model, x, t, ask_w, null_w, masked_pos,
-            mask_id=mask_id, guidance=guidance, use_cfg=use_cfg,
-            device=device, use_amp_bf16=use_amp_bf16,
-        )
-        drawn = _gumbel_argmax_rows(guided, temperature, row_seeds, step)
-        probs = torch.softmax(guided, dim=-1)
-        del guided
-        drawn_conf = probs.gather(-1, drawn.unsqueeze(-1)).squeeze(-1)
-        del probs
-
-        best_local = drawn_conf.argmax(dim=1)
-        chosen_pos = masked_pos[row_arange, best_local]
-        picked_tok = drawn[row_arange, best_local]
-        x[row_arange, chosen_pos] = picked_tok
-        commit_rank[row_arange, chosen_pos] = step
-
-    return x, commit_rank
+    """1-token-per-pass (`seq_len - len(prefix_ids)` passes) table-free confidence-order sampler."""
+    return sample_single_head(
+        model, n_teams, seq_len=seq_len, mask_id=mask_id, device=device,
+        ask=ask, guidance=guidance, decoding_order='confidence', temperature=temperature,
+        row_seeds=row_seeds, prefix_ids=prefix_ids, use_amp_bf16=use_amp_bf16,
+    )
 
 
 @torch.no_grad()
@@ -789,32 +983,12 @@ def sample_single_head_random(
     prefix_ids: Sequence[int] = (),
     use_amp_bf16: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """1-token-per-pass (`seq_len - len(prefix_ids)` passes) table-free random-order sampler (LLaDA Alg. 4).
-
-    Projects only the single chosen position per team at each pass (`[B, 1, d] -> [B, 1, V]`)
-    while preserving any unmasked `prefix_ids` (whose `commit_rank` stays `-1`).
-    """
-    x, commit_rank, prefix_len, n_steps = _init_single_head_canvas(n_teams, seq_len, mask_id, prefix_ids, device)
-    perms = _deterministic_order_permutations(n_steps, row_seeds, device=device) + prefix_len
-    use_cfg = ask is not None and float(guidance) != 1.0
-    ask_w = torch.full((n_teams,), NAN if ask is None else float(ask), device=device, dtype=torch.float32)
-    null_w = torch.full((n_teams,), NAN, device=device, dtype=torch.float32)
-    row_arange = torch.arange(n_teams, device=device)
-
-    for step in range(n_steps):
-        t = torch.full((n_teams,), 1.0 - step / float(n_steps), device=device, dtype=torch.float32)
-        chosen_pos = perms[:, step]
-        guided = _project_single_head_guided_logits(
-            model, x, t, ask_w, null_w, chosen_pos.unsqueeze(1),
-            mask_id=mask_id, guidance=guidance, use_cfg=use_cfg,
-            device=device, use_amp_bf16=use_amp_bf16,
-        )
-        drawn = _gumbel_argmax_rows(guided, temperature, row_seeds, step)
-        del guided
-        x[row_arange, chosen_pos] = drawn[:, 0]
-        commit_rank[row_arange, chosen_pos] = step
-
-    return x, commit_rank
+    """1-token-per-pass (`seq_len - len(prefix_ids)` passes) table-free random-order sampler (LLaDA Alg. 4)."""
+    return sample_single_head(
+        model, n_teams, seq_len=seq_len, mask_id=mask_id, device=device,
+        ask=ask, guidance=guidance, decoding_order='random', temperature=temperature,
+        row_seeds=row_seeds, prefix_ids=prefix_ids, use_amp_bf16=use_amp_bf16,
+    )
 
 
 def _sample_arm_batch(
@@ -838,10 +1012,9 @@ def _sample_arm_batch(
             row_seeds=row_seeds, use_amp_bf16=use_amp_bf16,
         )
     assert isinstance(model, (bmodels.Net84Bpe50k, bmodels.Net84AtomicOneHead))
-    sampler = sample_single_head_random if decoding_order == 'random' else sample_single_head_confidence
-    return sampler(
+    return sample_single_head(
         model, bsz, seq_len=encoder.seq_len, mask_id=encoder.mask_id,
-        device=device, ask=ask, guidance=guidance,
+        device=device, ask=ask, guidance=guidance, decoding_order=decoding_order,
         row_seeds=row_seeds, prefix_ids=encoder.prefix_ids, use_amp_bf16=use_amp_bf16,
     )
 
@@ -1357,7 +1530,7 @@ def run_preflight(cfg: RunConfig) -> dict[str, Any]:
         la = encoder.bpe_batcher.length_audit(all_rows)
         probes['coverage'] = {
             'passed': la.exceeding_max_seq_len == 0,
-            **asdict(la),
+            **la.model_dump(),
             'eos_token': encoder.bpe_batcher.eos_token,
             'eos_id': encoder.bpe_batcher.eos_id,
             'mask_id': encoder.bpe_batcher.mask_id,
@@ -1598,7 +1771,7 @@ def _resolve_train_batches(
         )
     if cfg.global_batch % micro_batch != 0:
         raise ValueError(f'micro_batch={micro_batch} must divide global_batch={cfg.global_batch}')
-    return replace(cfg, micro_batch=micro_batch, val_batch=val_batch, legality_batch=legality_batch), vram_autotune
+    return cfg.with_updates(micro_batch=micro_batch, val_batch=val_batch, legality_batch=legality_batch), vram_autotune
 
 
 def _resume_provenance(cfg: RunConfig) -> dict[str, Any]:
@@ -1876,7 +2049,7 @@ def train_arm(cfg: RunConfig, *, wandb_args: argparse.Namespace | None = None) -
     )
 
     run_config_dict = {
-        **asdict(cfg),
+        **cfg.model_dump(),
         'reader_name': reader_name,
         'model_meta': model_meta,
         'table_sha256': data['sha256'],

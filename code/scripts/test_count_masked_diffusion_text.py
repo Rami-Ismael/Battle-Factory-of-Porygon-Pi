@@ -8,8 +8,8 @@ import count_masked_diffusion_text as C
 import masked_diffusion_text as D
 from test_masked_diffusion_text import FAKE
 
-FAKE_CANDIDATE = C.Candidate('fake', 'Fake tokenizer', 'none/fake', '0' * 40, 0)
-BROKEN_CANDIDATE = C.Candidate('broken', 'Broken tokenizer', 'none/broken', '0' * 40, 0)
+FAKE_CANDIDATE = C.Candidate(key='fake', label='Fake tokenizer', repo='none/fake', revision='0' * 40, mask_id=0)
+BROKEN_CANDIDATE = C.Candidate(key='broken', label='Broken tokenizer', repo='none/broken', revision='0' * 40, mask_id=0)
 
 
 def load(candidate):

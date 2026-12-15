@@ -6,6 +6,7 @@ bug: battles recorded under a behaviour-cloning policy, a cached cell battled ag
 replays earlier seeds, sides that never alternate, finished battles lost when a run dies, or a
 failed battle that passes silently."""
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -20,8 +21,19 @@ import matchup_db as M
 import rust_matchup_runner as R
 
 PROV = {k: k * 32 for k in ("engine", "dex", "spreads", "agent", "runtime")}   # 64-character stand-in hashes
-# the default runner spec on main before issue #653's options (golden)
-SPEC_TODAY = {"policy": "rust_foulplay_det", "samples": 1, "ms": 1000, "previewMs": 1000, "iterations": 30000}
+# the legacy 30k eager runner spec (pre-#712) and the verified #712 default runner spec
+SPEC_LEGACY_30K = {"policy": "rust_foulplay_det", "samples": 1, "ms": 1000, "previewMs": 1000, "iterations": 30000}
+SPEC_DEFAULT = {
+    "policy": "rust_foulplay_det",
+    "samples": 1,
+    "ms": 1000,
+    "previewMs": 1000,
+    "iterations": 10000,
+    "previewLeadsFirst": True,
+    "previewLeadIters": 2500,
+    "previewBackIters": 500,
+    "lazyExpand": True,
+}
 STATS = {"decisions": 9, "iterations": 270000, "fallbacks": 0, "failedSamples": 0}
 
 
@@ -73,8 +85,8 @@ class RustRunner(unittest.TestCase):
         self.assertNotIn(pid, range(1, 9))
         row, col, sim = self.con.execute("SELECT row_policy, col_policy, simulator FROM policy WHERE policy_id=?", (pid,)).fetchone()
         self.assertEqual(row, col)
-        for part in ("rust_foulplay_det", "iterations=30000", "samples=1", "engine=" + "engine" * 2 + "engi",
-                     "dex=", "spreads=", "+slots-shuffled"):
+        for part in ("rust_foulplay_det", "iterations=10000", "samples=1", "engine=" + "engine" * 2 + "engi",
+                     "dex=", "spreads=", "+slots-shuffled:preview=leadsfirst:lead=2500:back=500:lazy_expand=1"):
             self.assertIn(part, row)
         self.assertEqual(sim, "showdown-runtime:" + PROV["runtime"])
         self.assertNotEqual(pid, R.get_rust_policy(self.con, "rust_uct_rollout", prov=PROV))
@@ -337,17 +349,21 @@ class Provenance(unittest.TestCase):
 
 
 class SearchOptions(unittest.TestCase):
-    """Issue #653 T2 and T3: Team Preview and lazy-expansion options reach the agent spec and the policy
-    row, and leaving them unset changes neither (policies 10-12 must still resolve)."""
-    ROW_TODAY = ("rust_foulplay_det:iterations=30000:samples=1:engine=engineengineengi:dex=dexdexdexdexdexd"
-                 ":spreads=spreadsspreadssp:agent=agentagentagenta+slots-shuffled")
+    """Issues #653 and #712: default runner uses the verified fast stack (10,000 turns, leads-first Team
+    Preview 2,500 + 500, lazy expansion, early stop), while explicit overrides reproduce legacy 30,000-
+    iteration eager runs byte-for-byte."""
+    ROW_LEGACY_30K = ("rust_foulplay_det:iterations=30000:samples=1:engine=engineengineengi:dex=dexdexdexdexdexd"
+                      ":spreads=spreadsspreadssp:agent=agentagentagenta+slots-shuffled")
+    ROW_DEFAULT = ("rust_foulplay_det:iterations=10000:samples=1:engine=engineengineengi:dex=dexdexdexdexdexd"
+                   ":spreads=spreadsspreadssp:agent=agentagentagenta+slots-shuffled"
+                   ":preview=leadsfirst:lead=2500:back=500:lazy_expand=1")
 
     def setUp(self):
         self.d = tempfile.TemporaryDirectory()
         self.con = M.connect(Path(self.d.name) / "t.sqlite")
         self.held = mock.patch.object(H, "identities", lambda: frozenset())
         self.held.start()
-        # an agent source that reads lazyExpand, as foul_play_doubles.cjs will once PR #660 merges
+        # an agent source that reads lazyExpand (merged in PR #660)
         self.agent_source = Path(self.d.name) / "agent_with_lazy_expand.cjs"
         self.agent_source.write_text("...(this.lazyExpand ? {lazyExpand: true} : {}),\n")
         self.agent = mock.patch.object(R, "AGENT_SOURCE", self.agent_source)
@@ -359,17 +375,24 @@ class SearchOptions(unittest.TestCase):
     def policy_count(self):
         return self.con.execute("SELECT COUNT(*) FROM policy").fetchone()[0]
 
+    def legacy_runner(self, **kw):
+        defaults = {"iterations": 30000, "preview_leads_first": False, "lazy_expand": False}
+        defaults.update(kw)
+        return self.runner(**defaults)
+
     def test_lazy_expand_is_refused_when_the_agent_source_does_not_read_it(self):
         self.agent_source.write_text("const request = {ms, iterations: this.iterations, seed};\n")
         before = self.policy_count()
         with self.assertRaisesRegex(ValueError, "lazyExpand"):
             self.runner(lazy_expand=True)
         with self.assertRaisesRegex(ValueError, "lazyExpand"):
+            self.runner()
+        with self.assertRaisesRegex(ValueError, "lazyExpand"):
             R.get_rust_policy(self.con, prov=PROV, lazy_expand=True)
         with self.assertRaisesRegex(ValueError, str(self.agent_source)):
             R.search_options("rust_foulplay_det", 30000, lazy_expand=True)
         self.assertEqual(self.policy_count(), before)                 # no row registered under the lazy name
-        self.assertEqual(self.runner().spec(), SPEC_TODAY)             # without lazy expansion the source is not read
+        self.assertEqual(self.legacy_runner().spec(), SPEC_LEGACY_30K)  # without lazy expansion the source is not read
 
     def test_lazy_expand_is_refused_when_the_engine_binary_does_not_read_it(self):
         engine = Path(self.d.name) / "poke-engine-doubles"
@@ -390,82 +413,103 @@ class SearchOptions(unittest.TestCase):
     def row_and_note(self, policy_id):
         return self.con.execute("SELECT row_policy, note FROM policy WHERE policy_id=?", (policy_id,)).fetchone()
 
-    # golden: values captured from main before the options existed
-    def test_unset_spec_is_todays_byte_for_byte(self):
-        self.assertEqual(json.dumps(self.runner().spec()), json.dumps(SPEC_TODAY))
+    def test_default_spec_row_and_note_use_verified_fast_stack(self):
+        r = self.runner()
+        self.assertEqual(r.spec(), SPEC_DEFAULT)
+        pid = r.register(self.con)
+        self.assertEqual(pid, R.get_rust_policy(self.con, prov=PROV))
+        row, note = self.row_and_note(pid)
+        self.assertEqual(row, self.ROW_DEFAULT)
+        self.assertEqual(r.policy_strings(), (self.ROW_DEFAULT, "showdown-runtime:" + PROV["runtime"]))
+        self.assertEqual(json.loads(note), {
+            "labeler": "rust_foulplay_det", "iterations": 10000, "samples": 1,
+            "sha256": PROV, "issue": 418,
+            "preview": "leadsfirst", "lead": 2500, "back": 500, "lazy_expand": 1,
+        })
 
-    def test_unset_policy_strings_are_todays_byte_for_byte(self):
+    # golden: values captured from main before issue #712's default switch remain reproducible via explicit overrides
+    def test_legacy_override_spec_is_byte_for_byte(self):
+        self.assertEqual(json.dumps(self.legacy_runner().spec()), json.dumps(SPEC_LEGACY_30K))
+
+    def test_unset_policy_strings_are_legacy_byte_for_byte(self):
         row, sim = R.policy_strings("rust_foulplay_det", 30000, 1, PROV)
-        self.assertEqual(row, self.ROW_TODAY)
+        self.assertEqual(row, self.ROW_LEGACY_30K)
         self.assertEqual(sim, "showdown-runtime:" + "runtime" * 32)
         self.assertEqual(R.policy_strings("rust_uct_rollout", 10000, 2, PROV)[0],
-                         self.ROW_TODAY.replace("rust_foulplay_det:iterations=30000:samples=1",
-                                                "rust_uct_rollout:iterations=10000:samples=2"))
+                         self.ROW_LEGACY_30K.replace("rust_foulplay_det:iterations=30000:samples=1",
+                                                     "rust_uct_rollout:iterations=10000:samples=2"))
 
-    def test_unset_policy_row_and_note_are_todays(self):
-        row, note = self.row_and_note(self.runner().register(self.con))
-        self.assertEqual(row, self.ROW_TODAY)
+    def test_legacy_override_policy_row_and_note_match_historical_format(self):
+        row, note = self.row_and_note(self.legacy_runner().register(self.con))
+        self.assertEqual(row, self.ROW_LEGACY_30K)
         self.assertEqual(note, json.dumps({"labeler": "rust_foulplay_det", "iterations": 30000, "samples": 1,
                                            "sha256": PROV, "issue": 418}))
 
-    def test_preview_iterations_reach_spec_row_and_note(self):
-        r = self.runner(preview_iterations=10000)
-        self.assertEqual(r.spec(), {**SPEC_TODAY, "previewIterations": 10000})
+    def test_preview_iterations_implicitly_disables_default_leads_first(self):
+        r = self.runner(iterations=30000, preview_iterations=10000, lazy_expand=False)
+        self.assertEqual(r.spec(), {**SPEC_LEGACY_30K, "previewIterations": 10000})
         row, note = self.row_and_note(r.register(self.con))
-        self.assertEqual(row, self.ROW_TODAY + ":preview_iterations=10000")
+        self.assertEqual(row, self.ROW_LEGACY_30K + ":preview_iterations=10000")
         self.assertEqual(json.loads(note)["preview_iterations"], 10000)
 
-    def test_preview_iterations_equal_to_turn_iterations_share_todays_row(self):
-        r = self.runner(preview_iterations=30000)        # the agent's own default: the same search
-        self.assertEqual(r.spec(), {**SPEC_TODAY, "previewIterations": 30000})
-        self.assertEqual(r.register(self.con), self.runner().register(self.con))
+    def test_preview_iterations_equal_to_turn_iterations_share_legacy_row(self):
+        r = self.runner(iterations=30000, preview_iterations=30000, lazy_expand=False)
+        self.assertEqual(r.spec(), {**SPEC_LEGACY_30K, "previewIterations": 30000})
+        self.assertEqual(r.register(self.con), self.legacy_runner().register(self.con))
 
     def test_leads_first_sends_and_records_the_engine_default_budgets(self):
-        r = self.runner(preview_leads_first=True)
-        self.assertEqual(r.spec(), {**SPEC_TODAY, "previewLeadsFirst": True,
+        r = self.legacy_runner(preview_leads_first=True)
+        self.assertEqual(r.spec(), {**SPEC_LEGACY_30K, "previewLeadsFirst": True,
                                     "previewLeadIters": 2500, "previewBackIters": 500})
         row, note = self.row_and_note(r.register(self.con))
-        self.assertEqual(row, self.ROW_TODAY + ":preview=leadsfirst:lead=2500:back=500")
+        self.assertEqual(row, self.ROW_LEGACY_30K + ":preview=leadsfirst:lead=2500:back=500")
         note = json.loads(note)
         self.assertEqual((note["preview"], note["lead"], note["back"]), ("leadsfirst", 2500, 500))
         # unset budgets and the explicit engine defaults are one search, so one row
-        self.assertEqual(self.runner(preview_leads_first=True, preview_lead_iters=2500,
-                                     preview_back_iters=500).register(self.con), r.register(self.con))
+        self.assertEqual(self.legacy_runner(preview_leads_first=True, preview_lead_iters=2500,
+                                            preview_back_iters=500).register(self.con), r.register(self.con))
 
     def test_leads_first_with_its_own_budgets(self):
-        r = self.runner(preview_leads_first=True, preview_lead_iters=5000, preview_back_iters=1000)
-        self.assertEqual(r.spec(), {**SPEC_TODAY, "previewLeadsFirst": True,
+        r = self.legacy_runner(preview_leads_first=True, preview_lead_iters=5000, preview_back_iters=1000)
+        self.assertEqual(r.spec(), {**SPEC_LEGACY_30K, "previewLeadsFirst": True,
                                     "previewLeadIters": 5000, "previewBackIters": 1000})
         self.assertEqual(self.row_and_note(r.register(self.con))[0],
-                         self.ROW_TODAY + ":preview=leadsfirst:lead=5000:back=1000")
+                         self.ROW_LEGACY_30K + ":preview=leadsfirst:lead=5000:back=1000")
 
     def test_lazy_expand_reaches_spec_row_and_note(self):
-        r = self.runner(lazy_expand=True)
-        self.assertEqual(r.spec(), {**SPEC_TODAY, "lazyExpand": True})
+        r = self.legacy_runner(lazy_expand=True)
+        self.assertEqual(r.spec(), {**SPEC_LEGACY_30K, "lazyExpand": True})
         row, note = self.row_and_note(r.register(self.con))
-        self.assertEqual(row, self.ROW_TODAY + ":lazy_expand=1")
+        self.assertEqual(row, self.ROW_LEGACY_30K + ":lazy_expand=1")
         self.assertEqual(json.loads(note)["lazy_expand"], 1)
 
     def test_lazy_expand_off_is_not_sent(self):
         self.assertNotIn("lazyExpand", self.runner(lazy_expand=False).spec())
 
-    def test_every_arm_of_653_gets_its_own_row(self):
-        arms = [{}, {"iterations": 10000}, {"preview_leads_first": True}, {"lazy_expand": True},
-                {"preview_iterations": 10000}, {"preview_leads_first": True, "lazy_expand": True},
-                {"preview_iterations": 10000, "lazy_expand": True}]
+    def test_every_arm_of_653_and_710_gets_its_own_row(self):
+        arms = [
+            {"iterations": 30000, "preview_leads_first": False, "lazy_expand": False},
+            {"iterations": 10000, "preview_leads_first": False, "lazy_expand": False},
+            {"iterations": 30000, "preview_leads_first": True, "lazy_expand": False},
+            {"iterations": 30000, "preview_leads_first": False, "lazy_expand": True},
+            {"iterations": 30000, "preview_iterations": 10000, "lazy_expand": False},
+            {"iterations": 30000, "preview_leads_first": True, "lazy_expand": True},
+            {"iterations": 30000, "preview_iterations": 10000, "lazy_expand": True},
+            {},  # #712 default: 10,000 turns + leads-first 2,500+500 + lazy_expand
+        ]
         ids = [self.runner(**arm).register(self.con) for arm in arms]
         self.assertEqual(len(set(ids)), len(arms))
 
     def test_battles_land_under_the_options_row(self):
-        r = self.runner(lazy_expand=True)
+        r = self.runner()
         own = r.register(self.con)
         with self.con:
             ids = [self.con.execute(
                 "INSERT INTO team (format_id, canon_hash, paste, species_key, base_key, origin, grid_hash, legal) "
                 "VALUES ('f', ?, ?, ?, ?, 'test', ?, 1)", (n, paste(n), n, n, f"grid-{n}")).lastrowid for n in "ab"]
         r(self.con, [{"row": ids[0], "schedule": [ids[1]]}], seed=1, policy_id=own)
-        with self.assertRaises(ValueError):           # the default runner may not add to the lazy row
-            self.runner()(self.con, [{"row": ids[0], "schedule": [ids[1]]}], seed=1, policy_id=own)
+        with self.assertRaises(ValueError):           # a legacy runner may not add to the default row
+            self.legacy_runner()(self.con, [{"row": ids[0], "schedule": [ids[1]]}], seed=1, policy_id=own)
 
     def test_leads_first_with_preview_iterations_is_refused(self):
         with self.assertRaisesRegex(ValueError, "preview_iterations and preview_leads_first both set"):
@@ -475,7 +519,7 @@ class SearchOptions(unittest.TestCase):
 
     def test_stage_budgets_need_leads_first(self):
         with self.assertRaisesRegex(ValueError, "need preview_leads_first"):
-            self.runner(preview_lead_iters=2500)
+            self.runner(preview_leads_first=False, preview_lead_iters=2500)
 
     def test_out_of_range_budgets_are_refused(self):
         for kw in ({"preview_iterations": 0}, {"preview_leads_first": True, "preview_lead_iters": 0},
@@ -484,8 +528,68 @@ class SearchOptions(unittest.TestCase):
                 self.runner(**kw)
 
     def test_leads_first_needs_a_policy_whose_preview_honours_it(self):
+        # default rust_uct_rollout disables leads-first automatically; explicit preview_leads_first=True fails
+        uct = self.runner(policy="rust_uct_rollout")
+        self.assertFalse(uct.search["preview_leads_first"])
+        self.assertTrue(uct.search["lazy_expand"])
         with self.assertRaisesRegex(ValueError, "leads_first"):
             self.runner(policy="rust_uct_rollout", preview_leads_first=True)
+
+    def test_showdown_rs_referee_is_opt_in_and_isolated(self):
+        with self.assertRaisesRegex(ValueError, "referee"):
+            self.runner(referee="unknown")
+        node_runner = self.runner()
+        rs_runner = self.runner(referee="showdown-rs")
+        pid_node = node_runner.register(self.con)
+        pid_rs = rs_runner.register(self.con)
+        self.assertNotEqual(pid_node, pid_rs)
+        row_rs, sim_rs = rs_runner.policy_strings()
+        self.assertIn("agent=showdown-core", row_rs)
+        self.assertEqual(sim_rs, "showdown-core:" + PROV["runtime"])
+        # showdown-rs skips Node runtime & JS agent checks when hashing live inputs
+        bin_f = Path(self.d.name) / "rust-battle-runner"
+        dex_f = Path(self.d.name) / "dex.json"
+        spreads_f = Path(self.d.name) / "spreads.json"
+        bin_f.write_bytes(b"\x00lazyExpand\x00")
+        dex_f.write_text("{}")
+        spreads_f.write_text("{}")
+        with mock.patch.object(R, "REFEREE_BIN", bin_f), \
+             mock.patch.object(R, "DEX", dex_f), \
+             mock.patch.object(R, "SPREADS", spreads_f), \
+             mock.patch.object(R, "RUNTIME", Path(self.d.name) / "missing-runtime"), \
+             mock.patch.object(R, "AGENT_SOURCE", Path(self.d.name) / "missing-agent.cjs"), \
+             mock.patch("shutil.which", lambda _: None):
+            real_rs = R.RustMatchupRunner(referee="showdown-rs", check_spreads=False,
+                                          evidence=Path(self.d.name) / "ev_rs")
+            row_live, sim_live = real_rs.policy_strings()
+            self.assertTrue(sim_live.startswith("showdown-core:"))
+            self.assertIn("agent=showdown-core", row_live)
+
+        # Missing binary during snapshot reports the Rust referee build command, not Node/Showdown runtime
+        missing_bin = Path(self.d.name) / "missing-referee"
+        with mock.patch.object(R, "REFEREE_BIN", missing_bin), \
+             mock.patch.object(R, "DEX", dex_f), \
+             mock.patch.object(R, "SPREADS", spreads_f):
+            rs_missing = R.RustMatchupRunner(referee="showdown-rs", check_spreads=False)
+            with self.assertRaisesRegex(FileNotFoundError, r"Rust referee binary.*--referee") as ctx:
+                rs_missing.snapshot(Path(self.d.name) / "snap_missing")
+            self.assertNotIn("Showdown runtime", str(ctx.exception))
+
+        # showdown-rs handles one battle per worker process, so concurrency > 1 is refused
+        with self.assertRaisesRegex(ValueError, "concurrency"):
+            self.runner(referee="showdown-rs", concurrency=2)
+
+    def test_build_engine_referee_input_hash_tracks_encoded_rustflags(self):
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import build_engine as BE
+        with mock.patch.object(BE, "rustc_version", return_value={"rustc": "1.0.0"}):
+            with mock.patch.dict(os.environ, {"CARGO_ENCODED_RUSTFLAGS": ""}, clear=False):
+                h1 = BE._referee_input_hash()
+            with mock.patch.dict(os.environ, {"CARGO_ENCODED_RUSTFLAGS": "-Ctarget-cpu=native"}, clear=False):
+                h2 = BE._referee_input_hash()
+        self.assertNotEqual(h1, h2)
 
 
 if __name__ == "__main__":

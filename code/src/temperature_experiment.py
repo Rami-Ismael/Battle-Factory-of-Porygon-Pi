@@ -5,7 +5,7 @@ do not import Torch, the simulator, or the generator's data-dependent modules.
 """
 import argparse
 from collections import Counter
-from dataclasses import asdict, dataclass
+from pydantic import BaseModel, ConfigDict
 import hashlib
 import fcntl
 import importlib.metadata
@@ -24,10 +24,11 @@ from diversity_metrics import Reference, measure
 REPO = Path(__file__).resolve().parents[1]
 
 
-@dataclass(frozen=True)
-class Config:
-    seeds: tuple = (101, 202, 303)
-    ports: tuple = (8130, 8131, 8132, 8133)
+class Config(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
+    seeds: tuple[int, ...] = (101, 202, 303)
+    ports: tuple[int, ...] = (8130, 8131, 8132, 8133)
     generations: int = 11
     anneal_generations: int = 11
     propose: int = 512
@@ -47,7 +48,7 @@ class Config:
     guidance: str = "gloss"
     guidance_strength: float = 108.0
 
-    def validate(self):
+    def validate_config(self):
         for key in ("generations", "anneal_generations", "propose", "battle", "battles", "final_sample",
                     "final_battles", "finalists", "epochs", "batch"):
             if getattr(self, key) < 1:
@@ -287,7 +288,7 @@ def load_or_create(path, manifest):
 
 def run(config, output, engine, input_hashes):  # noqa: C901
     """Resume only completed phases; hold-out scores never feed the training pool."""
-    manifest = json.loads(json.dumps(dict(schema=1, config=asdict(config), inputs=input_hashes,
+    manifest = json.loads(json.dumps(dict(schema=1, config=config.model_dump(), inputs=input_hashes,
                                          arms=ARMS, opponents=engine.opponents)))
     if hasattr(engine, "diversity_reference"):
         ref = engine.diversity_reference
@@ -428,7 +429,7 @@ def main(argv=None):
     fields = {k: v for k, v in vars(args).items() if k not in ("action", "output", "seeds", "ports")}
     config = Config(seeds=tuple(int(s) for s in args.seeds.split(",")),
                     ports=tuple(int(p) for p in args.ports.split(",")), **fields)
-    config.validate()
+    config.validate_config()
     ready = preflight(config)
     if args.action == "preflight" or not ready["ready"]:
         print(json.dumps(ready, indent=2))

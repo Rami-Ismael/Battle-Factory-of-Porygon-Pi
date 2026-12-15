@@ -138,6 +138,26 @@ class RandomStartTests(unittest.TestCase):
         self.assertEqual(E.run_suffix("sobol", "mean_speed", start="random"), "sobol_mean_speed_randomstart")
         self.assertEqual(E.run_suffix("sobol", "mean_speed", start="pilot"), "sobol_mean_speed")
 
+    def test_shared_policy_id_includes_runner_search_options(self) -> None:
+        import tempfile
+        import matchup_db as MDB
+        import rust_matchup_runner as R
+        prov = {k: k * 32 for k in ("engine", "dex", "spreads", "agent", "runtime")}
+        with tempfile.TemporaryDirectory() as td:
+            con = MDB.connect(Path(td) / "t.sqlite")
+            try:
+                runner = R.RustMatchupRunner(play=lambda *a: None, prov=prov, evidence=Path(td) / "ev")
+                self.assertIsNone(E.shared_policy_id(con, runner))
+                pid = runner.register(con)
+                self.assertEqual(E.shared_policy_id(con, runner), pid)
+                legacy = R.RustMatchupRunner(
+                    iterations=30000, preview_leads_first=False, lazy_expand=False,
+                    play=lambda *a: None, prov=prov, evidence=Path(td) / "ev2",
+                )
+                self.assertIsNone(E.shared_policy_id(con, legacy))
+            finally:
+                con.close()
+
 
 if __name__ == "__main__":
     unittest.main()

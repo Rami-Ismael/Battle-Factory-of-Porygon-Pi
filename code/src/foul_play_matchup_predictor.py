@@ -28,7 +28,7 @@ import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 
 import numpy as np
@@ -125,9 +125,10 @@ def _collect_vocab(teams):
     return vals, pair_counts
 
 
-@dataclass
-class FeatureMap:
+class FeatureMap(BaseModel):
     """Fold-local feature encoder: field indicators + frequent species pairs + standardized Stat Point summaries."""
+
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
 
     single_idx: dict
     pair_idx: dict
@@ -165,7 +166,15 @@ class FeatureMap:
         stats = np.stack([_stat_summary(t) for t in teams])
         mean = stats.mean(axis=0)
         sd = np.where(stats.std(axis=0) > 1e-8, stats.std(axis=0), 1.0)
-        return cls(single_idx, pair_idx, mean, sd, n_single, len(pairs), len(mean))
+        return cls(
+            single_idx=single_idx,
+            pair_idx=pair_idx,
+            stat_mean=mean,
+            stat_sd=sd,
+            n_single=n_single,
+            n_pair=len(pairs),
+            n_stat=len(mean),
+        )
 
     def _encode_one(self, team):
         x = np.zeros(self.dim, dtype=np.float64)
@@ -243,9 +252,10 @@ def _unpenalized_matrix(n, bc_wr, use_bc):
     return np.column_stack([np.ones(n, dtype=np.float64), np.asarray(bc_wr, dtype=np.float64)])
 
 
-@dataclass
-class RidgePredictor:
+class RidgePredictor(BaseModel):
     """Trained ridge matchup predictor with fold-local FeatureMap and chosen regularization."""
+
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
 
     fmap: FeatureMap
     w_unpen: np.ndarray
@@ -274,12 +284,21 @@ def fit_ridge_arm(teams, y, bc_wr=None, *, use_bc=False, min_pair=MIN_PAIR, lam_
         if best is None or mse < best[0]:
             best = (mse, lam_s, lam_p, w_u, w_p)
     mse, lam_s, lam_p, w_u, w_p = best
-    return RidgePredictor(fmap, w_u, w_p, use_bc, lam_s, lam_p, mse)
+    return RidgePredictor(
+        fmap=fmap,
+        w_unpen=w_u,
+        w_pen=w_p,
+        use_bc=use_bc,
+        lam_s=lam_s,
+        lam_p=lam_p,
+        loocv_mse=mse,
+    )
 
 
-@dataclass
-class RidgeUncertaintyModel:
+class RidgeUncertaintyModel(BaseModel):
     """RidgePredictor plus Bayesian ridge posterior covariance and calibrated predictive-SD parameters."""
+
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
 
     predictor: RidgePredictor
     cov_factor: np.ndarray

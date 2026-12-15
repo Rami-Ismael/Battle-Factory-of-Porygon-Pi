@@ -6,7 +6,7 @@ import json
 import math
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -30,22 +30,23 @@ CURVE_RULES: tuple[str, ...] = (
 )
 
 
-@dataclass(frozen=True)
-class ArmMeta:
+class ArmMeta(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
     label: str
     color: str
     is_control: bool = False
 
 
 ARM_META: dict[str, ArmMeta] = {
-    'enc_mdlm_full_17m': ArmMeta('Peak 3e-4, floor 3e-5 (control)', '#4f46e5', is_control=True),
-    'enc_mdlm_full_17m_lr5e4': ArmMeta('Peak 5e-4, floor 5e-5', '#059669'),
-    'enc_mdlm_full_17m_lr1e3': ArmMeta('Peak 1e-3, floor 1e-4', '#d97706'),
+    'enc_mdlm_full_17m': ArmMeta(label='Peak 3e-4, floor 3e-5 (control)', color='#4f46e5', is_control=True),
+    'enc_mdlm_full_17m_lr5e4': ArmMeta(label='Peak 5e-4, floor 5e-5', color='#059669'),
+    'enc_mdlm_full_17m_lr1e3': ArmMeta(label='Peak 1e-3, floor 1e-4', color='#d97706'),
 }
 
 
 def _arm_meta(run_name: str, fallback_label: str) -> ArmMeta:
-    return ARM_META.get(run_name, ArmMeta(fallback_label or run_name, '#64748b'))
+    return ARM_META.get(run_name, ArmMeta(label=fallback_label or run_name, color='#64748b'))
 
 
 def wilson_ci(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:

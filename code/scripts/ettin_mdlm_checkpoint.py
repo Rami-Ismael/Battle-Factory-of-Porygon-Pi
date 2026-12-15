@@ -20,7 +20,7 @@ import subprocess
 import sys
 import weakref
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -95,9 +95,10 @@ class HuggingFaceHubAdapter:
 _DEFAULT_HUB = HuggingFaceHubAdapter()
 
 
-@dataclass(frozen=True)
-class ResumeState:
+class ResumeState(BaseModel):
     """Restored trainer state returned by `load_resume_state`."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid')
 
     epoch: int
     step: int
@@ -149,14 +150,15 @@ def configure_cuda_accelerator(device: torch.device, *, enable_tf32: bool = True
 COMPILE_MODES: tuple[str, ...] = ('default', 'max-autotune-no-cudagraphs')
 
 
-@dataclass(frozen=True)
-class _CompiledModelHandles:
+class _CompiledModelHandles(BaseModel):
     """Non-mutating sidecar holding compiled callables so `model.state_dict()` stays 100% unwrapped (`#622`, `#624`).
 
     Callables accept `base` as an explicit first argument so registry values hold zero strong references
     back to the `WeakKeyDictionary` key. Separate eval (`no_grad`) static-shape handles avoid mixing
     autograd and inference guards in TorchDynamo's cache across 324-pass decoding and validation.
     """
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
 
     backbone_unpadded: Callable[[torch.nn.Module, torch.Tensor], torch.Tensor]
     backbone_masked: Callable[[torch.nn.Module, torch.Tensor, torch.Tensor | None], torch.Tensor]

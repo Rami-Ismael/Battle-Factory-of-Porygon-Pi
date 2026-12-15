@@ -19,7 +19,6 @@ import json
 import sys
 import time
 from collections.abc import Sequence
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -216,7 +215,7 @@ def _offline_tracker(out_dir: Path, run_name: str, cfg: etrain.TrainConfig, *, t
         name=etrain.reader_run_name(cfg.scale, cfg.init_mode, run_name),
         job_type='preflight',
         tags=list(tags),
-        config=asdict(cfg),
+        config=cfg.model_dump(),
         mode='offline',
         dir=str(wandb_dir),
     )

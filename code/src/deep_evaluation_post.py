@@ -168,6 +168,28 @@ def picture(url, name, alt):
             f'<img alt="{alt}" src="{url.format(name=name, theme="light")}"></picture>')
 
 
+def _describe_foul_play_row(policy_row):
+    """Human-readable search budget parsed from a rust_foulplay_det row_policy string."""
+    if not policy_row:
+        return "10,000 turn iterations, leads-first Team Preview 2,500 + 500, lazy node expansion, early stop, 1 sample"
+    kv = dict(part.split("=", 1) for part in policy_row.split(":") if "=" in part)
+    iters = int(kv["iterations"]) if "iterations" in kv else 10000
+    samples = int(kv["samples"]) if "samples" in kv else 1
+    parts = [f"{iters:,} turn iterations"]
+    if kv.get("preview") == "leadsfirst":
+        lead = int(kv.get("lead", 2500))
+        back = int(kv.get("back", 500))
+        parts.append(f"leads-first Team Preview {lead:,} + {back:,}")
+    elif "preview_iterations" in kv:
+        parts.append(f"Team Preview {int(kv['preview_iterations']):,} iterations")
+    if kv.get("lazy_expand") == "1":
+        parts.append("lazy node expansion")
+    if iters > 0 and samples == 1:
+        parts.append("early stop")
+    parts.append(f"{samples} sample" if samples == 1 else f"{samples} samples")
+    return ", ".join(parts)
+
+
 def comment(results, url=None):
     g, last = results[-1]
     lo, hi = last["flip_share_interval"]
@@ -199,7 +221,14 @@ def comment(results, url=None):
         for gg, s in results:
             b = s["at_bc_cut"]; lo2, hi2 = b["flip_share_interval"]
             lines.append(f"| {gg} | {b['flips']} | {b['flip_share']:.3f} ({lo2:.3f} to {hi2:.3f}) | {b['predicted']:.3f} | {b['held_at_4']} | {b['held_at_16']} |")
-        lines += ["", f"Scorer: Foul Play deterministic argmax (30,000 iterations, 1 sample) on both sides, the same policy row as policy "
+        policy_row = next((s.get("policy_row") for _, s in results if s.get("policy_row")), None)
+        if policy_row is None and L.LABELS_DB.exists():
+            try:
+                policy_row = L.reference_policy(pid)[0]
+            except SystemExit:
+                policy_row = None
+        scorer_desc = _describe_foul_play_row(policy_row)
+        lines += ["", f"Scorer: Foul Play deterministic argmax ({scorer_desc}) on both sides, the same policy row as policy "
                   f"{pid} in `{L.LABELS_DB.name}`; slots shuffled; the 49 distinct top-50 meta teams with the duplicated one weighted twice. "
                   f"Elite cut {CUT_TEXT}: a top-50 meta team's mean win rate against the other 49 from 1,176 complete meta x meta pairs. "
                   f"Both depths battled afresh: {SHALLOW} on seed {L.FP_SEEDS[L.PER_CELL]}, {DEEP} on seed {L.FP_SEEDS[L.DEEP_DEPTH]}, each in a "

@@ -75,6 +75,7 @@ PACKAGES = (
     'numpy==2.2.6',
     'transformers==4.57.3',
     'tokenizers>=0.21,<0.23',
+    'pydantic>=2.0',
     'wandb==0.19.11',
 )
 

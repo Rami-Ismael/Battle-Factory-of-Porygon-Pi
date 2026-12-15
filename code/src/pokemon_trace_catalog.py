@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
 
@@ -158,9 +158,10 @@ SLICE4_CONTEXT_CONTROLS: tuple[tuple[str, list[str], list[str], str], ...] = (
 )
 
 
-@dataclass(frozen=True)
-class CheckpointSnapshot:
+class CheckpointSnapshot(BaseModel):
     """One pre-registered checkpoint in the 35-snapshot OLMo 2 / OLMo 3 ladder."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', protected_namespaces=())
 
     model_id: str
     reader_name: str

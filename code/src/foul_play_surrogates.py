@@ -23,8 +23,8 @@ import sys
 import time
 import traceback
 from collections import Counter
-from dataclasses import dataclass
 from pathlib import Path
+from pydantic import BaseModel, ConfigDict
 from typing import Any
 
 import numpy as np
@@ -289,9 +289,10 @@ def _collect_species_bound_vocab(teams: list[list[dict[str, Any]]]) -> tuple[Cou
     return sp_item, sp_abil, sp_nat, sp_count
 
 
-@dataclass
-class SpeciesBoundFeatureMap:
+class SpeciesBoundFeatureMap(BaseModel):
     """Slot-order-invariant encoder combining bag-of-fields with within-Pokemon species-bound features."""
+
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
 
     base_map: MP.FeatureMap
     bound_idx: dict[tuple[str, str, str], int]
@@ -456,8 +457,8 @@ def _extra_bc_var(
     return (float(bc_slope) ** 2) * depth_gap * p_tilde * (1.0 - p_tilde)
 
 
-@dataclass
-class _DualTargetRidgeHead:
+class _DualTargetRidgeHead(BaseModel):
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
     w_unpen: np.ndarray
     w_pen: np.ndarray
     lam_s: float
@@ -568,8 +569,18 @@ def _fit_ridge_primal(
     sigma_resid = float(np.sqrt(np.sum(resid * resid) / max(n - df, 1.0)))
     sigma_true_resid = float(np.sqrt(max(sigma_resid**2 - float(target_noise_var), 0.0)))
     return _DualTargetRidgeHead(
-        w[:u_dim], w[u_dim:], lam_s, lam_b, lam_f, mse, cov_factor, sigma_resid,
-        use_bc=use_bc, sigma_true_resid=sigma_true_resid, df=df, target_noise_var=float(target_noise_var),
+        w_unpen=w[:u_dim],
+        w_pen=w[u_dim:],
+        lam_s=lam_s,
+        lam_b=lam_b,
+        lam_f=lam_f,
+        loocv_mse=mse,
+        cov_factor=cov_factor,
+        sigma_resid=sigma_resid,
+        use_bc=use_bc,
+        sigma_true_resid=sigma_true_resid,
+        df=df,
+        target_noise_var=float(target_noise_var),
     )
 
 
@@ -619,14 +630,25 @@ def _fit_ridge_head(
     sigma_resid = float(np.sqrt(np.sum(resid**2) / max(n - df, 1.0)))
     sigma_true_resid = float(np.sqrt(max(sigma_resid**2 - float(target_noise_var), 0.0)))
     return _DualTargetRidgeHead(
-        w_u, w_p, lam_s, lam_b, lam_f, mse, cov_factor, sigma_resid,
-        use_bc=use_bc, sigma_true_resid=sigma_true_resid, df=df, target_noise_var=float(target_noise_var),
+        w_unpen=w_u,
+        w_pen=w_p,
+        lam_s=lam_s,
+        lam_b=lam_b,
+        lam_f=lam_f,
+        loocv_mse=mse,
+        cov_factor=cov_factor,
+        sigma_resid=sigma_resid,
+        use_bc=use_bc,
+        sigma_true_resid=sigma_true_resid,
+        df=df,
+        target_noise_var=float(target_noise_var),
     )
 
 
-@dataclass
-class TrainMeanSurrogate:
+class TrainMeanSurrogate(BaseModel):
     """Zero-information control predicting training-fold means."""
+
+    model_config = ConfigDict(extra='forbid')
 
     mean_wr: float
     mean_turns: float
@@ -676,9 +698,10 @@ class TrainMeanSurrogate:
         return p_w, np.full(len(teams), self.sd_wr, dtype=np.float64), p_t, np.full(len(teams), self.sd_turns, dtype=np.float64)
 
 
-@dataclass
-class BcIdentitySurrogate:
+class BcIdentitySurrogate(BaseModel):
     """No-training control predicting the behaviour-cloning win rate directly."""
+
+    model_config = ConfigDict(extra='forbid')
 
     mean_turns: float
     sd_wr: float
@@ -733,9 +756,10 @@ class BcIdentitySurrogate:
         return p_w, np.sqrt(self.sd_wr**2 + extra), p_t, np.full(len(teams), self.sd_turns, dtype=np.float64)
 
 
-@dataclass
-class BcLinearCalibrationSurrogate:
+class BcLinearCalibrationSurrogate(BaseModel):
     """Linear calibration a + b * bc_wr fit by OLS inside each fold (no team features)."""
+
+    model_config = ConfigDict(extra='forbid')
 
     intercept: float
     slope: float
@@ -841,9 +865,10 @@ class _RidgeSurrogateMixin:
         return np.clip(p_wr, 0.0, 1.0), true_std, ep_std
 
 
-@dataclass
-class BagOfFieldsRidgeSurrogate(_RidgeSurrogateMixin):
+class BagOfFieldsRidgeSurrogate(_RidgeSurrogateMixin, BaseModel):
     """Baseline #419 bag-of-fields ridge refit on 49-opponent win rate and mean battle turns."""
+
+    model_config = ConfigDict(extra='forbid')
 
     fmap: MP.FeatureMap
     wr_head: _DualTargetRidgeHead
@@ -891,12 +916,13 @@ class BagOfFieldsRidgeSurrogate(_RidgeSurrogateMixin):
             "wr_loocv_rmse": float(np.sqrt(wr_head.loocv_mse)),
             "turns_loocv_rmse": float(np.sqrt(turns_head.loocv_mse)),
         }
-        return cls(fmap, wr_head, turns_head, dt, meta)
+        return cls(fmap=fmap, wr_head=wr_head, turns_head=turns_head, fit_seconds=dt, meta=meta)
 
 
-@dataclass
-class SpeciesBoundRidgeSurrogate(_RidgeSurrogateMixin):
+class SpeciesBoundRidgeSurrogate(_RidgeSurrogateMixin, BaseModel):
     """Slot-order-invariant species-bound ridge surrogate (exact LOOCV tuned)."""
+
+    model_config = ConfigDict(extra='forbid')
 
     fmap: SpeciesBoundFeatureMap
     wr_head: _DualTargetRidgeHead
@@ -963,7 +989,7 @@ class SpeciesBoundRidgeSurrogate(_RidgeSurrogateMixin):
             "wr_loocv_rmse": float(np.sqrt(wr_head.loocv_mse)),
             "turns_loocv_rmse": float(np.sqrt(turns_head.loocv_mse)),
         }
-        return cls(fmap, wr_head, turns_head, dt, meta)
+        return cls(fmap=fmap, wr_head=wr_head, turns_head=turns_head, fit_seconds=dt, meta=meta)
 
 
 # ---------------------------------------------------------------- species-bound XGBoost
@@ -1151,9 +1177,10 @@ def _predict_xgb_models(raw_models: list[bytes], X: np.ndarray) -> np.ndarray:
     return _xgb_predict_local(raw_models, X)
 
 
-@dataclass
-class SpeciesBoundXGBSurrogate:
+class SpeciesBoundXGBSurrogate(BaseModel):
     """Official xgboost gradient-boosted trees over the slot-order-invariant species-bound feature set."""
+
+    model_config = ConfigDict(extra='forbid')
 
     fmap: SpeciesBoundFeatureMap
     wr_models: list[bytes]
@@ -1212,7 +1239,14 @@ class SpeciesBoundXGBSurrogate:
             "wr": wr_info,
             "turns": turns_info,
         }
-        return cls(fmap, wr_models, turns_models, dt, meta, use_bc=use_bc)
+        return cls(
+            fmap=fmap,
+            wr_models=wr_models,
+            turns_models=turns_models,
+            fit_seconds=dt,
+            meta=meta,
+            use_bc=use_bc,
+        )
 
     def predict_with_std(
         self,
@@ -1251,9 +1285,10 @@ def _slot_continuous(slot: dict[str, Any], use_functional_indicators: bool) -> n
     return np.concatenate([sp_vec, ob, slot_functional_features(slot)])
 
 
-@dataclass
-class DeepSetsEncoder:
+class DeepSetsEncoder(BaseModel):
     """Fold-local token & continuous feature encoder for 6-slot Deep Sets teams."""
+
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
 
     species_vocab: dict[str, int]
     ability_vocab: dict[str, int]
@@ -1458,9 +1493,10 @@ def _train_deepsets_member(
     return net, {"best_epoch": best_ep, "best_val_mse": best_loss}
 
 
-@dataclass
-class DeepSetsSurrogate:
+class DeepSetsSurrogate(BaseModel):
     """3-MLP Deep Sets ensemble (Zaheer et al., 2017) jointly predicting (wr49, turns49)."""
+
+    model_config = ConfigDict(extra='forbid', arbitrary_types_allowed=True)
 
     encoder: DeepSetsEncoder
     members: list[Any]
@@ -1565,8 +1601,18 @@ class DeepSetsSurrogate:
             "members": member_meta,
         }
         return cls(
-            enc, members, y_mean, y_sd, dt, meta,
-            use_bc=use_bc, bc_mean=bc_mean, bc_sd=bc_sd, hidden=hidden, embed_out=embed_out, dropout=dropout,
+            encoder=enc,
+            members=members,
+            y_mean=y_mean,
+            y_sd=y_sd,
+            fit_seconds=dt,
+            meta=meta,
+            use_bc=use_bc,
+            bc_mean=bc_mean,
+            bc_sd=bc_sd,
+            hidden=hidden,
+            embed_out=embed_out,
+            dropout=dropout,
         )
 
     def _predict_raw(
@@ -1804,24 +1850,32 @@ def load_surrogate(model_dir: Path | str) -> tuple[Any, dict[str, Any]]:
             wr_head = _unpack_ridge_head(bundle["wr_head"], arrs, "wr")
             turns_head = _unpack_ridge_head(bundle["turns_head"], arrs, "turns")
         model = BagOfFieldsRidgeSurrogate(
-            _unpack_base_fmap(bundle["fmap"]), wr_head, turns_head, float(bundle["fit_seconds"]), bundle["meta"]
+            fmap=_unpack_base_fmap(bundle["fmap"]),
+            wr_head=wr_head,
+            turns_head=turns_head,
+            fit_seconds=float(bundle["fit_seconds"]),
+            meta=bundle["meta"],
         )
     elif cls_name == "SpeciesBoundRidgeSurrogate":
         with np.load(root / "weights.npz", allow_pickle=False) as arrs:
             wr_head = _unpack_ridge_head(bundle["wr_head"], arrs, "wr")
             turns_head = _unpack_ridge_head(bundle["turns_head"], arrs, "turns")
         model = SpeciesBoundRidgeSurrogate(
-            _unpack_sb_fmap(bundle["fmap"]), wr_head, turns_head, float(bundle["fit_seconds"]), bundle["meta"]
+            fmap=_unpack_sb_fmap(bundle["fmap"]),
+            wr_head=wr_head,
+            turns_head=turns_head,
+            fit_seconds=float(bundle["fit_seconds"]),
+            meta=bundle["meta"],
         )
     elif cls_name == "SpeciesBoundXGBSurrogate":
         wr_models = [(root / f"xgb_wr_{i}.ubj").read_bytes() for i in range(int(bundle["n_wr_models"]))]
         turns_models = [(root / f"xgb_turns_{i}.ubj").read_bytes() for i in range(int(bundle["n_turns_models"]))]
         model = SpeciesBoundXGBSurrogate(
-            _unpack_sb_fmap(bundle["fmap"]),
-            wr_models,
-            turns_models,
-            float(bundle["fit_seconds"]),
-            bundle["meta"],
+            fmap=_unpack_sb_fmap(bundle["fmap"]),
+            wr_models=wr_models,
+            turns_models=turns_models,
+            fit_seconds=float(bundle["fit_seconds"]),
+            meta=bundle["meta"],
             use_bc=bool(bundle.get("use_bc", False)),
         )
     elif cls_name == "DeepSetsSurrogate":
@@ -1853,12 +1907,12 @@ def load_surrogate(model_dir: Path | str) -> tuple[Any, dict[str, Any]]:
             net.eval()
             members.append(net)
         model = DeepSetsSurrogate(
-            enc,
-            members,
-            np.asarray(bundle["y_mean"], dtype=np.float64),
-            np.asarray(bundle["y_sd"], dtype=np.float64),
-            float(bundle["fit_seconds"]),
-            bundle["meta"],
+            encoder=enc,
+            members=members,
+            y_mean=np.asarray(bundle["y_mean"], dtype=np.float64),
+            y_sd=np.asarray(bundle["y_sd"], dtype=np.float64),
+            fit_seconds=float(bundle["fit_seconds"]),
+            meta=bundle["meta"],
             use_bc=use_bc,
             bc_mean=float(bundle.get("bc_mean", 0.0)),
             bc_sd=float(bundle.get("bc_sd", 1.0)),
@@ -1868,30 +1922,30 @@ def load_surrogate(model_dir: Path | str) -> tuple[Any, dict[str, Any]]:
         )
     elif cls_name == "TrainMeanSurrogate":
         model = TrainMeanSurrogate(
-            float(bundle["mean_wr"]),
-            float(bundle["mean_turns"]),
-            float(bundle["sd_wr"]),
-            float(bundle["sd_turns"]),
-            float(bundle["fit_seconds"]),
-            bundle["meta"],
+            mean_wr=float(bundle["mean_wr"]),
+            mean_turns=float(bundle["mean_turns"]),
+            sd_wr=float(bundle["sd_wr"]),
+            sd_turns=float(bundle["sd_turns"]),
+            fit_seconds=float(bundle["fit_seconds"]),
+            meta=bundle["meta"],
         )
     elif cls_name == "BcIdentitySurrogate":
         model = BcIdentitySurrogate(
-            float(bundle["mean_turns"]),
-            float(bundle["sd_wr"]),
-            float(bundle["sd_turns"]),
-            float(bundle["fit_seconds"]),
-            bundle["meta"],
+            mean_turns=float(bundle["mean_turns"]),
+            sd_wr=float(bundle["sd_wr"]),
+            sd_turns=float(bundle["sd_turns"]),
+            fit_seconds=float(bundle["fit_seconds"]),
+            meta=bundle["meta"],
         )
     elif cls_name == "BcLinearCalibrationSurrogate":
         model = BcLinearCalibrationSurrogate(
-            float(bundle["intercept"]),
-            float(bundle["slope"]),
-            float(bundle["mean_turns"]),
-            float(bundle["sigma_resid"]),
-            float(bundle["sd_turns"]),
-            float(bundle["fit_seconds"]),
-            bundle["meta"],
+            intercept=float(bundle["intercept"]),
+            slope=float(bundle["slope"]),
+            mean_turns=float(bundle["mean_turns"]),
+            sigma_resid=float(bundle["sigma_resid"]),
+            sd_turns=float(bundle["sd_turns"]),
+            fit_seconds=float(bundle["fit_seconds"]),
+            meta=bundle["meta"],
         )
     else:
         raise ValueError(f"Unknown surrogate class in {root / 'metadata.json'}: {cls_name!r}")
@@ -1919,8 +1973,9 @@ def score_pastes(
 
 
 # ---------------------------------------------------------------- registry
-@dataclass(frozen=True)
-class ArmSpec:
+class ArmSpec(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid', protected_namespaces=())
+
     reader_name: str
     short_label: str
     color: str
@@ -1931,60 +1986,106 @@ class ArmSpec:
 
 ARM_SPECS: dict[str, ArmSpec] = {
     "surr_ridge_bag49": ArmSpec(
-        "Bag-of-fields ridge (49-opponent baseline)", "Bag-of-fields ridge", "#8a8984",
-        BagOfFieldsRidgeSurrogate, {}, "Bag-of-Fields Linear-Surrogate MAP-Elites",
+        reader_name="Bag-of-fields ridge (49-opponent baseline)",
+        short_label="Bag-of-fields ridge",
+        color="#8a8984",
+        model_cls=BagOfFieldsRidgeSurrogate,
+        kwargs={},
+        map_elites_name="Bag-of-Fields Linear-Surrogate MAP-Elites",
     ),
     "surr_ridge_species_bound": ArmSpec(
-        "Species-bound ridge", "Species-bound ridge", "#2a6fdb",
-        SpeciesBoundRidgeSurrogate, {"use_functional_indicators": True}, "Linear-Surrogate MAP-Elites",
+        reader_name="Species-bound ridge",
+        short_label="Species-bound ridge",
+        color="#2a6fdb",
+        model_cls=SpeciesBoundRidgeSurrogate,
+        kwargs={"use_functional_indicators": True},
+        map_elites_name="Linear-Surrogate MAP-Elites",
     ),
     "surr_xgb_species_bound": ArmSpec(
-        "Species-bound XGBoost", "Species-bound XGBoost", "#0f766e",
-        SpeciesBoundXGBSurrogate, {"use_functional_indicators": True}, "Tree-Surrogate MAP-Elites",
+        reader_name="Species-bound XGBoost",
+        short_label="Species-bound XGBoost",
+        color="#0f766e",
+        model_cls=SpeciesBoundXGBSurrogate,
+        kwargs={"use_functional_indicators": True},
+        map_elites_name="Tree-Surrogate MAP-Elites",
     ),
     "surr_deepsets_mlp": ArmSpec(
-        "Deep Sets 3-MLP ensemble", "Deep Sets 3-MLP", "#c2410c",
-        DeepSetsSurrogate, {"use_functional_indicators": True}, "Deep Surrogate-Assisted MAP-Elites",
+        reader_name="Deep Sets 3-MLP ensemble",
+        short_label="Deep Sets 3-MLP",
+        color="#c2410c",
+        model_cls=DeepSetsSurrogate,
+        kwargs={"use_functional_indicators": True},
+        map_elites_name="Deep Surrogate-Assisted MAP-Elites",
     ),
     "surr_train_mean": ArmSpec(
-        "No features, training-fold mean", "Training-fold mean", "#a8a29e",
-        TrainMeanSurrogate, {},
+        reader_name="No features, training-fold mean",
+        short_label="Training-fold mean",
+        color="#a8a29e",
+        model_cls=TrainMeanSurrogate,
+        kwargs={},
     ),
     "surr_ridge_species_bound_raw": ArmSpec(
-        "No functional indicators, species-bound ridge", "No indicators, species-bound ridge", "#60a5fa",
-        SpeciesBoundRidgeSurrogate, {"use_functional_indicators": False},
+        reader_name="No functional indicators, species-bound ridge",
+        short_label="No indicators, species-bound ridge",
+        color="#60a5fa",
+        model_cls=SpeciesBoundRidgeSurrogate,
+        kwargs={"use_functional_indicators": False},
     ),
     "surr_xgb_species_bound_raw": ArmSpec(
-        "No functional indicators, species-bound XGBoost", "No indicators, species-bound XGBoost", "#14b8a6",
-        SpeciesBoundXGBSurrogate, {"use_functional_indicators": False},
+        reader_name="No functional indicators, species-bound XGBoost",
+        short_label="No indicators, species-bound XGBoost",
+        color="#14b8a6",
+        model_cls=SpeciesBoundXGBSurrogate,
+        kwargs={"use_functional_indicators": False},
     ),
     "surr_deepsets_mlp_raw": ArmSpec(
-        "No functional indicators, Deep Sets 3-MLP ensemble", "No indicators, Deep Sets 3-MLP", "#fb923c",
-        DeepSetsSurrogate, {"use_functional_indicators": False},
+        reader_name="No functional indicators, Deep Sets 3-MLP ensemble",
+        short_label="No indicators, Deep Sets 3-MLP",
+        color="#fb923c",
+        model_cls=DeepSetsSurrogate,
+        kwargs={"use_functional_indicators": False},
     ),
     "surr_ridge_bag49_bc": ArmSpec(
-        "Team + BC win rate, bag-of-fields ridge", "Team + BC, bag-of-fields ridge", "#6b7280",
-        BagOfFieldsRidgeSurrogate, {"use_bc": True},
+        reader_name="Team + BC win rate, bag-of-fields ridge",
+        short_label="Team + BC, bag-of-fields ridge",
+        color="#6b7280",
+        model_cls=BagOfFieldsRidgeSurrogate,
+        kwargs={"use_bc": True},
     ),
     "surr_ridge_species_bound_bc": ArmSpec(
-        "Team + BC win rate, species-bound ridge", "Team + BC, species-bound ridge", "#1d4ed8",
-        SpeciesBoundRidgeSurrogate, {"use_functional_indicators": True, "use_bc": True},
+        reader_name="Team + BC win rate, species-bound ridge",
+        short_label="Team + BC, species-bound ridge",
+        color="#1d4ed8",
+        model_cls=SpeciesBoundRidgeSurrogate,
+        kwargs={"use_functional_indicators": True, "use_bc": True},
     ),
     "surr_xgb_species_bound_bc": ArmSpec(
-        "Team + BC win rate, species-bound XGBoost", "Team + BC, species-bound XGBoost", "#115e59",
-        SpeciesBoundXGBSurrogate, {"use_functional_indicators": True, "use_bc": True},
+        reader_name="Team + BC win rate, species-bound XGBoost",
+        short_label="Team + BC, species-bound XGBoost",
+        color="#115e59",
+        model_cls=SpeciesBoundXGBSurrogate,
+        kwargs={"use_functional_indicators": True, "use_bc": True},
     ),
     "surr_deepsets_mlp_bc": ArmSpec(
-        "Team + BC win rate, Deep Sets 3-MLP ensemble", "Team + BC, Deep Sets 3-MLP", "#9a3412",
-        DeepSetsSurrogate, {"use_functional_indicators": True, "use_bc": True},
+        reader_name="Team + BC win rate, Deep Sets 3-MLP ensemble",
+        short_label="Team + BC, Deep Sets 3-MLP",
+        color="#9a3412",
+        model_cls=DeepSetsSurrogate,
+        kwargs={"use_functional_indicators": True, "use_bc": True},
     ),
     "surr_bc_identity": ArmSpec(
-        "No training, behaviour-cloning win rate as the guess", "No training (BC win rate)", "#a8a29e",
-        BcIdentitySurrogate, {},
+        reader_name="No training, behaviour-cloning win rate as the guess",
+        short_label="No training (BC win rate)",
+        color="#a8a29e",
+        model_cls=BcIdentitySurrogate,
+        kwargs={},
     ),
     "surr_bc_calibrate": ArmSpec(
-        "No team features, linear behaviour-cloning calibration", "Linear BC calibration", "#78716c",
-        BcLinearCalibrationSurrogate, {},
+        reader_name="No team features, linear behaviour-cloning calibration",
+        short_label="Linear BC calibration",
+        color="#78716c",
+        model_cls=BcLinearCalibrationSurrogate,
+        kwargs={},
     ),
 }
 PRIMARY_ARMS = ("surr_ridge_bag49", "surr_ridge_species_bound", "surr_xgb_species_bound", "surr_deepsets_mlp")

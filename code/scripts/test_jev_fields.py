@@ -26,7 +26,7 @@ class OfferedOptionsTest(unittest.TestCase):
         self.assertTrue(records)
         self.assertEqual(len(records), len(chooser.requests))
         for request, record in zip(chooser.requests, records):
-            criteria = next(iter(request['questions'].values()))['criteria']
+            criteria = next(iter(request['questions'].values())).criteria
             self.assertIn(record['choice'], criteria)
             self.assertIn(record['value'], criteria)
 
@@ -44,7 +44,7 @@ class OfferedOptionsTest(unittest.TestCase):
         team, records, chooser = fill_first('stats')
         self.assertEqual(len(records), len(task['masked_paths']))
         for request, record in zip(chooser.requests, records):
-            self.assertIn(record['value'], next(iter(request['questions'].values()))['criteria'])
+            self.assertIn(record['value'], next(iter(request['questions'].values())).criteria)
         for text in task['masked_paths']:
             i = J.parse_path(text)[0]
             menu = jev_fields.spread_menu_for(team[i]['species'])

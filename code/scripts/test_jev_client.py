@@ -7,7 +7,7 @@ from typesafe_sdk._core.errors import TypeSafeAPIError
 import jev_client
 import jev_fill
 
-QUESTION: jev_fill.Question = {'type': 'choice', 'instructions': 'Which?', 'criteria': {'a': None, 'b': None}}
+QUESTION = jev_fill.Question(type='choice', instructions='Which?', criteria={'a': None, 'b': None})
 
 
 class Refusing:
