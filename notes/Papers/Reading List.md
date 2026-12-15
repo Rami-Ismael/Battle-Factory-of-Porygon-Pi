@@ -1,6 +1,6 @@
 ---
 created_at: 2026-08-24
-updated_at: '2026-10-21'
+updated_at: '2026-12-15'
 type: reading-list
 tags:
 - reading-list
@@ -23,7 +23,7 @@ Browse by topic and subtopic. **Current-stage relevance comes before HIGH/MED gr
 
 The owner's GECCO follow-up on 2026-10-20 adds five MED references for landscape analysis, constructive heuristics, and cross-entropy search with local improvement. Start with search trajectory networks for diagnostics and the cross-entropy memetic paper for a bounded hybrid comparison. The other three are foundations or later methodology. This topic-specific order does not replace the current experiment queue. See [the ranked GECCO methods guide](../reports/GECCO%20methods%20and%20reading%2020261020.md).
 
-[[#Textbooks and foundations|Textbooks]] · [[#Pokémon teams and benchmarks|Pokémon]] · [[#Team building in other games|Other games]] · [[#Search and black-box optimization|Search]] · [[#Diffusion models and sampling|Diffusion]] · [[#Retraining, diversity and model collapse|Retraining]] · [[#Surrogates and active learning|Surrogates]] · [[#Legality and constraint programming|Constraints]] · [[#Automated heuristic design|Heuristic design]] · [[#Battle policies and self-play|Battle policies]] · [[#Training dynamics and engineering|Training]] · [[#Looped transformers|Looped transformers]]
+[[#Textbooks and foundations|Textbooks]] · [[#Pokémon teams and benchmarks|Pokémon]] · [[#Team building in other games|Other games]] · [[#Search and black-box optimization|Search]] · [[#Diffusion models and sampling|Diffusion]] · [[#Retraining, diversity and model collapse|Retraining]] · [[#Surrogates and active learning|Surrogates]] · [[#Legality and constraint programming|Constraints]] · [[#Automated heuristic design|Heuristic design]] · [[#Battle policies and self-play|Battle policies]] · [[#Training dynamics and engineering|Training]] · [[#Looped transformers|Looped transformers]] · [[#Pretraining corpus attribution and retrieval-augmented generation|Corpus attribution & RAG]]
 
 ## Textbooks and foundations
 
@@ -517,6 +517,14 @@ Read selectively when choosing training data or evaluating diversity. These diag
 | Paper | Year | Citations | Grade | Venue and details | Notes |
 | --- | --- | --- | --- | --- | --- |
 | [From Growing to Looping: A Unified View of Iterative Computation in LLMs](https://www.alphaxiv.org/abs/2602.16490) | 2026 | 7 | MED | 🟢 arXiv preprint, no venue listed |  |
+
+## Pretraining corpus attribution and retrieval-augmented generation
+
+### Corpus-grounded dynamic retrieval
+
+| Paper | Year | Citations | Grade | Venue and details | Notes |
+| --- | --- | --- | --- | --- | --- |
+| [QuCo-RAG: Quantifying Uncertainty from the Pre-training Corpus for Dynamic Retrieval-Augmented Generation](https://arxiv.org/abs/2512.19134) | 2026 | 24 (OpenAlex, 2026-12-15) | ungraded | 🟢 ACL Findings 2026 (Dehai Min, Kailin Zhang, Tongtong Wu, Lu Cheng; submitted Dec 2025, v2 May 2026) — owner-requested (2026-12-15). Uses Infini-gram over OLMo's pretraining corpus to measure objective entity frequency (pre-generation) and entity co-occurrence (runtime claim verification) instead of miscalibrated logits. Direct blueprint for the Oracle-Dex / corpus-grounded RAG control (`#722`). | Key cited prior work: Infini-gram (Liu et al., COLM 2024), Infini-gram mini (Xu et al., EMNLP 2025), OLMoTrace (Liu et al., ACL 2025), Fang et al. (2025, test-time pretraining data reuse), Kandpal et al. (ICML 2023), Mallen et al. (ACL 2023), HALoGEN (Ravichander et al., ACL 2025), Kalai & Vempala (STOC 2024), Dong et al. (ACL 2024), FLARE (Jiang et al., EMNLP 2023), Self-RAG (Asai et al., ICLR 2024), DRAGIN (Su et al., ACL 2024), ETC (Li et al., 2025), SeaKR (Yao et al., ACL 2025). |
 
 ## Deferred readings
 
