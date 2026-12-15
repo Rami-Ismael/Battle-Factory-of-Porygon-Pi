@@ -356,6 +356,27 @@ class TestUncertaintyAndCorpusStorage(unittest.TestCase):
         pid2 = MP.write_corpus_predictions(con, meta, rows, held_ids={99}, overwrite=True)
         self.assertEqual(con.execute("SELECT COUNT(*) FROM team_predicted_score WHERE predictor_id=?", (pid2,)).fetchone()[0], 2)
 
+        # Second versioned team-only predictor (nullable input_policy_id, custom model_family) leaves predictor 1 intact
+        meta_team_only = {
+            **meta,
+            "predictor_name": "foul_play_p15_species_bound_ridge_team_only_v1",
+            "model_family": "ridge_species_bound",
+            "input_policy_id": None,
+            "bc_slope": 0.0,
+        }
+        pid_to = MP.write_corpus_predictions(con, meta_team_only, rows, held_ids={99})
+        self.assertNotEqual(pid_to, pid2)
+        got = con.execute(
+            "SELECT predictor_name, model_family, input_policy_id FROM team_score_predictor ORDER BY predictor_id"
+        ).fetchall()
+        self.assertEqual(len(got), 2)
+        self.assertEqual(got[0][0], "foul_play_det_ridge_team_bc_v1")
+        self.assertEqual(got[1], ("foul_play_p15_species_bound_ridge_team_only_v1", "ridge_species_bound", None))
+
+        # Overwriting an earlier predictor preserves its predictor_id even when later predictors exist
+        pid_kept = MP.write_corpus_predictions(con, meta, rows, held_ids={99}, overwrite=True)
+        self.assertEqual(pid_kept, pid2)
+
         # Held-out team raises HeldoutLeak
         import heldout as HO
 

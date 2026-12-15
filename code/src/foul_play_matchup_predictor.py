@@ -97,7 +97,7 @@ def _norm(text):
 
 def _stat_summary(team):
     """10 permutation-invariant Stat Point summaries across the 6 Pokemon."""
-    mat = np.array([[float(s.get("evs", {}).get(st, 0)) for st in STATS] for s in team], dtype=np.float64)
+    mat = np.array([[float((s.get("evs") or {}).get(st, 0)) for st in STATS] for s in team], dtype=np.float64)
     means = mat.mean(axis=0)
     mean_total = float(mat.sum(axis=1).mean())
     mean_max = float(mat.max(axis=1).mean())
@@ -196,6 +196,8 @@ class FeatureMap(BaseModel):
         return x
 
     def transform(self, teams):
+        if not teams:
+            return np.zeros((0, self.dim), dtype=np.float64)
         return np.stack([self._encode_one(t) for t in teams])
 
     def penalty_vector(self, lam_s, lam_p):
@@ -223,8 +225,14 @@ def solve_ridge_with_loocv(X_unpen, X_pen, y, lam_vec):
 
     K = (Z * inv_lam[None, :]) @ Z.T
     A = K + np.eye(n, dtype=np.float64)
-    L = np.linalg.cholesky(A)
-    M = np.linalg.solve(L.T, np.linalg.solve(L, np.eye(n, dtype=np.float64)))
+    try:
+        from scipy.linalg import cho_factor, cho_solve
+
+        c_and_lower = cho_factor(A, lower=True, overwrite_a=True, check_finite=False)
+        M = cho_solve(c_and_lower, np.eye(n, dtype=np.float64), check_finite=False)
+    except ImportError:
+        L = np.linalg.cholesky(A)
+        M = np.linalg.solve(L.T, np.linalg.solve(L, np.eye(n, dtype=np.float64)))
     MU = M @ U
     UtMU = U.T @ MU
     w_unpen = np.linalg.solve(UtMU, MU.T @ yv)
@@ -299,14 +307,14 @@ class RidgeUncertaintyModel(BaseModel):
     sigma_true_resid: float
     target_noise_var: float
 
-    def _extra_bc_var(self, bc_wr, bc_battles, bc_opponents):
-        n = len(bc_wr)
-        if not self.predictor.use_bc or bc_battles is None or bc_opponents is None:
-            return np.zeros(n, dtype=np.float64)
+    def _extra_bc_var(self, bc_wr, bc_battles, bc_opponents, n=None):
+        size = len(bc_wr) if n is None else int(n)
+        if not self.predictor.use_bc or bc_wr is None or bc_battles is None or bc_opponents is None:
+            return np.zeros(size, dtype=np.float64)
         nb = np.asarray(bc_battles, dtype=np.float64)
         k = np.asarray(bc_opponents, dtype=np.float64)
         beta_bc = float(self.predictor.w_unpen[1])
-        p_tilde = (np.asarray(bc_wr, dtype=np.float64) * nb + 0.5) / (nb + 1.0)
+        p_tilde = (np.clip(np.asarray(bc_wr, dtype=np.float64), 0.0, 1.0) * nb + 0.5) / (nb + 1.0)
         depth_gap = np.maximum(0.0, 1.0 / np.maximum(nb, 1.0) - 1.0 / np.maximum(2.0 * k, 1.0))
         return (beta_bc**2) * depth_gap * p_tilde * (1.0 - p_tilde)
 
@@ -323,7 +331,7 @@ class RidgeUncertaintyModel(BaseModel):
         pred = np.clip(X @ w, 0.0, 1.0)
         proj = X @ self.cov_factor
         ep_var = (self.sigma_resid**2) * np.sum(proj * proj, axis=1)
-        extra_bc = self._extra_bc_var(bc_wr if bc_wr is not None else np.zeros(len(teams)), bc_battles, bc_opponents)
+        extra_bc = self._extra_bc_var(bc_wr, bc_battles, bc_opponents, n=len(teams))
         pred_std = np.sqrt(self.sigma_true_resid**2 + ep_var + extra_bc)
         return pred, pred_std, np.sqrt(ep_var)
 
@@ -665,7 +673,8 @@ def _train_one_mlp_fold(X_tr, y_tr, bc_tr, X_te, bc_te, *, use_bc, seed):
             stale += 1
             if stale >= 25:
                 break
-    net.load_state_dict(best_state)
+    if best_state is not None:
+        net.load_state_dict(best_state)
     net.eval()
     with torch.no_grad():
         delta = net(torch.tensor(feats_te, dtype=torch.float32)).squeeze(-1).numpy()
@@ -710,12 +719,9 @@ def evaluate_mlp_arms(team_ids, teams, fp_target, bc_input, folds, *, min_pair=M
 
 # ---------------------------------------------------------------- data loading & preflight
 def _parse_paste(paste):
-    from corpus import parse_team_text
+    import team_codec
 
-    slots = []
-    for block in paste.strip().split("\n\n"):
-        slots += parse_team_text(block)
-    return slots
+    return [s.to_matchup_dict() for s in team_codec.parse_showdown_paste(paste)]
 
 
 def load_pilot_dataset(con, pilot_dir=PILOT_DIR):
@@ -1508,18 +1514,23 @@ def evaluate_std_calibration(data, folds, *, min_pair=MIN_PAIR, lam_grid=LAM_GRI
     }
 
 
-def load_corpus_bc_stats(con, bc_policy_id, train_opps, *, excluded_ids=()):
+def load_corpus_bc_stats(con, bc_policy_id, train_opps, *, excluded_ids=(), opp_weights=None, pooled=True):
     """Aggregate policy_id=bc_policy_id battles against `train_opps` for all eligible legal teams.
 
-    Matches foul_play_label_pilot.labels: pooled (wins + 0.5 * ties) / battles. Excludes `excluded_ids`
-    (held-out ranks 51-100) and requires full coverage of `train_opps` (skipping self for training meta teams).
+    When `opp_weights` is provided and `pooled=False`, computes the weighted unpooled mean over per-opponent
+    win rates matching `aggregate_panel_wr(..., weighted=True)`. Defaults to uniform pooled scoring
+    (`pooled=True`) for #419 compatibility. Excludes `excluded_ids` (held-out ranks 51-100).
     """
     import matchup_db
 
-    opp_weights = {int(opp_id): 1.0 for opp_id in train_opps}
+    weights = (
+        {int(opp_id): float(w) for opp_id, w in opp_weights.items()}
+        if opp_weights is not None
+        else {int(opp_id): 1.0 for opp_id in train_opps}
+    )
     excluded = frozenset(int(team_id) for team_id in excluded_ids)
     panel = matchup_db.score_panel(
-        con, bc_policy_id, None, opp_weights, held=excluded, require_complete=True, pooled=True
+        con, bc_policy_id, None, weights, held=excluded, require_complete=True, pooled=pooled
     )
 
     entries = []
@@ -1567,40 +1578,50 @@ def write_corpus_predictions(con, predictor_meta, scored_rows, *, held_ids=(), o
         raise ValueError(f"predictor_name {name!r} already exists (predictor_id={existing[0]}); pass overwrite=True to replace")
 
     with con:
+        preserved_pid = None
         if existing:
-            pid = int(existing[0])
-            con.execute("DELETE FROM team_predicted_score WHERE predictor_id=?", (pid,))
-            con.execute("DELETE FROM team_score_predictor WHERE predictor_id=?", (pid,))
-        cur = con.execute(
-            "INSERT INTO team_score_predictor ("
+            preserved_pid = int(existing[0])
+            con.execute("DELETE FROM team_predicted_score WHERE predictor_id=?", (preserved_pid,))
+            con.execute("DELETE FROM team_score_predictor WHERE predictor_id=?", (preserved_pid,))
+        cols = (
             "predictor_name, kind, model_family, target_policy_id, input_policy_id, opponent_set, "
             "training_n, training_source, oof_rmse, deploy_1b_rmse, sigma_resid, sigma_true_resid, "
             "fp_2b_noise_sd, lam_single, lam_pair, intercept, bc_slope, n_features, git_commit, metadata_json"
-            ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                name,
-                PREDICTOR_KIND,
-                PREDICTOR_MODEL_FAMILY,
-                int(predictor_meta["target_policy_id"]),
-                int(predictor_meta["input_policy_id"]),
-                predictor_meta["opponent_set"],
-                int(predictor_meta["training_n"]),
-                predictor_meta["training_source"],
-                float(predictor_meta["oof_rmse"]),
-                float(predictor_meta["deploy_1b_rmse"]),
-                float(predictor_meta["sigma_resid"]),
-                float(predictor_meta["sigma_true_resid"]),
-                float(predictor_meta["fp_2b_noise_sd"]),
-                float(predictor_meta["lam_single"]),
-                float(predictor_meta["lam_pair"]),
-                float(predictor_meta["intercept"]),
-                float(predictor_meta["bc_slope"]),
-                int(predictor_meta["n_features"]),
-                predictor_meta["git_commit"],
-                json.dumps(predictor_meta["metadata"], sort_keys=True),
-            ),
         )
-        predictor_id = int(cur.lastrowid)
+        vals = (
+            name,
+            PREDICTOR_KIND,
+            str(predictor_meta.get("model_family", PREDICTOR_MODEL_FAMILY)),
+            int(predictor_meta["target_policy_id"]),
+            None if predictor_meta.get("input_policy_id") is None else int(predictor_meta["input_policy_id"]),
+            predictor_meta["opponent_set"],
+            int(predictor_meta["training_n"]),
+            predictor_meta["training_source"],
+            float(predictor_meta["oof_rmse"]),
+            float(predictor_meta["deploy_1b_rmse"]),
+            float(predictor_meta["sigma_resid"]),
+            float(predictor_meta["sigma_true_resid"]),
+            float(predictor_meta["fp_2b_noise_sd"]),
+            float(predictor_meta["lam_single"]),
+            float(predictor_meta["lam_pair"]),
+            float(predictor_meta["intercept"]),
+            float(predictor_meta["bc_slope"]),
+            int(predictor_meta["n_features"]),
+            predictor_meta["git_commit"],
+            json.dumps(predictor_meta["metadata"], sort_keys=True),
+        )
+        if preserved_pid is not None:
+            cur = con.execute(
+                f"INSERT INTO team_score_predictor (predictor_id, {cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (preserved_pid, *vals),
+            )
+            predictor_id = preserved_pid
+        else:
+            cur = con.execute(
+                f"INSERT INTO team_score_predictor ({cols}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                vals,
+            )
+            predictor_id = int(cur.lastrowid)
         con.executemany(
             "INSERT INTO team_predicted_score ("
             "predictor_id, team_id, pred_win_rate, pred_std, epistemic_std, "

@@ -108,6 +108,47 @@ class MatchupDBTest(MatchupFixture):
         self.assertEqual(len(jobs), 2)
         for j in jobs: self.assertFalse({self.ids[1], self.ids[2]} <= set(j["schedule"]))
 
+    def test_record_and_backfill_store_battle_turns_in_cell_turns(self):
+        import json as _json
+
+        a, b, c = self.ids[0], self.ids[1], self.ids[2]
+        # 6-tuple single-battle turns and 5-tuple legacy row without turns
+        M.record(self.con, self.pid, [(a, b, 1, 0, 0, 7.0), (b, a, 1, 0, 0, 11.0), (a, c, 1, 0, 0)])
+        row_ab = self.con.execute(
+            "SELECT battles, turns_sum, turns_battles, mean_turns FROM matchup WHERE policy_id=? AND row_team=? AND col_team=?",
+            (self.pid, a, b),
+        ).fetchone()
+        self.assertEqual(row_ab, (2, 18.0, 2, 9.0))
+        row_ac = self.con.execute(
+            "SELECT battles, turns_sum, turns_battles, mean_turns FROM matchup WHERE policy_id=? AND row_team=? AND col_team=?",
+            (self.pid, a, c),
+        ).fetchone()
+        self.assertEqual(row_ac, (1, 0.0, 0, None))
+
+        # Backfill missing (a, c) turn from battles.jsonl (skipping error line and deduplicating game 0)
+        ev = Path(self.d.name) / "ev" / "run1"
+        ev.mkdir(parents=True)
+        (ev / "config.json").write_text(_json.dumps({"policy_id": self.pid}))
+        lo, hi = sorted((a, c))
+        (ev / "battles.jsonl").write_text(
+            _json.dumps({"lo": lo, "hi": hi, "game": 0, "p1_team": lo, "p2_team": hi, "error": "timeout"}) + "\n"
+            + _json.dumps({"lo": lo, "hi": hi, "game": 0, "p1_team": lo, "p2_team": hi, "winner": "p1", "turns": 8}) + "\n"
+            + _json.dumps({"lo": lo, "hi": hi, "game": 0, "p1_team": lo, "p2_team": hi, "winner": "p1", "turns": 8}) + "\n"
+        )
+        st1 = M.backfill_turns_from_evidence(self.con, [ev.parent])
+        self.assertEqual(st1["cells_updated"], 1)
+        self.assertEqual(st1["errors_skipped"], 1)
+        self.assertEqual(
+            self.con.execute(
+                "SELECT turns_sum, turns_battles, mean_turns FROM matchup WHERE policy_id=? AND row_team=? AND col_team=?",
+                (self.pid, a, c),
+            ).fetchone(),
+            (8.0, 1, 8.0),
+        )
+        # Re-running backfill is strictly idempotent
+        st2 = M.backfill_turns_from_evidence(self.con, [ev.parent])
+        self.assertEqual(st2["cells_updated"], 0)
+
 
 class SubsetTest(MatchupFixture):
     """`matchup_db.py subset`: a small private database holding chosen teams plus whole team sets (#653 T1)."""

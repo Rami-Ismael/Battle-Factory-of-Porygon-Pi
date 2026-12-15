@@ -78,6 +78,13 @@ CREATE TABLE IF NOT EXISTS cell (         -- one unordered pair; lo < hi; absent
   CHECK (lo < hi), CHECK (battles = lo_wins + hi_wins + ties)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS cell_hi ON cell (policy_id, hi);
+CREATE TABLE IF NOT EXISTS cell_turns (   -- battle turn totals for cells whose runner reports turns (e.g. Rust Foul Play)
+  policy_id INTEGER NOT NULL REFERENCES policy,
+  lo INTEGER NOT NULL REFERENCES team, hi INTEGER NOT NULL REFERENCES team,
+  turns_sum REAL NOT NULL, turns_battles INTEGER NOT NULL,
+  PRIMARY KEY (policy_id, lo, hi),
+  CHECK (lo < hi), CHECK (turns_battles >= 0)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS batch (        -- provenance of every battle run
   batch_id INTEGER PRIMARY KEY, policy_id INTEGER NOT NULL REFERENCES policy,
   started_at TEXT NOT NULL, seconds REAL, seed INTEGER, battles INTEGER NOT NULL DEFAULT 0,
@@ -89,11 +96,17 @@ CREATE TABLE IF NOT EXISTS contribution ( -- what each batch added to each cell 
   PRIMARY KEY (batch_id, lo, hi)
 ) WITHOUT ROWID;
 CREATE VIEW IF NOT EXISTS matchup AS      -- directed view: row team's record against column team
-  SELECT policy_id, lo AS row_team, hi AS col_team, lo_wins AS wins, hi_wins AS losses, ties, battles,
-         (lo_wins + 0.5 * ties) / battles AS win_rate FROM cell WHERE battles > 0
+  SELECT c.policy_id, c.lo AS row_team, c.hi AS col_team, c.lo_wins AS wins, c.hi_wins AS losses, c.ties, c.battles,
+         (c.lo_wins + 0.5 * c.ties) / c.battles AS win_rate,
+         COALESCE(ct.turns_sum, 0.0) AS turns_sum, COALESCE(ct.turns_battles, 0) AS turns_battles,
+         CASE WHEN COALESCE(ct.turns_battles, 0) > 0 THEN ct.turns_sum / ct.turns_battles ELSE NULL END AS mean_turns
+  FROM cell c LEFT JOIN cell_turns ct USING (policy_id, lo, hi) WHERE c.battles > 0
   UNION ALL
-  SELECT policy_id, hi, lo, hi_wins, lo_wins, ties, battles,
-         (hi_wins + 0.5 * ties) / battles FROM cell WHERE battles > 0;
+  SELECT c.policy_id, c.hi, c.lo, c.hi_wins, c.lo_wins, c.ties, c.battles,
+         (c.hi_wins + 0.5 * c.ties) / c.battles AS win_rate,
+         COALESCE(ct.turns_sum, 0.0) AS turns_sum, COALESCE(ct.turns_battles, 0) AS turns_battles,
+         CASE WHEN COALESCE(ct.turns_battles, 0) > 0 THEN ct.turns_sum / ct.turns_battles ELSE NULL END AS mean_turns
+  FROM cell c LEFT JOIN cell_turns ct USING (policy_id, lo, hi) WHERE c.battles > 0;
 """
 
 # ---------------------------------------------------------------- canonical team identity
@@ -141,15 +154,21 @@ def connect(path=DEFAULT_DB, format_id=None):
     con.execute("PRAGMA journal_mode = WAL"); con.execute("PRAGMA synchronous = NORMAL")
     con.executescript(SCHEMA)
     view_row = con.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='matchup'").fetchone()
-    if view_row and "0.5" not in (view_row[0] or ""):
+    if view_row and ("0.5" not in (view_row[0] or "") or "cell_turns" not in (view_row[0] or "")):
         con.executescript(
             "DROP VIEW IF EXISTS matchup;\n"
             "CREATE VIEW matchup AS\n"
-            "  SELECT policy_id, lo AS row_team, hi AS col_team, lo_wins AS wins, hi_wins AS losses, ties, battles,\n"
-            "         (lo_wins + 0.5 * ties) / battles AS win_rate FROM cell WHERE battles > 0\n"
+            "  SELECT c.policy_id, c.lo AS row_team, c.hi AS col_team, c.lo_wins AS wins, c.hi_wins AS losses, c.ties, c.battles,\n"
+            "         (c.lo_wins + 0.5 * c.ties) / c.battles AS win_rate,\n"
+            "         COALESCE(ct.turns_sum, 0.0) AS turns_sum, COALESCE(ct.turns_battles, 0) AS turns_battles,\n"
+            "         CASE WHEN COALESCE(ct.turns_battles, 0) > 0 THEN ct.turns_sum / ct.turns_battles ELSE NULL END AS mean_turns\n"
+            "  FROM cell c LEFT JOIN cell_turns ct USING (policy_id, lo, hi) WHERE c.battles > 0\n"
             "  UNION ALL\n"
-            "  SELECT policy_id, hi, lo, hi_wins, lo_wins, ties, battles,\n"
-            "         (hi_wins + 0.5 * ties) / battles FROM cell WHERE battles > 0;\n"
+            "  SELECT c.policy_id, c.hi, c.lo, c.hi_wins, c.lo_wins, c.ties, c.battles,\n"
+            "         (c.hi_wins + 0.5 * c.ties) / c.battles AS win_rate,\n"
+            "         COALESCE(ct.turns_sum, 0.0) AS turns_sum, COALESCE(ct.turns_battles, 0) AS turns_battles,\n"
+            "         CASE WHEN COALESCE(ct.turns_battles, 0) > 0 THEN ct.turns_sum / ct.turns_battles ELSE NULL END AS mean_turns\n"
+            "  FROM cell c LEFT JOIN cell_turns ct USING (policy_id, lo, hi) WHERE c.battles > 0;\n"
         )
     fmt = format_id or FORMAT
     con.execute("INSERT OR IGNORE INTO meta VALUES ('format_id', ?)", (fmt,))
@@ -261,27 +280,134 @@ def paste_file(con, team_id):
     return str(p)
 
 def record(con, policy_id, results, seconds=None, seed=None, note=None, unattributed=0):
-    """Add battle results. results: iterable of (row_team, col_team, row_wins, col_wins, ties).
+    """Add battle results. results: iterable of 5-tuples (row, col, row_wins, col_wins, ties),
+    6-tuples (..., turns) for single/cell turn totals, or 7-tuples (..., turns_sum, turns_battles).
     One transaction: a batch row, its contributions, and the cell totals."""
-    agg = defaultdict(lambda: [0, 0, 0])
-    for r, c, rw, cw, t in results:
+    agg = defaultdict(lambda: [0, 0, 0, 0.0, 0])
+    for item in results:
+        r, c, rw, cw, t = item[0], item[1], int(item[2]), int(item[3]), int(item[4])
         if r == c: raise ValueError("a team is not battled against itself")
+        n_item = rw + cw + t
+        if len(item) >= 7:
+            tsum = float(item[5]) if item[5] is not None else 0.0
+            tbat = int(item[6]) if item[6] is not None else 0
+        elif len(item) == 6:
+            tv = item[5]
+            if tv is not None and float(tv) > 0.0 and n_item > 0:
+                tsum, tbat = float(tv), n_item
+            else:
+                tsum, tbat = 0.0, 0
+        else:
+            tsum, tbat = 0.0, 0
         lo, hi, lw, hw = (r, c, rw, cw) if r < c else (c, r, cw, rw)
-        a = agg[(lo, hi)]; a[0] += lw; a[1] += hw; a[2] += t
-    total = sum(sum(v) for v in agg.values())
+        a = agg[(lo, hi)]; a[0] += lw; a[1] += hw; a[2] += t; a[3] += tsum; a[4] += tbat
+    total = sum(v[0] + v[1] + v[2] for v in agg.values())
     with con:
         bid = con.execute("INSERT INTO batch (policy_id,started_at,seconds,seed,battles,unattributed,note) "
                           "VALUES (?,datetime('now'),?,?,?,?,?)",
                           (policy_id, seconds, seed, total, unattributed, note)).lastrowid
-        for (lo, hi), (lw, hw, t) in agg.items():
+        for (lo, hi), (lw, hw, t, tsum, tbat) in agg.items():
             n = lw + hw + t
             if n == 0: continue
             con.execute("INSERT INTO contribution VALUES (?,?,?,?,?,?,?)", (bid, lo, hi, lw, hw, t, n))
-            con.execute("INSERT INTO cell VALUES (?,?,?,?,?,?,?,datetime('now')) "
-                        "ON CONFLICT (policy_id,lo,hi) DO UPDATE SET lo_wins=lo_wins+excluded.lo_wins, "
-                        "hi_wins=hi_wins+excluded.hi_wins, ties=ties+excluded.ties, battles=battles+excluded.battles, "
-                        "updated_at=excluded.updated_at", (policy_id, lo, hi, lw, hw, t, n))
+            con.execute(
+                "INSERT INTO cell VALUES (?,?,?,?,?,?,?,datetime('now')) "
+                "ON CONFLICT (policy_id,lo,hi) DO UPDATE SET lo_wins=lo_wins+excluded.lo_wins, "
+                "hi_wins=hi_wins+excluded.hi_wins, ties=ties+excluded.ties, battles=battles+excluded.battles, "
+                "updated_at=excluded.updated_at",
+                (policy_id, lo, hi, lw, hw, t, n),
+            )
+            if tbat > 0:
+                con.execute(
+                    "INSERT INTO cell_turns (policy_id,lo,hi,turns_sum,turns_battles) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT (policy_id,lo,hi) DO UPDATE SET "
+                    "turns_sum=turns_sum+excluded.turns_sum, turns_battles=turns_battles+excluded.turns_battles",
+                    (policy_id, lo, hi, tsum, tbat),
+                )
     return bid
+
+
+def _scan_evidence_turns(bat_p, pid, cell_games):
+    errors_skipped = 0
+    with bat_p.open() as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            if "error" in rec or "winner" not in rec:
+                errors_skipped += 1
+                continue
+            tv = rec.get("turns")
+            if tv is None or float(tv) <= 0.0:
+                continue
+            lo, hi = sorted((int(rec["lo"]), int(rec["hi"])))
+            g_idx = int(rec.get("game", len(cell_games[(pid, lo, hi)])))
+            cell_games[(pid, lo, hi)][g_idx] = float(tv)
+    return errors_skipped
+
+
+def _iter_evidence_dirs(evidence_roots, pid_filter):
+    seen_dirs = set()
+    for root in evidence_roots:
+        root_p = Path(root)
+        if not root_p.exists():
+            continue
+        candidates = [root_p] if (root_p / "battles.jsonl").exists() else sorted(root_p.iterdir())
+        for d in candidates:
+            if not d.is_dir():
+                continue
+            real = d.resolve()
+            cfg_p, bat_p = d / "config.json", d / "battles.jsonl"
+            if real in seen_dirs or not cfg_p.exists() or not bat_p.exists():
+                continue
+            pid = int(json.loads(cfg_p.read_text()).get("policy_id", -1))
+            if pid < 0 or (pid_filter is not None and pid not in pid_filter):
+                continue
+            seen_dirs.add(real)
+            yield pid, bat_p
+
+
+def backfill_turns_from_evidence(con, evidence_roots, *, policy_ids=None):
+    """Idempotently backfill `cell_turns` from Rust `battles.jsonl` evidence directories.
+
+    Deduplicates games by `(policy_id, lo, hi, game)` across all scanned evidence directories, skips
+    error records or invalid turn counts, and only updates cells whose stored `turns_battles` is smaller
+    than the recovered valid turn count (never exceeding `cell.battles`).
+    """
+    pid_filter = {int(p) for p in policy_ids} if policy_ids is not None else None
+    cell_games = defaultdict(dict)
+    files_scanned = 0
+    errors_skipped = 0
+    for pid, bat_p in _iter_evidence_dirs(evidence_roots, pid_filter):
+        files_scanned += 1
+        errors_skipped += _scan_evidence_turns(bat_p, pid, cell_games)
+
+    updated = 0
+    with con:
+        for (pid, lo, hi), gmap in cell_games.items():
+            row = con.execute(
+                "SELECT c.battles, COALESCE(ct.turns_battles, 0) FROM cell c "
+                "LEFT JOIN cell_turns ct USING (policy_id, lo, hi) "
+                "WHERE c.policy_id=? AND c.lo=? AND c.hi=?",
+                (pid, lo, hi),
+            ).fetchone()
+            if row is None:
+                continue
+            cell_bat, cur_tbat = int(row[0]), int(row[1])
+            vals = [v for _, v in sorted(gmap.items())[:cell_bat]]
+            if len(vals) > cur_tbat:
+                con.execute(
+                    "INSERT INTO cell_turns (policy_id,lo,hi,turns_sum,turns_battles) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT (policy_id,lo,hi) DO UPDATE SET turns_sum=excluded.turns_sum, turns_battles=excluded.turns_battles",
+                    (pid, lo, hi, float(sum(vals)), len(vals)),
+                )
+                updated += 1
+    return {
+        "files_scanned": files_scanned,
+        "cells_found": len(cell_games),
+        "cells_updated": updated,
+        "errors_skipped": errors_skipped,
+    }
 
 def battles_done(con, policy_id, a, b):
     lo, hi = (a, b) if a < b else (b, a)
@@ -461,12 +587,12 @@ def ensure(con, policy_id, rows, cols, per_cell, seed=None, runner=None, note=No
         def sink(results, unattributed, secs, batch_note):
             record(con, policy_id, results, seconds=secs, seed=seed, unattributed=unattributed,
                    note=f"{note}; {batch_note}" if note else batch_note)
-            ran[0] += sum(w + l + t for _, _, w, l, t in results)
+            ran[0] += sum(int(r[2]) + int(r[3]) + int(r[4]) for r in results)
         runner(con, jobs, seed=seed, policy_id=policy_id, sink=sink)
         return ran[0]
     results, unattributed, secs = runner(con, jobs, seed=seed)
     record(con, policy_id, results, seconds=secs, seed=seed, note=note, unattributed=unattributed)
-    return sum(w + l + t for _, _, w, l, t in results)
+    return sum(int(r[2]) + int(r[3]) + int(r[4]) for r in results)
 
 def score_pastes(con, pastes, per_cell=8, set_name="top50", seed=None, origin="search", policy_id=None, runner=None):
     """Drop-in objective for search loops: add each paste (validated), battle only the cells
@@ -757,6 +883,7 @@ def purge_heldout(con, dry_run=False):
     with con:
         touched = [r[0] for r in con.execute(f"SELECT DISTINCT batch_id FROM contribution WHERE lo IN ({q}) OR hi IN ({q})", held + held)]
         con.execute(f"DELETE FROM contribution WHERE lo IN ({q}) OR hi IN ({q})", held + held)
+        con.execute(f"DELETE FROM cell_turns WHERE lo IN ({q}) OR hi IN ({q})", held + held)
         con.execute(f"DELETE FROM cell WHERE lo IN ({q}) OR hi IN ({q})", held + held)
         con.execute(f"DELETE FROM team_set WHERE team_id IN ({q}) AND set_name != ?", [*held, H.SET_NAME])
         for t in plan_tables:
