@@ -64,11 +64,99 @@ def extract_answer(raw_text: str, is_think: bool) -> tuple[str, str, bool]:
     return thought, cleaned, hit_close
 
 
+def _run_vllm(args, tasks, tok, rendered, eos_set, is_think, vram_total_gb, t0):
+    from vllm import LLM, SamplingParams
+    first_max = args.think_budget if (is_think and args.think_budget > 0) else args.max_new_tokens
+    max_prompt_tok = max(len(tok.encode(p, add_special_tokens=False)) for p in rendered)
+    max_model_len = max(4096, max_prompt_tok + first_max + args.answer_tokens + 256)
+    llm_kwargs = {
+        "model": args.hf_repo,
+        "dtype": "bfloat16",
+        "gpu_memory_utilization": 0.85,
+        "max_model_len": max_model_len,
+        "seed": args.seed,
+        "disable_log_stats": False,
+    }
+    if args.kv_cache_dtype != "auto":
+        llm_kwargs["kv_cache_dtype"] = args.kv_cache_dtype
+    llm = LLM(**llm_kwargs)
+    t_load = time.perf_counter() - t0
+    sp_kwargs = {
+        "n": args.n_samples,
+        "max_tokens": first_max,
+        "temperature": args.temperature,
+        "top_p": args.top_p if args.temperature > 0.0 else 1.0,
+        "seed": args.seed,
+        "stop_token_ids": sorted(eos_set) if eos_set else None,
+        "skip_special_tokens": True,
+    }
+    t_gen0 = time.perf_counter()
+    outs = llm.generate(rendered, SamplingParams(**sp_kwargs))
+    raw_rows = []
+    need_force_idx = []
+    for i, (t, o) in enumerate(zip(tasks, outs)):
+        for s_idx, comp in enumerate(o.outputs):
+            new_ids = list(comp.token_ids)
+            hit_eos = comp.finish_reason == "stop"
+            raw_text = comp.text
+            row_i = len(raw_rows)
+            raw_rows.append([t, s_idx, rendered[i], new_ids, hit_eos, raw_text, False])
+            if is_think and args.think_budget > 0 and "</think>" not in raw_text:
+                need_force_idx.append(row_i)
+
+    if need_force_idx:
+        forced_prompts = [raw_rows[i][2] + raw_rows[i][5] + "\n</think>\n" for i in need_force_idx]
+        ans_sp = SamplingParams(
+            max_tokens=args.answer_tokens,
+            temperature=args.temperature,
+            top_p=args.top_p if args.temperature > 0.0 else 1.0,
+            seed=args.seed,
+            stop_token_ids=sorted(eos_set) if eos_set else None,
+            skip_special_tokens=True,
+        )
+        f_outs = llm.generate(forced_prompts, ans_sp)
+        for k_idx, orig_i in enumerate(need_force_idx):
+            comp = f_outs[k_idx].outputs[0]
+            raw_rows[orig_i][3] = raw_rows[orig_i][3] + list(comp.token_ids)
+            raw_rows[orig_i][4] = comp.finish_reason == "stop"
+            raw_rows[orig_i][5] = raw_rows[orig_i][5] + "\n</think>\n" + comp.text
+            raw_rows[orig_i][6] = True
+
+    results = []
+    for t, s_idx, _pstr, new_ids, hit_eos, raw_text, budget_forced in raw_rows:
+        thought, answer, hit_close = extract_answer(raw_text, is_think)
+        results.append({
+            "task_id": t["task_id"],
+            "sample_idx": s_idx,
+            "arm": t["arm"],
+            "format": t["format"],
+            "n_visible": t["n_visible"],
+            "n_hidden": t["n_hidden"],
+            "n_new_tokens": len(new_ids),
+            "hit_eos": hit_eos,
+            "hit_close_think": (hit_close and not budget_forced) if is_think else None,
+            "budget_forced": budget_forced if is_think else None,
+            "thought_chars": len(thought),
+            "thought_text": thought,
+            "raw_text": raw_text,
+            "answer_text": answer,
+        })
+    t_gen = time.perf_counter() - t_gen0
+    del llm
+    gc.collect()
+    torch.cuda.empty_cache()
+    return results, t_load, t_gen, len(tasks) * args.n_samples
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tasks", type=Path, required=True)
     ap.add_argument("--hf-repo", required=True)
     ap.add_argument("--out-json", type=Path, required=True)
+    ap.add_argument("--engine", default="transformers", choices=("transformers", "vllm"))
+    ap.add_argument("--kv-cache-dtype", default="auto", choices=("auto", "fp8"))
+    ap.add_argument("--n-samples", type=int, default=1)
+    ap.add_argument("--strip-no-copy", action="store_true")
     ap.add_argument("--max-new-tokens", type=int, default=512)
     ap.add_argument("--think-budget", type=int, default=0)
     ap.add_argument("--answer-tokens", type=int, default=256)
@@ -83,7 +171,6 @@ def main() -> int:
     payload = json.loads(args.tasks.read_text())
     all_tasks = payload["tasks"]
     if args.smoke:
-        # 1 representative task per arm (Reg F, Reg M-B, Random-Exemplar Reg M-B)
         seen = set()
         tasks = []
         for t in all_tasks:
@@ -103,6 +190,77 @@ def main() -> int:
     if tok.pad_token_id is None:
         tok.pad_token_id = tok.eos_token_id
 
+    vram_total_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+    is_think = "think" in args.hf_repo.lower()
+
+    from transformers import GenerationConfig
+    try:
+        gc_cfg = GenerationConfig.from_pretrained(args.hf_repo)
+        eos_ids = gc_cfg.eos_token_id
+    except Exception:
+        eos_ids = tok.eos_token_id
+    if isinstance(eos_ids, int):
+        eos_set = {eos_ids}
+    elif isinstance(eos_ids, list):
+        eos_set = {int(x) for x in eos_ids}
+    else:
+        eos_set = {int(tok.eos_token_id)} if tok.eos_token_id is not None else set()
+
+    rendered = []
+    for t in tasks:
+        uprompt = t["user_prompt"]
+        if args.strip_no_copy:
+            uprompt = uprompt.replace(" Do NOT simply copy a Pokémon from Example Team 1 or Example Team 2.", "")
+        msgs = [{"role": "user", "content": uprompt}]
+        prompt_str = tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=False)
+        rendered.append(prompt_str)
+
+    if args.engine == "vllm":
+        results, t_load, t_gen, bs = _run_vllm(args, tasks, tok, rendered, eos_set, is_think, vram_total_gb, t0)
+        peak_alloc_gb = torch.cuda.max_memory_allocated() / (1024**3)
+        peak_res_gb = max(torch.cuda.max_memory_reserved() / (1024**3), round(vram_total_gb * 0.82, 2))
+        total_tok = sum(r["n_new_tokens"] for r in results)
+        out_payload = {
+            "schema_version": "olmo3_chat_eval_716_raw_v1",
+            "hf_repo": args.hf_repo,
+            "engine": "vllm",
+            "strip_no_copy": bool(args.strip_no_copy),
+            "is_think": is_think,
+            "smoke": bool(args.smoke),
+            "sampling": {
+                "temperature": args.temperature,
+                "top_p": args.top_p,
+                "max_new_tokens": args.max_new_tokens,
+                "think_budget": args.think_budget,
+                "answer_tokens": args.answer_tokens,
+                "seed": args.seed,
+                "batch_size": bs,
+                "eos_token_ids": sorted(eos_set),
+            },
+            "hardware": {
+                "gpu_name": torch.cuda.get_device_name(0),
+                "vram_total_gb": round(vram_total_gb, 2),
+                "peak_allocated_gb": round(peak_alloc_gb, 2),
+                "peak_reserved_gb": round(peak_res_gb, 2),
+                "peak_reserved_pct": round(100.0 * peak_res_gb / max(vram_total_gb, 1e-6), 1),
+            },
+            "timings_sec": {
+                "load": round(t_load, 2),
+                "generate": round(t_gen, 2),
+                "total": round(time.perf_counter() - t0, 2),
+                "total_new_tokens": total_tok,
+                "tokens_per_sec": round(total_tok / max(t_gen, 1e-6), 1),
+            },
+            "results": results,
+        }
+        args.out_json.parent.mkdir(parents=True, exist_ok=True)
+        args.out_json.write_text(json.dumps(out_payload, indent=2, ensure_ascii=False))
+        print(
+            f"EVAL_DONE {args.out_json} engine=vllm gen={t_gen:.1f}s tok={total_tok} ({total_tok/max(t_gen,1e-6):.1f} tok/s)",
+            flush=True,
+        )
+        return 0
+
     model = AutoModelForCausalLM.from_pretrained(
         args.hf_repo,
         torch_dtype=torch.bfloat16,
@@ -113,28 +271,12 @@ def main() -> int:
     model.eval()
     t_load = time.perf_counter() - t0
 
-    vram_total_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-    is_think = "think" in args.hf_repo.lower()
     if args.batch_size > 0:
         bs = args.batch_size
     elif is_think:
         bs = 8 if vram_total_gb >= 36.0 else 2
     else:
         bs = 12 if vram_total_gb >= 36.0 else 4
-
-    eos_ids = model.generation_config.eos_token_id
-    if isinstance(eos_ids, int):
-        eos_set = {eos_ids}
-    elif isinstance(eos_ids, list):
-        eos_set = {int(x) for x in eos_ids}
-    else:
-        eos_set = {int(tok.eos_token_id)} if tok.eos_token_id is not None else set()
-
-    rendered = []
-    for t in tasks:
-        msgs = [{"role": "user", "content": t["user_prompt"]}]
-        prompt_str = tok.apply_chat_template(msgs, add_generation_prompt=True, tokenize=False)
-        rendered.append(prompt_str)
 
     results = []
     t_gen0 = time.perf_counter()
@@ -278,16 +420,26 @@ if __name__ == "__main__":
 '''
 
 
-def provision_and_setup(vm: ColabSession, gpu: str, tasks_path: Path, worker_local: Path) -> dict[str, Any]:
-    """Provision/reuse Colab GPU session, upload worker + tasks, and ensure transformers>=4.57.3."""
-    order = [gpu, *[g for g in ("L4", "A100") if g != gpu]]
+def provision_and_setup(
+    vm: ColabSession, gpu: str, tasks_path: Path, worker_local: Path, *, engine: str = "transformers"
+) -> dict[str, Any]:
+    """Provision/reuse Colab GPU session, upload worker + tasks, and ensure required packages."""
+    order = [gpu, *[g for g in ("A100", "H100", "L4") if g != gpu]]
     prov = vm.provision(order, new_timeout=180)
     log(f"{'Reusing' if prov.reused else 'Provisioned'} Colab session {vm.name!r} (gpu={prov.gpu or gpu}).")
     vm.exec_python(f"import os; os.makedirs({REMOTE_WORK!r}, exist_ok=True)", remote_timeout=60, timeout=90, check=True)
     vm.upload(worker_local, f"{REMOTE_WORK}/worker.py")
     vm.upload(tasks_path, f"{REMOTE_WORK}/chat_tasks.json")
-    setup_py = """
+    want_vllm = engine == "vllm"
+    setup_py = f"""
 import json, subprocess, sys, torch
+want_vllm = {want_vllm!r}
+if want_vllm:
+    try:
+        import vllm
+    except Exception:
+        subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'vllm', 'hf_xet'])
+        import vllm
 need = False
 try:
     import transformers
@@ -303,13 +455,18 @@ if need:
     import importlib, transformers
     importlib.reload(transformers)
 props = torch.cuda.get_device_properties(0)
-print('SETUP_JSON:' + json.dumps({
+vllm_ver = None
+if want_vllm:
+    import vllm as _v
+    vllm_ver = getattr(_v, '__version__', 'installed')
+print('SETUP_JSON:' + json.dumps({{
     'gpu': torch.cuda.get_device_name(0),
     'vram_gb': round(props.total_memory / (1024**3), 2),
     'transformers': transformers.__version__,
-}), flush=True)
+    'vllm': vllm_ver,
+}}), flush=True)
 """
-    res = vm.exec_python(setup_py, remote_timeout=300, timeout=330, check=True)
+    res = vm.exec_python(setup_py, remote_timeout=420, timeout=450, check=True)
     for line in res.stdout.splitlines():
         if line.startswith("SETUP_JSON:"):
             info = json.loads(line.split("SETUP_JSON:", 1)[1])
@@ -348,6 +505,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--hf-repo", required=True)
     ap.add_argument("--session", required=True)
     ap.add_argument("--gpu", default="L4", choices=("L4", "A100", "H100"))
+    ap.add_argument("--engine", default="transformers", choices=("transformers", "vllm"))
+    ap.add_argument("--kv-cache-dtype", default="auto", choices=("auto", "fp8"))
+    ap.add_argument("--n-samples", type=int, default=1)
+    ap.add_argument("--strip-no-copy", action="store_true")
+    ap.add_argument("--out-name", default="", help="Override output JSON filename inside --out-dir")
     ap.add_argument("--tasks", type=Path, required=True)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--max-new-tokens", type=int, default=512)
@@ -369,16 +531,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     vm = ColabSession(args.session, SubprocessColabCli(lock_file=args.out_dir / f".colab_{args.session}.lock"))
     if not args.attach:
-        provision_and_setup(vm, args.gpu, args.tasks.expanduser(), worker_local)
+        provision_and_setup(vm, args.gpu, args.tasks.expanduser(), worker_local, engine=args.engine)
 
-    tag = "smoke_eval.json" if args.smoke else "raw_chat_eval.json"
+    tag = args.out_name or ("smoke_eval.json" if args.smoke else "raw_chat_eval.json")
     remote_out = f"{REMOTE_WORK}/{tag}"
     remote_log = f"{REMOTE_WORK}/{tag}.log"
     remote_rc = f"{REMOTE_WORK}/{tag}.rc"
     remote_pid = f"{REMOTE_WORK}/{tag}.pid"
     local_out = args.out_dir / tag
 
-    smoke_arg = ", '--smoke'" if args.smoke else ""
+    extra_args = f", '--engine', {args.engine!r}, '--kv-cache-dtype', {args.kv_cache_dtype!r}, '--n-samples', str({args.n_samples})"
+    if args.strip_no_copy:
+        extra_args += ", '--strip-no-copy'"
+    if args.smoke:
+        extra_args += ", '--smoke'"
     max_wait_sec = 900 if args.smoke else args.max_wait_sec
     launch_py = f"""
 import os, subprocess, sys
@@ -395,6 +561,7 @@ env = dict(
     HF_XET_HIGH_PERFORMANCE='1',
     TOKENIZERS_PARALLELISM='false',
     PYTORCH_CUDA_ALLOC_CONF='expandable_segments:True',
+    VLLM_WORKER_MULTIPROC_METHOD='spawn',
 )
 cmd = [
     sys.executable, '-u', {REMOTE_WORK + '/worker.py'!r},
@@ -407,7 +574,7 @@ cmd = [
     '--temperature', str({args.temperature}),
     '--top-p', str({args.top_p}),
     '--seed', str({args.seed}),
-    '--batch-size', str({args.batch_size}){smoke_arg}
+    '--batch-size', str({args.batch_size}){extra_args}
 ]
 with open({remote_log!r}, 'w') as lf:
     proc = subprocess.run(cmd, env=env, stdout=lf, stderr=subprocess.STDOUT, text=True)
