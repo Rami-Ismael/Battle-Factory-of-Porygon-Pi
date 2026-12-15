@@ -129,6 +129,29 @@ class TestSurrogateValidation(unittest.TestCase):
             md = FSV.format_validation_report(res_payload)
             self.assertIn("Headline:", md)
 
+    def test_primal_loocv_matches_dual_loocv_exactly(self):
+        import foul_play_surrogate_scale_p15 as SC
+
+        # Synthetic dataset with N=160 > P (small realistic vocab -> triggers primal path!)
+        tids, teams, wr49, turns49 = TS.make_synthetic_dataset(160, seed=709)
+        t_list = [teams[t] for t in tids]
+        y_wr = np.array([wr49[t] for t in tids], dtype=np.float64)
+        y_tu = np.array([turns49[t] for t in tids], dtype=np.float64)
+        rng = np.random.default_rng(709)
+        bc_wr = np.clip(0.1 + 0.85 * y_wr + rng.normal(0.0, 0.03, len(y_wr)), 0.01, 0.99)
+
+        for arm_id, use_bc in (("surr_ridge_bag49", False), ("surr_ridge_bag49_bc", True)):
+            m_fast = SC._fit_fast_ridge(arm_id, t_list, y_wr, y_tu, bc_wr=bc_wr if use_bc else None, target_noise_var=0.001)
+            m_dual = FSV.SR.BagOfFieldsRidgeSurrogate.fit(
+                t_list, y_wr, y_tu, use_bc=use_bc, bc_wr=bc_wr if use_bc else None, target_noise_var=0.001
+            )
+            self.assertGreater(len(t_list), m_fast.fmap.dim + 2)
+            p_f, s_f, _, _ = m_fast.predict_with_std(t_list[:20], bc_wr=bc_wr[:20] if use_bc else None)
+            p_d, s_d, _, _ = m_dual.predict_with_std(t_list[:20], bc_wr=bc_wr[:20] if use_bc else None)
+            np.testing.assert_allclose(p_f, p_d, atol=1e-9)
+            np.testing.assert_allclose(s_f, s_d, atol=1e-9)
+            self.assertAlmostEqual(m_fast.wr_head.lam_s, m_dual.wr_head.lam_s)
+
 
 if __name__ == "__main__":
     unittest.main()

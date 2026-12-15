@@ -861,7 +861,7 @@ XGB_GRID = tuple(
 )
 
 
-def _xgb_params(depth: int, reg_lam: float, colsample: float, seed: int) -> dict[str, Any]:
+def _xgb_params(depth: int, reg_lam: float, colsample: float, seed: int, *, nthread: int = 1) -> dict[str, Any]:
     return {
         "objective": "reg:squarederror",
         "eval_metric": "rmse",
@@ -874,7 +874,7 @@ def _xgb_params(depth: int, reg_lam: float, colsample: float, seed: int) -> dict
         "alpha": 0.1,
         "tree_method": "hist",
         "seed": seed,
-        "nthread": 1,
+        "nthread": int(nthread),
         "verbosity": 0,
     }
 
@@ -886,6 +886,7 @@ def _xgb_fit_local(
     grid: tuple[tuple[int, float, float], ...],
     n_inner_folds: int,
     n_bag: int,
+    nthread: int = 1,
 ) -> tuple[list[bytes], dict[str, Any]]:
     import xgboost as xgb
 
@@ -905,7 +906,7 @@ def _xgb_fit_local(
             dtr = xgb.DMatrix(X[tr_mask], label=y[tr_mask])
             dva = xgb.DMatrix(X[va_idx], label=y[va_idx])
             booster = xgb.train(
-                _xgb_params(depth, reg_lam, colsample, seed + fi),
+                _xgb_params(depth, reg_lam, colsample, seed + fi, nthread=nthread),
                 dtr,
                 num_boost_round=400,
                 evals=[(dva, "val")],
@@ -923,7 +924,7 @@ def _xgb_fit_local(
     n_est = max(25, n_est)
     dall = xgb.DMatrix(X, label=y)
     raw_models = [
-        bytes(xgb.train(_xgb_params(depth, reg_lam, colsample, seed + 100 + b), dall, num_boost_round=n_est, verbose_eval=False).save_raw("ubj"))
+        bytes(xgb.train(_xgb_params(depth, reg_lam, colsample, seed + 100 + b, nthread=nthread), dall, num_boost_round=n_est, verbose_eval=False).save_raw("ubj"))
         for b in range(n_bag)
     ]
     info = {
@@ -959,9 +960,9 @@ def _xgb_worker_main(conn) -> None:
             break
         cmd = msg[0]
         if cmd == "fit":
-            _, X, y, seed, grid, n_inner_folds, n_bag = msg
+            _, X, y, seed, grid, n_inner_folds, n_bag, nthread = msg
             t0 = time.perf_counter()
-            res = _xgb_fit_local(X, y, seed, grid, n_inner_folds, n_bag)
+            res = _xgb_fit_local(X, y, seed, grid, n_inner_folds, n_bag, nthread=nthread)
             conn.send((res, time.perf_counter() - t0))
         elif cmd == "predict":
             _, raw_models, X = msg
@@ -1007,14 +1008,15 @@ def _fit_xgb_single_target(
     grid: tuple[tuple[int, float, float], ...] = XGB_GRID,
     n_inner_folds: int = 4,
     n_bag: int = 3,
+    nthread: int = 1,
 ) -> tuple[list[bytes], dict[str, Any], float]:
     if sys.platform == "darwin":
         conn = _get_xgb_worker()
-        conn.send(("fit", X, y, seed, grid, n_inner_folds, n_bag))
+        conn.send(("fit", X, y, seed, grid, n_inner_folds, n_bag, int(nthread)))
         (raw_models, info), dt = conn.recv()
         return raw_models, info, float(dt)
     t0 = time.perf_counter()
-    raw_models, info = _xgb_fit_local(X, y, seed, grid, n_inner_folds, n_bag)
+    raw_models, info = _xgb_fit_local(X, y, seed, grid, n_inner_folds, n_bag, nthread=int(nthread))
     return raw_models, info, time.perf_counter() - t0
 
 

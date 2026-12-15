@@ -75,10 +75,39 @@ Historical `predictor_id = 1` (`foul_play_det_ridge_team_bc_v1`, `target_policy_
 | `predictor_id` | Predictor name | Model family | Target / input policy | Training panel | 5-fold RMSE (1-battle deploy) | Corpus teams scored (`team_predicted_score`) |
 | ---: | --- | --- | --- | --- | ---: | ---: |
 | 1 | `foul_play_det_ridge_team_bc_v1` *(preserved)* | `ridge_multi_fidelity_loocv` | `10` / `8` | 500 (`p10`) | 0.0818 (0.0846) | 459,681 |
-| **2** | **`foul_play_p15_species_bound_ridge_team_bc_v1`** | `ridge_species_bound_bc` | **`15` / `8`** | **1,000 (`p15 + p13` raw)** | **0.0720 (0.0757)** | **499,058** (`0` held-out) |
-| **3** | **`foul_play_p15_deepsets_team_only_v1`** | `deepsets_mlp` | **`15` / `NULL`** | **1,000 (`p15 + p13` raw)** | **0.0762 (0.0762)** | 0 *(zero-battle on-demand bundle)* |
+| **2** | **`foul_play_p15_species_bound_ridge_team_bc_v1`** | `ridge_species_bound_bc` | **`15` / `8`** | `1,000` (`p15 + p13` raw) | `0.0720 (0.0757)` | `499,058` (`0` held-out) |
+| **3** | **`foul_play_p15_deepsets_team_only_v1`** | `deepsets_mlp` | **`15` / `NULL`** | `1,000` (`p15 + p13` raw) | `0.0762 (0.0762)` | 0 *(zero-battle v1 bundle)* |
+| **4** | **`foul_play_p15_species_bound_ridge_team_bc_v2`** *(current corpus default)* | `ridge_species_bound_bc` | **`15` / `8`** | **`6,325` (`+325` human + `5k` strat)** | **`0.0662 (0.0681)`** | **`499,058`** (`0` held-out) |
+| **5** | **`foul_play_p15_deepsets_team_only_v2`** *(current zero-battle default)* | `deepsets_mlp` | **`15` / `NULL`** | **`6,325` (`+325` human + `5k` strat)** | **`0.0684 (0.0684)`** | 0 *(zero-battle v2 bundle, `-0.2 pp` `#522` bias)* |
+| **6** | **`foul_play_p15_species_bound_ridge_team_only_v2`** *(calibrated zero-battle linear)* | `ridge_species_bound` | **`15` / `NULL`** | **`6,325` (`+325` human + `5k` strat)** | **`0.0697 (0.0697)`** | 0 *(zero-battle v2 bundle, `r = 0.611` on `#522`)* |
 
-## 5. Reproducibility and artifacts
+## 5. Expanded 6,325-team training panel: solving `#522` strictly out-of-sample
+
+Because `policy_id = 15` runs at **`~3,380 battles/min`** on 10 laptop CPU workers, we expanded the `policy_id = 15` training set by battling `260,925` additional games (`1` game per `top50` opponent = `49` battles/team) across two leak-free slices (strictly excluding `top50`, held-out ranks 51–100, Mask Lab unmasked starts, and every `#521` source team, `#521` perplexity control team, and `#522` fill):
+
+- **`325` clean `vgcpastes` human tournament teams** (`15,925` battles in `4m 45s`, mean `policy_id = 15` win rate `0.483`).
+- **`5,000` win-rate-stratified synthetic corpus teams** (`1,250` per behaviour-cloning win-rate band `<0.25`, `0.25–0.40`, `0.40–0.55`, `>=0.55`; `245,000` battles in `~72 min`, mean `policy_id = 15` win rate `0.333`).
+
+Evaluating nested training stages (`500 → 1,000 → 1,325 → 3,325 → 6,325`) strictly on the canonical `500`-team `policy_id = 15` pilot folds (2-battle floor `0.0391`) and **strictly out-of-sample on all `131` `#522` OLMo-generated teams** (single-battle `p15` vs. `p14` floor `0.0902`, `r = 0.688`):
+
+| Stage (`N`) | Model | Regime | `p15` 5-fold RMSE | `p15` $\rho$ | 1-battle deploy RMSE | `#522` vs. `p15` bias | `#522` vs. `p15` RMSE | `#522` vs. `p15` *r* / $\rho$ | Fit (s) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Historical (`500` `p10`) | Bag-of-fields ridge (`#522` baseline) | Team-only | — | — | — | `-22.6 pp` | 0.2510 | 0.440 / 0.428 | — |
+| `500` pilot (`p15`) | Deep Sets 3-MLP | Team-only | 0.0825 | 0.816 | — | `-15.1 pp` | 0.1877 | 0.389 / 0.391 | 4.08 |
+| `1,000` (`p15 + p13`) | Deep Sets 3-MLP | Team-only | 0.0762 | 0.842 | — | `-12.1 pp` | 0.1664 | 0.465 / 0.448 | 4.27 |
+| `1,325` (`+325` human) | Species-bound ridge | Team-only | 0.0849 | 0.811 | — | `+0.2 pp` | 0.0999 | 0.540 / 0.466 | 4.74 |
+| `3,325` (`+325` human + `2k` strat) | Deep Sets 3-MLP | Team-only | 0.0701 | 0.879 | — | `-0.2 pp` | 0.0979 | 0.546 / 0.493 | 8.38 |
+| **`6,325` full expanded** | **Deep Sets 3-MLP** | **Team-only** | **`0.0684`** | **`0.884`** | — | **`-0.2 pp`** | **`0.0994`** | `0.551` / `0.525` | 14.15 |
+| **`6,325` full expanded** | **Species-bound ridge** | **Team-only** | **`0.0697`** | **`0.878`** | — | `-3.3 pp` | **`0.0980`** | **`0.611` / `0.567`** | 166.19 |
+| `1,000` (`p15 + p13`) | Team + BC, species-bound ridge | Team + BC | 0.0720 | 0.858 | 0.0757 | `-8.8 pp` | 0.1300 | 0.579 / 0.544 | 2.13 |
+| **`6,325` full expanded** | **Team + BC, species-bound ridge** | **Team + BC** | **`0.0662`** | **`0.883`** | **`0.0681`** | **`-2.4 pp`** | **`0.0912`** | **`0.656` / `0.632`** | 162.50 |
+| **`6,325` full expanded** | **Team + BC, Deep Sets 3-MLP** | **Team + BC** | **`0.0650`** | **`0.890`** | **`0.0671`** | **`-1.1 pp`** | `0.0951` | `0.588` / `0.572` | 11.80 |
+
+**Verdict on `#522`:** **Solved strictly out-of-sample.** Adding `325` clean human tournament teams snapped `#522` bias from `-12.1 pp` to near zero immediately, and adding `5,000` win-rate-stratified corpus teams drove both in-distribution `policy_id = 15` RMSE (`0.0684` team-only / `0.0650–0.0662` team + BC, $\rho = 0.883–0.890$) and `#522` OOD RMSE (`0.0980–0.0994` team-only, `-0.2 pp` bias for Deep Sets, `r = 0.611` for Species-bound ridge; `0.0912` / `r = 0.656` for Team + BC species-bound ridge) right to the single-battle noise floor (`0.0902`).
+
+## 6. Reproducibility and artifacts
+
+- **Expanded scaling CLI:** `code/src/foul_play_surrogate_scale_p15.py` (`select-panel`, `battle-panel`, `evaluate`, `figures`, `register`)
 
 - **Validation & registration CLI:** `code/src/foul_play_surrogate_validation.py` (`preflight`, `run`, `figures`, `register`)
 - **Surrogate library:** `code/src/foul_play_surrogates.py` (adds optional `bc_wr` across all `#507` families and pickle-free `save_surrogate` / `load_surrogate` with `#677` version stamps)
