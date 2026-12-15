@@ -260,11 +260,16 @@ def make_games(jobs, pastes, starts, seed):
     return games
 
 
-def outcome(game, winner):
-    """(lo, hi, lo_wins, hi_wins, ties) from Showdown's winner side ('p1', 'p2' or None for a tie)."""
-    if winner is None: return (game["lo"], game["hi"], 0, 0, 1)
-    won = game["p1_team"] if winner == "p1" else game["p2_team"]
-    return (game["lo"], game["hi"], int(won == game["lo"]), int(won == game["hi"]), 0)
+def outcome(game, winner, turns=None):
+    """(lo, hi, lo_wins, hi_wins, ties[, turns]) from Showdown's winner side ('p1', 'p2' or None for a tie)."""
+    if winner is None:
+        base = (game["lo"], game["hi"], 0, 0, 1)
+    else:
+        won = game["p1_team"] if winner == "p1" else game["p2_team"]
+        base = (game["lo"], game["hi"], int(won == game["lo"]), int(won == game["hi"]), 0)
+    if turns is None:
+        return base
+    return (*base, float(turns))
 
 
 def agent_counts(stats):
@@ -485,7 +490,7 @@ class RustMatchupRunner:
                 errors.append(error); window["unattributed"] += 1
                 out.write(json.dumps({**row, "error": error}) + "\n")
             else:
-                r = outcome(game, result["winner"]); c = agent_counts(result.get("stats"))
+                r = outcome(game, result["winner"], result.get("turns")); c = agent_counts(result.get("stats"))
                 results.append(r); part.append(r)
                 for k in totals: totals[k] += c[k]; window[k] += c[k]
                 out.write(json.dumps({**row, "winner": result["winner"], "turns": result.get("turns"),

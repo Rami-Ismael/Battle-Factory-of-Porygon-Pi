@@ -373,6 +373,10 @@ class TestUncertaintyAndCorpusStorage(unittest.TestCase):
         self.assertEqual(got[0][0], "foul_play_det_ridge_team_bc_v1")
         self.assertEqual(got[1], ("foul_play_p15_species_bound_ridge_team_only_v1", "ridge_species_bound", None))
 
+        # Overwriting an earlier predictor preserves its predictor_id even when later predictors exist
+        pid_kept = MP.write_corpus_predictions(con, meta, rows, held_ids={99}, overwrite=True)
+        self.assertEqual(pid_kept, pid2)
+
         # Held-out team raises HeldoutLeak
         import heldout as HO
 

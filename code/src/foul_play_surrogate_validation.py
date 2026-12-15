@@ -74,34 +74,104 @@ def _top50_weights(con) -> dict[int, float]:
 
 
 def _fetch_teams(con, team_ids: list[int]) -> tuple[dict[int, str], dict[int, list[dict[str, Any]]], dict[int, str], dict[int, str]]:
-    ph = ",".join("?" * len(team_ids))
-    rows = con.execute(
-        f"SELECT team_id, paste, species_key, grid_hash FROM team WHERE team_id IN ({ph})", team_ids
-    ).fetchall()
-    pastes = {int(r[0]): r[1] for r in rows}
-    species_keys = {int(r[0]): r[2] for r in rows}
-    grid_hashes = {int(r[0]): r[3] for r in rows}
+    import matchup_db as MDB
+
+    pastes: dict[int, str] = {}
+    species_keys: dict[int, str] = {}
+    grid_hashes: dict[int, str] = {}
+    for start in range(0, len(team_ids), MDB.SQL_CHUNK):
+        chunk = [int(t) for t in team_ids[start : start + MDB.SQL_CHUNK]]
+        ph = ",".join("?" * len(chunk))
+        rows = con.execute(
+            f"SELECT team_id, paste, species_key, grid_hash FROM team WHERE team_id IN ({ph})", chunk
+        ).fetchall()
+        for tid, paste, sk, gh in rows:
+            itid = int(tid)
+            pastes[itid] = paste
+            species_keys[itid] = sk
+            grid_hashes[itid] = gh
     parsed = {tid: MP._parse_paste(pastes[tid]) for tid in team_ids}
     return pastes, parsed, species_keys, grid_hashes
 
 
 def load_policy_cells(con, policy_id: int, team_ids: list[int], opp_ids: set[int]) -> dict[tuple[int, int], tuple[int, int, int, int]]:
-    """Fetch (wins, losses, ties, battles) for (team_id, opp_id) under policy_id using indexed lo/hi scans."""
-    tset = set(int(t) for t in team_ids)
-    oset = set(int(o) for o in opp_ids)
+    """Fetch (wins, losses, ties, battles) for (team_id, opp_id) under policy_id using chunked indexed lo/hi scans."""
+    import matchup_db as MDB
+
+    tset = {int(t) for t in team_ids}
+    oset = {int(o) for o in opp_ids}
     out: dict[tuple[int, int], tuple[int, int, int, int]] = {}
-    ph = ",".join("?" * len(team_ids))
-    sql_lo = f"SELECT lo, hi, lo_wins, hi_wins, ties, battles FROM cell WHERE policy_id=? AND lo IN ({ph})"
-    for lo, hi, lw, hw, ti, ba in con.execute(sql_lo, (policy_id, *team_ids)):
-        lo, hi = int(lo), int(hi)
-        if lo in tset and hi in oset:
-            out[(lo, hi)] = (int(lw), int(hw), int(ti), int(ba))
-    sql_hi = f"SELECT lo, hi, lo_wins, hi_wins, ties, battles FROM cell WHERE policy_id=? AND hi IN ({ph})"
-    for lo, hi, lw, hw, ti, ba in con.execute(sql_hi, (policy_id, *team_ids)):
-        lo, hi = int(lo), int(hi)
-        if hi in tset and lo in oset:
-            out[(hi, lo)] = (int(hw), int(lw), int(ti), int(ba))
+    unique_tids = sorted(tset)
+    for start in range(0, len(unique_tids), MDB.SQL_CHUNK):
+        chunk = unique_tids[start : start + MDB.SQL_CHUNK]
+        ph = ",".join("?" * len(chunk))
+        sql_lo = f"SELECT lo, hi, lo_wins, hi_wins, ties, battles FROM cell WHERE policy_id=? AND lo IN ({ph})"
+        for lo, hi, lw, hw, ti, ba in con.execute(sql_lo, (policy_id, *chunk)):
+            lo, hi = int(lo), int(hi)
+            if lo in tset and hi in oset:
+                out[(lo, hi)] = (int(lw), int(hw), int(ti), int(ba))
+        sql_hi = f"SELECT lo, hi, lo_wins, hi_wins, ties, battles FROM cell WHERE policy_id=? AND hi IN ({ph})"
+        for lo, hi, lw, hw, ti, ba in con.execute(sql_hi, (policy_id, *chunk)):
+            lo, hi = int(lo), int(hi)
+            if hi in tset and lo in oset:
+                out[(hi, lo)] = (int(hw), int(lw), int(ti), int(ba))
     return out
+
+
+def load_policy_turns(con, policy_id: int, team_ids: list[int], opp_ids: set[int]) -> dict[tuple[int, int], tuple[float, int]]:
+    """Fetch (turns_sum, turns_battles) from SQLite `cell_turns` for (team_id, opp_id) under policy_id."""
+    import matchup_db as MDB
+
+    has_tbl = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cell_turns'").fetchone()
+    if not has_tbl:
+        return {}
+    tset = {int(t) for t in team_ids}
+    oset = {int(o) for o in opp_ids}
+    out: dict[tuple[int, int], tuple[float, int]] = {}
+    unique_tids = sorted(tset)
+    for start in range(0, len(unique_tids), MDB.SQL_CHUNK):
+        chunk = unique_tids[start : start + MDB.SQL_CHUNK]
+        ph = ",".join("?" * len(chunk))
+        sql_lo = f"SELECT lo, hi, turns_sum, turns_battles FROM cell_turns WHERE policy_id=? AND lo IN ({ph})"
+        for lo, hi, ts, tb in con.execute(sql_lo, (policy_id, *chunk)):
+            lo, hi = int(lo), int(hi)
+            if lo in tset and hi in oset and int(tb) > 0:
+                out[(lo, hi)] = (float(ts), int(tb))
+        sql_hi = f"SELECT lo, hi, turns_sum, turns_battles FROM cell_turns WHERE policy_id=? AND hi IN ({ph})"
+        for lo, hi, ts, tb in con.execute(sql_hi, (policy_id, *chunk)):
+            lo, hi = int(lo), int(hi)
+            if hi in tset and lo in oset and int(tb) > 0:
+                out[(hi, lo)] = (float(ts), int(tb))
+    return out
+
+
+def aggregate_panel_turns(
+    turns_cells: dict[tuple[int, int], tuple[float, int]],
+    team_ids: list[int],
+    opp_weights: dict[int, float],
+    *,
+    weighted: bool = True,
+) -> tuple[dict[int, float], dict[int, int]]:
+    """Compute per-team mean battle turns (weighted or unweighted over opp_weights) and opponent coverage."""
+    turns: dict[int, float] = {}
+    cov: dict[int, int] = {}
+    for tid in team_ids:
+        num, den, n_opp = 0.0, 0.0, 0
+        for oid, w in opp_weights.items():
+            if oid == tid:
+                continue
+            rec = turns_cells.get((tid, oid))
+            if rec is None or rec[1] <= 0:
+                continue
+            tsum, tbat = rec
+            wt = float(w) if weighted else 1.0
+            num += wt * (tsum / tbat)
+            den += wt
+            n_opp += 1
+        if den > 0.0:
+            turns[tid] = num / den
+        cov[tid] = n_opp
+    return turns, cov
 
 
 def aggregate_panel_wr(
@@ -136,6 +206,44 @@ def aggregate_panel_wr(
     return wr, cov, bats
 
 
+def _ingest_evidence_safe(
+    path: Path,
+    team_ids: set[int],
+    opp_ids: set[int],
+    games: dict[tuple[int, int], dict[int, tuple[float, int]]],
+) -> int:
+    """Ingest one battles.jsonl, skipping error/incomplete rows cleanly."""
+    if not path.exists():
+        return 0
+    n_rel = 0
+    with path.open() as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            if "error" in rec or "winner" not in rec:
+                continue
+            p1, p2 = int(rec["p1_team"]), int(rec["p2_team"])
+            if p1 in team_ids and p2 in opp_ids:
+                tid, oid, row_is_p1 = p1, p2, True
+            elif p2 in team_ids and p1 in opp_ids:
+                tid, oid, row_is_p1 = p2, p1, False
+            else:
+                continue
+            w = rec["winner"]
+            if w is None:
+                score = 0.5
+            elif (w == "p1" and row_is_p1) or (w == "p2" and not row_is_p1):
+                score = 1.0
+            else:
+                score = 0.0
+            turns = int(rec["turns"]) if rec.get("turns") is not None else 0
+            g_idx = int(rec["game"])
+            games[(tid, oid)][g_idx] = (score, turns)
+            n_rel += 1
+    return n_rel
+
+
 def load_evidence_games(
     evidence_roots: list[Path],
     policy_id: int,
@@ -161,7 +269,7 @@ def load_evidence_games(
             cfg = json.loads(cfg_p.read_text())
             if int(cfg.get("policy_id", -1)) != policy_id:
                 continue
-            n_rel = SB._ingest_evidence_file(d / "battles.jsonl", team_ids, opp_ids, games)
+            n_rel = _ingest_evidence_safe(d / "battles.jsonl", team_ids, opp_ids, games)
             if n_rel > 0:
                 seen.add(real)
                 used_dirs.append({"dir": str(d), "battles": n_rel})
@@ -202,11 +310,12 @@ def load_pilot_panel(
         h1 = np.array([np.mean([games[(t, o)][1][0] for o in train_opps_39]) for t in team_ids])
         nv = float(np.mean((h0 - h1) ** 2) / 4.0)
         sr = MP._corr(h0, h1)
+        sb_rel = float(2.0 * sr / (1.0 + sr)) if np.isfinite(sr) and sr > -0.999 else float("nan")
         wr39_nf = {
             "wr39_noise_var": nv,
             "wr39_rmse_floor": float(np.sqrt(nv)),
             "wr39_split_r": sr,
-            "wr39_sb_reliability": float(2.0 * sr / (1.0 + sr)),
+            "wr39_sb_reliability": sb_rel,
         }
 
     # Behaviour-cloning (policy_id = 8) labels on all 49 opponents (weighted + unweighted) and 39 training opps
@@ -256,23 +365,31 @@ def _draw_weighted_one_battle_bc(
 ) -> dict[int, float]:
     """Sample 1 battle per opponent without replacement from stored BC totals, weighted by opp_weights."""
     rng = np.random.default_rng(seed)
-    wsum = float(sum(opp_weights.values()))
     opp_sorted = sorted(opp_weights)
     out: dict[int, float] = {}
     for tid in team_ids:
-        total = 0.0
+        total, wsum = 0.0, 0.0
         for oid in opp_sorted:
-            wins, ties, battles = bc_cells_wtb[(tid, oid)]
+            if oid == tid:
+                continue
+            rec = bc_cells_wtb.get((tid, oid))
+            if rec is None or rec[2] <= 0:
+                continue
+            wins, ties, battles = rec
             u = int(rng.integers(0, battles))
             score = 1.0 if u < wins else (0.5 if u < wins + ties else 0.0)
-            total += opp_weights[oid] * score
-        out[tid] = total / wsum
+            wt = float(opp_weights[oid])
+            total += wt * score
+            wsum += wt
+        if wsum > 0.0:
+            out[tid] = total / wsum
     return out
 
 
 def load_olmo_522_panel(con, csv_path: Path, top50: dict[int, float], *, target_policy_id: int = 15, bc_policy_id: int = 8) -> dict[str, Any]:
     """Load the 131 unique legal Reg M-B #522 OLMo teams with prompt groups and policy 14/15/8 win rates."""
-    rows = [r for r in csv.DictReader(csv_path.open()) if r["format"] == REGMB_FORMAT]
+    with csv_path.open() as fh:
+        rows = [r for r in csv.DictReader(fh) if r["format"] == REGMB_FORMAT]
     by_tid: dict[int, dict[str, Any]] = {}
     for r in rows:
         tid = int(r["team_id"])
@@ -285,6 +402,8 @@ def load_olmo_522_panel(con, csv_path: Path, top50: dict[int, float], *, target_
                 "csv_p14_wr": float(r["win_rate"]),
                 "canon_hash": r["canon_hash"],
             }
+        elif by_tid[tid]["task_id"] != r["task_id"]:
+            raise ValueError(f"Duplicate #522 team_id={tid} spans multiple task_ids: {by_tid[tid]['task_id']!r} vs {r['task_id']!r}")
     team_ids = sorted(by_tid)
     pastes, teams, species_keys, grid_hashes = _fetch_teams(con, team_ids)
     task_of = {tid: by_tid[tid]["task_id"] for tid in team_ids}
@@ -338,6 +457,67 @@ def load_olmo_522_panel(con, csv_path: Path, top50: dict[int, float], *, target_
 
 
 # ---------------------------------------------------------------- contamination & policy shift
+def _check_mask_lab_hits(mask_lab_json: Path, train_canon: set[str], train_hashes: set[str], missing_files: list[str]) -> tuple[int, int]:
+    import heldout as HO
+    import mask_lab_foul_play_474 as ML474
+    import matchup_db as MDB
+
+    if not mask_lab_json.exists():
+        missing_files.append(str(mask_lab_json))
+        return 0, 0
+    hits, checked = 0, 0
+    ref = json.loads(mask_lab_json.read_text())
+    for st in ref.get("starts") or ():
+        canon = MDB.canonical_paste(ML474.team_to_paste(st["team"]))
+        checked += 1
+        if MDB.canon_hash(canon) in train_canon or HO.grid_key_text(canon) in train_hashes:
+            hits += 1
+    return checked, hits
+
+
+def _check_olmo_521_hits(olmo_bench_json: Path, train_canon: set[str], train_hashes: set[str], missing_files: list[str]) -> tuple[int, int]:
+    if not olmo_bench_json.exists():
+        missing_files.append(str(olmo_bench_json))
+        return 0, 0
+    hits, checked = 0, 0
+    bench = json.loads(olmo_bench_json.read_text())
+    hashes_to_check = [
+        t["source_hash"] for t in bench.get("probe_2a_completion") or ()
+        if t.get("format") == REGMB_FORMAT and t.get("source_hash")
+    ] + [
+        r["hash"] for r in (bench.get("probe_1a_ppl") or {}).get("regmb_control") or ()
+        if r.get("hash")
+    ]
+    for h in hashes_to_check:
+        checked += 1
+        if h in train_canon or h in train_hashes:
+            hits += 1
+    return checked, hits
+
+
+def _check_olmo_522_hits(con, olmo_csv: Path | None, train_ids: set[int], train_canon: set[str], train_hashes: set[str], missing_files: list[str]) -> tuple[int, int]:
+    import matchup_db as MDB
+
+    if olmo_csv is None:
+        return 0, 0
+    if not olmo_csv.exists():
+        missing_files.append(str(olmo_csv))
+        return 0, 0
+    with olmo_csv.open() as fh:
+        fill_rows = [r for r in csv.DictReader(fh) if r.get("format") == REGMB_FORMAT]
+    fill_tids = sorted({int(r["team_id"]) for r in fill_rows})
+    fill_chashes = {str(r["canon_hash"]) for r in fill_rows if r.get("canon_hash")}
+    fill_ghashes: set[str] = set()
+    for start in range(0, len(fill_tids), MDB.SQL_CHUNK):
+        chunk = fill_tids[start : start + MDB.SQL_CHUNK]
+        ph = ",".join("?" * len(chunk))
+        for (gh,) in con.execute(f"SELECT grid_hash FROM team WHERE team_id IN ({ph})", chunk):
+            if gh:
+                fill_ghashes.add(str(gh))
+    hits = len(set(fill_tids) & train_ids) + len(fill_chashes & train_canon) + len(fill_ghashes & train_hashes)
+    return len(fill_tids), hits
+
+
 def check_contamination(
     con,
     training_grid_hashes: dict[int, str],
@@ -345,84 +525,74 @@ def check_contamination(
     *,
     mask_lab_json: Path = DEFAULT_MASK_LAB_JSON,
     olmo_bench_json: Path = DEFAULT_OLMO_BENCH_JSON,
+    olmo_csv: Path | None = DEFAULT_OLMO_CSV,
+    require_benchmark_files: bool = False,
 ) -> dict[str, Any]:
-    """Verify zero held-out ranks 51-100 leakage and zero #681 benchmark unmasked-team contamination."""
+    """Verify zero held-out ranks 51-100 leakage and zero #681/#521/#522 benchmark contamination."""
     import heldout as HO
     import matchup_db as MDB
 
     held_id = HO.identities()
-    train_hashes = set(training_grid_hashes.values())
+    train_ids = {int(t) for t in training_grid_hashes} | {int(t) for t in training_pastes}
+    train_hashes = {h for h in training_grid_hashes.values() if h}
     train_canon = {MDB.canon_hash(MDB.canonical_paste(p)) for p in training_pastes.values()}
     held_hits = len(train_hashes & held_id)
+    top50_ids = {int(r[0]) for r in con.execute("SELECT team_id FROM team_set WHERE set_name='top50'")}
+    top50_hits = len(train_ids & top50_ids)
 
-    # Check Mask Lab 5 unmasked starting teams (#681)
-    mask_lab_hits = 0
-    mask_lab_checked = 0
-    if mask_lab_json.exists():
-        import mask_lab_foul_play_474 as ML474
+    missing_files: list[str] = []
+    mask_lab_checked, mask_lab_hits = _check_mask_lab_hits(mask_lab_json, train_canon, train_hashes, missing_files)
+    olmo_src_checked, olmo_src_hits = _check_olmo_521_hits(olmo_bench_json, train_canon, train_hashes, missing_files)
+    olmo_fill_checked, olmo_fill_hits = _check_olmo_522_hits(con, olmo_csv, train_ids, train_canon, train_hashes, missing_files)
 
-        ref = json.loads(mask_lab_json.read_text())
-        for st in ref.get("starts") or ():
-            paste = ML474.team_to_paste(st["team"])
-            chash = MDB.canon_hash(MDB.canonical_paste(paste))
-            mask_lab_checked += 1
-            if chash in train_canon:
-                mask_lab_hits += 1
+    if require_benchmark_files and missing_files:
+        raise FileNotFoundError(f"Required benchmark contamination file(s) missing: {missing_files}")
 
-    # Check #521/#522 prompt unmasked source teams
-    olmo_src_hits = 0
-    olmo_src_checked = 0
-    if olmo_bench_json.exists():
-        bench = json.loads(olmo_bench_json.read_text())
-        for t in bench.get("probe_2a_completion") or ():
-            if t.get("format") != REGMB_FORMAT:
-                continue
-            shash = t.get("source_hash")
-            if shash:
-                olmo_src_checked += 1
-                if shash in train_canon or shash in train_hashes:
-                    olmo_src_hits += 1
-
-    # Check held-out policy_id=15 cells in SQLite
-    held_tids = HO.team_ids(con)
-    ph = ",".join("?" * len(held_tids)) if held_tids else "NULL"
-    p15_held_cells = (
-        int(
-            con.execute(
-                f"SELECT COUNT(*) FROM cell WHERE policy_id=15 AND (lo IN ({ph}) OR hi IN ({ph}))",
-                (*held_tids, *held_tids),
-            ).fetchone()[0]
-        )
-        if held_tids
-        else 0
-    )
-
+    p15_held_cells = MDB.held_out_cell_count(con, 15)
     return {
         "held_out_ranks_51_100_in_training": held_hits,
+        "top50_in_training": top50_hits,
         "policy_15_held_out_cells_in_db": p15_held_cells,
         "mask_lab_unmasked_starts_checked": mask_lab_checked,
         "mask_lab_unmasked_starts_hits": mask_lab_hits,
         "olmo_521_source_teams_checked": olmo_src_checked,
         "olmo_521_source_teams_hits": olmo_src_hits,
-        "passed": bool(held_hits == 0 and p15_held_cells == 0 and mask_lab_hits == 0 and olmo_src_hits == 0),
+        "olmo_522_fills_checked": olmo_fill_checked,
+        "olmo_522_fills_hits": olmo_fill_hits,
+        "missing_benchmark_files": missing_files,
+        "passed": bool(
+            held_hits == 0
+            and top50_hits == 0
+            and p15_held_cells == 0
+            and mask_lab_hits == 0
+            and olmo_src_hits == 0
+            and olmo_fill_hits == 0
+            and (not require_benchmark_files or not missing_files)
+        ),
     }
 
 
 def _pair_shift_stats(a: np.ndarray, b: np.ndarray) -> dict[str, Any]:
     """Compare target array `a` against reference array `b` (shift = a - b)."""
     diff = a - b
+    n = len(a)
+    se = (100.0 * float(diff.std(ddof=1) / np.sqrt(n))) if n > 1 else 0.0
+    r_val = float(MP._corr(a, b)) if n > 1 else 0.0
+    rho_val = float(MP.metrics_of(a, b)["spearman_rho"]) if n > 1 else 0.0
+    mae_pp = round(100.0 * float(np.mean(np.abs(diff))), 3) if n > 0 else 0.0
     return {
-        "n": len(a),
-        "mean_target": round(float(a.mean()), 5),
-        "sd_target": round(float(a.std()), 5),
-        "mean_ref": round(float(b.mean()), 5),
-        "sd_ref": round(float(b.std()), 5),
-        "mean_shift_pp": round(100.0 * float(diff.mean()), 3),
-        "se_shift_pp": round(100.0 * float(diff.std(ddof=1) / np.sqrt(len(diff))), 3),
-        "mad_pp": round(100.0 * float(np.mean(np.abs(diff))), 3),
-        "rmse": round(float(np.sqrt(np.mean(diff**2))), 5),
-        "pearson_r": round(float(MP._corr(a, b)), 5),
-        "spearman_rho": round(float(MP.metrics_of(a, b)["spearman_rho"]), 5),
+        "n": n,
+        "mean_target": round(float(a.mean()), 5) if n > 0 else 0.0,
+        "sd_target": round(float(a.std()), 5) if n > 0 else 0.0,
+        "mean_ref": round(float(b.mean()), 5) if n > 0 else 0.0,
+        "sd_ref": round(float(b.std()), 5) if n > 0 else 0.0,
+        "mean_shift_pp": round(100.0 * float(diff.mean()), 3) if n > 0 else 0.0,
+        "se_shift_pp": round(se, 3),
+        "mae_pp": mae_pp,
+        "mad_pp": mae_pp,
+        "rmse": round(float(np.sqrt(np.mean(diff**2))), 5) if n > 0 else 0.0,
+        "pearson_r": round(r_val, 5) if np.isfinite(r_val) else None,
+        "spearman_rho": round(rho_val, 5) if np.isfinite(rho_val) else None,
     }
 
 
@@ -491,9 +661,24 @@ def _calibration_metrics(pred: np.ndarray, sd: np.ndarray, y_true: np.ndarray) -
     p = np.asarray(pred, dtype=np.float64)
     y = np.asarray(y_true, dtype=np.float64)
     s = np.asarray(sd, dtype=np.float64)
+    if len(p) == 0:
+        return {
+            "bias": 0.0,
+            "bias_pp": 0.0,
+            "cal_slope": None,
+            "cal_intercept": None,
+            "quintile_ece": 0.0,
+            "mean_sd": 0.0,
+            "z_mean": None,
+            "z_std": None,
+            "within_1sd": None,
+            "within_2sd": None,
+            "n_zero_sd": 0,
+        }
     bias = float(np.mean(p - y))
-    slope, intercept = (float("nan"), float("nan"))
-    if float(np.std(p)) > 1e-12:
+    slope: float | None = None
+    intercept: float | None = None
+    if len(p) > 1 and float(np.std(p)) > 1e-12:
         coef = np.polyfit(p, y, 1)
         slope, intercept = float(coef[0]), float(coef[1])
     # Quintile calibration error (mean absolute bin bias)
@@ -501,15 +686,16 @@ def _calibration_metrics(pred: np.ndarray, sd: np.ndarray, y_true: np.ndarray) -
     bins = np.array_split(order, min(5, len(p)))
     ece = float(np.mean([abs(float(np.mean(p[b] - y[b]))) for b in bins if len(b) > 0]))
     valid = s > 1e-12
+    n_zero_sd = int(np.sum(~valid))
     if np.any(valid):
         z = (y[valid] - p[valid]) / s[valid]
-        z_mean = float(np.mean(z))
-        z_std = float(np.std(z))
-        within_1sd = float(np.mean(np.abs(z) <= 1.0))
-        within_2sd = float(np.mean(np.abs(z) <= 2.0))
+        z_mean: float | None = float(np.mean(z))
+        z_std: float | None = float(np.std(z))
+        within_1sd: float | None = float(np.mean(np.abs(z) <= 1.0))
+        within_2sd: float | None = float(np.mean(np.abs(z) <= 2.0))
         mean_sd = float(np.mean(s[valid]))
     else:
-        z_mean = z_std = within_1sd = within_2sd = float("nan")
+        z_mean = z_std = within_1sd = within_2sd = None
         mean_sd = 0.0
     return {
         "bias": bias,
@@ -522,6 +708,7 @@ def _calibration_metrics(pred: np.ndarray, sd: np.ndarray, y_true: np.ndarray) -
         "z_std": z_std,
         "within_1sd": within_1sd,
         "within_2sd": within_2sd,
+        "n_zero_sd": n_zero_sd,
     }
 
 
@@ -1068,27 +1255,41 @@ def run_validation(
         "p15_500_team_bc": full_p15_bc,
     }
     if p13 is not None:
-        c11 = load_policy_cells(con, 11, p15["team_ids"], set(p15["top50_weights"]))
-        p11_wr, _, _ = aggregate_panel_wr(c11, p15["team_ids"], p15["top50_weights"], weighted=True)
-        slope, intercept = np.polyfit(
-            np.array([p11_wr[t] for t in p15["team_ids"]], dtype=np.float64), p15_wr, 1
-        )
         p13_teams = [p13["teams"][t] for t in p13["team_ids"]]
-        p13_wr_cal = np.clip(
-            intercept + slope * np.array([p13["wr49"][t] for t in p13["team_ids"]], dtype=np.float64), 0.0, 1.0
-        )
+        p13_wr_raw = np.array([p13["wr49"][t] for t in p13["team_ids"]], dtype=np.float64)
         p13_tu = np.array([p13["turns49"][t] for t in p13["team_ids"]], dtype=np.float64)
         p13_bc = np.array([p13["bc_wr49"][t] for t in p13["team_ids"]], dtype=np.float64)
-        full_1000_to, speed_1000_to = _fit_full_models(
-            p15_teams + p13_teams, np.concatenate([p15_wr, p13_wr_cal]), np.concatenate([p15_tu, p13_tu]),
+        full_1000_raw_to, speed_1000_to = _fit_full_models(
+            p15_teams + p13_teams, np.concatenate([p15_wr, p13_wr_raw]), np.concatenate([p15_tu, p13_tu]),
             SR.PRIMARY_ARMS, target_noise_var=nv,
         )
-        full_1000_bc, speed_1000_bc = _fit_full_models(
-            p15_teams + p13_teams, np.concatenate([p15_wr, p13_wr_cal]), np.concatenate([p15_tu, p13_tu]),
+        full_1000_raw_bc, speed_1000_bc = _fit_full_models(
+            p15_teams + p13_teams, np.concatenate([p15_wr, p13_wr_raw]), np.concatenate([p15_tu, p13_tu]),
             SR.BC_PRIMARY_ARMS, bc_wr=np.concatenate([p15_bc, p13_bc]), target_noise_var=nv,
         )
-        full_models_for_ood["p15_p13_1000_team_only"] = full_1000_to
-        full_models_for_ood["p15_p13_1000_team_bc"] = full_1000_bc
+        full_models_for_ood["p15_p13_1000_raw_team_only"] = full_1000_raw_to
+        full_models_for_ood["p15_p13_1000_raw_team_bc"] = full_1000_raw_bc
+        # Keep unprefixed alias pointing to raw (the winning pooling method) and store calibrated separately.
+        full_models_for_ood["p15_p13_1000_team_only"] = full_1000_raw_to
+        full_models_for_ood["p15_p13_1000_team_bc"] = full_1000_raw_bc
+
+        c11 = load_policy_cells(con, 11, p15["team_ids"], set(p15["top50_weights"]))
+        p11_wr, _, _ = aggregate_panel_wr(c11, p15["team_ids"], p15["top50_weights"], weighted=True)
+        if len(p11_wr) == len(p15["team_ids"]):
+            slope, intercept = np.polyfit(
+                np.array([p11_wr[t] for t in p15["team_ids"]], dtype=np.float64), p15_wr, 1
+            )
+            p13_wr_cal = np.clip(intercept + slope * p13_wr_raw, 0.0, 1.0)
+            full_1000_cal_to, _ = _fit_full_models(
+                p15_teams + p13_teams, np.concatenate([p15_wr, p13_wr_cal]), np.concatenate([p15_tu, p13_tu]),
+                SR.PRIMARY_ARMS, target_noise_var=nv,
+            )
+            full_1000_cal_bc, _ = _fit_full_models(
+                p15_teams + p13_teams, np.concatenate([p15_wr, p13_wr_cal]), np.concatenate([p15_tu, p13_tu]),
+                SR.BC_PRIMARY_ARMS, bc_wr=np.concatenate([p15_bc, p13_bc]), target_noise_var=nv,
+            )
+            full_models_for_ood["p15_p13_1000_cal_team_only"] = full_1000_cal_to
+            full_models_for_ood["p15_p13_1000_cal_team_bc"] = full_1000_cal_bc
     else:
         speed_1000_to, speed_1000_bc = {}, {}
 
@@ -1152,7 +1353,7 @@ def _chart_policy_shift(payload: dict[str, Any], path: Path) -> Path:
     rows = [(lbl, d) for lbl, d in rows if d is not None]
     labels = [r[0] for r in rows][::-1]
     shifts = [round(r[1]["mean_shift_pp"], 2) for r in rows][::-1]
-    corrs = [round(r[1]["pearson_r"], 3) for r in rows][::-1]
+    corrs = [round(float(r[1]["pearson_r"] or 0.0), 3) for r in rows][::-1]
 
     option = {
         "title": [
@@ -1476,7 +1677,8 @@ def write_validation_figures(payload: dict[str, Any], out_dir: Path) -> list[Pat
 def _fmt_arm_row(arm_id: str, entry: dict[str, Any], spd: dict[str, Any], *, key: str = "wr49") -> str:
     m = entry[key]
     cal = m["calibration"]
-    z_txt = "—" if np.isnan(cal["z_std"]) else f"{cal['z_std']:.2f} ({100.0 * cal['within_2sd']:.0f}%)"
+    z_std = cal["z_std"]
+    z_txt = "—" if z_std is None or np.isnan(z_std) else f"{z_std:.2f} ({100.0 * cal['within_2sd']:.0f}%)"
     fit_s = spd.get(arm_id, {}).get("fit_seconds", entry.get("fit_seconds_mean", 0.0))
     p8k = spd.get(arm_id, {}).get("predict_8000_seconds", 0.0)
     return (
@@ -1553,7 +1755,10 @@ def _report_ood_section(payload: dict[str, Any], to_arms: dict[str, Any], bc_arm
             "| Regime & model | Pilot 500 OOF RMSE (Δ vs pilot-only) | `#522` OOF vs `p15` bias | `#522` OOF vs `p15` RMSE | `#522` OOF vs `p15` *r* / ρ |",
             "| --- | ---: | ---: | ---: | ---: |",
         ])
-        for rk, base_cv in (("team_only", to_arms), ("team_bc", bc_arms)):
+        for rk, rk_label, base_cv in (
+            ("team_only", "Team-features-only", to_arms),
+            ("team_bc", "Team + Behavior Cloning", bc_arms),
+        ):
             if rk not in mixed:
                 continue
             for arm_id, d in mixed[rk]["arms"].items():
@@ -1561,7 +1766,7 @@ def _report_ood_section(payload: dict[str, Any], to_arms: dict[str, Any], bc_arm
                 b_r = base_cv[arm_id]["wr49"]["rmse"]
                 o15 = d["olmo_522_oof_vs_p15"]
                 lines.append(
-                    f"| {rk}: {SR.ARM_SPECS[arm_id].short_label} | {p_r:.4f} ({p_r - b_r:+.4f}) | "
+                    f"| {rk_label}: {SR.ARM_SPECS[arm_id].short_label} | {p_r:.4f} ({p_r - b_r:+.4f}) | "
                     f"{o15['calibration']['bias_pp']:+.1f} pp | {o15['rmse']:.4f} | {o15['pearson_r']:.3f} / {o15['spearman_rho']:.3f} |"
                 )
     return lines
@@ -1607,10 +1812,12 @@ def format_validation_report(payload: dict[str, Any]) -> str:
         ("#522 OLMo 131: `p15` vs. BC (`p8`)", ps["olmo_522_131"].get("p15_vs_bc8_unweighted")),
     ):
         if d:
+            r_txt = "—" if d.get("pearson_r") is None else f"{d['pearson_r']:.3f}"
+            rho_txt = "—" if d.get("spearman_rho") is None else f"{d['spearman_rho']:.3f}"
             lines.append(
                 f"| {lbl} | {d['n']} | {d['mean_target']:.4f} ({d['sd_target']:.4f}) | "
                 f"{d['mean_ref']:.4f} ({d['sd_ref']:.4f}) | {d['mean_shift_pp']:+.2f} ± {d['se_shift_pp']:.2f} pp | "
-                f"{d['mad_pp']:.2f} pp | {d['rmse']:.4f} | {d['pearson_r']:.3f} / {d['spearman_rho']:.3f} |"
+                f"{d['mad_pp']:.2f} pp | {d['rmse']:.4f} | {r_txt} / {rho_txt} |"
             )
 
     lines.extend([
@@ -1683,26 +1890,48 @@ def _load_validation_summary(out_dir: Path, training_panel: str, arm_id: str, us
         suffix = "calibrated" if training_panel == "p15_p13_1000_cal" else "raw"
         mp_key = f"{'team_bc' if use_bc else 'team_only'}_{suffix}"
         cv_entry = res.get("multipolicy_p15_p13_cv", {}).get(mp_key, {}).get("arms", {}).get(arm_id)
-        ood_prefix = "p15_p13_1000"
+        ood_candidates = (
+            (f"{training_panel}_{'team_bc' if use_bc else 'team_only'}", f"p15_p13_1000_{'team_bc' if use_bc else 'team_only'}")
+            if suffix == "raw"
+            else (f"p15_p13_1000_cal_{'team_bc' if use_bc else 'team_only'}",)
+        )
     else:
         cv_key = "cv_p15_500_team_bc" if use_bc else "cv_p15_500_team_only"
         cv_entry = res.get(cv_key, {}).get("arms", {}).get(arm_id)
-        ood_prefix = training_panel
+        ood_candidates = (f"{training_panel}_{'team_bc' if use_bc else 'team_only'}",)
     if cv_entry:
         oof_rmse = float(cv_entry["wr49"]["rmse"])
         deploy_1b_rmse = float(cv_entry.get("wr49_deploy_1b", cv_entry["wr49"])["rmse"])
         val_summary["cv_p15"] = {k: v for k, v in cv_entry.items() if k != "oof_pred"}
-    ood_tag = f"{ood_prefix}_{'team_bc' if use_bc else 'team_only'}"
-    ood_entry = res.get("ood_522", {}).get("models", {}).get(ood_tag, {}).get(arm_id)
-    if ood_entry:
-        val_summary["ood_522"] = ood_entry
+    for ood_tag in ood_candidates:
+        ood_entry = res.get("ood_522", {}).get("models", {}).get(ood_tag, {}).get(arm_id)
+        if ood_entry:
+            val_summary["ood_522"] = ood_entry
+            break
     return oof_rmse, deploy_1b_rmse, val_summary
 
 
 def _score_corpus_rows(
-    con, model: Any, top50_ids: list[int], train_ids: list[int], *, use_bc: bool, sigma_true: float, held_ids: set[int], batch_size: int
+    con,
+    model: Any,
+    top50_weights: dict[int, float] | list[int],
+    train_ids: list[int],
+    *,
+    use_bc: bool,
+    sigma_true: float,
+    held_ids: set[int],
+    batch_size: int,
 ) -> list[tuple[Any, ...]]:
-    entries = MP.load_corpus_bc_stats(con, 8, top50_ids, excluded_ids=held_ids)
+    if isinstance(top50_weights, dict):
+        opp_weights = {int(k): float(v) for k, v in top50_weights.items()}
+        opp_ids = sorted(opp_weights)
+    else:
+        opp_ids = sorted(int(o) for o in top50_weights)
+        opp_weights = {o: 1.0 for o in opp_ids}
+    # Use top50-weighted unpooled BC win rate matching training (aggregate_panel_wr(..., weighted=True)).
+    entries = MP.load_corpus_bc_stats(
+        con, 8, opp_ids, excluded_ids=held_ids, opp_weights=opp_weights, pooled=False
+    )
     train_set = set(train_ids)
     scored_rows: list[tuple[Any, ...]] = []
     for start in range(0, len(entries), batch_size):
@@ -1725,6 +1954,15 @@ def _score_corpus_rows(
     return scored_rows
 
 
+def _check_overwrite_before_save(con, predictor_name: str, *, overwrite: bool) -> None:
+    MP.ensure_predictor_schema(con)
+    existing = con.execute("SELECT predictor_id FROM team_score_predictor WHERE predictor_name=?", (predictor_name,)).fetchone()
+    if existing and not overwrite:
+        raise ValueError(
+            f"predictor_name {predictor_name!r} already exists (predictor_id={existing[0]}); pass overwrite=True to replace"
+        )
+
+
 def register_surrogate(
     con,
     *,
@@ -1743,6 +1981,7 @@ def register_surrogate(
     import heldout as HO
 
     t0 = time.perf_counter()
+    _check_overwrite_before_save(con, predictor_name, overwrite=overwrite)
     p15 = load_pilot_panel(con, pilot_dir, evidence_roots=[evidence_dir])
     wants_p13 = training_panel in ("p15_p13_1000", "p15_p13_1000_raw", "p15_p13_1000_cal")
     p13 = load_pilot_panel(con, extra_pilot_dir, evidence_roots=[evidence_dir]) if wants_p13 and extra_pilot_dir.exists() else None
@@ -1803,7 +2042,7 @@ def register_surrogate(
     held_ids = set(HO.team_ids(con))
     scored_rows = (
         _score_corpus_rows(
-            con, model, sorted(p15["top50_weights"]), train_ids,
+            con, model, p15["top50_weights"], train_ids,
             use_bc=use_bc, sigma_true=sigma_true, held_ids=held_ids, batch_size=batch_size,
         )
         if score_corpus
@@ -1880,45 +2119,49 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     con = M.connect(args.db)
-    if args.cmd == "preflight":
-        pf = run_preflight(
-            con,
-            pilot_dir=args.pilot_dir,
-            extra_pilot_dir=args.extra_pilot_dir,
-            evidence_dir=args.evidence_dir,
-            olmo_csv=args.olmo_csv,
-        )
-        print(json.dumps(pf, indent=1))
-        return 0 if pf["all_passed"] else 1
-    if args.cmd == "run":
-        payload = run_validation(
-            con,
-            pilot_dir=args.pilot_dir,
-            extra_pilot_dir=args.extra_pilot_dir,
-            evidence_dir=args.evidence_dir,
-            out_dir=args.out_dir,
-        )
-        paths = write_validation_figures(payload, args.out_dir / "figures")
-        print((args.out_dir / "report.md").read_text())
-        print("Wrote figures:", [str(p) for p in paths])
-        return 0
-    if args.cmd == "register":
-        summary = register_surrogate(
-            con,
-            arm_id=args.arm,
-            predictor_name=args.predictor_name,
-            training_panel=args.training_panel,
-            pilot_dir=args.pilot_dir,
-            extra_pilot_dir=args.extra_pilot_dir,
-            evidence_dir=args.evidence_dir,
-            out_dir=args.out_dir,
-            score_corpus=not args.no_corpus_score,
-            batch_size=args.batch_size,
-            overwrite=args.overwrite,
-        )
-        print(json.dumps(summary, indent=1))
-        return 0
-    return 1
+    try:
+        if args.cmd == "preflight":
+            pf = run_preflight(
+                con,
+                pilot_dir=args.pilot_dir,
+                extra_pilot_dir=args.extra_pilot_dir,
+                evidence_dir=args.evidence_dir,
+                olmo_csv=args.olmo_csv,
+            )
+            print(json.dumps(pf, indent=1))
+            return 0 if pf["all_passed"] else 1
+        if args.cmd == "run":
+            payload = run_validation(
+                con,
+                pilot_dir=args.pilot_dir,
+                extra_pilot_dir=args.extra_pilot_dir,
+                evidence_dir=args.evidence_dir,
+                olmo_csv=args.olmo_csv,
+                out_dir=args.out_dir,
+            )
+            paths = write_validation_figures(payload, args.out_dir / "figures")
+            print((args.out_dir / "report.md").read_text())
+            print("Wrote figures:", [str(p) for p in paths])
+            return 0
+        if args.cmd == "register":
+            summary = register_surrogate(
+                con,
+                arm_id=args.arm,
+                predictor_name=args.predictor_name,
+                training_panel=args.training_panel,
+                pilot_dir=args.pilot_dir,
+                extra_pilot_dir=args.extra_pilot_dir,
+                evidence_dir=args.evidence_dir,
+                out_dir=args.out_dir,
+                score_corpus=not args.no_corpus_score,
+                batch_size=args.batch_size,
+                overwrite=args.overwrite,
+            )
+            print(json.dumps(summary, indent=1))
+            return 0
+        return 1
+    finally:
+        con.close()
 
 
 if __name__ == "__main__":

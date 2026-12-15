@@ -130,27 +130,97 @@ class TestSurrogateValidation(unittest.TestCase):
             self.assertIn("Headline:", md)
 
     def test_primal_loocv_matches_dual_loocv_exactly(self):
-        import foul_play_surrogate_scale_p15 as SC
-
-        # Synthetic dataset with N=160 > P (small realistic vocab -> triggers primal path!)
-        tids, teams, wr49, turns49 = TS.make_synthetic_dataset(160, seed=709)
+        # Synthetic dataset with N=160 > P (triggers primal Cholesky path inside SR._fit_ridge_head)
+        tids, teams, wr49, _turns49 = TS.make_synthetic_dataset(160, seed=709)
         t_list = [teams[t] for t in tids]
         y_wr = np.array([wr49[t] for t in tids], dtype=np.float64)
-        y_tu = np.array([turns49[t] for t in tids], dtype=np.float64)
         rng = np.random.default_rng(709)
         bc_wr = np.clip(0.1 + 0.85 * y_wr + rng.normal(0.0, 0.03, len(y_wr)), 0.01, 0.99)
 
-        for arm_id, use_bc in (("surr_ridge_bag49", False), ("surr_ridge_bag49_bc", True)):
-            m_fast = SC._fit_fast_ridge(arm_id, t_list, y_wr, y_tu, bc_wr=bc_wr if use_bc else None, target_noise_var=0.001)
-            m_dual = FSV.SR.BagOfFieldsRidgeSurrogate.fit(
-                t_list, y_wr, y_tu, use_bc=use_bc, bc_wr=bc_wr if use_bc else None, target_noise_var=0.001
+        fmap = FSV.MP.FeatureMap.fit(t_list, min_pair=FSV.SR.MIN_PAIR)
+        X_pen = fmap.transform(t_list)
+        self.assertGreater(len(t_list), X_pen.shape[1] + 2)
+        grid = [(lam, lam * FSV.SR.PAIR_MULT, lam) for lam in FSV.SR.LAM_GRID]
+        pen_fn = lambda ls, lp, _lf: fmap.penalty_vector(ls, lp)
+
+        for use_bc in (False, True):
+            bc_in = bc_wr if use_bc else None
+            head_primal = FSV.SR._fit_ridge_head(
+                X_pen, y_wr, pen_fn, grid, bc_wr=bc_in, use_bc=use_bc, target_noise_var=0.001
             )
-            self.assertGreater(len(t_list), m_fast.fmap.dim + 2)
-            p_f, s_f, _, _ = m_fast.predict_with_std(t_list[:20], bc_wr=bc_wr[:20] if use_bc else None)
-            p_d, s_d, _, _ = m_dual.predict_with_std(t_list[:20], bc_wr=bc_wr[:20] if use_bc else None)
-            np.testing.assert_allclose(p_f, p_d, atol=1e-9)
-            np.testing.assert_allclose(s_f, s_d, atol=1e-9)
-            self.assertAlmostEqual(m_fast.wr_head.lam_s, m_dual.wr_head.lam_s)
+            U = FSV.MP._unpenalized_matrix(len(t_list), bc_in, use_bc)
+            best_dual = min(
+                ((*FSV.MP.solve_ridge_with_loocv(U, X_pen, y_wr, pen_fn(ls, lp, lf)), ls) for ls, lp, lf in grid),
+                key=lambda r: r[0],
+            )
+            mse_d, wu_d, wp_d, ls_d = best_dual
+            self.assertAlmostEqual(head_primal.lam_s, ls_d)
+            self.assertAlmostEqual(head_primal.loocv_mse, mse_d, places=10)
+            np.testing.assert_allclose(head_primal.w_unpen, wu_d, atol=1e-9)
+            np.testing.assert_allclose(head_primal.w_pen, wp_d, atol=1e-9)
+
+    def test_sql_turns_loader_contamination_and_overwrite_guard(self):
+        import matchup_db as M
+        import foul_play_surrogate_scale_p15 as SC
+
+        with tempfile.TemporaryDirectory() as td:
+            con = M.connect(Path(td) / "t.sqlite")
+            try:
+                p_base = (
+                    "Incineroar @ Sitrus Berry\nAbility: Intimidate\nEVs: 252 HP / 4 Atk / 252 SpD\nCareful Nature\n"
+                    "- Fake Out\n- Flare Blitz\n- Parting Shot\n- Protect\n\n"
+                    "Flutter Mane @ Booster Energy\nAbility: Protosynthesis\nEVs: 4 HP / 252 SpA / 252 Spe\nTimid Nature\n"
+                    "- Moonblast\n- Shadow Ball\n- Dazzling Gleam\n- Protect\n\n"
+                    "Rillaboom @ Assault Vest\nAbility: Grassy Surge\nEVs: 252 HP / 252 Atk / 4 SpD\nAdamant Nature\n"
+                    "- Fake Out\n- Grassy Glide\n- Wood Hammer\n- U-turn\n\n"
+                    "Urshifu @ Focus Sash\nAbility: Unseen Fist\nEVs: 4 HP / 252 Atk / 252 Spe\nJolly Nature\n"
+                    "- Wicked Blow\n- Close Combat\n- Sucker Punch\n- Detect\n\n"
+                    "Tornadus @ Covert Cloak\nAbility: Prankster\nEVs: 252 HP / 4 SpA / 252 Spe\nTimid Nature\n"
+                    "- Tailwind\n- Bleakwind Storm\n- Taunt\n- Protect\n\n"
+                    "Gholdengo @ Life Orb\nAbility: Good as Gold\nEVs: 4 HP / 252 SpA / 252 Spe\nTimid Nature\n"
+                    "- Make It Rain\n- Shadow Ball\n- Nasty Plot\n- Protect\n"
+                )
+                opp_paste = p_base.replace("Incineroar @ Sitrus Berry", "Amoonguss @ Rocky Helmet").replace("Intimidate", "Regenerator")
+                t_row, _ = M.add_team(con, p_base, "vgcpastes")
+                t_opp, _ = M.add_team(con, opp_paste, "top50")
+                with con:
+                    con.execute("UPDATE team SET legal=1")
+                    con.execute("INSERT INTO team_set VALUES ('top50', ?, 1.0)", (t_opp,))
+                    con.execute("INSERT INTO policy (policy_id, format_id, row_policy, col_policy, simulator) VALUES (8, ?, 'bc', 'bc', 'sim')", (M.FORMAT,))
+                    con.execute("INSERT INTO policy (policy_id, format_id, row_policy, col_policy, simulator) VALUES (15, ?, 'fp', 'fp', 'sim')", (M.FORMAT,))
+                M.record(con, 8, [(t_row, t_opp, 1, 0, 0)])
+                M.record(con, 15, [(t_row, t_opp, 1, 0, 0, 10.5)])
+
+                panel = SC._load_sql_only_panel(con, [t_row], {t_opp: 1.0}, policy_id=15)
+                self.assertAlmostEqual(panel["turns49"][t_row], 10.5)
+                self.assertAlmostEqual(panel["wr49"][t_row], 1.0)
+
+                # Fail-closed check_contamination raises when require_benchmark_files=True and files are missing
+                with self.assertRaises(FileNotFoundError):
+                    FSV.check_contamination(
+                        con, {t_row: panel["grid_hashes"][t_row]}, {t_row: panel["pastes"][t_row]},
+                        mask_lab_json=Path(td) / "missing_ml.json",
+                        olmo_bench_json=Path(td) / "missing_olmo.json",
+                        olmo_csv=Path(td) / "missing_522.csv",
+                        require_benchmark_files=True,
+                    )
+
+                # #522 fill overlap is caught by check_contamination
+                olmo_csv = Path(td) / "battles_per_team.csv"
+                olmo_csv.write_text(
+                    "format,team_id,task_id,n_visible,predictor_team_only,win_rate,canon_hash\n"
+                    f"{FSV.REGMB_FORMAT},{t_row},task0,5,0.2,0.5,dummyhash\n"
+                )
+                c_res = FSV.check_contamination(
+                    con, {t_row: panel["grid_hashes"][t_row]}, {t_row: panel["pastes"][t_row]},
+                    mask_lab_json=Path(td) / "missing_ml.json",
+                    olmo_bench_json=Path(td) / "missing_olmo.json",
+                    olmo_csv=olmo_csv,
+                )
+                self.assertFalse(c_res["passed"])
+                self.assertGreater(c_res["olmo_522_fills_hits"], 0)
+            finally:
+                con.close()
 
 
 if __name__ == "__main__":

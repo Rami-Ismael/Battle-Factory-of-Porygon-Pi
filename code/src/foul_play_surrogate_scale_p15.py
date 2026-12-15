@@ -45,7 +45,7 @@ DEFAULT_EXCLUDED_JSON = HERE.parent / "data" / "masked-lora-excluded-teams.json"
 DEFAULT_P15_BIN = Path(
     os.environ.get(
         "RUST_ENGINE_BIN",
-        "/Users/ramiismael/.t3/worktrees/Using Advance method search in the whole search of possible vgc pokemon format to find the right counter to a pokemon team/t3-0cc46a23-ab88ef0be9a75477/code/rust/poke-engine-doubles/target/release/poke-engine-doubles",
+        str(HERE.parent / "rust" / "poke-engine-doubles" / "target" / "release" / "poke-engine-doubles"),
     )
 )
 
@@ -61,7 +61,9 @@ def _git_head() -> str:
 
 
 # ---------------------------------------------------------------- exclusion & panel selection
-def _load_olmo_exclusions(olmo_bench_json: Path, olmo_csv: Path) -> tuple[set[int], set[str]]:
+def _load_olmo_exclusions(con, olmo_bench_json: Path, olmo_csv: Path) -> tuple[set[int], set[str]]:
+    import matchup_db as MDB
+
     hashes: set[str] = set()
     ids: set[int] = set()
     if olmo_bench_json.exists():
@@ -77,11 +79,19 @@ def _load_olmo_exclusions(olmo_bench_json: Path, olmo_csv: Path) -> tuple[set[in
             if r.get("hash")
         }
     if olmo_csv.exists():
-        for r in csv.DictReader(olmo_csv.open()):
-            if r.get("format") == FSV.REGMB_FORMAT:
-                ids.add(int(r["team_id"]))
-                if r.get("canon_hash"):
-                    hashes.add(str(r["canon_hash"]))
+        with olmo_csv.open() as fh:
+            for r in csv.DictReader(fh):
+                if r.get("format") == FSV.REGMB_FORMAT:
+                    ids.add(int(r["team_id"]))
+                    if r.get("canon_hash"):
+                        hashes.add(str(r["canon_hash"]))
+        sorted_ids = sorted(ids)
+        for start in range(0, len(sorted_ids), MDB.SQL_CHUNK):
+            chunk = sorted_ids[start : start + MDB.SQL_CHUNK]
+            ph = ",".join("?" * len(chunk))
+            for (gh,) in con.execute(f"SELECT grid_hash FROM team WHERE team_id IN ({ph})", chunk):
+                if gh:
+                    hashes.add(str(gh))
     return ids, hashes
 
 
@@ -92,11 +102,17 @@ def collect_benchmark_exclusions(
     olmo_bench_json: Path = FSV.DEFAULT_OLMO_BENCH_JSON,
     olmo_csv: Path = FSV.DEFAULT_OLMO_CSV,
     excluded_json: Path = DEFAULT_EXCLUDED_JSON,
+    require_files: bool = False,
 ) -> dict[str, set[Any]]:
     """Collect every team_id, grid_hash, and canon_hash that must never enter expanded training."""
     import heldout as HO
     import mask_lab_foul_play_474 as ML474
     import matchup_db as MDB
+
+    if require_files:
+        missing = [str(p) for p in (mask_lab_json, olmo_bench_json, olmo_csv, excluded_json) if not p.exists()]
+        if missing:
+            raise FileNotFoundError(f"Required benchmark exclusion file(s) missing: {missing}")
 
     top50_ids = {int(r[0]) for r in con.execute("SELECT team_id FROM team_set WHERE set_name='top50'")}
     held_ids = set(HO.team_ids(con))
@@ -110,12 +126,12 @@ def collect_benchmark_exclusions(
     ml_hashes: set[str] = set()
     if mask_lab_json.exists():
         ml = json.loads(mask_lab_json.read_text())
-        ml_hashes = {
-            MDB.canon_hash(MDB.canonical_paste(ML474.team_to_paste(st["team"])))
-            for st in ml.get("starts") or ()
-        }
+        for st in ml.get("starts") or ():
+            canon = MDB.canonical_paste(ML474.team_to_paste(st["team"]))
+            ml_hashes.add(MDB.canon_hash(canon))
+            ml_hashes.add(HO.grid_key_text(canon))
 
-    olmo_522_ids, olmo_hashes = _load_olmo_exclusions(olmo_bench_json, olmo_csv)
+    olmo_522_ids, olmo_hashes = _load_olmo_exclusions(con, olmo_bench_json, olmo_csv)
     return {
         "top50_ids": top50_ids,
         "held_ids": held_ids,
@@ -138,7 +154,15 @@ def _bc_band(bc_wr: float) -> str:
     return "ge_055"
 
 
-def _draw_clean_band(con, pool: list[int], per_band: int, blocked_hashes: set[str], seen_hashes: set[str], rng: random.Random) -> list[int]:
+def _draw_clean_band(
+    con,
+    pool: list[int],
+    per_band: int,
+    blocked_hashes: set[str],
+    seen_hashes: set[str],
+    seen_grid_hashes: set[str],
+    rng: random.Random,
+) -> list[int]:
     import matchup_db as MDB
 
     candidates = list(pool)
@@ -149,18 +173,42 @@ def _draw_clean_band(con, pool: list[int], per_band: int, blocked_hashes: set[st
         batch = candidates[idx : idx + max(200, per_band - len(chosen) + 50)]
         idx += len(batch)
         ph = ",".join("?" * len(batch))
-        pastes = {int(r[0]): r[1] for r in con.execute(f"SELECT team_id, paste FROM team WHERE team_id IN ({ph})", batch)}
+        rows = {
+            int(r[0]): (r[1], r[2])
+            for r in con.execute(f"SELECT team_id, paste, grid_hash FROM team WHERE team_id IN ({ph})", batch)
+        }
         for tid in batch:
-            chash = MDB.canon_hash(MDB.canonical_paste(pastes[tid]))
+            paste, ghash = rows[tid]
+            chash = MDB.canon_hash(MDB.canonical_paste(paste))
             if chash in blocked_hashes or chash in seen_hashes:
+                continue
+            if ghash and (ghash in blocked_hashes or ghash in seen_grid_hashes):
                 continue
             chosen.append(tid)
             seen_hashes.add(chash)
+            if ghash:
+                seen_grid_hashes.add(ghash)
             if len(chosen) == per_band:
                 break
     if len(chosen) != per_band:
         raise RuntimeError(f"Only found {len(chosen)} clean teams (requested {per_band})")
     return sorted(chosen)
+
+
+def _fetch_hashes_for_ids(con, team_ids: set[int]) -> tuple[set[str], set[str]]:
+    import matchup_db as MDB
+
+    chashes: set[str] = set()
+    ghashes: set[str] = set()
+    sorted_ids = sorted(int(t) for t in team_ids)
+    for start in range(0, len(sorted_ids), MDB.SQL_CHUNK):
+        chunk = sorted_ids[start : start + MDB.SQL_CHUNK]
+        ph = ",".join("?" * len(chunk))
+        for paste, ghash in con.execute(f"SELECT paste, grid_hash FROM team WHERE team_id IN ({ph})", chunk):
+            chashes.add(MDB.canon_hash(MDB.canonical_paste(paste)))
+            if ghash:
+                ghashes.add(str(ghash))
+    return chashes, ghashes
 
 
 def select_expanded_panel(
@@ -171,11 +219,13 @@ def select_expanded_panel(
     pilot_dir: Path = FSV.DEFAULT_PILOT_DIR,
     extra_pilot_dir: Path = FSV.DEFAULT_EXTRA_PILOT_DIR,
     out_path: Path = DEFAULT_PANEL_JSON,
+    bc_policy_id: int = 8,
+    require_files: bool = False,
 ) -> dict[str, Any]:
     """Select and freeze clean `vgcpastes` human teams + stratified corpus teams with zero benchmark overlap."""
     import matchup_db as MDB
 
-    excl = collect_benchmark_exclusions(con)
+    excl = collect_benchmark_exclusions(con, require_files=require_files)
     p15_ids = {int(t) for t in json.loads((pilot_dir / "pilot_teams.json").read_text())["team_ids"]}
     p13_ids = (
         {int(t) for t in json.loads((extra_pilot_dir / "pilot_teams.json").read_text())["team_ids"]}
@@ -184,39 +234,39 @@ def select_expanded_panel(
     )
     blocked_ids = excl["blocked_ids"] | p15_ids | p13_ids
     blocked_hashes = excl["blocked_hashes"]
+    seen_hashes, seen_grid_hashes = _fetch_hashes_for_ids(con, p15_ids | p13_ids)
 
-    vgcp_rows = con.execute(
-        "SELECT t.team_id, t.paste, t.grid_hash "
-        "FROM team t JOIN team_predicted_score ps ON ps.team_id = t.team_id AND ps.predictor_id = 2 "
-        "WHERE t.origin = 'vgcpastes' AND t.legal = 1 ORDER BY t.team_id"
-    ).fetchall()
+    top50 = FSV._top50_weights(con)
+    bc_panel = MDB.score_panel(
+        con, bc_policy_id, None, top50, held=excl["held_ids"], require_complete=True, pooled=False
+    )
+
     clean_vgcp: list[int] = []
-    seen_hashes: set[str] = set()
-    for tid, paste, ghash in vgcp_rows:
-        tid = int(tid)
-        if tid in blocked_ids or ghash in blocked_hashes:
-            continue
-        chash = MDB.canon_hash(MDB.canonical_paste(paste))
-        if chash in blocked_hashes:
-            continue
-        clean_vgcp.append(tid)
-        seen_hashes.add(chash)
-
-    corpus_rows = con.execute(
-        "SELECT t.team_id, t.grid_hash, ps.bc_win_rate "
-        "FROM team t JOIN team_predicted_score ps ON ps.team_id = t.team_id AND ps.predictor_id = 2 "
-        "WHERE t.origin != 'vgcpastes' AND t.legal = 1 ORDER BY t.team_id"
-    ).fetchall()
     by_band: dict[str, list[int]] = {b: [] for b in BAND_NAMES}
-    skip_ids = blocked_ids | set(clean_vgcp)
-    for tid, ghash, bc_wr in corpus_rows:
+    for tid, origin, paste, ghash in con.execute(
+        "SELECT team_id, origin, paste, grid_hash FROM team WHERE legal = 1 ORDER BY team_id"
+    ):
         tid = int(tid)
-        if tid not in skip_ids and ghash not in blocked_hashes:
-            by_band[_bc_band(float(bc_wr))].append(tid)
+        stat = bc_panel.get(tid)
+        if stat is None or tid in blocked_ids:
+            continue
+        if ghash and (ghash in blocked_hashes or ghash in seen_grid_hashes):
+            continue
+        if origin == "vgcpastes":
+            chash = MDB.canon_hash(MDB.canonical_paste(paste))
+            if chash in blocked_hashes or chash in seen_hashes:
+                continue
+            clean_vgcp.append(tid)
+            seen_hashes.add(chash)
+            if ghash:
+                seen_grid_hashes.add(ghash)
+        else:
+            by_band[_bc_band(float(stat["score"]))].append(tid)
 
     rng = random.Random(seed)
     stratified_by_band = {
-        band: _draw_clean_band(con, by_band[band], per_band, blocked_hashes, seen_hashes, rng) for band in BAND_NAMES
+        band: _draw_clean_band(con, by_band[band], per_band, blocked_hashes, seen_hashes, seen_grid_hashes, rng)
+        for band in BAND_NAMES
     }
     stratified_all = sorted(t for band_ids in stratified_by_band.values() for t in band_ids)
 
@@ -273,12 +323,7 @@ def battle_expanded_panel(
     import matchup_db as M
     import rust_matchup_runner as R
 
-    os.environ["RUST_ENGINE_BIN"] = str(engine_bin)
-    os.environ["RUST_MATCHUP_EVIDENCE"] = str(evidence_dir)
-    R.BIN = Path(engine_bin)
-    R.EVIDENCE = Path(evidence_dir)
     evidence_dir.mkdir(parents=True, exist_ok=True)
-
     panel = json.loads(panel_json.read_text())
     if slice_name == "vgcpastes":
         target_ids = list(panel["vgcpastes_clean"])
@@ -300,52 +345,80 @@ def battle_expanded_panel(
         preview_lead_iters=2500,
         preview_back_iters=500,
         lazy_expand=True,
+        evidence_root=evidence_dir,
     )
-    pid15 = runner.register(con)
-    if pid15 != 15:
-        raise RuntimeError(f"Expected policy_id=15, got {pid15} (check RUST_ENGINE_BIN={engine_bin})")
-
-    t_all = time.perf_counter()
-    total_run = 0
-    total_chunks = (len(target_ids) + chunk_size - 1) // chunk_size
-    for ci in range(total_chunks):
-        chunk = target_ids[ci * chunk_size : (ci + 1) * chunk_size]
-        t0 = time.perf_counter()
-        n_run = M.ensure(
-            con, pid15, chunk, top50_ids, per_cell=per_cell, seed=SEED, runner=runner, note=f"issue_709_{slice_name}_c{ci}"
+    # Verify expected policy_id=15 read-only BEFORE calling runner.register(con) so wrong binaries never insert stray rows.
+    prev_bin = R.BIN
+    prev_env_bin = os.environ.get("RUST_ENGINE_BIN")
+    R.BIN = Path(engine_bin)
+    os.environ["RUST_ENGINE_BIN"] = str(engine_bin)
+    try:
+        prov = runner.preflight()
+        row_p, sim_p = R.policy_strings(
+            runner.policy, runner.iterations, runner.samples, prov, **runner.search
         )
-        dt = time.perf_counter() - t0
-        total_run += int(n_run)
-        elapsed = time.perf_counter() - t_all
-        done_teams = min((ci + 1) * chunk_size, len(target_ids))
-        rate = (total_run / (elapsed / 60.0)) if elapsed > 0 and total_run > 0 else 0.0
-        rem_battles = max(0, (len(target_ids) - done_teams) * len(top50_ids) * per_cell)
-        eta_min = (rem_battles / rate) if rate > 0 else 0.0
-        print(
-            f"[chunk {ci + 1}/{total_chunks}] teams={done_teams}/{len(target_ids)} "
-            f"ran={n_run} in {dt:.1f}s | total_ran={total_run} ({rate:.0f} battles/min, ETA {eta_min:.1f} min)",
-            flush=True,
-        )
-    return {
-        "slice": slice_name,
-        "policy_id": pid15,
-        "target_teams": len(target_ids),
-        "battles_run": total_run,
-        "seconds": round(time.perf_counter() - t_all, 1),
-    }
+        found = con.execute(
+            "SELECT policy_id FROM policy WHERE format_id=? AND row_policy=? AND col_policy=? AND simulator=?",
+            (runner.format_id, row_p, row_p, sim_p),
+        ).fetchone()
+        if found is None or int(found[0]) != 15:
+            raise RuntimeError(
+                f"Refusing to battle: engine binary {engine_bin} resolves to policy {found[0] if found else None}, expected 15"
+            )
+        pid15 = int(found[0])
+        t_all = time.perf_counter()
+        total_run = 0
+        total_chunks = (len(target_ids) + chunk_size - 1) // chunk_size
+        for ci in range(total_chunks):
+            chunk = target_ids[ci * chunk_size : (ci + 1) * chunk_size]
+            t0 = time.perf_counter()
+            n_run = M.ensure(
+                con, pid15, chunk, top50_ids, per_cell=per_cell, seed=SEED, runner=runner, note=f"issue_709_{slice_name}_c{ci}"
+            )
+            dt = time.perf_counter() - t0
+            total_run += int(n_run)
+            elapsed = time.perf_counter() - t_all
+            done_teams = min((ci + 1) * chunk_size, len(target_ids))
+            rate = (total_run / (elapsed / 60.0)) if elapsed > 0 and total_run > 0 else 0.0
+            rem_battles = max(0, (len(target_ids) - done_teams) * len(top50_ids) * per_cell)
+            eta_min = (rem_battles / rate) if rate > 0 else 0.0
+            print(
+                f"[chunk {ci + 1}/{total_chunks}] teams={done_teams}/{len(target_ids)} "
+                f"ran={n_run} in {dt:.1f}s | total_ran={total_run} ({rate:.0f} battles/min, ETA {eta_min:.1f} min)",
+                flush=True,
+            )
+        return {
+            "slice": slice_name,
+            "policy_id": pid15,
+            "target_teams": len(target_ids),
+            "battles_run": total_run,
+            "seconds": round(time.perf_counter() - t_all, 1),
+        }
+    finally:
+        R.BIN = prev_bin
+        if prev_env_bin is None:
+            os.environ.pop("RUST_ENGINE_BIN", None)
+        else:
+            os.environ["RUST_ENGINE_BIN"] = prev_env_bin
 
 
-# ---------------------------------------------------------------- fast primal/dual ridge & wider Deep Sets
+# ---------------------------------------------------------------- SQLite panel loader (with real cell_turns) & unified fitting
 def _load_sql_only_panel(con, team_ids: list[int], top50: dict[int, float], *, policy_id: int = 15) -> dict[str, Any]:
-    """Load teams, policy_id=15 weighted WR, and policy_id=8 BC WR directly from SQLite."""
+    """Load teams, policy_id=15 weighted WR, real battle turns from `cell_turns`, and BC WR from SQLite."""
     pastes, teams, species_keys, grid_hashes = FSV._fetch_teams(con, team_ids)
     c_tgt = FSV.load_policy_cells(con, policy_id, team_ids, set(top50))
     wr49, cov49, bats49 = FSV.aggregate_panel_wr(c_tgt, team_ids, top50, weighted=True)
+    t_cells = FSV.load_policy_turns(con, policy_id, team_ids, set(top50))
+    turns49_raw, tcov49 = FSV.aggregate_panel_turns(t_cells, team_ids, top50, weighted=True)
+    turns49 = {t: float(turns49_raw[t]) if tcov49.get(t, 0) == len(top50) else float("nan") for t in team_ids}
     c_bc = FSV.load_policy_cells(con, 8, team_ids, set(top50))
     bc_wr49, bc_cov49, bc_bats49 = FSV.aggregate_panel_wr(c_bc, team_ids, top50, weighted=True)
     missing = [t for t in team_ids if cov49.get(t, 0) < len(top50)]
     if missing:
-        raise RuntimeError(f"{len(missing)} teams lack full 49-opponent coverage under policy_id={policy_id}: {missing[:5]}")
+        raise RuntimeError(f"{len(missing)} teams lack full {len(top50)}-opponent coverage under policy_id={policy_id}: {missing[:5]}")
+    missing_bc = [t for t in team_ids if bc_cov49.get(t, 0) < len(top50)]
+    if missing_bc:
+        raise RuntimeError(f"{len(missing_bc)} teams lack full {len(top50)}-opponent coverage under policy_id=8: {missing_bc[:5]}")
     return {
         "team_ids": team_ids,
         "pastes": pastes,
@@ -353,7 +426,8 @@ def _load_sql_only_panel(con, team_ids: list[int], top50: dict[int, float], *, p
         "species_keys": species_keys,
         "grid_hashes": grid_hashes,
         "wr49": wr49,
-        "turns49": {t: 8.8 for t in team_ids},
+        "turns49": turns49,
+        "turns_coverage49": tcov49,
         "bc_wr49": bc_wr49,
         "cov49": cov49,
         "bats49": bats49,
@@ -371,94 +445,13 @@ def _fit_fast_ridge(
     bc_wr: np.ndarray | None = None,
     target_noise_var: float = 0.0,
 ):
-    """Exact primal/dual ridge fit (automatic primal Cholesky when N > P, bit-identical to dual LOOCV)."""
-    t0 = time.perf_counter()
-    use_bc = arm_id in SR.BC_PRIMARY_ARMS
-    is_sb = "species_bound" in arm_id
-    if is_sb:
-        fmap: Any = SR.SpeciesBoundFeatureMap.fit(
-            teams, min_pair=SR.MIN_PAIR, min_bound=SR.MIN_BOUND, min_sp_species=SR.MIN_SP_SPECIES, use_functional_indicators=True
-        )
-        grid = [(ls, ls * bm, lf) for ls in SR.LAM_GRID for bm in SR.BOUND_MULTS for lf in SR.FUNC_LAM_GRID if lf <= ls]
-        pen_fn = lambda ls, lb, lf: fmap.penalty_vector(ls, ls * SR.PAIR_MULT, lb, lf)
-    else:
-        fmap = MP.FeatureMap.fit(teams, min_pair=SR.MIN_PAIR)
-        grid = [(lam, lam * SR.PAIR_MULT, lam) for lam in SR.LAM_GRID]
-        pen_fn = lambda ls, lp, _lf: fmap.penalty_vector(ls, lp)
-
-    X_pen = fmap.transform(teams)
-    y = np.asarray(wr, dtype=np.float64)
-    n, p = X_pen.shape
-    U = MP._unpenalized_matrix(n, bc_wr, use_bc)
-    X_full = np.hstack([U, X_pen])
-    u_dim = U.shape[1]
-
-    if n <= p + u_dim:
-        wr_head = SR._fit_ridge_head(X_pen, y, pen_fn, grid, bc_wr=bc_wr, use_bc=use_bc, target_noise_var=target_noise_var)
-    else:
-        # Exact primal LOOCV: precompute Gram matrix X^T X and X^T y ONCE!
-        XtX = X_full.T @ X_full
-        Xty = X_full.T @ y
-        diag_idx = np.arange(XtX.shape[0])
-        best = None
-        for lam_s, lam_b, lam_f in grid:
-            pen = pen_fn(lam_s, lam_b, lam_f)
-            full_pen = np.concatenate([np.zeros(u_dim, dtype=np.float64), pen])
-            A = XtX.copy()
-            A[diag_idx, diag_idx] += full_pen
-            L = np.linalg.cholesky(A)
-            w = np.linalg.solve(L.T, np.linalg.solve(L, Xty))
-            # H_ii = ||L^-1 X_i^T||^2 via triangular solve (exact, fast)
-            V = np.linalg.solve(L, X_full.T)
-            h_diag = np.sum(V * V, axis=0)
-            resid = y - X_full @ w
-            loo = resid / np.maximum(1.0 - h_diag, 1e-12)
-            mse = float(np.mean(loo * loo))
-            if best is None or mse < best[0]:
-                best = (mse, lam_s, lam_b, lam_f, w, L, h_diag, resid)
-        assert best is not None
-        mse, lam_s, lam_b, lam_f, w, L, h_diag, resid = best
-        cov_factor = np.linalg.solve(L, np.eye(XtX.shape[0], dtype=np.float64)).T
-        df = float(np.sum(h_diag))
-        sigma_resid = float(np.sqrt(np.sum(resid * resid) / max(n - df, 1.0)))
-        sigma_true = float(np.sqrt(max(sigma_resid * sigma_resid - float(target_noise_var), 0.0)))
-        wr_head = SR._DualTargetRidgeHead(
-            w[:u_dim], w[u_dim:], lam_s, lam_b, lam_f, mse, cov_factor, sigma_resid,
-            use_bc=use_bc, sigma_true_resid=sigma_true, df=df, target_noise_var=float(target_noise_var),
-        )
-
-    # Lightweight turns head (default single-lambda fit to keep multi-stage eval fast)
-    t_head = SR._fit_ridge_head(
-        X_pen[: min(n, 1000)],
-        np.asarray(turns, dtype=np.float64)[: min(n, 1000)],
-        pen_fn,
-        [(30.0, 90.0, 10.0)],
+    """Fit a ridge surrogate via `SR.fit_surrogate` (uses exact primal Cholesky LOOCV whenever N > P)."""
+    return SR.fit_surrogate(
+        arm_id, teams, wr, turns, bc_wr=bc_wr, target_noise_var=target_noise_var
     )
-    dt = time.perf_counter() - t0
-    if is_sb:
-        meta = {
-            "family": "ridge_species_bound_bc" if use_bc else "ridge_species_bound",
-            "use_bc": use_bc,
-            "use_functional_indicators": True,
-            "n_features": fmap.dim + len(wr_head.w_unpen),
-            "wr_lam_s": wr_head.lam_s,
-            "wr_lam_b": wr_head.lam_b,
-            "wr_lam_f": wr_head.lam_f,
-            "intercept": float(wr_head.w_unpen[0]),
-            "bc_slope": float(wr_head.w_unpen[1]) if use_bc else 0.0,
-            "wr_loocv_rmse": float(np.sqrt(wr_head.loocv_mse)),
-        }
-        return SR.SpeciesBoundRidgeSurrogate(fmap, wr_head, t_head, dt, meta)
-    meta = {
-        "family": "ridge_bag49_bc" if use_bc else "ridge_bag49",
-        "use_bc": use_bc,
-        "n_features": fmap.dim + len(wr_head.w_unpen),
-        "wr_lam_s": wr_head.lam_s,
-        "intercept": float(wr_head.w_unpen[0]),
-        "bc_slope": float(wr_head.w_unpen[1]) if use_bc else 0.0,
-        "wr_loocv_rmse": float(np.sqrt(wr_head.loocv_mse)),
-    }
-    return SR.BagOfFieldsRidgeSurrogate(fmap, wr_head, t_head, dt, meta)
+
+
+SCALING_XGB_GRID = ((3, 5.0, 0.4), (3, 20.0, 0.4), (4, 10.0, 0.4), (4, 20.0, 0.6))
 
 
 def _fit_any_arm(
@@ -470,50 +463,153 @@ def _fit_any_arm(
     seed: int = 419,
     bc_wr: np.ndarray | None = None,
     target_noise_var: float = 0.0,
-    xgb_nthread: int = 4,
+    xgb_nthread: int = 8,
 ):
-    if arm_id in ("surr_ridge_bag49", "surr_ridge_species_bound", "surr_ridge_bag49_bc", "surr_ridge_species_bound_bc"):
-        return _fit_fast_ridge(arm_id, teams, wr, turns, bc_wr=bc_wr, target_noise_var=target_noise_var)
     if arm_id in ("surr_xgb_species_bound", "surr_xgb_species_bound_bc"):
         use_bc = arm_id.endswith("_bc")
-        t0 = time.perf_counter()
-        fmap = SR.SpeciesBoundFeatureMap.fit(
-            teams, min_pair=SR.MIN_PAIR, min_bound=SR.MIN_BOUND, min_sp_species=SR.MIN_SP_SPECIES, use_functional_indicators=True
-        )
-        X = fmap.transform(teams).astype(np.float32)
-        X_wr = np.column_stack([np.asarray(bc_wr, dtype=np.float32), X]) if use_bc else X
-        # Use compact high-signal XGBoost grid when N >= 2000 so scaling sweeps finish in minutes
-        grid = ((3, 5.0, 0.4), (3, 20.0, 0.4), (4, 10.0, 0.4), (4, 20.0, 0.6)) if len(teams) >= 2000 else SR.XGB_GRID
-        wr_models, wr_info, dt_wr = SR._fit_xgb_single_target(
-            X_wr, np.asarray(wr, dtype=np.float64), seed=seed, grid=grid, n_bag=3, nthread=xgb_nthread
-        )
-        tu_models, tu_info, dt_tu = SR._fit_xgb_single_target(
-            X[: min(len(teams), 1000)], np.asarray(turns, dtype=np.float64)[: min(len(teams), 1000)],
-            seed=seed + 1000, grid=((3, 10.0, 0.5),), n_bag=1, nthread=xgb_nthread,
-        )
-        dt = time.perf_counter() - t0
-        meta = {
-            "family": "xgb_species_bound_bc" if use_bc else "xgb_species_bound",
-            "use_bc": use_bc,
-            "use_functional_indicators": True,
-            "n_features": int(X_wr.shape[1]),
-            "n_bag": 3,
-            "wr": wr_info,
-            "turns": tu_info,
-            "dt_wr": dt_wr,
-            "dt_tu": dt_tu,
-        }
-        return SR.SpeciesBoundXGBSurrogate(fmap, wr_models, tu_models, dt, meta, use_bc=use_bc)
-    if arm_id in ("surr_deepsets_mlp", "surr_deepsets_mlp_bc"):
-        use_bc = arm_id.endswith("_bc")
-        return SR.DeepSetsSurrogate.fit(
-            teams, wr, turns, seed=seed, n_members=3, use_functional_indicators=True,
-            max_epochs=180, patience=25, use_bc=use_bc, bc_wr=bc_wr, target_noise_var=target_noise_var,
+        return SR.SpeciesBoundXGBSurrogate.fit(
+            teams, wr, turns, seed=seed, grid=SCALING_XGB_GRID, n_bag=3, nthread=xgb_nthread,
+            use_functional_indicators=True, use_bc=use_bc, bc_wr=bc_wr, target_noise_var=target_noise_var,
         )
     return SR.fit_surrogate(arm_id, teams, wr, turns, seed=seed, bc_wr=bc_wr, target_noise_var=target_noise_var)
 
 
+def _effective_noise_var(nv_2b: float, n_2b: int, n_1b: int) -> float:
+    """Sample-weighted mean target battle-noise variance across 2-battle and 1-battle slices."""
+    total = n_2b + n_1b
+    if total <= 0:
+        return float(nv_2b)
+    return float((n_2b * nv_2b + n_1b * 2.0 * nv_2b) / total)
+
+
 # ---------------------------------------------------------------- scaling & OOD evaluator
+def _collect_stage_extra_rows(
+    extras: list[tuple[dict[str, Any], list[int], int]],
+) -> list[tuple[list[dict[str, Any]], float, float, float, str, int]]:
+    return [
+        (
+            src["teams"][t],
+            float(src["wr49"][t]),
+            float(src["turns49"][t]),
+            float(src["bc_wr49"][t]),
+            str(src["grid_hashes"].get(t) or ""),
+            int(depth),
+        )
+        for src, tids, depth in extras
+        for t in tids
+    ]
+
+
+def _run_stage_eval(
+    stage_key: str,
+    stage_label: str,
+    extras: list[tuple[dict[str, Any], list[int], int]],
+    *,
+    p15: dict[str, Any],
+    folds: list[list[int]],
+    idx_of: dict[int, int],
+    y_eval: np.ndarray,
+    bc2_eval: np.ndarray,
+    bc1_eval: np.ndarray,
+    nv: float,
+    k_opp: int,
+    o_teams: list[list[dict[str, Any]]],
+    o_bc: np.ndarray,
+    o_bats: np.ndarray,
+    yo14: np.ndarray,
+    yo15: np.ndarray,
+    boot_p: np.ndarray,
+    boot_o: np.ndarray,
+    arms_to: tuple[str, ...],
+    arms_bc: tuple[str, ...],
+) -> dict[str, Any]:
+    all_arms = (*arms_to, *arms_bc)
+    n_eval = len(p15["team_ids"])
+    extra_rows = _collect_stage_extra_rows(extras)
+    n_total = n_eval + len(extra_rows)
+    n_2b_full = n_eval + sum(1 for r in extra_rows if r[5] >= 2)
+    nv_stage_full = _effective_noise_var(nv, n_2b_full, n_total - n_2b_full)
+    print(f"=== Stage {stage_key} ({stage_label}, total N={n_total}) ===", flush=True)
+
+    oof_wr = {a: np.zeros(n_eval, dtype=np.float64) for a in all_arms}
+    sd_wr = {a: np.zeros(n_eval, dtype=np.float64) for a in all_arms}
+    oof_1b = {a: np.zeros(n_eval, dtype=np.float64) for a in arms_bc}
+    sd_1b = {a: np.zeros(n_eval, dtype=np.float64) for a in arms_bc}
+
+    for fi, te_ids in enumerate(folds):
+        te_set = set(te_ids)
+        te_ghashes = {str(p15["grid_hashes"].get(t) or "") for t in te_ids} - {""}
+        tr_ids = [t for t in p15["team_ids"] if t not in te_set]
+        fold_extras = [r for r in extra_rows if r[4] not in te_ghashes]
+        tr_teams = [p15["teams"][t] for t in tr_ids] + [r[0] for r in fold_extras]
+        tr_wr = np.array([p15["wr49"][t] for t in tr_ids] + [r[1] for r in fold_extras], dtype=np.float64)
+        tr_tu = np.array([p15["turns49"][t] for t in tr_ids] + [r[2] for r in fold_extras], dtype=np.float64)
+        tr_bc = np.array([p15["bc_wr49"][t] for t in tr_ids] + [r[3] for r in fold_extras], dtype=np.float64)
+        n_2b_f = len(tr_ids) + sum(1 for r in fold_extras if r[5] >= 2)
+        nv_fold = _effective_noise_var(nv, n_2b_f, len(tr_teams) - n_2b_f)
+        te_teams = [p15["teams"][t] for t in te_ids]
+        te_idx = np.array([idx_of[t] for t in te_ids], dtype=np.int64)
+        n_te = len(te_ids)
+        for arm_id in all_arms:
+            use_bc = arm_id in arms_bc
+            m = _fit_any_arm(
+                arm_id, tr_teams, tr_wr, tr_tu, seed=419 + fi * 17, bc_wr=tr_bc if use_bc else None, target_noise_var=nv_fold
+            )
+            pw, sw, _, _ = m.predict_with_std(
+                te_teams,
+                bc_wr=bc2_eval[te_idx] if use_bc else None,
+                bc_battles=np.full(n_te, 2 * k_opp) if use_bc else None,
+                bc_opponents=np.full(n_te, k_opp) if use_bc else None,
+            )
+            oof_wr[arm_id][te_idx], sd_wr[arm_id][te_idx] = pw, sw
+            if use_bc:
+                p1, s1, _, _ = m.predict_with_std(
+                    te_teams, bc_wr=bc1_eval[te_idx], bc_battles=np.full(n_te, k_opp), bc_opponents=np.full(n_te, k_opp)
+                )
+                oof_1b[arm_id][te_idx], sd_1b[arm_id][te_idx] = p1, s1
+
+    full_teams = [p15["teams"][t] for t in p15["team_ids"]] + [r[0] for r in extra_rows]
+    full_wr = np.array([p15["wr49"][t] for t in p15["team_ids"]] + [r[1] for r in extra_rows], dtype=np.float64)
+    full_tu = np.array([p15["turns49"][t] for t in p15["team_ids"]] + [r[2] for r in extra_rows], dtype=np.float64)
+    full_bc = np.array([p15["bc_wr49"][t] for t in p15["team_ids"]] + [r[3] for r in extra_rows], dtype=np.float64)
+    batch_8k = [full_teams[i % len(full_teams)] for i in range(8000)]
+    bc_8k = np.array([full_bc[i % len(full_bc)] for i in range(8000)], dtype=np.float64)
+
+    arms_out: dict[str, Any] = {}
+    for arm_id in all_arms:
+        use_bc = arm_id in arms_bc
+        mf = _fit_any_arm(
+            arm_id, full_teams, full_wr, full_tu, seed=419, bc_wr=full_bc if use_bc else None, target_noise_var=nv_stage_full
+        )
+        ts = time.perf_counter()
+        mf.predict(batch_8k, bc_wr=bc_8k if use_bc else None)
+        pred8k = time.perf_counter() - ts
+        opw, osw, _, _ = mf.predict_with_std(
+            o_teams,
+            bc_wr=o_bc if use_bc else None,
+            bc_battles=o_bats if use_bc else None,
+            bc_opponents=np.full(len(o_teams), k_opp) if use_bc else None,
+        )
+        entry: dict[str, Any] = {
+            "reader_name": SR.ARM_SPECS[arm_id].reader_name,
+            "cv_p15": FSV._summarize_predictions(oof_wr[arm_id], sd_wr[arm_id], y_eval, boot_p),
+            "ood_522_vs_p14": FSV._summarize_predictions(opw, osw, yo14, boot_o),
+            "ood_522_vs_p15": FSV._summarize_predictions(opw, osw, yo15, boot_o),
+            "fit_seconds": round(float(mf.fit_seconds), 3),
+            "predict_8000_seconds": round(float(pred8k), 3),
+        }
+        if use_bc:
+            entry["cv_p15_deploy_1b"] = FSV._summarize_predictions(oof_1b[arm_id], sd_1b[arm_id], y_eval, boot_p)
+        arms_out[arm_id] = entry
+        print(
+            f"  {arm_id:28s} cv_rmse={entry['cv_p15']['rmse']:.4f} (rho={entry['cv_p15']['spearman_rho']:.3f}) | "
+            f"#522 vs p15: bias={entry['ood_522_vs_p15']['calibration']['bias_pp']:+.1f}pp, "
+            f"rmse={entry['ood_522_vs_p15']['rmse']:.4f}, r={entry['ood_522_vs_p15']['pearson_r']:.3f} | fit={entry['fit_seconds']:.2f}s",
+            flush=True,
+        )
+    return {"label": stage_label, "n_total": n_total, "arms": arms_out}
+
+
 def evaluate_scaling(
     con,
     *,
@@ -536,24 +632,21 @@ def evaluate_scaling(
     strat_panel = _load_sql_only_panel(con, list(panel_spec["stratified_all"]), top50, policy_id=15)
     strat_2000_ids = list(panel_spec["stratified_2000"])
 
-    # Verify zero contamination across ALL 6,325 teams
     all_hashes = {**p15["grid_hashes"], **p13["grid_hashes"], **vgcp_panel["grid_hashes"], **strat_panel["grid_hashes"]}
     all_pastes = {**p15["pastes"], **p13["pastes"], **vgcp_panel["pastes"], **strat_panel["pastes"]}
     contam = FSV.check_contamination(con, all_hashes, all_pastes)
     if not contam["passed"]:
         raise RuntimeError(f"Expanded panel failed contamination check: {contam}")
 
-    # Build stage extra-training slices (added strictly to each p15 training fold; held-out p15 fold is untouched!)
-    stages: list[tuple[str, str, list[tuple[dict[str, Any], list[int]]]]] = [
-        ("n500_p15", "500 pilot (p15)", []),
-        ("n1000_p15_p13", "1,000 pilot (p15 + p13)", [(p13, p13["team_ids"])]),
-        ("n1325_plus_human", "1,325 (+325 human vgcpastes)", [(p13, p13["team_ids"]), (vgcp_panel, vgcp_panel["team_ids"])]),
-        ("n3325_plus_2k_strat", "3,325 (+325 human + 2k strat)", [(p13, p13["team_ids"]), (vgcp_panel, vgcp_panel["team_ids"]), (strat_panel, strat_2000_ids)]),
-        ("n6325_full_expanded", "6,325 (+325 human + 5k strat)", [(p13, p13["team_ids"]), (vgcp_panel, vgcp_panel["team_ids"]), (strat_panel, strat_panel["team_ids"])]),
+    stages: list[tuple[str, str, list[tuple[dict[str, Any], list[int], int]]]] = [
+        ("n500_p15", "500 pilot", []),
+        ("n1000_p15_p13", "1,000 pilot", [(p13, p13["team_ids"], 2)]),
+        ("n1325_plus_human", "1,325 (+325 human)", [(p13, p13["team_ids"], 2), (vgcp_panel, vgcp_panel["team_ids"], 1)]),
+        ("n3325_plus_2k_strat", "3,325 (+325 human, +2k stratified)", [(p13, p13["team_ids"], 2), (vgcp_panel, vgcp_panel["team_ids"], 1), (strat_panel, strat_2000_ids, 1)]),
+        ("n6325_full_expanded", "6,325 (+325 human, +5k stratified)", [(p13, p13["team_ids"], 2), (vgcp_panel, vgcp_panel["team_ids"], 1), (strat_panel, strat_panel["team_ids"], 1)]),
     ]
     arms_to = ("surr_ridge_bag49", "surr_ridge_species_bound", "surr_xgb_species_bound", "surr_deepsets_mlp")
     arms_bc = ("surr_ridge_bag49_bc", "surr_ridge_species_bound_bc", "surr_xgb_species_bound_bc", "surr_deepsets_mlp_bc")
-    all_arms = (*arms_to, *arms_bc)
 
     folds = MP.make_folds(p15["team_ids"], k=5, seed=419)
     idx_of = {tid: i for i, tid in enumerate(p15["team_ids"])}
@@ -576,109 +669,39 @@ def evaluate_scaling(
     boot_p = rng.integers(0, n_eval, size=(FSV.BOOTSTRAP, n_eval))
     boot_o = rng.integers(0, len(o_ids), size=(FSV.BOOTSTRAP, len(o_ids)))
 
-    stage_results: dict[str, Any] = {}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = out_dir / "scaling_stages_cache.json"
+    stage_results: dict[str, Any] = json.loads(cache_path.read_text()) if cache_path.exists() else {}
     for stage_key, stage_label, extras in stages:
-        extra_teams: list[list[dict[str, Any]]] = []
-        extra_wr_l: list[float] = []
-        extra_tu_l: list[float] = []
-        extra_bc_l: list[float] = []
-        for src, tids in extras:
-            for t in tids:
-                extra_teams.append(src["teams"][t])
-                extra_wr_l.append(float(src["wr49"][t]))
-                extra_tu_l.append(float(src["turns49"][t]))
-                extra_bc_l.append(float(src["bc_wr49"][t]))
-        n_total = n_eval + len(extra_teams)
-        print(f"=== Stage {stage_key} ({stage_label}, total N={n_total}) ===", flush=True)
-
-        oof_wr = {a: np.zeros(n_eval, dtype=np.float64) for a in all_arms}
-        sd_wr = {a: np.zeros(n_eval, dtype=np.float64) for a in all_arms}
-        oof_1b = {a: np.zeros(n_eval, dtype=np.float64) for a in arms_bc}
-        sd_1b = {a: np.zeros(n_eval, dtype=np.float64) for a in arms_bc}
-
-        for fi, te_ids in enumerate(folds):
-            te_set = set(te_ids)
-            tr_ids = [t for t in p15["team_ids"] if t not in te_set]
-            tr_teams = [p15["teams"][t] for t in tr_ids] + extra_teams
-            tr_wr = np.array([p15["wr49"][t] for t in tr_ids] + extra_wr_l, dtype=np.float64)
-            tr_tu = np.array([p15["turns49"][t] for t in tr_ids] + extra_tu_l, dtype=np.float64)
-            tr_bc = np.array([p15["bc_wr49"][t] for t in tr_ids] + extra_bc_l, dtype=np.float64)
-            te_teams = [p15["teams"][t] for t in te_ids]
-            te_idx = np.array([idx_of[t] for t in te_ids], dtype=np.int64)
-            n_te = len(te_ids)
-            for arm_id in all_arms:
-                use_bc = arm_id in arms_bc
-                m = _fit_any_arm(
-                    arm_id, tr_teams, tr_wr, tr_tu, seed=419 + fi * 17, bc_wr=tr_bc if use_bc else None, target_noise_var=nv
-                )
-                pw, sw, _, _ = m.predict_with_std(
-                    te_teams,
-                    bc_wr=bc2_eval[te_idx] if use_bc else None,
-                    bc_battles=np.full(n_te, 2 * k_opp) if use_bc else None,
-                    bc_opponents=np.full(n_te, k_opp) if use_bc else None,
-                )
-                oof_wr[arm_id][te_idx] = pw
-                sd_wr[arm_id][te_idx] = sw
-                if use_bc:
-                    p1, s1, _, _ = m.predict_with_std(
-                        te_teams, bc_wr=bc1_eval[te_idx], bc_battles=np.full(n_te, k_opp), bc_opponents=np.full(n_te, k_opp)
-                    )
-                    oof_1b[arm_id][te_idx] = p1
-                    sd_1b[arm_id][te_idx] = s1
-
-        # Fit full stage model on all N teams for strictly OOD #522 + timing
-        full_teams = [p15["teams"][t] for t in p15["team_ids"]] + extra_teams
-        full_wr = np.array([p15["wr49"][t] for t in p15["team_ids"]] + extra_wr_l, dtype=np.float64)
-        full_tu = np.array([p15["turns49"][t] for t in p15["team_ids"]] + extra_tu_l, dtype=np.float64)
-        full_bc = np.array([p15["bc_wr49"][t] for t in p15["team_ids"]] + extra_bc_l, dtype=np.float64)
-        batch_8k = [full_teams[i % len(full_teams)] for i in range(8000)]
-        bc_8k = np.array([full_bc[i % len(full_bc)] for i in range(8000)], dtype=np.float64)
-
-        arms_out: dict[str, Any] = {}
-        for arm_id in all_arms:
-            use_bc = arm_id in arms_bc
-            mf = _fit_any_arm(
-                arm_id, full_teams, full_wr, full_tu, seed=419, bc_wr=full_bc if use_bc else None, target_noise_var=nv
-            )
-            ts = time.perf_counter()
-            mf.predict(batch_8k, bc_wr=bc_8k if use_bc else None)
-            pred8k = time.perf_counter() - ts
-            opw, osw, _, _ = mf.predict_with_std(
-                o_teams,
-                bc_wr=o_bc if use_bc else None,
-                bc_battles=o_bats if use_bc else None,
-                bc_opponents=np.full(len(o_ids), k_opp) if use_bc else None,
-            )
-            entry: dict[str, Any] = {
-                "reader_name": SR.ARM_SPECS[arm_id].reader_name,
-                "cv_p15": FSV._summarize_predictions(oof_wr[arm_id], sd_wr[arm_id], y_eval, boot_p),
-                "ood_522_vs_p14": FSV._summarize_predictions(opw, osw, yo14, boot_o),
-                "ood_522_vs_p15": FSV._summarize_predictions(opw, osw, yo15, boot_o),
-                "fit_seconds": round(float(mf.fit_seconds), 3),
-                "predict_8000_seconds": round(float(pred8k), 3),
-            }
-            if use_bc:
-                entry["cv_p15_deploy_1b"] = FSV._summarize_predictions(oof_1b[arm_id], sd_1b[arm_id], y_eval, boot_p)
-            arms_out[arm_id] = entry
-            print(
-                f"  {arm_id:28s} cv_rmse={entry['cv_p15']['rmse']:.4f} (rho={entry['cv_p15']['spearman_rho']:.3f}) | "
-                f"#522 vs p15: bias={entry['ood_522_vs_p15']['calibration']['bias_pp']:+.1f}pp, "
-                f"rmse={entry['ood_522_vs_p15']['rmse']:.4f}, r={entry['ood_522_vs_p15']['pearson_r']:.3f} | fit={entry['fit_seconds']:.2f}s",
-                flush=True,
-            )
-
-        stage_results[stage_key] = {"label": stage_label, "n_total": n_total, "arms": arms_out}
+        expected_n = n_eval + sum(len(tids) for _, tids, _ in extras)
+        if stage_key in stage_results and stage_results[stage_key].get("n_total") == expected_n:
+            print(f"=== Stage {stage_key} (cached, total N={expected_n}) ===", flush=True)
+            continue
+        stage_results[stage_key] = _run_stage_eval(
+            stage_key, stage_label, extras,
+            p15=p15, folds=folds, idx_of=idx_of, y_eval=y_eval, bc2_eval=bc2_eval, bc1_eval=bc1_eval,
+            nv=nv, k_opp=k_opp, o_teams=o_teams, o_bc=o_bc, o_bats=o_bats, yo14=yo14, yo15=yo15,
+            boot_p=boot_p, boot_o=boot_o, arms_to=arms_to, arms_bc=arms_bc,
+        )
+        cache_path.write_text(json.dumps(stage_results, indent=1) + "\n")
 
     # Also record human vgcpastes 325 mean/SD stats for context
     vgcp_y = np.array([vgcp_panel["wr49"][t] for t in vgcp_panel["team_ids"]], dtype=np.float64)
     strat_y = np.array([strat_panel["wr49"][t] for t in strat_panel["team_ids"]], dtype=np.float64)
+
+    olmo_p15_vs_p14_rmse = float(np.sqrt(np.mean((yo15 - yo14) ** 2)))
+    olmo_oracle_1b_floor = float(olmo_p15_vs_p14_rmse / np.sqrt(2.0))
 
     payload = {
         "issue": 709,
         "commit": _git_head(),
         "run_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "seconds": round(time.perf_counter() - t0, 2),
-        "battle_noise_floor": p15["battle_noise_floor"],
+        "battle_noise_floor": {
+            **p15["battle_noise_floor"],
+            "olmo_522_p15_vs_p14_rmse": round(olmo_p15_vs_p14_rmse, 5),
+            "olmo_522_oracle_1b_rmse_floor": round(olmo_oracle_1b_floor, 5),
+        },
         "contamination": contam,
         "panel_stats": {
             "p15_pilot_500": {"n": n_eval, "mean": round(float(y_eval.mean()), 4), "sd": round(float(y_eval.std()), 4)},
@@ -842,14 +865,21 @@ def write_scaling_figures(payload: dict[str, Any], out_dir: Path) -> list[Path]:
             },
         ],
     }
+    p15_p14_ref = float(payload["battle_noise_floor"].get("olmo_522_p15_vs_p14_rmse", 0.0902))
+    oracle_1b = float(payload["battle_noise_floor"].get("olmo_522_oracle_1b_rmse_floor", p15_p14_ref / np.sqrt(2.0)))
     s_ood[8]["markLine"] = {
         "silent": True,
         "symbol": "none",
         "data": [
             {
-                "yAxis": 0.0902,
-                "lineStyle": {"color": "#15803d", "type": "dashed", "width": 1.6},
-                "label": {"formatter": "1-battle p15 vs p14 floor (0.090)", "color": "#15803d", "position": "insideEndTop"},
+                "yAxis": round(p15_p14_ref, 4),
+                "lineStyle": {"color": "#0284c7", "type": "dashed", "width": 1.6},
+                "label": {"formatter": f"1-battle p15 vs p14 ref ({p15_p14_ref:.3f})", "color": "#0284c7", "position": "insideEndTop"},
+            },
+            {
+                "yAxis": round(oracle_1b, 4),
+                "lineStyle": {"color": "#15803d", "type": "dotted", "width": 1.6},
+                "label": {"formatter": f"1-battle oracle floor ({oracle_1b:.3f})", "color": "#15803d", "position": "insideStartTop"},
             },
         ],
     }
@@ -870,7 +900,7 @@ def write_scaling_figures(payload: dict[str, Any], out_dir: Path) -> list[Path]:
         ],
         "yAxis": [
             {"gridIndex": 0, "type": "value", "min": -25.0, "max": 6.0, "name": "Bias (pp)"},
-            {"gridIndex": 1, "type": "value", "min": 0.08, "max": 0.26, "name": "RMSE"},
+            {"gridIndex": 1, "type": "value", "min": 0.055, "max": 0.26, "name": "RMSE"},
         ],
         "series": s_ood,
     }
@@ -878,8 +908,8 @@ def write_scaling_figures(payload: dict[str, Any], out_dir: Path) -> list[Path]:
         opt_ood,
         out_dir / "5_scaling_ood_522.html",
         title="Solving #522 strictly out-of-sample: bias and RMSE across training-set expansion",
-        subtitle="Zero #522 fills or #521 source teams enter training; solid lines are team-only surrogates, dashed lines are team + BC surrogates.",
-        note="Adding clean human tournament teams and high-win-rate stratified corpus teams eliminates #522 bias (-0.2 pp for zero-battle Deep Sets) and approaches the 0.090 single-battle floor (0.0912 for Team + BC species-bound ridge).",
+        subtitle="Zero #522 fills or #521 source teams enter training; solid lines are team-only surrogates, dashed lines are team + Behavior Cloning surrogates.",
+        note=f"Blue dashed line marks the 1-battle policy_id=15 vs policy_id=14 empirical reference ({p15_p14_ref:.4f}); green dotted line marks the irreducible 1-battle oracle floor ({oracle_1b:.4f} = {p15_p14_ref:.4f}/√2).",
         height=460,
     )
     return [p1, p2]
@@ -903,6 +933,7 @@ def register_expanded_surrogate(
     import heldout as HO
 
     t0 = time.perf_counter()
+    FSV._check_overwrite_before_save(con, predictor_name, overwrite=overwrite)
     panel_spec = json.loads(panel_json.read_text())
     p15 = FSV.load_pilot_panel(con, pilot_dir, evidence_roots=[evidence_dir])
     p13 = FSV.load_pilot_panel(con, extra_pilot_dir, evidence_roots=[evidence_dir])
@@ -917,7 +948,8 @@ def register_expanded_surrogate(
         raise RuntimeError(f"Refusing to register contaminated surrogate: {contam}")
 
     use_bc = arm_id in SR.BC_PRIMARY_ARMS
-    nv = float(p15["battle_noise_floor"]["wr49_noise_var"])
+    nv_2b = float(p15["battle_noise_floor"]["wr49_noise_var"])
+    nv_eff = _effective_noise_var(nv_2b, len(p15["team_ids"]) + len(p13["team_ids"]), len(vgcp_panel["team_ids"]) + len(strat_panel["team_ids"]))
     sources = (p15, p13, vgcp_panel, strat_panel)
     train_ids: list[int] = []
     train_teams: list[list[dict[str, Any]]] = []
@@ -939,10 +971,10 @@ def register_expanded_surrogate(
         np.array(train_tu_l, dtype=np.float64),
         seed=419,
         bc_wr=np.array(train_bc_l, dtype=np.float64) if use_bc else None,
-        target_noise_var=nv,
+        target_noise_var=nv_eff,
     )
 
-    oof_rmse = float(model.meta.get("wr_loocv_rmse", 0.0))
+    oof_rmse: float | None = float(model.meta["wr_loocv_rmse"]) if "wr_loocv_rmse" in model.meta else None
     deploy_1b_rmse = oof_rmse
     val_summary: dict[str, Any] = {}
     sres_path = out_dir / "scaling_results.json"
@@ -953,10 +985,18 @@ def register_expanded_surrogate(
             oof_rmse = float(ae["cv_p15"]["rmse"])
             deploy_1b_rmse = float(ae.get("cv_p15_deploy_1b", ae["cv_p15"])["rmse"])
             val_summary = ae
+    if oof_rmse is None or deploy_1b_rmse is None:
+        raise RuntimeError(
+            f"Missing out-of-fold RMSE for non-ridge arm {arm_id!r}; run `evaluate` first so {sres_path} exists"
+        )
 
     train_hash = hashlib.sha256(",".join(map(str, sorted(train_ids))).encode()).hexdigest()[:16]
     commit = _git_head()
     model_dir = out_dir / "models" / predictor_name
+    training_source = (
+        f"issue_709_expanded_p15_{len(p15['team_ids'])}_p13_{len(p13['team_ids'])}"
+        f"_vgcp{len(vgcp_panel['team_ids'])}_strat{len(strat_panel['team_ids'])}"
+    )
     version_stamp = {
         "evaluation_function": predictor_name,
         "arm_id": arm_id,
@@ -966,7 +1006,7 @@ def register_expanded_surrogate(
         "input_policy_id": 8 if use_bc else None,
         "training_policy_ids": [15, 13],
         "training_n": len(train_ids),
-        "training_source": "issue_709_expanded_p15_500_p13_500_vgcp325_strat5000",
+        "training_source": training_source,
         "training_team_ids_sha256_16": train_hash,
         "opponent_set": "top50_weighted_49",
         "fit_date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -985,14 +1025,14 @@ def register_expanded_surrogate(
         bc_slope = float(model.wr_head.w_unpen[1]) if use_bc else 0.0
         n_feat = int(model.meta.get("n_features", 0))
     else:
-        sigma_resid, sigma_true = oof_rmse, float(np.sqrt(max(oof_rmse**2 - nv, 0.0)))
+        sigma_resid, sigma_true = oof_rmse, float(np.sqrt(max(oof_rmse**2 - nv_2b, 0.0)))
         lam_s = lam_p = intercept = bc_slope = 0.0
         n_feat = int(model.meta.get("n_features", model.meta.get("params_per_member", 0)))
 
     held_ids = set(HO.team_ids(con))
     scored_rows = (
         FSV._score_corpus_rows(
-            con, model, sorted(top50), train_ids, use_bc=use_bc, sigma_true=sigma_true, held_ids=held_ids, batch_size=batch_size
+            con, model, top50, train_ids, use_bc=use_bc, sigma_true=sigma_true, held_ids=held_ids, batch_size=batch_size
         )
         if score_corpus
         else []
@@ -1009,7 +1049,7 @@ def register_expanded_surrogate(
         "deploy_1b_rmse": deploy_1b_rmse,
         "sigma_resid": sigma_resid,
         "sigma_true_resid": sigma_true,
-        "fp_2b_noise_sd": float(np.sqrt(nv)),
+        "fp_2b_noise_sd": float(np.sqrt(nv_2b)),
         "lam_single": lam_s,
         "lam_pair": lam_p,
         "intercept": intercept,
@@ -1076,42 +1116,45 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     con = M.connect(args.db)
-    if args.cmd == "select-panel":
-        panel = select_expanded_panel(con, per_band=args.per_band, seed=args.seed, out_path=args.panel_json)
-        print(json.dumps({k: v for k, v in panel.items() if k not in ("vgcpastes_clean", "stratified_by_band", "stratified_2000", "stratified_all")}, indent=1))
-        return 0
-    if args.cmd == "battle-panel":
-        res = battle_expanded_panel(
-            con,
-            panel_json=args.panel_json,
-            slice_name=args.slice,
-            workers=args.workers,
-            chunk_size=args.chunk_size,
-            per_cell=args.per_cell,
-            engine_bin=args.engine_bin,
-        )
-        print(json.dumps(res, indent=1))
-        return 0
-    if args.cmd == "evaluate":
-        payload = evaluate_scaling(con, panel_json=args.panel_json, out_dir=args.out_dir)
-        paths = write_scaling_figures(payload, args.out_dir / "figures")
-        print((args.out_dir / "scaling_report.md").read_text())
-        print("Wrote figures:", [str(p) for p in paths])
-        return 0
-    if args.cmd == "register":
-        res = register_expanded_surrogate(
-            con,
-            arm_id=args.arm,
-            predictor_name=args.predictor_name,
-            panel_json=args.panel_json,
-            out_dir=args.out_dir,
-            score_corpus=not args.no_corpus_score,
-            batch_size=args.batch_size,
-            overwrite=args.overwrite,
-        )
-        print(json.dumps(res, indent=1))
-        return 0
-    return 1
+    try:
+        if args.cmd == "select-panel":
+            panel = select_expanded_panel(con, per_band=args.per_band, seed=args.seed, out_path=args.panel_json)
+            print(json.dumps({k: v for k, v in panel.items() if k not in ("vgcpastes_clean", "stratified_by_band", "stratified_2000", "stratified_all")}, indent=1))
+            return 0
+        if args.cmd == "battle-panel":
+            res = battle_expanded_panel(
+                con,
+                panel_json=args.panel_json,
+                slice_name=args.slice,
+                workers=args.workers,
+                chunk_size=args.chunk_size,
+                per_cell=args.per_cell,
+                engine_bin=args.engine_bin,
+            )
+            print(json.dumps(res, indent=1))
+            return 0
+        if args.cmd == "evaluate":
+            payload = evaluate_scaling(con, panel_json=args.panel_json, out_dir=args.out_dir)
+            paths = write_scaling_figures(payload, args.out_dir / "figures")
+            print((args.out_dir / "scaling_report.md").read_text())
+            print("Wrote figures:", [str(p) for p in paths])
+            return 0
+        if args.cmd == "register":
+            res = register_expanded_surrogate(
+                con,
+                arm_id=args.arm,
+                predictor_name=args.predictor_name,
+                panel_json=args.panel_json,
+                out_dir=args.out_dir,
+                score_corpus=not args.no_corpus_score,
+                batch_size=args.batch_size,
+                overwrite=args.overwrite,
+            )
+            print(json.dumps(res, indent=1))
+            return 0
+        return 1
+    finally:
+        con.close()
 
 
 if __name__ == "__main__":

@@ -331,28 +331,39 @@ class TestSurrogateModelsAndBenchmark(unittest.TestCase):
             "ds_bc": SR.DeepSetsSurrogate.fit(
                 t_list, y_wr, y_tu, use_bc=True, bc_wr=bc_wr, seed=709, n_members=2, max_epochs=25, patience=10
             ),
+            "ds_only": SR.DeepSetsSurrogate.fit(
+                t_list, y_wr, y_tu, use_bc=False, seed=709, n_members=2, max_epochs=25, patience=10
+            ),
             "ridge_sb_only": SR.SpeciesBoundRidgeSurrogate.fit(
                 t_list, y_wr, y_tu, use_bc=False, min_pair=2, min_bound=2, min_sp_species=2,
                 lam_grid=(1.0, 10.0), func_lam_grid=(1.0,), target_noise_var=0.001,
             ),
+            "train_mean": SR.TrainMeanSurrogate.fit(t_list, y_wr, y_tu),
+            "bc_id": SR.BcIdentitySurrogate.fit(t_list, y_wr, y_tu, bc_wr=bc_wr),
+            "bc_cal": SR.BcLinearCalibrationSurrogate.fit(t_list, y_wr, y_tu, bc_wr=bc_wr),
         }
         stamp = {"predictor_name": "test_p15_v1", "target_policy_id": 15, "fit_date": "2026-12-14"}
         with tempfile.TemporaryDirectory() as td:
             for name, m in models.items():
-                bc_in = bc_wr[:10] if m.use_bc else None
-                pw0, sw0, pt0, _ = m.predict_with_std(t_list[:10], bc_wr=bc_in)
+                uses_bc = bool(getattr(m, "use_bc", False) or isinstance(m, (SR.BcIdentitySurrogate, SR.BcLinearCalibrationSurrogate)))
+                bc_in = bc_wr[:10] if uses_bc else None
+                pw0, sw0, pt0, st0 = m.predict_with_std(t_list[:10], bc_wr=bc_in)
                 pw_sh, pt_sh = m.predict(shuffled, bc_wr=bc_in)
                 self.assertEqual(float(np.max(np.abs(pw0 - pw_sh))), 0.0, msg=f"{name} wr invariance")
                 self.assertEqual(float(np.max(np.abs(pt0 - pt_sh))), 0.0, msg=f"{name} turns invariance")
                 self.assertTrue(np.all((pw0 >= 0.0) & (pw0 <= 1.0)))
 
                 saved = SR.save_surrogate(m, Path(td) / name, version_stamp=stamp)
+                if (saved / "weights.npz").exists():
+                    with np.load(saved / "weights.npz", allow_pickle=False) as arrs:
+                        self.assertNotIn("allow_pickle", arrs.files)
                 loaded, loaded_stamp = SR.load_surrogate(saved)
                 self.assertEqual(loaded_stamp, stamp)
-                pw1, sw1, pt1, _ = loaded.predict_with_std(t_list[:10], bc_wr=bc_in)
+                pw1, sw1, pt1, st1 = loaded.predict_with_std(t_list[:10], bc_wr=bc_in)
                 np.testing.assert_allclose(pw0, pw1, atol=1e-7)
                 np.testing.assert_allclose(sw0, sw1, atol=1e-7)
                 np.testing.assert_allclose(pt0, pt1, atol=1e-7)
+                np.testing.assert_allclose(st0, st1, atol=1e-7)
 
         # Extra 1-battle BC sampling variance strictly widens Ridge posterior SD vs 2-battle input
         rm = models["ridge_sb_bc"]
@@ -360,6 +371,46 @@ class TestSurrogateModelsAndBenchmark(unittest.TestCase):
         _, sd1, ep1 = rm.predict_wr_decomp(t_list[:10], bc_wr=bc_wr[:10], bc_battles=np.full(10, 49), bc_opponents=np.full(10, 49))
         np.testing.assert_allclose(ep2, ep1, atol=1e-12)
         self.assertTrue(np.all(sd1 > sd2))
+
+    def test_code_review_edge_cases_sd_floors_nan_turns_and_zero_true_resid(self):
+        # 1. sigma_true_resid == 0.0 must NOT revert true_std to obs_std
+        head = SR._fit_ridge_head(
+            np.eye(6), np.array([0.2, 0.3, 0.4, 0.5, 0.6, 0.7]),
+            lambda ls, _lb, _lf: np.full(6, ls), [(1.0, 1.0, 1.0)], target_noise_var=1.0,
+        )
+        self.assertEqual(head.sigma_true_resid, 0.0)
+        _, obs_sd, true_sd, ep_sd = head.predict_with_decomp(np.eye(6))
+        np.testing.assert_allclose(true_sd, ep_sd, atol=1e-12)
+        self.assertTrue(np.all(true_sd < obs_sd))
+
+        # 2. Laplace-smoothed _extra_bc_var is strictly positive at extreme 0.0 / 1.0 win rates
+        ev = SR._extra_bc_var(np.array([0.0, 0.5, 1.0]), 0.8, np.array([49, 49, 49]), np.array([49, 49, 49]))
+        self.assertTrue(np.all(ev > 0.0))
+
+        # 3. SD floors prevent rare binary functional flags & wasted SP spikes in DeepSetsEncoder & SpeciesBoundFeatureMap
+        team_ids, teams, wr49, turns49 = make_synthetic_dataset(40, seed=710)
+        t_list = [copy.deepcopy(teams[t]) for t in team_ids]
+        t_list[0][0]["item"] = ""  # single empty_item in entire 40-team / 240-slot training set
+        enc = SR.DeepSetsEncoder.fit(t_list, use_functional_indicators=True)
+        self.assertTrue(np.all(enc.cont_sd[9 : 9 + SR.N_DISCRETE_FUNC_COUNTS] >= 0.5))
+        self.assertTrue(np.all(enc.cont_sd[9 + SR.N_DISCRETE_FUNC_COUNTS : 9 + SR.N_DISCRETE_FUNC_COUNTS + 2] >= SR.WASTED_SP_SD_FLOOR))
+        fmap = SR.SpeciesBoundFeatureMap.fit(t_list, min_pair=2, min_bound=2, min_sp_species=2)
+        self.assertTrue(np.all(fmap.func_sd[: SR.N_DISCRETE_FUNC_COUNTS] >= 0.5))
+        self.assertTrue(np.all(fmap.func_sd[SR.N_DISCRETE_FUNC_COUNTS : SR.N_DISCRETE_FUNC_COUNTS + 2] >= SR.WASTED_SP_SD_FLOOR))
+        self.assertEqual(fmap.transform([]).shape, (0, fmap.dim))
+
+        # 4. DeepSetsSurrogate handles NaN turns via masked loss and validates bc_wr length/finiteness
+        y_wr = np.array([wr49[t] for t in team_ids], dtype=np.float64)
+        y_tu = np.array([turns49[t] for t in team_ids], dtype=np.float64)
+        y_tu[10:] = np.nan
+        ds = SR.DeepSetsSurrogate.fit(t_list, y_wr, y_tu, seed=710, n_members=2, max_epochs=15, patience=5)
+        self.assertEqual(ds.meta["turns_observed"], 10)
+        pw, pt = ds.predict(t_list[:5])
+        self.assertTrue(np.all(np.isfinite(pw)) and np.all(np.isfinite(pt)))
+        with self.assertRaises(ValueError):
+            SR.BcIdentitySurrogate.fit(t_list, y_wr, y_tu, bc_wr=np.full(len(t_list), 0.5)).predict(
+                t_list[:2], bc_wr=np.full(5, 0.5)
+            )
 
 
 if __name__ == "__main__":
