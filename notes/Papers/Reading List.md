@@ -23,7 +23,7 @@ Browse by topic and subtopic. **Current-stage relevance comes before HIGH/MED gr
 
 The owner's GECCO follow-up on 2026-10-20 adds five MED references for landscape analysis, constructive heuristics, and cross-entropy search with local improvement. Start with search trajectory networks for diagnostics and the cross-entropy memetic paper for a bounded hybrid comparison. The other three are foundations or later methodology. This topic-specific order does not replace the current experiment queue. See [the ranked GECCO methods guide](../reports/GECCO%20methods%20and%20reading%2020261020.md).
 
-[[#Textbooks and foundations|Textbooks]] · [[#Pokémon teams and benchmarks|Pokémon]] · [[#Team building in other games|Other games]] · [[#Search and black-box optimization|Search]] · [[#Diffusion models and sampling|Diffusion]] · [[#Retraining, diversity and model collapse|Retraining]] · [[#Surrogates and active learning|Surrogates]] · [[#Legality and constraint programming|Constraints]] · [[#Automated heuristic design|Heuristic design]] · [[#Battle policies and self-play|Battle policies]] · [[#Training dynamics and engineering|Training]] · [[#Looped transformers|Looped transformers]]
+[[#Textbooks and foundations|Textbooks]] · [[#Pokémon teams and benchmarks|Pokémon]] · [[#Team building in other games|Other games]] · [[#Search and black-box optimization|Search]] · [[#Diffusion models and sampling|Diffusion]] · [[#Retraining, diversity and model collapse|Retraining]] · [[#Surrogates and active learning|Surrogates]] · [[#Legality and constraint programming|Constraints]] · [[#Automated heuristic design|Heuristic design]] · [[#Battle policies and self-play|Battle policies]] · [[#Training dynamics and engineering|Training]] · [[#Looped transformers|Looped transformers]] · [[#Pretraining memorization and counterfactual reasoning|Memorization & counterfactuals]]
 
 ## Textbooks and foundations
 
@@ -517,6 +517,14 @@ Read selectively when choosing training data or evaluating diversity. These diag
 | Paper | Year | Citations | Grade | Venue and details | Notes |
 | --- | --- | --- | --- | --- | --- |
 | [From Growing to Looping: A Unified View of Iterative Computation in LLMs](https://www.alphaxiv.org/abs/2602.16490) | 2026 | 7 | MED | 🟢 arXiv preprint, no venue listed |  |
+
+## Pretraining memorization and counterfactual reasoning
+
+### Co-occurrence attribution and memorization diagnostics
+
+| Paper | Year | Citations | Grade | Venue and details | Notes |
+| --- | --- | --- | --- | --- | --- |
+| [Diagnosing Memorization in Chain-of-Thought Reasoning, One Token at a Time](https://arxiv.org/abs/2508.02037) | 2025 |  |  | 🟢 EMNLP 2025 · Huihan Li, You Chen, Siyuan Wang, Yixin He, Ninareh Mehrabi, Rahul Gupta, Xiang Ren · STIM splits token-level pretraining co-occurrence into local, mid-range, and long-range prompt sources; directly informs `#708` Infini-gram keyword priming diagnostics. | Added 2026-12-15 at owner request. |
 
 ## Deferred readings
 
