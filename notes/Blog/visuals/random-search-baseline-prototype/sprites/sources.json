@@ -1,0 +1,242 @@
+{
+ "abomasnowmega": {
+  "pokeapi_id": 10060,
+  "pokeapi_name": "abomasnow-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10060.png"
+ },
+ "alakazammega": {
+  "pokeapi_id": 10037,
+  "pokeapi_name": "alakazam-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10037.png"
+ },
+ "appletun": {
+  "pokeapi_id": 842,
+  "pokeapi_name": "appletun",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/842.png"
+ },
+ "ariados": {
+  "pokeapi_id": 168,
+  "pokeapi_name": "ariados",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/168.png"
+ },
+ "audinomega": {
+  "pokeapi_id": 10069,
+  "pokeapi_name": "audino-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10069.png"
+ },
+ "avalugg": {
+  "pokeapi_id": 713,
+  "pokeapi_name": "avalugg",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/713.png"
+ },
+ "bastiodon": {
+  "pokeapi_id": 411,
+  "pokeapi_name": "bastiodon",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/411.png"
+ },
+ "beartic": {
+  "pokeapi_id": 614,
+  "pokeapi_name": "beartic",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/614.png"
+ },
+ "chandeluremega": {
+  "pokeapi_id": 10291,
+  "pokeapi_name": "chandelure-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10291.png"
+ },
+ "chesnaughtmega": {
+  "pokeapi_id": 10292,
+  "pokeapi_name": "chesnaught-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10292.png"
+ },
+ "clawitzer": {
+  "pokeapi_id": 693,
+  "pokeapi_name": "clawitzer",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/693.png"
+ },
+ "clefablemega": {
+  "pokeapi_id": 10278,
+  "pokeapi_name": "clefable-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10278.png"
+ },
+ "dedenne": {
+  "pokeapi_id": 702,
+  "pokeapi_name": "dedenne",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/702.png"
+ },
+ "emboarmega": {
+  "pokeapi_id": 10286,
+  "pokeapi_name": "emboar-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10286.png"
+ },
+ "falinksmega": {
+  "pokeapi_id": 10303,
+  "pokeapi_name": "falinks-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10303.png"
+ },
+ "feraligatrmega": {
+  "pokeapi_id": 10283,
+  "pokeapi_name": "feraligatr-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10283.png"
+ },
+ "garbodor": {
+  "pokeapi_id": 569,
+  "pokeapi_name": "garbodor",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/569.png"
+ },
+ "gardevoirmega": {
+  "pokeapi_id": 10051,
+  "pokeapi_name": "gardevoir-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10051.png"
+ },
+ "glalie": {
+  "pokeapi_id": 362,
+  "pokeapi_name": "glalie",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/362.png"
+ },
+ "glaliemega": {
+  "pokeapi_id": 10074,
+  "pokeapi_name": "glalie-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10074.png"
+ },
+ "gourgeistsmall": {
+  "pokeapi_id": 10030,
+  "pokeapi_name": "gourgeist-small",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10030.png"
+ },
+ "gourgeistsuper": {
+  "pokeapi_id": 10032,
+  "pokeapi_name": "gourgeist-super",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10032.png"
+ },
+ "gyaradosmega": {
+  "pokeapi_id": 10041,
+  "pokeapi_name": "gyarados-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10041.png"
+ },
+ "hawluchamega": {
+  "pokeapi_id": 10300,
+  "pokeapi_name": "hawlucha-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10300.png"
+ },
+ "heracrossmega": {
+  "pokeapi_id": 10047,
+  "pokeapi_name": "heracross-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10047.png"
+ },
+ "houndoommega": {
+  "pokeapi_id": 10048,
+  "pokeapi_name": "houndoom-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10048.png"
+ },
+ "lopunnymega": {
+  "pokeapi_id": 10088,
+  "pokeapi_name": "lopunny-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10088.png"
+ },
+ "lucariomega": {
+  "pokeapi_id": 10059,
+  "pokeapi_name": "lucario-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10059.png"
+ },
+ "luxray": {
+  "pokeapi_id": 405,
+  "pokeapi_name": "luxray",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/405.png"
+ },
+ "malamarmega": {
+  "pokeapi_id": 10297,
+  "pokeapi_name": "malamar-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10297.png"
+ },
+ "manectricmega": {
+  "pokeapi_id": 10055,
+  "pokeapi_name": "manectric-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10055.png"
+ },
+ "medichammega": {
+  "pokeapi_id": 10054,
+  "pokeapi_name": "medicham-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10054.png"
+ },
+ "meowsticmmega": {
+  "pokeapi_id": 10314,
+  "pokeapi_name": "meowstic-male-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10314.png"
+ },
+ "pangoro": {
+  "pokeapi_id": 675,
+  "pokeapi_name": "pangoro",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/675.png"
+ },
+ "pikachu": {
+  "pokeapi_id": 25,
+  "pokeapi_name": "pikachu",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/25.png"
+ },
+ "pinsirmega": {
+  "pokeapi_id": 10040,
+  "pokeapi_name": "pinsir-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10040.png"
+ },
+ "polteageist": {
+  "pokeapi_id": 855,
+  "pokeapi_name": "polteageist",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/855.png"
+ },
+ "rotomfan": {
+  "pokeapi_id": 10011,
+  "pokeapi_name": "rotom-fan",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10011.png"
+ },
+ "sableyemega": {
+  "pokeapi_id": 10066,
+  "pokeapi_name": "sableye-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10066.png"
+ },
+ "scolipedemega": {
+  "pokeapi_id": 10288,
+  "pokeapi_name": "scolipede-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10288.png"
+ },
+ "scraftymega": {
+  "pokeapi_id": 10289,
+  "pokeapi_name": "scrafty-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10289.png"
+ },
+ "skarmorymega": {
+  "pokeapi_id": 10284,
+  "pokeapi_name": "skarmory-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10284.png"
+ },
+ "stunfisk": {
+  "pokeapi_id": 618,
+  "pokeapi_name": "stunfisk",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/618.png"
+ },
+ "taurospaldeablaze": {
+  "pokeapi_id": 10251,
+  "pokeapi_name": "tauros-paldea-blaze-breed",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10251.png"
+ },
+ "typhlosion": {
+  "pokeapi_id": 157,
+  "pokeapi_name": "typhlosion",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/157.png"
+ },
+ "venusaurmega": {
+  "pokeapi_id": 10033,
+  "pokeapi_name": "venusaur-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10033.png"
+ },
+ "victreebelmega": {
+  "pokeapi_id": 10279,
+  "pokeapi_name": "victreebel-mega",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/10279.png"
+ },
+ "zoroark": {
+  "pokeapi_id": 571,
+  "pokeapi_name": "zoroark",
+  "url": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/571.png"
+ }
+}
