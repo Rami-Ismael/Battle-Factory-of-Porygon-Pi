@@ -13,14 +13,12 @@ Key contract invariants (`code/docs/ettin-encoder-diffusion.md`):
     seed independent of batch size so `patience=3` early stopping tracks genuine plateau without
     `1/t` Monte Carlo spikes.
 """
-from __future__ import annotations
-
 import hashlib
 import sys
 from collections.abc import Sequence
 from pydantic import BaseModel, ConfigDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
 import torch
@@ -160,11 +158,11 @@ class EttinBatch(BaseModel):
     def is_pinned(self) -> bool:
         return bool(self.input_ids.is_pinned())
 
-    def pin_memory(self) -> EttinBatch:
+    def pin_memory(self) -> Self:
         """Pin host batch tensors for asynchronous non-blocking CUDA transfers (no-op without CUDA)."""
         if self.input_ids.device.type != 'cpu' or not torch.cuda.is_available():
             return self
-        return EttinBatch(
+        return type(self)(
             input_ids=self.input_ids.pin_memory(),
             labels=self.labels.pin_memory(),
             attention_mask=self.attention_mask.pin_memory(),
@@ -172,9 +170,9 @@ class EttinBatch(BaseModel):
             all_unpadded=self.all_unpadded,
         )
 
-    def to(self, device: str | torch.device, *, non_blocking: bool = False) -> EttinBatch:
+    def to(self, device: str | torch.device, *, non_blocking: bool = False) -> Self:
         nb = bool(non_blocking)
-        return EttinBatch(
+        return type(self)(
             input_ids=self.input_ids.to(device, non_blocking=nb),
             labels=self.labels.to(device, non_blocking=nb),
             attention_mask=self.attention_mask.to(device, non_blocking=nb),
@@ -189,9 +187,9 @@ class EttinBatch(BaseModel):
         *,
         device: str | torch.device | None = None,
         non_blocking: bool = False,
-    ) -> EttinBatch:
+    ) -> Self:
         """Return rows `[start:end]` of this batch, optionally moved to `device`."""
-        sliced = EttinBatch(
+        sliced = type(self)(
             input_ids=self.input_ids[start:end],
             labels=self.labels[start:end],
             attention_mask=self.attention_mask[start:end],

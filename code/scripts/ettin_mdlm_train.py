@@ -11,8 +11,6 @@ Autocast split: `--amp-bf16` always governs evaluation of the EMA model (validat
 constraint probes; float32 except in the unsafe `bf16_full` diagnostic, whose EMA is bfloat16). With `--weights-mode fp32` it also governs the training forward; bf16 weight modes train
 without autocast on native bfloat16 weights.
 """
-from __future__ import annotations
-
 import argparse
 import contextlib
 import copy

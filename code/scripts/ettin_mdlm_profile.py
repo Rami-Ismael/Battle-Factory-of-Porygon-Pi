@@ -16,8 +16,6 @@ training or sampling semantics. Produces:
 baseline and `#620`'s unsafe bf16 arm, with an optimizer-time split and a copy-op table per arm
 (`weights_mode_sweep` in the receipt, `traces/weights_mode_<arm>_trace.json`).
 """
-from __future__ import annotations
-
 import argparse
 import cProfile
 import contextlib
@@ -32,7 +30,7 @@ import time
 from collections.abc import Callable, Sequence
 from pydantic import BaseModel, ConfigDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
 import torch
@@ -135,7 +133,7 @@ class ProfileConfig(BaseModel):
     smoke: bool = False
     seed: int = 0
 
-    def with_updates(self, **updates: Any) -> ProfileConfig:
+    def with_updates(self, **updates: Any) -> Self:
         """Return a new validated `ProfileConfig` with `updates` applied."""
         return type(self).model_validate({**self.model_dump(), **updates})
 
@@ -1193,7 +1191,7 @@ class UnsafeBf16Reference(BaseModel):
     mode: str = UNSAFE_BF16_REFERENCE_MODE
 
     @classmethod
-    def build(cls, model: torch.nn.Module, *, lr: float, weight_decay: float, beta2: float) -> UnsafeBf16Reference:
+    def build(cls, model: torch.nn.Module, *, lr: float, weight_decay: float, beta2: float) -> Self:
         """Cast `model` to bf16 in place and build the bf16 AdamW over it."""
         model.to(dtype=torch.bfloat16)
         optimizer = etrain.build_optimizer(model, lr=lr, weight_decay=weight_decay, beta2=beta2)

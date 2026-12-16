@@ -15,8 +15,6 @@
        1 shared tied union-vocabulary `Embedding(1253, 256)` / `Linear(256, 1253)` (`322,021` vocab
        params, `5,219,557` total).
 """
-from __future__ import annotations
-
 import math
 from typing import Any
 

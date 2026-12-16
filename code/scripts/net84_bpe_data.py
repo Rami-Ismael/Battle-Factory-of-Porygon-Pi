@@ -17,8 +17,6 @@ Key design invariants (issue #566 locked decisions, 2026-12-04):
     validator, 17-rule `inplace_prompt_grid.RULES` breakdown, training-copy detection, and
     effective species count across atomic and BPE arms.
 """
-from __future__ import annotations
-
 import math
 import sys
 from collections import Counter

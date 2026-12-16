@@ -17,8 +17,6 @@ explicit `t` and win-rate `w` conditioning), `lossdata84_foul_play_ridge_214k.np
 `EMA = 0.999`, `bfloat16` autocast on CUDA, matched `global_batch = 256`, early stopping (`patience=3,
 threshold=0, cap=80`), seed `0`, and per-epoch 1-token/pass guided + unguided legality logging.
 """
-from __future__ import annotations
-
 import argparse
 import contextlib
 import copy
@@ -31,7 +29,7 @@ import time
 from collections.abc import Callable, Sequence
 from pydantic import BaseModel, ConfigDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
 import torch
@@ -182,7 +180,7 @@ class RunConfig(BaseModel):
     def effective_run_name(self) -> str:
         return self.run_name.strip() or self.arm
 
-    def with_updates(self, **updates: Any) -> RunConfig:
+    def with_updates(self, **updates: Any) -> Self:
         """Return a new validated `RunConfig` with `updates` applied."""
         return type(self).model_validate({**self.model_dump(), **updates})
 

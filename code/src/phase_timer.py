@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import time
 from collections.abc import Iterator, Sequence
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 import torch
 
@@ -23,12 +23,14 @@ def sync_device(device: torch.device) -> None:
         torch.mps.synchronize()
 
 
+@runtime_checkable
 class PhaseTimer(Protocol):
     """Minimal single-operation timing protocol injected at module seams."""
 
     def span(self, name: str) -> contextlib.AbstractContextManager[None]: ...
 
 
+@runtime_checkable
 class TotalsPhaseTimer(PhaseTimer, Protocol):
     """`PhaseTimer` that exposes accumulated per-phase millisecond totals."""
 

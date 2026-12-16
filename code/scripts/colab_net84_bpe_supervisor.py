@@ -162,7 +162,7 @@ Path('/content/outputs').mkdir(parents=True, exist_ok=True)
 if subprocess.run(['which', 'node'], capture_output=True).returncode != 0:
     subprocess.run(['apt-get', 'update', '-qq'], check=True)
     subprocess.run(['apt-get', 'install', '-y', '-qq', 'nodejs'], check=True)
-subprocess.run(['/usr/bin/python3', '-m', 'pip', 'install', '-q', 'transformers==4.57.3', 'wandb'], check=True)
+subprocess.run(['/usr/bin/python3', '-m', 'pip', 'install', '-q', 'transformers==4.57.3', 'jaxtyping>=0.3.11', 'beartype>=0.23', 'wandb'], check=True)
 print('UNPACK_OK', flush=True)
 """
         r2 = vm.exec_python(unpack_code, remote_timeout=300, timeout=360, check=True)

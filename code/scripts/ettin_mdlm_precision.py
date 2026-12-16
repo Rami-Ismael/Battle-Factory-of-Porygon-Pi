@@ -51,8 +51,6 @@ Kernel launches per optimizer step (expected on CUDA, not measured here; `fp32` 
 - `bf16_nearest` about 17: `bf16_sr` without the five stochastic-rounding kernels; the scatter to params rounds.
 - `bf16_full` about 8, as `fp32`: the same kernels on bf16 tensors, so about half of `fp32`'s memory traffic.
 """
-from __future__ import annotations
-
 import copy
 import math
 from collections.abc import Mapping, Sequence

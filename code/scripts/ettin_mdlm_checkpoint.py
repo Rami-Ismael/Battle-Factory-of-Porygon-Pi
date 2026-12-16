@@ -10,8 +10,6 @@ Owns one audited path for:
     with read-only backward compatibility for legacy Ettin checkpoints (`#504`, `#547`, `#559`).
   - NaN-safe atomic JSON writes, atomic torch saves, and git/bundle provenance lookup.
 """
-from __future__ import annotations
-
 import hashlib
 import json
 import math

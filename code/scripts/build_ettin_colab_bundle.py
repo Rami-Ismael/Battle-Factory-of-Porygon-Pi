@@ -310,7 +310,7 @@ os.environ['WANDB_DIR'] = str(OUT_DRIVE / 'wandb')
 os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')
 
 # Keep Colab's preinstalled CUDA PyTorch; pin transformers==5.27.0 to match audited ModernBERT version
-subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'transformers==5.27.0', 'wandb'])
+subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'transformers==5.27.0', 'jaxtyping>=0.3.11', 'beartype>=0.23', 'wandb'])
 
 # Weights & Biases key from Colab Secrets (falls back to persistent offline dir on Drive)
 try:
