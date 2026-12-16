@@ -35,8 +35,7 @@
         "model_id": "liquid/d1.3-ultra",
         "provider_tag": "liquid",
         "price_per_million_input": 0.042,
-        "advertised_context": 65536,
-        "max_probe_tokens": null
+        "advertised_context": 65536
       },
       "utc_time": "2026-12-15T16:47:12Z",
       "returned_model": "liquid/d1.3-ultra-20261130",
@@ -841,8 +840,7 @@
         "model_id": "baseten/mammoth-1",
         "provider_tag": "baseten",
         "price_per_million_input": 0.1,
-        "advertised_context": 16384,
-        "max_probe_tokens": null
+        "advertised_context": 16384
       },
       "utc_time": "2026-12-15T16:47:21Z",
       "returned_model": "baseten/mammoth-1-20261021",
@@ -1514,8 +1512,7 @@
         "model_id": "cloudflare/clef",
         "provider_tag": "cloudflare",
         "price_per_million_input": 0.24,
-        "advertised_context": 65536,
-        "max_probe_tokens": null
+        "advertised_context": 65536
       },
       "utc_time": "2026-12-15T16:47:57Z",
       "returned_model": "cloudflare/clef",
@@ -2326,8 +2323,7 @@
         "model_id": "openai/gpt-6-luna-decisions",
         "provider_tag": "openai",
         "price_per_million_input": 0.1,
-        "advertised_context": 1050000,
-        "max_probe_tokens": null
+        "advertised_context": 1050000
       },
       "utc_time": "2026-12-15T16:48:10Z",
       "returned_model": "openai/gpt-6-luna-decisions-20261006",
@@ -3341,8 +3337,7 @@
         "model_id": "google/gemini-decision-1",
         "provider_tag": "google-ai-studio",
         "price_per_million_input": 0.1,
-        "advertised_context": 262144,
-        "max_probe_tokens": null
+        "advertised_context": 262144
       },
       "utc_time": "2026-12-15T16:48:21Z",
       "returned_model": "google/gemini-decision-1-20261111",
@@ -4168,8 +4163,7 @@
         "model_id": "microsoft/microsoft-decision-1.1",
         "provider_tag": "azure",
         "price_per_million_input": 0.042,
-        "advertised_context": 32768,
-        "max_probe_tokens": null
+        "advertised_context": 32768
       },
       "utc_time": "2026-12-15T16:48:29Z",
       "returned_model": "microsoft/microsoft-decision-1.1-20261117",
@@ -4859,8 +4853,7 @@
         "model_id": "typesafe/jev-1.14",
         "provider_tag": "typesafe",
         "price_per_million_input": 0.042,
-        "advertised_context": 262144,
-        "max_probe_tokens": null
+        "advertised_context": 262144
       },
       "utc_time": "2026-12-15T16:48:36Z",
       "returned_model": "typesafe/jev-1.14-20261014",
@@ -5746,8 +5739,7 @@
         "model_id": "perplexity/pplx-decider-v1.2",
         "provider_tag": "perplexity",
         "price_per_million_input": 0.02,
-        "advertised_context": 262144,
-        "max_probe_tokens": null
+        "advertised_context": 262144
       },
       "utc_time": "2026-12-15T16:46:22Z",
       "returned_model": "perplexity/pplx-decider-v1.2-20261016",
@@ -6555,8 +6547,7 @@
         "model_id": "jev-1.14.0",
         "provider_tag": "typesafe",
         "price_per_million_input": 0.042,
-        "advertised_context": 32768,
-        "max_probe_tokens": null
+        "advertised_context": 32768
       },
       "utc_time": "2026-12-15T16:48:40Z",
       "returned_model": "jev-1.14.0",

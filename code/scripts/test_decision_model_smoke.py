@@ -235,6 +235,13 @@ class BoundarySearchTest(unittest.TestCase):
         assert res.max_accepted_tokens is not None
         self.assertGreaterEqual(res.max_accepted_tokens, 31_000)
 
+    def test_saved_artifact_validates_against_pydantic_schema(self):
+        from pathlib import Path
+        artifact_path = Path(__file__).resolve().parents[2] / 'artifacts/decision-model-smoke-682/results.json'
+        artifact = S.SmokeRunArtifact.model_validate_json(artifact_path.read_text(encoding='utf-8'))
+        self.assertEqual(len(artifact.reports), 9)
+        self.assertAlmostEqual(artifact.openrouter_billed_usd or 0.0, 0.549703, places=6)
+
 
 if __name__ == '__main__':
     unittest.main()

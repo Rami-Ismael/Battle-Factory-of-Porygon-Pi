@@ -1,27 +1,32 @@
 """Build an Excalidraw diagram summarizing the #682 eight-model smoke test results.
 
-Reads `artifacts/decision-model-smoke-682/results.json` and renders an editable
-`.excalidraw` scene plus light and dark 2x Retina PNGs via `code/src/excalidraw_table.py`.
+Validates `artifacts/decision-model-smoke-682/results.json` against `SmokeRunArtifact`
+and renders an editable `.excalidraw` scene plus light and dark 2x Retina PNGs via
+`code/src/excalidraw_table.py`.
 
 Run:
-    uv run --with websockets code/scripts/build_decision_smoke_excalidraw682.py
+    uv run --with websockets --with pydantic code/scripts/build_decision_smoke_excalidraw682.py
 """
 from __future__ import annotations
 
 import argparse
-import json
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
+
+from pydantic import BaseModel, ConfigDict
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _CODE_DIR = _SCRIPTS_DIR.parent
 _SRC_DIR = _CODE_DIR / 'src'
 _REPO_ROOT = _CODE_DIR.parent
-if str(_SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(_SRC_DIR))
+for _p in (_SRC_DIR, _SCRIPTS_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
+import decision_model_smoke as smoke
 import excalidraw_table as excal
 
 # Verified Excalidraw v0.18.0 bundled font IDs (#699)
@@ -51,6 +56,18 @@ PALETTE: dict[str, dict[str, str]] = {
 MARGIN_X = 24
 MARGIN_Y = 24
 CANVAS_W = 1712
+TOKEN_NUM_RE = re.compile(r'(?:has\s+|requires\s+|processed_input_tokens":\s*|input token count:\s*)(\d{4,7})')
+
+
+class RowSummary(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
+    tone: str
+    max_tokens: int
+    baseline_tokens: int | None
+    baseline_fits: bool
+    reject_note: str
+    baseline_note: str
 
 
 class SceneBuilder:
@@ -110,6 +127,23 @@ class SceneBuilder:
                 'verticalAlign': vertical_align,
             }
         self.elements.append(el)
+        return eid
+
+    def diamond(self, cx: float, cy: float, size: float, *, fill: str, stroke: str) -> str:
+        eid = self._id('d')
+        self.elements.append({
+            'type': 'diamond',
+            'id': eid,
+            'x': round(cx - size / 2),
+            'y': round(cy - size / 2),
+            'width': round(size),
+            'height': round(size),
+            'strokeColor': stroke,
+            'backgroundColor': fill,
+            'fillStyle': 'solid',
+            'strokeWidth': 1.8,
+            'roughness': 0,
+        })
         return eid
 
     def text_box(
@@ -182,7 +216,71 @@ class SceneBuilder:
         return eid
 
 
-def _draw_header(sb: SceneBuilder, data: dict[str, Any]) -> float:
+def _extract_tokens_from_error(msg: str | None) -> int | None:
+    if not msg:
+        return None
+    m = TOKEN_NUM_RE.search(msg)
+    return int(m.group(1)) if m else None
+
+
+def _summarize_row(rep: smoke.ModelSmokeReport) -> RowSummary:
+    ctx = rep.context_result
+    max_tok = ctx.max_accepted_tokens or 0
+    first_bad = next((p for p in ctx.probes if not p.ok), None)
+    status = first_bad.status_code if first_bad else None
+    err_tok = _extract_tokens_from_error(ctx.first_rejected_error)
+    tok_text = f'{err_tok:,}' if err_tok else (f'~{ctx.first_rejected_est_tokens:,}' if ctx.first_rejected_est_tokens else '?')
+    suffix = ''
+    if rep.spec.model_id == 'microsoft/microsoft-decision-1.1':
+        suffix = ' (cap 32,767; retention unverified)'
+    elif rep.spec.model_id == 'baseten/mammoth-1':
+        suffix = ' (16,000-token ceiling)'
+    elif rep.spec.model_id == 'cloudflare/clef':
+        suffix = ' (65,529-token ceiling)'
+    elif rep.spec.model_id == 'openai/gpt-6-luna-decisions':
+        suffix = ' (below 1.05M card)'
+    elif rep.typesafe_header_mode == 'default_32k_no_long_context_header':
+        suffix = ' (default 32k mode)'
+    elif rep.typesafe_header_mode == 'openrouter_managed_262k_long_context':
+        suffix = ' (262k long-context mode)'
+    reject_note = f'HTTP {status} at {tok_text} tokens{suffix}'
+
+    jev = rep.jev_longest_outcome
+    san = rep.jev_longest_sanitized_key_outcome
+    if san is not None and san.ok:
+        base_tok = san.input_tokens
+        return RowSummary(
+            tone='amber',
+            max_tokens=max_tok,
+            baseline_tokens=base_tok,
+            baseline_fits=True,
+            reject_note=reject_note,
+            baseline_note=f'raw key HTTP 400 -> team_5_species PASS ({base_tok:,} tokens)',
+        )
+    if jev is not None and jev.ok:
+        base_tok = jev.input_tokens
+        return RowSummary(
+            tone='teal',
+            max_tokens=max_tok,
+            baseline_tokens=base_tok,
+            baseline_fits=True,
+            reject_note=reject_note,
+            baseline_note=f'PASS ({base_tok:,} tokens)',
+        )
+    base_tok = _extract_tokens_from_error(jev.error_message if jev else None)
+    st = jev.status_code if jev else None
+    tok_label = f'{base_tok:,} tokens' if base_tok else 'over limit'
+    return RowSummary(
+        tone='red',
+        max_tokens=max_tok,
+        baseline_tokens=base_tok,
+        baseline_fits=False,
+        reject_note=reject_note,
+        baseline_note=f'FAIL HTTP {st} ({tok_label} > context ceiling)',
+    )
+
+
+def _draw_header(sb: SceneBuilder, artifact: smoke.SmokeRunArtifact) -> float:
     y = MARGIN_Y
     h = 92
     sb.rect(MARGIN_X, y, CANVAS_W, h, fill=HEADER_BG, stroke=HEADER_BG, stroke_width=1.5)
@@ -196,12 +294,10 @@ def _draw_header(sb: SceneBuilder, data: dict[str, Any]) -> float:
         'All 8 benchmark roster models on OpenRouter POST /api/v1/decisions + Native TypeSafe Jev · Measured 2026-12-15 UTC',
         font_size=15, font_family=FONT_BODY, color='#dee2e6', align='left', valign='middle',
     )
-    total = data['total_estimated_usd']
-    cap = data['cap_usd']
     sb.rect(
         MARGIN_X + CANVAS_W - 320, y + 18, 296, 56,
         fill=PALETTE['green']['mid'], stroke=PALETTE['green']['accent'], stroke_width=2.0,
-        label=f'Spend: ${total:.4f} / ${cap:.2f} cap\nAll 8 models measured end-to-end',
+        label=f'Spend: ${artifact.total_estimated_usd:.4f} / ${artifact.cap_usd:.2f} cap\nAll 8 models measured end-to-end',
         font_size=14, font_family=FONT_CODE, text_color=PALETTE['green']['deep'],
     )
     return y + h + 20
@@ -218,7 +314,7 @@ def _draw_journey_strip(sb: SceneBuilder, y: float) -> float:
     steps = [
         (
             '1. Starting State ($0 Cap)',
-            'Dec 12 cap left 7 of 8 models\nunmeasured; only Clef HF demo\n& Mammoth validator ran.\nKeychain openrouter key -> 401.',
+            'Dec 12 cap left 7 of 8 models\nunmeasured; only Clef Hugging Face\ndemo & Mammoth validator ran.\nSaved OpenRouter key rejected (401).',
             'amber',
         ),
         (
@@ -228,7 +324,7 @@ def _draw_journey_strip(sb: SceneBuilder, y: float) -> float:
         ),
         (
             '3. Live Boundary Sweep',
-            'Built SpendGuard CLI + 13 tests.\nProbed 2..256 options, 48-team\nJev baseline, & 2-point linear\ncontext bisection + tail marker.',
+            'Built budget-capped smoke CLI &\n13 unit tests. Probed 2..256 options,\n48-team Jev baseline, & 2-point\nlinear context bisection.',
             'blue',
         ),
         (
@@ -259,45 +355,6 @@ def _draw_journey_strip(sb: SceneBuilder, y: float) -> float:
     return y + h + 20
 
 
-def _bar_tone(rep: dict[str, Any]) -> tuple[str, str]:
-    mid = rep['spec']['model_id']
-    if mid in ('baseten/mammoth-1', 'microsoft/microsoft-decision-1.1'):
-        return 'red', 'FAIL baseline'
-    if mid == 'google/gemini-decision-1':
-        return 'amber', 'KEY FIX -> Pass'
-    return 'teal', 'PASS baseline'
-
-
-def _jev_status_text(rep: dict[str, Any]) -> str:
-    mid = rep['spec']['model_id']
-    jev = rep.get('jev_longest_outcome') or {}
-    if mid == 'google/gemini-decision-1':
-        san = rep.get('jev_longest_sanitized_key_outcome') or {}
-        tok = san.get('input_tokens')
-        return f'raw key 400 -> team_5_species PASS ({tok:,} tokens)'
-    if jev.get('ok'):
-        return f'PASS ({jev["input_tokens"]:,} tokens)'
-    if mid == 'baseten/mammoth-1':
-        return 'FAIL 422 (32,895 > max_len 16,000)'
-    return 'FAIL 413 (49,470 > 32,767 tokens)'
-
-
-def _ctx_reject_short(rep: dict[str, Any]) -> str:
-    mid = rep['spec']['model_id']
-    labels = {
-        'openai/gpt-6-luna-decisions': '400 at ~937k (limit < 1.05M)',
-        'google/gemini-decision-1': '400 at 265,484 (> 262,144)',
-        'typesafe/jev-1.14': '400 at ~264k (262k mode)',
-        'perplexity/pplx-decider-v1.2': '400 at 262,565 (> 262,144)',
-        'liquid/d1.3-ultra': '422 at ~66.6k (> 65,536)',
-        'cloudflare/clef': '422 at 66,439 (> 65,529)',
-        'jev-1.14.0': '400 at ~33.3k (32k default)',
-        'microsoft/microsoft-decision-1.1': '413 at 33,010 (> 32,767; retention unverified)',
-        'baseten/mammoth-1': '422 at 16,432 (> 16,000)',
-    }
-    return labels[mid]
-
-
 def _log_x(tokens: int, bar_x: float, bar_w: float) -> float:
     lo = math.log10(8_000)
     hi = math.log10(1_200_000)
@@ -305,14 +362,81 @@ def _log_x(tokens: int, bar_x: float, bar_w: float) -> float:
     return bar_x + frac * bar_w
 
 
-def _draw_context_panel(sb: SceneBuilder, y: float, reports: list[dict[str, Any]]) -> float:
-    ordered = sorted(
-        reports,
-        key=lambda r: r['context_result']['max_accepted_tokens'] or 0,
-        reverse=True,
+def _draw_context_row(
+    sb: SceneBuilder,
+    rep: smoke.ModelSmokeReport,
+    summary: RowSummary,
+    ry: float,
+    name_x: float,
+    bar_x: float,
+    bar_w: float,
+    meta_x: float,
+    meta_w: float,
+) -> None:
+    pal = PALETTE[summary.tone]
+    sb.text_box(name_x, ry + 5, 310, 20, rep.spec.name, font_size=14, font_family=FONT_BODY, color=INK, valign='middle')
+    sb.text_box(
+        name_x, ry + 25, 310, 18,
+        rep.returned_model or rep.spec.model_id,
+        font_size=11, font_family=FONT_CODE, color=CAPTION, valign='middle',
     )
+
+    end_x = _log_x(summary.max_tokens, bar_x, bar_w)
+    bw = max(24.0, end_x - bar_x)
+    bx = _log_x(summary.baseline_tokens, bar_x, bar_w) if summary.baseline_tokens is not None else None
+    diamond_near_right = summary.baseline_fits and bx is not None and (end_x - bx) < 135
+    if bw >= 150 and not diamond_near_right:
+        bar_label: str | None = f'{summary.max_tokens:,} tokens'
+    elif not summary.baseline_fits and bw < 150:
+        bar_label = f'{summary.max_tokens:,}'
+    else:
+        bar_label = None
+    sb.rect(
+        bar_x, ry + 11, bw, 26,
+        fill=pal['mid'], stroke=pal['accent'], stroke_width=1.8,
+        label=bar_label, font_size=12, font_family=FONT_CODE, text_color=pal['deep'],
+        text_align='center' if (not summary.baseline_fits and bw < 150) else 'right',
+        vertical_align='middle',
+    )
+    if bar_label is None:
+        sb.rect(
+            bar_x + bw + 8, ry + 13, 118, 22,
+            fill=PAPER, stroke='transparent', stroke_width=0, roundness=False,
+            label=f'{summary.max_tokens:,} tokens',
+            font_size=11, font_family=FONT_CODE, text_color=pal['deep'], text_align='left', vertical_align='middle',
+        )
+
+    if bx is not None and summary.baseline_tokens is not None:
+        if not summary.baseline_fits:
+            sb.line(end_x + 2, ry + 24, bx - 7, ry + 24, color=PALETTE['red']['accent'], stroke_width=2.0, stroke_style='dashed')
+            sb.diamond(bx, ry + 24, 14, fill=PALETTE['red']['accent'], stroke=PALETTE['red']['deep'])
+            sb.rect(
+                bx + 10, ry + 14, 110, 20,
+                fill=PALETTE['red']['tint'], stroke=PALETTE['red']['accent'], stroke_width=1.0,
+                label=f'{summary.baseline_tokens:,} needed',
+                font_size=10, font_family=FONT_CODE, text_color=PALETTE['red']['deep'],
+            )
+        else:
+            sb.diamond(bx, ry + 24, 12, fill=PAPER, stroke=PALETTE['red']['accent'])
+
+    opts_ok = rep.option_result.max_accepted_options
+    opts_rej = rep.option_result.first_rejected_options
+    sb.text_box(
+        meta_x, ry + 5, meta_w, 19,
+        f'Options {opts_ok}/{opts_rej} · {summary.reject_note}',
+        font_size=12, font_family=FONT_CODE, color=INK, valign='middle',
+    )
+    sb.text_box(
+        meta_x, ry + 25, meta_w, 18,
+        f'Jev 48-team: {summary.baseline_note} · ${rep.total_cost_usd:.4f}',
+        font_size=12, font_family=FONT_BODY, color=pal['deep'], valign='middle',
+    )
+
+
+def _draw_context_panel(sb: SceneBuilder, y: float, reports: list[smoke.ModelSmokeReport]) -> float:
+    ordered = sorted(reports, key=lambda r: r.context_result.max_accepted_tokens or 0, reverse=True)
     row_h = 48
-    top_pad = 96
+    top_pad = 92
     bot_pad = 36
     h = top_pad + len(ordered) * row_h + bot_pad
     sb.rect(MARGIN_X, y, CANVAS_W, h, fill=PAPER, stroke=BORDER, stroke_width=1.5)
@@ -322,9 +446,24 @@ def _draw_context_panel(sb: SceneBuilder, y: float, reports: list[dict[str, Any]
         font_size=16, font_family=FONT_BODY, color=INK, align='left', valign='middle',
     )
     sb.text_box(
-        MARGIN_X + 20, y + 38, 1280, 22,
+        MARGIN_X + 20, y + 38, 1380, 22,
         'Every hosted route returned calibrated probabilities and explicit HTTP 400, 413, or 422 errors past its limit (zero silent truncation).',
         font_size=13, font_family=FONT_BODY, color=MUTED, align='left', valign='middle',
+    )
+    # Legend for per-row baseline diamond marker
+    leg_x = MARGIN_X + 340
+    leg_y = y + 64
+    sb.diamond(leg_x + 8, leg_y + 10, 12, fill=PAPER, stroke=PALETTE['red']['accent'])
+    sb.text_box(
+        leg_x + 22, leg_y, 330, 20,
+        '48-team baseline fits inside this model\'s window',
+        font_size=12, font_family=FONT_BODY, color=INK, align='left', valign='middle',
+    )
+    sb.diamond(leg_x + 368, leg_y + 10, 12, fill=PALETTE['red']['accent'], stroke=PALETTE['red']['deep'])
+    sb.text_box(
+        leg_x + 382, leg_y, 380, 20,
+        '48-team baseline exceeds this model\'s ceiling (rejected)',
+        font_size=12, font_family=FONT_BODY, color=PALETTE['red']['deep'], align='left', valign='middle',
     )
 
     name_x = MARGIN_X + 20
@@ -335,7 +474,6 @@ def _draw_context_panel(sb: SceneBuilder, y: float, reports: list[dict[str, Any]
     grid_top = y + top_pad
     grid_bot = grid_top + len(ordered) * row_h
 
-    # Alternating row backgrounds first so gridlines and bars render crisply on top
     for idx in range(len(ordered)):
         if idx % 2 == 1:
             sb.rect(
@@ -348,63 +486,8 @@ def _draw_context_panel(sb: SceneBuilder, y: float, reports: list[dict[str, Any]
         sb.line(tx, grid_top - 4, tx, grid_bot + 4, color=GRID_LINE, stroke_width=1.0, stroke_style='dashed')
         sb.text_box(tx - 28, grid_bot + 8, 56, 18, label, font_size=12, font_family=FONT_CODE, color=CAPTION, align='center')
 
-    jev_x = _log_x(30_680, bar_x, bar_w)
-    sb.rect(
-        jev_x - 104, y + 66, 208, 22,
-        fill=PALETTE['red']['tint'], stroke=PALETTE['red']['accent'], stroke_width=1.2,
-        label='Jev baseline (~30.7k tokens)',
-        font_size=11, font_family=FONT_CODE, text_color=PALETTE['red']['deep'],
-    )
-    sb.line(jev_x, grid_top - 6, jev_x, grid_bot + 4, color=PALETTE['red']['accent'], stroke_width=2.0, stroke_style='dashed')
-
     for idx, rep in enumerate(ordered):
-        ry = grid_top + idx * row_h
-        tone, _ = _bar_tone(rep)
-        pal = PALETTE[tone]
-        max_tok = rep['context_result']['max_accepted_tokens'] or 0
-        sb.text_box(
-            name_x, ry + 5, 310, 20,
-            rep['spec']['name'],
-            font_size=14, font_family=FONT_BODY, color=INK, align='left', valign='middle',
-        )
-        sb.text_box(
-            name_x, ry + 25, 310, 18,
-            rep['returned_model'] or rep['spec']['model_id'],
-            font_size=11, font_family=FONT_CODE, color=CAPTION, align='left', valign='middle',
-        )
-
-        end_x = _log_x(max_tok, bar_x, bar_w)
-        bw = max(24.0, end_x - bar_x)
-        bar_label = f'{max_tok:,} tokens' if bw >= 150 else None
-        sb.rect(
-            bar_x, ry + 11, bw, 26,
-            fill=pal['mid'], stroke=pal['accent'], stroke_width=1.8,
-            label=bar_label,
-            font_size=12, font_family=FONT_CODE, text_color=pal['deep'],
-            text_align='right', vertical_align='middle',
-        )
-        if bar_label is None:
-            sb.rect(
-                bar_x + bw + 8, ry + 13, 118, 22,
-                fill=PAPER, stroke='transparent', stroke_width=0, roundness=False,
-                label=f'{max_tok:,} tokens',
-                font_size=12, font_family=FONT_CODE, text_color=pal['deep'],
-                text_align='left', vertical_align='middle',
-            )
-
-        opts_ok = rep['option_result']['max_accepted_options']
-        opts_rej = rep['option_result']['first_rejected_options']
-        cost = rep['total_cost_usd']
-        detail_line1 = f'Options {opts_ok}/{opts_rej} · {_ctx_reject_short(rep)}'
-        detail_line2 = f'Jev 48-team: {_jev_status_text(rep)} · ${cost:.4f}'
-        sb.text_box(
-            meta_x, ry + 5, meta_w, 19,
-            detail_line1, font_size=12, font_family=FONT_CODE, color=INK, align='left', valign='middle',
-        )
-        sb.text_box(
-            meta_x, ry + 25, meta_w, 18,
-            detail_line2, font_size=12, font_family=FONT_BODY, color=pal['deep'], align='left', valign='middle',
-        )
+        _draw_context_row(sb, rep, _summarize_row(rep), grid_top + idx * row_h, name_x, bar_x, bar_w, meta_x, meta_w)
 
     return y + h + 20
 
@@ -413,7 +496,7 @@ def _draw_takeaways(sb: SceneBuilder, y: float) -> float:
     cards = [
         (
             '1. Decisions API Wins',
-            'Chat Completions returned HTTP 400.\nPOST /api/v1/decisions reaches all\n8 models WITH calibrated probabilities\nand exact usage.cost.',
+            'Chat Completions returned HTTP 400\non both models tested. OpenRouter\nPOST /api/v1/decisions reaches all\n8 with probabilities & billed cost.',
             'teal',
         ),
         (
@@ -423,7 +506,7 @@ def _draw_takeaways(sb: SceneBuilder, y: float) -> float:
         ),
         (
             '3. Two Reject Baseline',
-            'Mammoth 1 (max_len 16,000, took\n32,895) & Microsoft 1.1 (32,767 cap,\nJSON expanded to 49,470 tokens)\nreject the 48-team baseline.',
+            'Mammoth 1 (16,000-token ceiling,\ntook 32,895) & Microsoft 1.1\n(32,767 cap, JSON bloated to\n49,470 tokens) reject baseline.',
             'red',
         ),
         (
@@ -433,7 +516,7 @@ def _draw_takeaways(sb: SceneBuilder, y: float) -> float:
         ),
         (
             '5. Card vs Reality Gaps',
-            'GPT-6 Luna capped ~920k (not\n1.05M) but took 2.77 MB string;\nClef Workers AI hard-fails at\n65,529 (unlike 16k HF demo).',
+            'GPT-6 Luna failed at ~937k\n(910.6k accepted; below 1.05M card);\nClef Workers AI hard-fails at\n65,529 (unlike 16k Hugging Face demo).',
             'violet',
         ),
     ]
@@ -457,15 +540,15 @@ def _draw_takeaways(sb: SceneBuilder, y: float) -> float:
     return y + h + 16
 
 
-def build_skeleton(data: dict[str, Any]) -> list[dict[str, Any]]:
+def build_skeleton(artifact: smoke.SmokeRunArtifact) -> list[dict[str, Any]]:
     sb = SceneBuilder()
-    y = _draw_header(sb, data)
+    y = _draw_header(sb, artifact)
     y = _draw_journey_strip(sb, y)
-    y = _draw_context_panel(sb, y, data['reports'])
+    y = _draw_context_panel(sb, y, artifact.reports)
     y = _draw_takeaways(sb, y)
     sb.text_box(
         MARGIN_X, y, CANVAS_W, 24,
-        'Sources: artifacts/decision-model-smoke-682/results.json · research/decision-model-smoke-results.md · code/scripts/decision_model_smoke.py · Local vLLM/lm15 unverified (55 GB weights).',
+        'Sources: artifacts/decision-model-smoke-682/results.json · research/decision-model-smoke-results.md · Local serving (vLLM / DSPy lm15) unverified (55 GB weights).',
         font_size=12, font_family=FONT_CODE, color=CAPTION, align='center', valign='middle',
     )
     return sb.elements
@@ -486,14 +569,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         '--notes-copy',
         type=Path,
-        default=_REPO_ROOT / 'notes/Decision-model smoke limits — what happened.excalidraw',
+        default=None,
+        help='Optional path to also write an editable copy of the .excalidraw scene.',
     )
     parser.add_argument('--name', default='decision-model-smoke-682')
     parser.add_argument('--scale', type=int, default=2)
     args = parser.parse_args(argv)
 
-    data = json.loads(args.results.read_text(encoding='utf-8'))
-    skeleton = build_skeleton(data)
+    artifact = smoke.SmokeRunArtifact.model_validate_json(args.results.read_text(encoding='utf-8'))
+    skeleton = build_skeleton(artifact)
     written = excal.render_scene(skeleton, args.out_dir, args.name, scale=args.scale, background=True)
     if args.notes_copy and written:
         args.notes_copy.parent.mkdir(parents=True, exist_ok=True)

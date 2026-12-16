@@ -1,8 +1,9 @@
 """Measure each decision model's real context window and option limit with smoke calls.
 
-Probes decision models over OpenRouter's GA Decisions endpoint (`POST /api/v1/decisions`),
-native TypeSafe Jev (`POST /v1/system-one`), and OpenRouter Chat Completions (`lm15`
-compatibility check) while enforcing a strict pre-request spend cap.
+Probes decision models over OpenRouter's general-availability Decisions endpoint
+(`POST /api/v1/decisions`), native TypeSafe Jev (`POST /v1/systemone`), and OpenRouter
+Chat Completions (`POST /api/v1/chat/completions`) while enforcing a strict pre-request
+spend cap.
 """
 import argparse
 import hashlib
@@ -17,7 +18,7 @@ import urllib.request
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -173,25 +174,15 @@ def reconstruct_longest_jev_fixture(
         'asking_about': row['asking_about'],
     }
     criteria = {name: jev_species.species_text(name) for name in q_info['options']}
-    payload = {
-        'state': state,
-        'questions': {
-            q_key: {
-                'type': 'choice',
-                'instructions': q_info['instructions'],
-                'criteria': criteria,
-            }
-        },
-    }
-    canon = json.dumps(payload, sort_keys=True, ensure_ascii=False)
-    digest = hashlib.sha256(canon.encode('utf-8')).hexdigest()
-    return ChoiceProbe(
+    probe = ChoiceProbe(
         question_key=q_key,
         state=state,
         instructions=q_info['instructions'],
         criteria=criteria,
-        canonical_sha256=digest,
     )
+    canon = json.dumps(_build_choice_payload(probe), sort_keys=True, ensure_ascii=False)
+    digest = hashlib.sha256(canon.encode('utf-8')).hexdigest()
+    return probe.model_copy(update={'canonical_sha256': digest})
 
 
 def _check_probabilities(
@@ -256,11 +247,14 @@ def classify_error(status_code: int | None, message: str) -> str:
     return 'transport' if status_code is None else 'schema_or_other'
 
 
+RouteKind = Literal['openrouter_decisions', 'typesafe_native']
+
+
 class ModelSpec(BaseModel):
     model_config = ConfigDict(frozen=True, extra='forbid')
 
     name: str
-    route: str
+    route: RouteKind
     model_id: str
     provider_tag: str
     price_per_million_input: float
@@ -339,8 +333,25 @@ class ModelSmokeReport(BaseModel):
     returns_probabilities: bool | None = None
     option_result: OptionLimitResult
     jev_longest_outcome: ProbeOutcome | None = None
+    jev_longest_sanitized_key_outcome: ProbeOutcome | None = None
     context_result: ContextLimitResult
+    context_result_initial: ContextLimitResult | None = None
+    typesafe_header_mode: str | None = None
     total_cost_usd: float = 0.0
+
+
+class SmokeRunArtifact(BaseModel):
+    model_config = ConfigDict(frozen=True, extra='forbid')
+
+    utc_date: str
+    cap_usd: float
+    openrouter_billed_usd: float | None = None
+    typesafe_native_estimated_usd: float | None = None
+    total_estimated_usd: float
+    jev_fixture_sha256: str | None = None
+    chat_compat_checks: list[ChatCompatResult] = Field(default_factory=list)
+    client_metadata: dict[str, str] = Field(default_factory=dict)
+    reports: list[ModelSmokeReport] = Field(default_factory=list)
 
 
 class ProbeClient(Protocol):
@@ -858,6 +869,21 @@ def _parse_decision_response(
     )
 
 
+def _send_decision_http(
+    url: str,
+    api_key: str,
+    payload: dict[str, Any],
+    spec: ModelSpec,
+    probe: ChoiceProbe,
+    timeout_s: float,
+    default_provider: str | None = None,
+) -> ProbeOutcome:
+    headers = {'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'}
+    req_bytes = len(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+    status, body, raw, elapsed = _post_json(url, headers, payload, timeout_s)
+    return _parse_decision_response(spec, probe, status, body, raw, elapsed, req_bytes, default_provider)
+
+
 class OpenRouterDecisionsClient:
     """HTTP client for OpenRouter's general-availability Decisions endpoint (POST /api/v1/decisions)."""
 
@@ -871,10 +897,7 @@ class OpenRouterDecisionsClient:
             'provider': {'order': [spec.provider_tag], 'allow_fallbacks': False},
             **_build_choice_payload(probe),
         }
-        headers = {'Authorization': f'Bearer {self._api_key}', 'Content-Type': 'application/json'}
-        req_bytes = len(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
-        status, body, raw, elapsed = _post_json(OPENROUTER_DECISIONS_URL, headers, payload, self._timeout_s)
-        return _parse_decision_response(spec, probe, status, body, raw, elapsed, req_bytes)
+        return _send_decision_http(OPENROUTER_DECISIONS_URL, self._api_key, payload, spec, probe, self._timeout_s)
 
 
 class TypeSafeNativeClient:
@@ -886,10 +909,9 @@ class TypeSafeNativeClient:
 
     def send(self, spec: ModelSpec, probe: ChoiceProbe) -> ProbeOutcome:
         payload = {'model': spec.model_id, **_build_choice_payload(probe)}
-        headers = {'Authorization': f'Bearer {self._api_key}', 'Content-Type': 'application/json'}
-        req_bytes = len(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
-        status, body, raw, elapsed = _post_json(TYPESAFE_URL, headers, payload, self._timeout_s)
-        return _parse_decision_response(spec, probe, status, body, raw, elapsed, req_bytes, default_provider='TypeSafe')
+        return _send_decision_http(
+            TYPESAFE_URL, self._api_key, payload, spec, probe, self._timeout_s, default_provider='TypeSafe'
+        )
 
 
 def check_openrouter_chat_compat(
@@ -994,7 +1016,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     fixture = None if args.skip_jev_fixture else reconstruct_longest_jev_fixture()
     if fixture is not None and args.jev_question_key:
         fixture = fixture.model_copy(update={'question_key': args.jev_question_key})
-    reports: list[dict[str, Any]] = []
+    reports: list[ModelSmokeReport] = []
 
     for spec in _select_specs(args.models):
         model_cap = min(args.per_model_cap_usd, guard.remaining_usd)
@@ -1010,7 +1032,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             skip_context=args.skip_context,
         )
         guard.record_settled(model_guard.spent_usd)
-        reports.append(report.model_dump())
+        reports.append(report)
         print(
             f'{spec.name:32s} opts={report.option_result.max_accepted_options}/{report.option_result.first_rejected_options} '
             f'ctx={report.context_result.max_accepted_tokens} trunc={report.context_result.silent_truncation} '
@@ -1018,23 +1040,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             f'cost=${report.total_cost_usd:.4f} total=${guard.spent_usd:.4f}'
         )
 
-    compat = None
+    compat_checks: list[ChatCompatResult] = []
     if or_key and args.chat_compat_model:
         spec_match = next((s for s in DEFAULT_ROSTER if s.model_id == args.chat_compat_model), None)
         if spec_match:
-            compat = check_openrouter_chat_compat(or_key, spec_match, guard).model_dump()
-            print('chat_compat:', compat)
+            compat = check_openrouter_chat_compat(or_key, spec_match, guard)
+            compat_checks.append(compat)
+            print('chat_compat:', compat.model_dump())
 
-    out = {
-        'utc_time': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-        'cap_usd': args.cap_usd,
-        'total_spent_usd': round(guard.spent_usd, 6),
-        'jev_fixture_sha256': fixture.canonical_sha256 if fixture else None,
-        'reports': reports,
-        'chat_compat': compat,
-    }
+    artifact = SmokeRunArtifact(
+        utc_date=datetime.now(timezone.utc).strftime('%Y-%m-%d'),
+        cap_usd=args.cap_usd,
+        total_estimated_usd=round(guard.spent_usd, 6),
+        jev_fixture_sha256=fixture.canonical_sha256 if fixture else None,
+        chat_compat_checks=compat_checks,
+        client_metadata={
+            'adapter': 'decision_model_smoke.py (Python stdlib urllib.request; zero LiteLLM; no automatic retries)',
+            'openrouter_decisions_endpoint': OPENROUTER_DECISIONS_URL,
+            'openrouter_chat_endpoint': OPENROUTER_CHAT_URL,
+            'typesafe_native_endpoint': TYPESAFE_URL,
+            'provider_pinning': 'allow_fallbacks=False with pinned upstream provider tag',
+            'token_count_source': 'provider-reported usage.input_tokens on HTTP 200 responses',
+        },
+        reports=reports,
+    )
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
-    args.out_json.write_text(json.dumps(out, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    args.out_json.write_text(artifact.model_dump_json(indent=2) + '\n', encoding='utf-8')
     return 0
 
 
