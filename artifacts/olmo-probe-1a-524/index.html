@@ -1,0 +1,888 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Probe 1A: Pokémon paste bits per byte across 35 OLMo 2 and OLMo 3 snapshots</title>
+<meta name="description" content="How well 35 OLMo 2 and OLMo 3 checkpoints predict 750 Pokémon Showdown team pastes, in bits per byte, across pretraining and Stage 2 annealing.">
+<script>
+  // Theme before first paint: ?theme=light|dark wins, otherwise the system setting (dark when none is set).
+  (function () {
+    var t = new URLSearchParams(location.search).get("theme");
+    if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<style>
+  :root {
+    --paper: #0f172a; --surface: #1e293b; --surface-2: #172033; --ink: #f1f5f9; --ink-2: #cbd5e1; --muted: #94a3b8;
+    --rule: #334155; --rule-strong: #475569; --accent: #fbbf24; --focus: #60a5fa; --o3: #2dd4bf;
+    --invert-tint: rgba(45, 212, 191, 0.10); --chip-on: #f1f5f9; --chip-on-ink: #0f172a;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --paper: #ffffff; --surface: #f8fafc; --surface-2: #f1f5f9; --ink: #0f172a; --ink-2: #334155; --muted: #526176;
+      --rule: #e2e8f0; --rule-strong: #cbd5e1; --accent: #b45309; --focus: #2563eb; --o3: #0f766e;
+      --invert-tint: rgba(15, 118, 110, 0.08); --chip-on: #0f172a; --chip-on-ink: #ffffff; color-scheme: light;
+    }
+  }
+  :root[data-theme="light"] {
+    --paper: #ffffff; --surface: #f8fafc; --surface-2: #f1f5f9; --ink: #0f172a; --ink-2: #334155; --muted: #526176;
+    --rule: #e2e8f0; --rule-strong: #cbd5e1; --accent: #b45309; --focus: #2563eb; --o3: #0f766e;
+    --invert-tint: rgba(15, 118, 110, 0.08); --chip-on: #0f172a; --chip-on-ink: #ffffff; color-scheme: light;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 400 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+  code, .mono { font-family: var(--mono); font-size: max(0.86em, 11.5px); }
+  .page { max-width: 1160px; margin: 0 auto; padding: 0 20px; }
+  .topbar { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--paper) 92%, transparent); backdrop-filter: blur(6px); border-bottom: 1px solid var(--rule); }
+  .topbar .page { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 48px; }
+  .crumb { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .crumb strong { color: var(--ink); font-weight: 600; }
+  button { font: inherit; color: inherit; }
+  .theme-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer; }
+  .theme-btn:hover { border-color: var(--muted); }
+
+  .hero { padding: 36px 0 8px; }
+  .kicker { margin: 0 0 10px; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--o3); }
+  h1 { margin: 0; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.15; letter-spacing: -0.02em; font-weight: 700; max-width: 34ch; text-wrap: balance; }
+  .dek { margin: 14px 0 0; max-width: 70ch; color: var(--ink-2); font-size: 17px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin: 26px 0 0; }
+  .tile { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; }
+  .tile .t-label { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .tile .t-big { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; margin: 2px 0; }
+  .tile .t-sub { font-size: 14px; color: var(--ink-2); line-height: 1.45; }
+  .tile.o3 { border-left: 3px solid var(--o3); } .tile.anneal { border-left: 3px solid var(--accent); }
+
+  .exposure { margin: 18px 0 0; background: var(--surface-2); border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; }
+  .exposure h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  .exp-row { display: grid; grid-template-columns: 9.5em 1fr; gap: 4px 12px; align-items: center; font-size: 13px; margin-top: 8px; }
+  .exp-term { font-family: var(--mono); font-size: 12.5px; color: var(--ink); }
+  .exp-bars { display: grid; gap: 3px; min-width: 0; }
+  .exp-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .exp-bar i { display: block; height: 10px; border-radius: 3px; flex: none; min-width: 2px; }
+  .exp-bar span { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .exp-note { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+
+  .panel { margin: 40px 0 0; padding: 22px 0 0; border-top: 1px solid var(--rule); }
+  .panel h2 { margin: 0; font-size: clamp(19px, 2.2vw, 24px); line-height: 1.25; letter-spacing: -0.01em; font-weight: 650; max-width: 48ch; text-wrap: balance; }
+  .panel h2 .n { color: var(--muted); font-weight: 600; margin-right: 6px; }
+  .panel .sub { margin: 8px 0 0; color: var(--ink-2); max-width: 75ch; font-size: 15px; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 16px 0 6px; align-items: flex-end; }
+  .ctl { display: grid; gap: 4px; min-width: 0; }
+  .ctl > span { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--rule-strong); border-radius: 8px; overflow: hidden; background: var(--surface); }
+  .seg button { border: 0; background: transparent; padding: 6px 11px; font-size: 13px; font-weight: 500; cursor: pointer; color: var(--ink-2); border-right: 1px solid var(--rule); white-space: nowrap; }
+  .seg button:last-child { border-right: 0; }
+  .seg button[aria-pressed="true"] { background: var(--chip-on); color: var(--chip-on-ink); font-weight: 600; }
+  .seg button:hover:not([aria-pressed="true"]) { background: var(--surface-2); color: var(--ink); }
+  .scope-note { font-size: 12.5px; color: var(--muted); margin: 2px 0 0; }
+
+  .chart { width: 100%; min-width: 0; }
+  .chart-main { height: 470px; margin-top: 8px; }
+  .chart-mid { height: 340px; }
+  .stage-frame { background: var(--surface-2); border: 1px solid var(--rule); border-radius: 12px; padding: 14px 14px 10px; margin-top: 10px; }
+
+  .player { display: grid; grid-template-columns: auto 1fr; gap: 10px 16px; align-items: center; margin-top: 8px; }
+  .transport { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .tbtn { height: 34px; min-width: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); cursor: pointer; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  .tbtn.primary { background: var(--chip-on); color: var(--chip-on-ink); border-color: var(--chip-on); min-width: 84px; }
+  .tbtn svg { width: 14px; height: 14px; fill: currentColor; }
+  select.speed { height: 34px; border-radius: 8px; border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); font: 600 13px var(--sans); padding: 0 6px; }
+  .scrub-wrap { min-width: 0; }
+  input[type="range"] { width: 100%; accent-color: var(--o3); margin: 0; height: 22px; }
+  .scrub-label { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stops { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; grid-column: 1 / -1; }
+  .stop { border: 1px solid var(--rule-strong); background: transparent; color: var(--ink-2); border-radius: 999px; padding: 3px 10px; font-size: 12.5px; font-weight: 500; cursor: pointer; font-variant-numeric: tabular-nums; }
+  .stop[aria-pressed="true"] { background: var(--o3); border-color: var(--o3); color: var(--paper); font-weight: 650; }
+  .stop.peak { border-style: dashed; }
+
+  .callout { margin-top: 14px; border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 10px 10px 0; padding: 12px 16px; min-height: 76px; }
+  .callout .c-stop { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); }
+  .callout p { margin: 4px 0 0; font-size: 15.5px; line-height: 1.5; max-width: 80ch; }
+  .callout.fade p { animation: fadeIn 320ms ease-out both; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+  .readout { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 12px; }
+  .ro { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 8px 11px; border-top: 3px solid var(--c); min-width: 0; }
+  .ro .r-name { font-size: 12.5px; font-weight: 650; color: var(--ink); line-height: 1.3; }
+  .ro .r-cut { display: block; font-size: 11.5px; font-weight: 500; color: var(--muted); }
+  .ro .r-val { font-size: 19px; white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .ro .r-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.4; }
+  .ro.empty .r-val { color: var(--muted); font-weight: 500; font-size: 15px; }
+  .ro.p2 { --c: var(--accent); background: var(--surface-2); }
+  .keyline { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+  .keyline b { color: var(--ink-2); font-weight: 600; }
+  .keyline code, .card h3 code { font-size: 12px; }
+
+  .two { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; margin-top: 12px; }
+  .card { background: var(--surface-2); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 12px 6px; min-width: 0; }
+  .card h3 { margin: 2px 4px 6px; font-size: 14px; font-weight: 650; }
+  .card .c-sub { margin: 0 4px 6px; font-size: 12.5px; color: var(--muted); }
+  @media (max-width: 860px) { .two { grid-template-columns: 1fr; } }
+  @media (max-width: 600px) {
+    .page { padding: 0 14px; }
+    .chart-main { height: 380px; }
+    .chart-mid { height: 310px; }
+    .player { grid-template-columns: 1fr; }
+    .stage-frame { padding: 10px 6px 8px; }
+    .exp-row { grid-template-columns: 1fr; }
+  }
+
+  details.tbl { margin-top: 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); }
+  details.tbl summary { cursor: pointer; padding: 12px 16px; font-weight: 600; font-size: 15px; }
+  .table-wrap { overflow-x: auto; border-top: 1px solid var(--rule); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--rule); }
+  th { position: sticky; top: 0; background: var(--surface-2); color: var(--ink-2); font-weight: 600; font-size: 12px; }
+  td.l, th.l { text-align: left; }
+  td .sw { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+  td .ci { color: var(--muted); font-size: 12px; }
+  tr.inv td { background: var(--invert-tint); }
+  .src { font-size: 12.5px; color: var(--muted); padding: 10px 16px; margin: 0; }
+
+  footer { margin: 44px 0 40px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 13.5px; color: var(--ink-2); }
+  footer h4 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  footer ul { margin: 0; padding-left: 18px; } footer li { margin: 4px 0; max-width: 90ch; }
+  @media (prefers-reduced-motion: reduce) { .callout.fade p { animation: none; } }
+</style>
+</head>
+<body>
+<div class="topbar"><div class="page">
+  <div class="crumb"><strong>Probe 1A</strong> · OLMo checkpoint sweep · issue #524</div>
+  <button class="theme-btn" id="theme-toggle" type="button" aria-label="Switch to light theme"><span id="theme-icon" aria-hidden="true">☀</span><span id="theme-text">Light</span></button>
+</div></div>
+
+<main class="page">
+  <section class="hero">
+    <p class="kicker" id="kicker">Probe 1A · 35 snapshots · 5 models · 3 × 250 Showdown pastes</p>
+    <h1>A mid-2025 cutoff lets OLMo 3 7B read Regulation F team pastes better than any OLMo 2 model, until Stage 2 annealing</h1>
+    <p class="dek" id="dek">Each snapshot reads Pokémon Showdown team pastes, and we score how many bits it needs per byte of paste text: lower means the model has seen text like it. OLMo 2 was trained on data up to December 2023, OLMo 3 on data up to mid-2025, after the VGC 2024 Regulation F season.</p>
+    <div class="tiles">
+      <div class="tile o3"><div class="t-label">P2 · 7B cutoff test, final checkpoints</div><div class="t-big" id="tile-p2">–</div><div class="t-sub" id="tile-p2-sub"></div></div>
+      <div class="tile o3"><div class="t-label">OLMo 3 7B, Stage 1 end</div><div class="t-big" id="tile-peak">–</div><div class="t-sub" id="tile-peak-sub"></div></div>
+      <div class="tile anneal"><div class="t-label">Stage 2 annealing, OLMo 3 7B</div><div class="t-big" id="tile-stage2">–</div><div class="t-sub" id="tile-stage2-sub"></div></div>
+    </div>
+    <div class="exposure" id="exposure" aria-label="Paste markers in each pretraining corpus">
+      <h3>Why the cutoff matters: paste markers in each pretraining corpus</h3>
+      <div id="exp-rows"></div>
+      <p class="exp-note" id="exp-note"></p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-trajectory" aria-labelledby="h-traj">
+    <h2 id="h-traj"><span class="n">1</span>OLMo 3 7B pulls away from OLMo 2 7B early in pretraining, then gives part of the lead back in Stage 2</h2>
+    <p class="sub">Every model and snapshot over training. Ribbons are 95% bootstrap intervals over the 250 pastes. Press play to step through the seven token stops, or drag the scrubber through all 35 snapshots.</p>
+    <div class="controls" role="group" aria-label="Chart settings">
+      <div class="ctl"><span>Measure</span><div class="seg" data-key="metric">
+        <button type="button" id="ctl-metric-bpb" data-v="bpb">Bits per byte</button><button type="button" id="ctl-metric-ppl" data-v="ppl">Perplexity (log)</button></div></div>
+      <div class="ctl"><span>Pastes</span><div class="seg" data-key="corpus">
+        <button type="button" id="ctl-corpus-regf_ev" data-v="regf_ev">Reg F EV</button><button type="button" id="ctl-corpus-regf_notera" data-v="regf_notera">Tera-stripped</button><button type="button" id="ctl-corpus-regmb_control" data-v="regmb_control">Reg M-B control</button></div></div>
+      <div class="ctl"><span>X axis</span><div class="seg" data-key="xaxis">
+        <button type="button" id="ctl-xaxis-tokens" data-v="tokens">Tokens</button><button type="button" id="ctl-xaxis-compute" data-v="compute">Compute 6ND</button></div></div>
+      <div class="ctl"><span>Range</span><div class="seg" data-key="zoom">
+        <button type="button" id="ctl-zoom-detail" data-v="detail">Post-warmup detail</button><button type="button" id="ctl-zoom-full" data-v="full">Full trajectory</button></div></div>
+      <div class="ctl"><span>Ribbons</span><div class="seg" data-key="ci">
+        <button type="button" id="ctl-ci-1" data-v="1">95% CI on</button><button type="button" id="ctl-ci-0" data-v="0">Off</button></div></div>
+    </div>
+    <p class="scope-note">These settings drive all three panels.</p>
+
+    <div class="stage-frame" id="stage">
+      <div id="chart-main" class="chart chart-main" role="img" aria-label="Line chart of bits per byte against cumulative training tokens for five OLMo models"></div>
+      <div class="player">
+        <div class="transport">
+          <button type="button" class="tbtn" id="btn-back" aria-label="Step back"><svg viewBox="0 0 16 16"><path d="M3 2h2v12H3zM14 2v12L6 8z"/></svg></button>
+          <button type="button" class="tbtn primary" id="btn-play" aria-label="Play"><svg viewBox="0 0 16 16" id="play-icon"><path d="M4 2l10 6-10 6z"/></svg><span id="play-text">Play</span></button>
+          <button type="button" class="tbtn" id="btn-fwd" aria-label="Step forward"><svg viewBox="0 0 16 16"><path d="M11 2h2v12h-2zM2 2v12l8-6z"/></svg></button>
+          <button type="button" class="tbtn" id="btn-replay" aria-label="Replay from 0B" title="Replay (R)"><svg viewBox="0 0 16 16"><path d="M8 3V0L4 4l4 4V5a4 4 0 1 1-4 4H2a6 6 0 1 0 6-6z"/></svg></button>
+          <select class="speed" id="speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+        </div>
+        <div class="scrub-wrap">
+          <input type="range" id="scrub" min="1" max="35" step="1" value="35" aria-label="Snapshot scrubber">
+          <div class="scrub-label" id="scrub-label"></div>
+        </div>
+        <div class="stops" id="stops" role="group" aria-label="Token stops"></div>
+      </div>
+      <div class="callout" id="callout" aria-live="polite"><div class="c-stop" id="callout-stop"></div><p id="callout-text"></p></div>
+      <div class="readout" id="readout"></div>
+      <div class="keyline"><span><b>●</b> Stage 1 snapshot</span><span><b>◆</b> Stage 2 mid-anneal</span><span><b>■</b> final <code>main</code></span><span><b>- - -</b> Stage 2 annealing</span><span><b>⋯</b> OLMo 2 32B final, for reference</span></div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-crossover" aria-labelledby="h-cross">
+    <h2 id="h-cross"><span class="n">2</span>Only OLMo 3 7B's late Stage 1 finds Regulation F EV pastes easier than the post-cutoff Regulation M-B control</h2>
+    <p class="sub" id="cross-sub"></p>
+    <div class="controls" role="group" aria-label="Gap settings">
+      <div class="ctl"><span>Gap</span><div class="seg" data-key="gap">
+        <button type="button" id="ctl-gap-mb" data-v="mb">Reg F EV − Reg M-B</button><button type="button" id="ctl-gap-tera" data-v="tera">Reg F EV − Tera-stripped</button></div></div>
+    </div>
+    <div class="two">
+      <div class="card"><h3 id="gap-title">Gap between paste sets over training</h3><p class="c-sub" id="gap-sub">Below zero, Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.</p>
+        <div id="chart-gap" class="chart chart-mid" role="img" aria-label="Line chart of the bits-per-byte gap between paste sets over training"></div></div>
+      <div class="card"><h3>All three paste sets at the active snapshot</h3><p class="c-sub" id="dots-sub">Each model's latest snapshot at the scrubber position, with 95% intervals.</p>
+        <div id="chart-dots" class="chart chart-mid" role="img" aria-label="Dot plot of the three paste sets for each model at the active snapshot"></div></div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-stage2" aria-labelledby="h-s2">
+    <h2 id="h-s2"><span class="n">3</span>Stage 2 annealing makes every scored model worse at Pokémon pastes, OLMo 3 7B most</h2>
+    <p class="sub" id="s2-sub"></p>
+    <div class="two">
+      <div class="card"><h3>Stage 1 end to final <code>main</code></h3><p class="c-sub" id="slope-sub"></p>
+        <div id="chart-slope" class="chart chart-mid" role="img" aria-label="Slope chart from Stage 1 final to final main checkpoint for each model"></div></div>
+      <div class="card"><h3>Change from Stage 1 end to final, bits per byte</h3><p class="c-sub">Above zero is worse. Three paste sets per model.</p>
+        <div id="chart-bars" class="chart chart-mid" role="img" aria-label="Bar chart of the Stage 2 change in bits per byte for each model and paste set"></div></div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-table" aria-labelledby="h-table">
+    <h2 id="h-table"><span class="n">4</span>Every measured snapshot</h2>
+    <details class="tbl" id="table-details">
+      <summary>Show all 35 snapshots: bits per byte with 95% interval and perplexity for each paste set</summary>
+      <div class="table-wrap"><table id="snap-table" aria-label="All 35 snapshots"></table></div>
+      <p class="src" id="table-src"></p>
+    </details>
+  </section>
+
+  <footer>
+    <h4>How these numbers are made</h4>
+    <ul id="method"></ul>
+  </footer>
+</main>
+
+<script>window.PROBE_DATA = {"source":{"sweep":"artifacts/olmo-checkpoint-sweep-521/sweep_summary.json","trace":"artifacts/olmo-infinigram-trace-520/trace_summary.json","schema":"olmo_sweep_521_results_v1","n_pastes":250},"models":[{"id":"olmo2_1b","name":"OLMo 2 1B","short":"2·1B","cutoff":"Dec 2023","dark":"#94a3b8","light":"#475569"},{"id":"olmo2_7b","name":"OLMo 2 7B","short":"2·7B","cutoff":"Dec 2023","dark":"#60a5fa","light":"#1d4ed8"},{"id":"olmo2_13b","name":"OLMo 2 13B","short":"2·13B","cutoff":"Dec 2023","dark":"#c084fc","light":"#6d28d9"},{"id":"olmo2_32b","name":"OLMo 2 32B","short":"2·32B","cutoff":"Dec 2023","dark":"#f87171","light":"#b91c1c"},{"id":"olmo3_7b","name":"OLMo 3 7B","short":"3·7B","cutoff":"Mid-2025","dark":"#2dd4bf","light":"#0f766e"}],"corpora":[{"id":"regf_ev","name":"Regulation F EV pastes","short":"Reg F EV","about":"VGC 2024 Regulation F Showdown pastes with EVs and Tera Types (pre-cutoff format)"},{"id":"regf_notera","name":"Tera-stripped Regulation F pastes","short":"Tera-stripped","about":"the same 250 Regulation F pastes with every Tera Type: line removed"},{"id":"regmb_control","name":"Regulation M-B control pastes","short":"Reg M-B","about":"Pokémon Champions Regulation M-B pastes with Stat Points, a format released after both cutoffs"}],"checkpoints":[{"i":0,"key":"olmo2_1b__stage1-step0-tokens0B","model":"olmo2_1b","revision":"stage1-step0-tokens0B","stage":"stage1","kind":"stage1","tokens":0.0,"stage1_tokens":0.0,"flops":0.0,"params_b":1.48,"hf_repo":"allenai/OLMo-2-0425-1B","x_tokens":0.5,"x_flops":4.44e+18,"c":{"regf_ev":{"bpb":6.522773391927276,"lo":6.507939562943143,"hi":6.537713819595906,"ppl":138358.48218958886,"plo":136945.92480474216,"phi":139793.43247406956,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":6.522073713734687},"regf_notera":{"bpb":6.558001171644868,"lo":6.540510988433413,"hi":6.574810851839916,"ppl":133848.7768028066,"plo":132571.58152452402,"phi":135256.24275700864,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":6.557287617745388},"regmb_control":{"bpb":6.468869925558744,"lo":6.454170197883398,"hi":6.483600672432208,"ppl":140631.52873296523,"plo":138092.0373283115,"phi":143043.59988338224,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":6.468968411762569}},"gap_mb":0.05390346636853227,"gap_tera":-0.03522777971759172},{"i":1,"key":"olmo2_13b__stage1-step0-tokens0B","model":"olmo2_13b","revision":"stage1-step0-tokens0B","stage":"stage1","kind":"stage1","tokens":0.0,"stage1_tokens":0.0,"flops":0.0,"params_b":13.7,"hf_repo":"allenai/OLMo-2-1124-13B","x_tokens":0.5,"x_flops":4.44e+18,"c":{"regf_ev":{"bpb":6.842658278894439,"lo":6.823698817921099,"hi":6.8609495097314905,"ppl":247244.75151851124,"plo":242824.32707887955,"phi":251869.76827498132,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":6.842325741236457},"regf_notera":{"bpb":6.885443588240555,"lo":6.864101908129489,"hi":6.905596592996474,"ppl":241316.69714186646,"plo":236276.55724434528,"phi":246219.82951768316,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":6.885056084457666},"regmb_control":{"bpb":6.761714715031523,"lo":6.744941706004504,"hi":6.777869691846657,"ppl":240511.38754849945,"plo":235183.39974926232,"phi":245894.95711757828,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":6.761339304909223}},"gap_mb":0.0809435638629159,"gap_tera":-0.04278530934611613},{"i":2,"key":"olmo3_7b__stage1-step0","model":"olmo3_7b","revision":"stage1-step0","stage":"stage1","kind":"stage1","tokens":0.0,"stage1_tokens":0.0,"flops":0.0,"params_b":7.3,"hf_repo":"allenai/Olmo-3-1025-7B","x_tokens":0.5,"x_flops":4.44e+18,"c":{"regf_ev":{"bpb":6.918592286599,"lo":6.901019758755484,"hi":6.936863257836335,"ppl":283775.84352159547,"plo":278927.02522304485,"phi":288838.3403967785,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":6.9177673599224105},"regf_notera":{"bpb":6.947688242779679,"lo":6.926961790749167,"hi":6.967780045135795,"ppl":269926.89162713394,"plo":265161.42036524176,"phi":274640.2415749627,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":6.946962663668186},"regmb_control":{"bpb":6.860173373312273,"lo":6.845986652915347,"hi":6.875449381256566,"ppl":288065.6129464683,"plo":283083.6548003222,"phi":293043.03470336105,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":6.859690851048439}},"gap_mb":0.05841891328672677,"gap_tera":-0.029095956180679394},{"i":3,"key":"olmo2_1b__stage1-step300-tokens1B","model":"olmo2_1b","revision":"stage1-step300-tokens1B","stage":"stage1","kind":"stage1","tokens":1.0,"stage1_tokens":1.0,"flops":8.88e+18,"params_b":1.48,"hf_repo":"allenai/OLMo-2-0425-1B","x_tokens":1.0,"x_flops":8.88e+18,"c":{"regf_ev":{"bpb":4.0064042061807905,"lo":3.9988560181714705,"hi":4.014056370594062,"ppl":1437.7977652993407,"plo":1424.4016941171942,"phi":1452.4398836166536,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":4.005965626670049},"regf_notera":{"bpb":4.0578914686838115,"lo":4.049272630931263,"hi":4.066209011970041,"ppl":1486.5958519317794,"plo":1471.4034254599599,"phi":1501.9192224481887,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":4.05741592953824},"regmb_control":{"bpb":3.9760156086705467,"lo":3.968565792282466,"hi":3.983238471316604,"ppl":1459.5168449300368,"plo":1448.517060504711,"phi":1470.483020790095,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":3.975776348028101}},"gap_mb":0.03038859751024381,"gap_tera":-0.051487262503020936},{"i":4,"key":"olmo2_7b__stage1-step150-tokens1B","model":"olmo2_7b","revision":"stage1-step150-tokens1B","stage":"stage1","kind":"stage1","tokens":1.0,"stage1_tokens":1.0,"flops":4.38e+19,"params_b":7.3,"hf_repo":"allenai/OLMo-2-1124-7B","x_tokens":1.0,"x_flops":4.38e+19,"c":{"regf_ev":{"bpb":4.3997648153092985,"lo":4.391802697899037,"hi":4.407924323240144,"ppl":2935.8232791302707,"plo":2911.4857398404897,"phi":2960.155821435726,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":4.399366998791843},"regf_notera":{"bpb":4.440021602115559,"lo":4.43102400008984,"hi":4.448967585767973,"ppl":2957.4481967890897,"plo":2931.0681406696763,"phi":2984.7918398216198,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":4.43959359478215},"regmb_control":{"bpb":4.30799761350906,"lo":4.300591209518063,"hi":4.315302971257413,"ppl":2681.6889202987795,"plo":2665.607748870766,"phi":2699.2426221799287,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":4.307786161844464}},"gap_mb":0.09176720180023867,"gap_tera":-0.040256786806260436},{"i":5,"key":"olmo2_7b__stage1-step1000-tokens5B","model":"olmo2_7b","revision":"stage1-step1000-tokens5B","stage":"stage1","kind":"stage1","tokens":5.0,"stage1_tokens":5.0,"flops":2.19e+20,"params_b":7.3,"hf_repo":"allenai/OLMo-2-1124-7B","x_tokens":5.0,"x_flops":2.19e+20,"c":{"regf_ev":{"bpb":2.263470533516422,"lo":2.254866846531727,"hi":2.272167224274923,"ppl":60.8110826042204,"plo":59.87425839993767,"phi":61.73540214446688,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":2.2632178900304054},"regf_notera":{"bpb":2.3295044169876773,"lo":2.3202929058643247,"hi":2.3388377956372617,"ppl":66.22980669656788,"plo":65.20658461228751,"phi":67.262598230276,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":2.3292890653266185},"regmb_control":{"bpb":2.2116979039375533,"lo":2.203231173020932,"hi":2.219938124089832,"ppl":57.560231495384926,"plo":56.668649484989885,"phi":58.45221990396384,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":2.211768345378496}},"gap_mb":0.051772629578868745,"gap_tera":-0.06603388347125527},{"i":6,"key":"olmo2_1b__stage1-step10000-tokens21B","model":"olmo2_1b","revision":"stage1-step10000-tokens21B","stage":"stage1","kind":"stage1","tokens":21.0,"stage1_tokens":21.0,"flops":1.8648e+20,"params_b":1.48,"hf_repo":"allenai/OLMo-2-0425-1B","x_tokens":21.0,"x_flops":1.8648e+20,"c":{"regf_ev":{"bpb":1.244679450197126,"lo":1.2369139823009043,"hi":1.2518736936248995,"ppl":9.572155487494905,"plo":9.436507157274823,"phi":9.703666927780716,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":1.2443228592902318},"regf_notera":{"bpb":1.2957412156991657,"lo":1.2879403992382035,"hi":1.3034901375861672,"ppl":10.302090071829813,"plo":10.148855685545277,"phi":10.460297204414898,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":1.2953282140202853},"regmb_control":{"bpb":1.208283793895702,"lo":1.1997049978252154,"hi":1.2176478640115935,"ppl":9.15337770799204,"plo":9.003723038414979,"phi":9.306856911883314,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":1.2084737536304342}},"gap_mb":0.03639565630142383,"gap_tera":-0.05106176550203978},{"i":7,"key":"olmo2_7b__stage1-step6000-tokens26B","model":"olmo2_7b","revision":"stage1-step6000-tokens26B","stage":"stage1","kind":"stage1","tokens":26.0,"stage1_tokens":26.0,"flops":1.1388e+21,"params_b":7.3,"hf_repo":"allenai/OLMo-2-1124-7B","x_tokens":26.0,"x_flops":1.1388e+21,"c":{"regf_ev":{"bpb":1.137510191407253,"lo":1.1300657735474249,"hi":1.1447880801292825,"ppl":7.880303551658262,"plo":7.76976019348725,"phi":7.988655134143421,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":1.1368626656768046},"regf_notera":{"bpb":1.1725864551001157,"lo":1.1644823830122326,"hi":1.1802312057740192,"ppl":8.253744919771256,"plo":8.127757402781633,"phi":8.378541582772472,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":1.1717774501473714},"regmb_control":{"bpb":1.073017800750749,"lo":1.0642089179858145,"hi":1.0821946980808903,"ppl":7.143868373277752,"plo":7.0300956001851445,"phi":7.265151201211378,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":1.0729809852373955}},"gap_mb":0.06449239065650403,"gap_tera":-0.035076263692862764},{"i":8,"key":"olmo2_1b__stage1-step23100-tokens49B","model":"olmo2_1b","revision":"stage1-step23100-tokens49B","stage":"stage1","kind":"stage1","tokens":49.0,"stage1_tokens":49.0,"flops":4.3512e+20,"params_b":1.48,"hf_repo":"allenai/OLMo-2-0425-1B","x_tokens":49.0,"x_flops":4.3512e+20,"c":{"regf_ev":{"bpb":1.1271929903702211,"lo":1.1191281780600044,"hi":1.1352321787611923,"ppl":7.734127287327563,"plo":7.616250786427304,"phi":7.849244664622748,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":1.1265955628135746},"regf_notera":{"bpb":1.1671971962814556,"lo":1.1582267260264347,"hi":1.17538393359048,"ppl":8.174064767553064,"plo":8.040099936648314,"phi":8.303669425489307,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":1.1664653712577413},"regmb_control":{"bpb":1.0630751985225266,"lo":1.0546271368333833,"hi":1.0719594913475052,"ppl":7.014890260109941,"plo":6.909019789342609,"phi":7.127903714993749,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":1.0629697728058467}},"gap_mb":0.0641177918476945,"gap_tera":-0.040004205911234436},{"i":9,"key":"olmo3_7b__stage1-step12000","model":"olmo3_7b","revision":"stage1-step12000","stage":"stage1","kind":"stage1","tokens":50.0,"stage1_tokens":50.0,"flops":2.19e+21,"params_b":7.3,"hf_repo":"allenai/Olmo-3-1025-7B","x_tokens":50.0,"x_flops":2.19e+21,"c":{"regf_ev":{"bpb":0.9221938819030996,"lo":0.9153188917504981,"hi":0.9288778491917477,"ppl":5.3313683911366905,"plo":5.264370997464036,"phi":5.400125926577222,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.9216465206809671},"regf_notera":{"bpb":0.9565998475294499,"lo":0.9491320998248268,"hi":0.9633928831255395,"ppl":5.595087788156227,"plo":5.523323482390043,"phi":5.667256985632815,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.9559880741825336},"regmb_control":{"bpb":0.9132199820626888,"lo":0.9049715065710581,"hi":0.9217208341149993,"ppl":5.330432964473143,"plo":5.249515786285127,"phi":5.413472148551409,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.9131382379250319}},"gap_mb":0.008973899840410748,"gap_tera":-0.03440596562635034},{"i":10,"key":"olmo2_7b__stage1-step12000-tokens51B","model":"olmo2_7b","revision":"stage1-step12000-tokens51B","stage":"stage1","kind":"stage1","tokens":51.0,"stage1_tokens":51.0,"flops":2.2338e+21,"params_b":7.3,"hf_repo":"allenai/OLMo-2-1124-7B","x_tokens":51.0,"x_flops":2.2338e+21,"c":{"regf_ev":{"bpb":1.0089788048226473,"lo":1.0004310750546241,"hi":1.0170041772881715,"ppl":6.24078642184416,"plo":6.147909297203005,"phi":6.33811656471904,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":1.0082683668685215},"regf_notera":{"bpb":1.0397987495687402,"lo":1.0308781109201073,"hi":1.0484340748291527,"ppl":6.498997051334779,"plo":6.393824977300648,"phi":6.604304786335988,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":1.0389366149402448},"regmb_control":{"bpb":0.9674980830377349,"lo":0.957999528922034,"hi":0.9767177818698043,"ppl":5.887871292068335,"plo":5.786625793326506,"phi":5.986878819559446,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.9672943939576956}},"gap_mb":0.04148072178491247,"gap_tera":-0.030819944746092842},{"i":11,"key":"olmo2_13b__stage1-step6000-tokens51B","model":"olmo2_13b","revision":"stage1-step6000-tokens51B","stage":"stage1","kind":"stage1","tokens":51.0,"stage1_tokens":51.0,"flops":4.1922e+21,"params_b":13.7,"hf_repo":"allenai/OLMo-2-1124-13B","x_tokens":51.0,"x_flops":4.1922e+21,"c":{"regf_ev":{"bpb":5.916381025999751,"lo":5.902828358361418,"hi":5.9300820735753526,"ppl":46033.07941367887,"plo":45701.685744414746,"phi":46377.340467703536,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":5.915644055737945},"regf_notera":{"bpb":5.966012957846398,"lo":5.949960823623743,"hi":5.981921574674468,"ppl":46114.43788495718,"plo":45751.58324516439,"phi":46457.70918169939,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":5.965105305772842},"regmb_control":{"bpb":5.80187226762446,"lo":5.790380971165748,"hi":5.813180670250314,"ppl":41425.70188289572,"plo":41083.95257620559,"phi":41770.511545975736,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":5.801699795253263}},"gap_mb":0.11450875837529129,"gap_tera":-0.049631931846646715},{"i":12,"key":"olmo2_7b__stage1-step24000-tokens101B","model":"olmo2_7b","revision":"stage1-step24000-tokens101B","stage":"stage1","kind":"stage1","tokens":101.0,"stage1_tokens":101.0,"flops":4.4238e+21,"params_b":7.3,"hf_repo":"allenai/OLMo-2-1124-7B","x_tokens":101.0,"x_flops":4.4238e+21,"c":{"regf_ev":{"bpb":0.9664142653834954,"lo":0.9577535807450948,"hi":0.9751373026189103,"ppl":5.776856020453508,"plo":5.684920715703773,"phi":5.873385877261677,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.965609239673188},"regf_notera":{"bpb":0.9923452512401282,"lo":0.9823875080235585,"hi":1.0015988556397568,"ppl":5.966921343555496,"plo":5.859399827142446,"phi":6.073148547235366,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.991363126827393},"regmb_control":{"bpb":0.9249577552295627,"lo":0.9153902003122416,"hi":0.9352083094967104,"ppl":5.446326698680641,"plo":5.349788053683404,"phi":5.548963375302097,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.9246614902580466}},"gap_mb":0.0414565101539327,"gap_tera":-0.025930985856632782},{"i":13,"key":"olmo2_1b__stage1-step50000-tokens105B","model":"olmo2_1b","revision":"stage1-step50000-tokens105B","stage":"stage1","kind":"stage1","tokens":105.0,"stage1_tokens":105.0,"flops":9.324e+20,"params_b":1.48,"hf_repo":"allenai/OLMo-2-0425-1B","x_tokens":105.0,"x_flops":9.324e+20,"c":{"regf_ev":{"bpb":1.0488023860069955,"lo":1.0408980999354842,"hi":1.056681619000966,"ppl":6.708520879051334,"plo":6.607507159043995,"phi":6.808564129342765,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":1.0482563698570047},"regf_notera":{"bpb":1.0837753380025452,"lo":1.0752119726845069,"hi":1.0922621896143383,"ppl":7.034356057214307,"plo":6.921645874001534,"phi":7.151143951320533,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":1.0830811794069426},"regmb_control":{"bpb":1.014740028814004,"lo":1.0061870822671888,"hi":1.023317754898131,"ppl":6.420289147414037,"plo":6.320767005509941,"phi":6.5226702333352415,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":1.0145517991493336}},"gap_mb":0.034062357192991444,"gap_tera":-0.03497295199554973},{"i":14,"key":"olmo2_7b__stage1-step119000-tokens500B","model":"olmo2_7b","revision":"stage1-step119000-tokens500B","stage":"stage1","kind":"stage1","tokens":500.0,"stage1_tokens":500.0,"flops":2.19e+22,"params_b":7.3,"hf_repo":"allenai/OLMo-2-1124-7B","x_tokens":500.0,"x_flops":2.19e+22,"c":{"regf_ev":{"bpb":0.9164309115062651,"lo":0.9071148427830371,"hi":0.9261314407355162,"ppl":5.2758997568879105,"plo":5.185272747647333,"phi":5.3727137692558395,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.9156240349347777},"regf_notera":{"bpb":0.9400167814542771,"lo":0.9292722901223578,"hi":0.9498993442405844,"ppl":5.430544210424977,"plo":5.327448485633622,"phi":5.532561738694611,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.9390389813173978},"regmb_control":{"bpb":0.8687048625550586,"lo":0.8587549682363765,"hi":0.8789814536281711,"ppl":4.912881402549577,"plo":4.82196455983379,"phi":5.005470070050796,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.8686349347685691}},"gap_mb":0.04772604895120647,"gap_tera":-0.02358586994801204},{"i":15,"key":"olmo3_7b__stage1-step119000","model":"olmo3_7b","revision":"stage1-step119000","stage":"stage1","kind":"stage1","tokens":500.0,"stage1_tokens":500.0,"flops":2.19e+22,"params_b":7.3,"hf_repo":"allenai/Olmo-3-1025-7B","x_tokens":500.0,"x_flops":2.19e+22,"c":{"regf_ev":{"bpb":0.7411554649418693,"lo":0.7332944335698642,"hi":0.7494570055283502,"ppl":3.838406713523037,"plo":3.7841908417302275,"phi":3.896748182928447,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.7406072197123846},"regf_notera":{"bpb":0.7665712551931287,"lo":0.7578513414222822,"hi":0.7746710262624402,"ppl":3.974248672979055,"plo":3.914520196533427,"phi":4.031619972170734,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.7659466046986743},"regmb_control":{"bpb":0.7328646853313233,"lo":0.724401112705377,"hi":0.741531606093737,"ppl":3.83028765919605,"plo":3.7704738543062053,"phi":3.892263627459302,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.7328368912025635}},"gap_mb":0.008290779610546029,"gap_tera":-0.025415790251259396},{"i":16,"key":"olmo2_1b__stage1-step240000-tokens504B","model":"olmo2_1b","revision":"stage1-step240000-tokens504B","stage":"stage1","kind":"stage1","tokens":504.0,"stage1_tokens":504.0,"flops":4.47552e+21,"params_b":1.48,"hf_repo":"allenai/OLMo-2-0425-1B","x_tokens":504.0,"x_flops":4.47552e+21,"c":{"regf_ev":{"bpb":1.0487582576981032,"lo":1.0402598633468203,"hi":1.0569816247342445,"ppl":6.707983651643634,"plo":6.599588259855488,"phi":6.8145334822186285,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":1.0480962434370065},"regf_notera":{"bpb":1.0885994537481445,"lo":1.0794821918723716,"hi":1.0971621556204587,"ppl":7.095704546370686,"plo":6.977693062326921,"phi":7.21403166213143,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":1.0878045530803433},"regmb_control":{"bpb":0.9956920012738338,"lo":0.9866866374770253,"hi":1.0048961481752468,"ppl":6.200057367299284,"plo":6.098471252856338,"phi":6.308110771234529,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.9955106909943545}},"gap_mb":0.05306625642426932,"gap_tera":-0.03984119605004133},{"i":17,"key":"olmo2_13b__stage1-step60000-tokens504B","model":"olmo2_13b","revision":"stage1-step60000-tokens504B","stage":"stage1","kind":"stage1","tokens":504.0,"stage1_tokens":504.0,"flops":4.14288e+22,"params_b":13.7,"hf_repo":"allenai/OLMo-2-1124-13B","x_tokens":504.0,"x_flops":4.14288e+22,"c":{"regf_ev":{"bpb":0.8872570179497481,"lo":0.8777307334175454,"hi":0.897482640300355,"ppl":5.003832511946642,"plo":4.915404011392438,"phi":5.096121110597198,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.8863572715389769},"regf_notera":{"bpb":0.9121400182555884,"lo":0.9009019576815254,"hi":0.9226819604044723,"ppl":5.164771734263871,"plo":5.063158966350814,"phi":5.267645254660073,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.9110094193893228},"regmb_control":{"bpb":0.8340381241290238,"lo":0.8243880372181959,"hi":0.8437488159908809,"ppl":4.6104960453729245,"plo":4.52957896839802,"phi":4.694125208281395,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.8338821695184504}},"gap_mb":0.05321889382072431,"gap_tera":-0.02488300030584034},{"i":18,"key":"olmo2_7b__stage1-step238000-tokens999B","model":"olmo2_7b","revision":"stage1-step238000-tokens999B","stage":"stage1","kind":"stage1","tokens":999.0,"stage1_tokens":999.0,"flops":4.37562e+22,"params_b":7.3,"hf_repo":"allenai/OLMo-2-1124-7B","x_tokens":999.0,"x_flops":4.37562e+22,"c":{"regf_ev":{"bpb":0.8916867958096398,"lo":0.8825805471785244,"hi":0.901400763760651,"ppl":5.0442215086895565,"plo":4.958059169397927,"phi":5.135095350611494,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.8909000064356544},"regf_notera":{"bpb":0.9195060501149993,"lo":0.9087683152182171,"hi":0.9295735661564445,"ppl":5.233707070508259,"plo":5.135074481309219,"phi":5.333103725438295,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.9185167686064184},"regmb_control":{"bpb":0.8336563900579516,"lo":0.8241525633769865,"hi":0.8435347705133897,"ppl":4.607272086634221,"plo":4.5265660547075415,"phi":4.689192844568973,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.8334267078314879}},"gap_mb":0.058030405751688274,"gap_tera":-0.027819254305359475},{"i":19,"key":"olmo2_13b__stage1-step119000-tokens999B","model":"olmo2_13b","revision":"stage1-step119000-tokens999B","stage":"stage1","kind":"stage1","tokens":999.0,"stage1_tokens":999.0,"flops":8.21178e+22,"params_b":13.7,"hf_repo":"allenai/OLMo-2-1124-13B","x_tokens":999.0,"x_flops":8.21178e+22,"c":{"regf_ev":{"bpb":0.8823234161924332,"lo":0.8732681959323209,"hi":0.8918477390440103,"ppl":4.959230386390019,"plo":4.878742554643539,"phi":5.046988228533248,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.8815507032148048},"regf_notera":{"bpb":0.9032919293356589,"lo":0.8931671650715578,"hi":0.9127976223388391,"ppl":5.083165821712184,"plo":4.989983500184601,"phi":5.174784913478012,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.9023458497135607},"regmb_control":{"bpb":0.8240872242576921,"lo":0.8146126064027178,"hi":0.833737558345652,"ppl":4.527187561913353,"plo":4.447983028703539,"phi":4.608145148549955,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.8240251954687758}},"gap_mb":0.058236191934741055,"gap_tera":-0.020968513143225787},{"i":20,"key":"olmo3_7b__stage1-step238000","model":"olmo3_7b","revision":"stage1-step238000","stage":"stage1","kind":"stage1","tokens":1000.0,"stage1_tokens":1000.0,"flops":4.38e+22,"params_b":7.3,"hf_repo":"allenai/Olmo-3-1025-7B","x_tokens":1000.0,"x_flops":4.38e+22,"c":{"regf_ev":{"bpb":0.7238164859814713,"lo":0.7155884720211775,"hi":0.7324792093863086,"ppl":3.7195042230973048,"plo":3.664435927030825,"phi":3.7782347468743533,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.7233620046366266},"regf_notera":{"bpb":0.7505753690527994,"lo":0.7417447886496347,"hi":0.7591387248247179,"ppl":3.8614507949711148,"plo":3.800667091056052,"phi":3.9217299938657786,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.7500401719781271},"regmb_control":{"bpb":0.7577228163621023,"lo":0.7491087127138457,"hi":0.7664626165137668,"ppl":4.008797246310236,"plo":3.9462069617533624,"phi":4.073711475918134,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.7576935328922405}},"gap_mb":-0.033906330380630956,"gap_tera":-0.02675888307132812},{"i":21,"key":"olmo2_1b__stage1-step480000-tokens1007B","model":"olmo2_1b","revision":"stage1-step480000-tokens1007B","stage":"stage1","kind":"stage1","tokens":1007.0,"stage1_tokens":1007.0,"flops":8.94216e+21,"params_b":1.48,"hf_repo":"allenai/OLMo-2-0425-1B","x_tokens":1007.0,"x_flops":8.94216e+21,"c":{"regf_ev":{"bpb":1.0526339532401632,"lo":1.0450255131655242,"hi":1.0602680598526828,"ppl":6.755331622746404,"plo":6.656827239890071,"phi":6.851376120412067,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":1.05193097179379},"regf_notera":{"bpb":1.0844986343391532,"lo":1.075700250323888,"hi":1.0927522953569213,"ppl":7.043520334230412,"plo":6.934026461427926,"phi":7.151967808809724,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":1.0836052537231413},"regmb_control":{"bpb":0.9720276910629753,"lo":0.9632788247058603,"hi":0.9809667999577767,"ppl":5.936945731395872,"plo":5.838687876066367,"phi":6.0349422129778505,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.9718128073680034}},"gap_mb":0.08060626217718792,"gap_tera":-0.03186468109898999},{"i":22,"key":"olmo2_13b__stage1-step238000-tokens1997B","model":"olmo2_13b","revision":"stage1-step238000-tokens1997B","stage":"stage1","kind":"stage1","tokens":1997.0,"stage1_tokens":1997.0,"flops":1.641534e+23,"params_b":13.7,"hf_repo":"allenai/OLMo-2-1124-13B","x_tokens":1997.0,"x_flops":1.641534e+23,"c":{"regf_ev":{"bpb":0.8522173245493493,"lo":0.8429523804293723,"hi":0.861820175142163,"ppl":4.695542654515455,"plo":4.615424920385722,"phi":4.778754645502624,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.8513063625395315},"regf_notera":{"bpb":0.8596514990364609,"lo":0.8493337944736431,"hi":0.869427826012574,"ppl":4.699147276058594,"plo":4.612538440497991,"phi":4.785135540778746,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.8585887523544065},"regmb_control":{"bpb":0.7965161814045209,"lo":0.7872552433598142,"hi":0.8062523195272091,"ppl":4.304143942386218,"plo":4.230808744421703,"phi":4.384190425431636,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.7962894791758708}},"gap_mb":0.055701143144828436,"gap_tera":-0.007434174487111589},{"i":23,"key":"olmo3_7b__stage1-step715000","model":"olmo3_7b","revision":"stage1-step715000","stage":"stage1","kind":"stage1","tokens":3000.0,"stage1_tokens":3000.0,"flops":1.314e+23,"params_b":7.3,"hf_repo":"allenai/Olmo-3-1025-7B","x_tokens":3000.0,"x_flops":1.314e+23,"c":{"regf_ev":{"bpb":0.692279935939387,"lo":0.6843364980870289,"hi":0.7006115302913963,"ppl":3.512603486465716,"plo":3.4626395174166245,"phi":3.567484653516478,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.6916871956641205},"regf_notera":{"bpb":0.7162981374864343,"lo":0.7082373967079165,"hi":0.7241916235188177,"ppl":3.6304028358598623,"plo":3.5779460964804115,"phi":3.683268870357144,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.7156234800974024},"regmb_control":{"bpb":0.7088260349444138,"lo":0.7007705564318878,"hi":0.7170607488549842,"ppl":3.665226800485563,"plo":3.611271821525721,"phi":3.7223790383208804,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.7088404655616516}},"gap_mb":-0.016546099005026793,"gap_tera":-0.02401820154704737},{"i":24,"key":"olmo2_7b__stage1-step928646-tokens3896B","model":"olmo2_7b","revision":"stage1-step928646-tokens3896B","stage":"stage1","kind":"stage1","tokens":3896.0,"stage1_tokens":3896.0,"flops":1.706448e+23,"params_b":7.3,"hf_repo":"allenai/OLMo-2-1124-7B","x_tokens":3896.0,"x_flops":1.706448e+23,"c":{"regf_ev":{"bpb":0.8453134183985582,"lo":0.8348929707571272,"hi":0.8561350335696002,"ppl":4.637077877132587,"plo":4.549619263669985,"phi":4.731534823038021,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.8443672885750488},"regf_notera":{"bpb":0.8412699450179201,"lo":0.8301639338684411,"hi":0.851905471220782,"ppl":4.546210758062493,"plo":4.4551041386976165,"phi":4.637157575164803,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.8402187667480897},"regmb_control":{"bpb":0.7601169489284736,"lo":0.7506617265952672,"hi":0.7702907390213009,"ppl":4.026423015267687,"plo":3.9566247347335963,"phi":4.101007611045116,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.7600001607195217}},"gap_mb":0.08519646947008463,"gap_tera":0.004043473380638152},{"i":25,"key":"olmo2_7b__stage2-ingredient1-step11931-tokens50B","model":"olmo2_7b","revision":"stage2-ingredient1-step11931-tokens50B","stage":"stage2","kind":"anneal","tokens":3946.0,"stage1_tokens":3896.0,"flops":1.728348e+23,"params_b":7.3,"hf_repo":"allenai/OLMo-2-1124-7B","x_tokens":3946.0,"x_flops":1.728348e+23,"c":{"regf_ev":{"bpb":0.8580881626818054,"lo":0.8480791257517987,"hi":0.8686503923168865,"ppl":4.745838606034543,"plo":4.65932711480846,"phi":4.840368628884351,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.8571971504481585},"regf_notera":{"bpb":0.8714771708277321,"lo":0.8606385391833334,"hi":0.8821294860383653,"ppl":4.800247052707238,"plo":4.706597230218696,"phi":4.892881085796748,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.8704639834936899},"regmb_control":{"bpb":0.7952725191796426,"lo":0.7858327932466722,"hi":0.8051097312025637,"ppl":4.294346172375337,"plo":4.22038494590571,"phi":4.372326680640934,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.7951279482580095}},"gap_mb":0.06281564350216284,"gap_tera":-0.013389008145926695},{"i":26,"key":"olmo2_7b__main","model":"olmo2_7b","revision":"main","stage":"final","kind":"final","tokens":3946.0,"stage1_tokens":3896.0,"flops":1.728348e+23,"params_b":7.3,"hf_repo":"allenai/OLMo-2-1124-7B","x_tokens":3946.0,"x_flops":1.728348e+23,"c":{"regf_ev":{"bpb":0.8501641473225938,"lo":0.8400432383937549,"hi":0.860570316449292,"ppl":4.678079011231406,"plo":4.592622136556644,"phi":4.76903628671683,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.8492755309536657},"regf_notera":{"bpb":0.8627980961985193,"lo":0.8520413144834701,"hi":0.8735693917187376,"ppl":4.725838318598591,"plo":4.63433690464297,"phi":4.817465002765062,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.8617959117753241},"regmb_control":{"bpb":0.7919733841533565,"lo":0.7825440922069323,"hi":0.8018557914716928,"ppl":4.268462981100724,"plo":4.193921161894246,"phi":4.345798177520086,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.7918586746263839}},"gap_mb":0.058190763169237325,"gap_tera":-0.012633948875925505},{"i":27,"key":"olmo2_1b__stage1-step1907359-tokens4001B","model":"olmo2_1b","revision":"stage1-step1907359-tokens4001B","stage":"stage1","kind":"stage1","tokens":4001.0,"stage1_tokens":4001.0,"flops":3.552888e+22,"params_b":1.48,"hf_repo":"allenai/OLMo-2-0425-1B","x_tokens":4001.0,"x_flops":3.552888e+22,"c":{"regf_ev":{"bpb":0.9646053026297127,"lo":0.9560752773805872,"hi":0.973192837106857,"ppl":5.757922124955482,"plo":5.665962431055579,"phi":5.851616346110265,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.9638826015547398},"regf_notera":{"bpb":0.9848516131713126,"lo":0.9752882883311328,"hi":0.9937234674221784,"ppl":5.886976187552144,"plo":5.786466548130689,"phi":5.985903110232379,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.9839824408199904},"regmb_control":{"bpb":0.901092002356955,"lo":0.8916783011536127,"hi":0.9112333701203816,"ppl":5.213276353410766,"plo":5.123911896258085,"phi":5.3112741524024,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.9009159768153913}},"gap_mb":0.0635133002727577,"gap_tera":-0.020246310541599977},{"i":28,"key":"olmo2_1b__stage2-ingredient1-step23852-tokens51B","model":"olmo2_1b","revision":"stage2-ingredient1-step23852-tokens51B","stage":"stage2","kind":"anneal","tokens":4052.0,"stage1_tokens":4001.0,"flops":3.598176e+22,"params_b":1.48,"hf_repo":"allenai/OLMo-2-0425-1B","x_tokens":4052.0,"x_flops":3.598176e+22,"c":{"regf_ev":{"bpb":1.0675294109121245,"lo":1.059575612075731,"hi":1.0753140798646403,"ppl":6.940435391168999,"plo":6.833087967954522,"phi":7.041046235126135,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":1.0669924712778527},"regf_notera":{"bpb":1.1017060211542515,"lo":1.0931823395814753,"hi":1.1101268180958892,"ppl":7.265096329566983,"plo":7.148389848732496,"phi":7.381254567079675,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":1.1010876812859314},"regmb_control":{"bpb":1.0228524002518817,"lo":1.0135890361813873,"hi":1.0326727891960408,"ppl":6.516443114973276,"plo":6.4070698025392705,"phi":6.632884846401887,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":1.0227356030628711}},"gap_mb":0.044677010660242766,"gap_tera":-0.03417661024212704},{"i":29,"key":"olmo2_1b__main","model":"olmo2_1b","revision":"main","stage":"final","kind":"final","tokens":4052.0,"stage1_tokens":4001.0,"flops":3.598176e+22,"params_b":1.48,"hf_repo":"allenai/OLMo-2-0425-1B","x_tokens":4052.0,"x_flops":3.598176e+22,"c":{"regf_ev":{"bpb":1.037419958859987,"lo":1.0286077926600536,"hi":1.0465933338182056,"ppl":6.571364735386447,"plo":6.461101571413001,"phi":6.681617664259643,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":1.0366532020264627},"regf_notera":{"bpb":1.0686791105518232,"lo":1.0590263736952488,"hi":1.078216547928436,"ppl":6.84578268288792,"plo":6.726994022247333,"phi":6.969650258170523,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":1.0677646938562966},"regmb_control":{"bpb":0.9745128032106944,"lo":0.9649959169072496,"hi":0.9845949464261619,"ppl":5.9640433476159656,"plo":5.8585520242328,"phi":6.0736247559969385,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.9743427162861058}},"gap_mb":0.06290715564929261,"gap_tera":-0.03125915169183613},{"i":30,"key":"olmo2_13b__stage1-step596057-tokens5001B","model":"olmo2_13b","revision":"stage1-step596057-tokens5001B","stage":"stage1","kind":"stage1","tokens":5001.0,"stage1_tokens":5001.0,"flops":4.110822e+23,"params_b":13.7,"hf_repo":"allenai/OLMo-2-1124-13B","x_tokens":5001.0,"x_flops":4.110822e+23,"c":{"regf_ev":{"bpb":0.7781135889009836,"lo":0.7676689948867421,"hi":0.7888299813661134,"ppl":4.104686565193235,"plo":4.026534493074813,"phi":4.186739364412335,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.7772351523503207},"regf_notera":{"bpb":0.7806012753144708,"lo":0.7694112684565094,"hi":0.791217128502316,"ppl":4.075893106292278,"plo":3.995865593484531,"phi":4.156387790790228,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.7796064848342036},"regmb_control":{"bpb":0.7251408327992035,"lo":0.7153114752707435,"hi":0.734945840829944,"ppl":3.776457165804821,"plo":3.708641838831211,"phi":3.8451798819275473,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.7249630374388911}},"gap_mb":0.052972756101780094,"gap_tera":-0.002487686413487178},{"i":31,"key":"olmo2_13b__main","model":"olmo2_13b","revision":"main","stage":"final","kind":"final","tokens":5301.0,"stage1_tokens":5001.0,"flops":4.357422e+23,"params_b":13.7,"hf_repo":"allenai/OLMo-2-1124-13B","x_tokens":5301.0,"x_flops":4.357422e+23,"c":{"regf_ev":{"bpb":0.8002272232004566,"lo":0.7900242886515129,"hi":0.8106878807595317,"ppl":4.272766289574497,"plo":4.192100178940982,"phi":4.356232293023103,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.7993624952528277},"regf_notera":{"bpb":0.8120356445605033,"lo":0.8006085583628457,"hi":0.8225176992087111,"ppl":4.3131653750752985,"plo":4.22668577911367,"phi":4.395438448822661,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.8110682966623888},"regmb_control":{"bpb":0.7582037927706555,"lo":0.7485748568782313,"hi":0.7682993765631967,"ppl":4.012332023565229,"plo":3.9418740400112697,"phi":4.08678241810134,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.7580748529668394}},"gap_mb":0.042023430429801056,"gap_tera":-0.011808421360046673},{"i":32,"key":"olmo3_7b__stage1-step1413814","model":"olmo3_7b","revision":"stage1-step1413814","stage":"stage1","kind":"stage1","tokens":5930.0,"stage1_tokens":5930.0,"flops":2.59734e+23,"params_b":7.3,"hf_repo":"allenai/Olmo-3-1025-7B","x_tokens":5930.0,"x_flops":2.59734e+23,"c":{"regf_ev":{"bpb":0.6233238931201494,"lo":0.6156798149219813,"hi":0.6314150276248742,"ppl":3.0994208958977376,"plo":3.0576095174485274,"phi":3.1457197566431185,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.6228878095362915},"regf_notera":{"bpb":0.6466096841096051,"lo":0.6389009510113328,"hi":0.6540136512020509,"ppl":3.2024102266476553,"plo":3.1592075765318794,"phi":3.2456228343747404,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.6461686659211948},"regmb_control":{"bpb":0.7008011812863874,"lo":0.6928456992770683,"hi":0.7085514025274451,"ppl":3.6117233874881247,"plo":3.5597637060514984,"phi":3.664969559823203,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.7007265890744757}},"gap_mb":-0.077477288166238,"gap_tera":-0.023285790989455712},{"i":33,"key":"olmo3_7b__main","model":"olmo3_7b","revision":"main","stage":"final","kind":"final","tokens":6080.0,"stage1_tokens":5930.0,"flops":2.66304e+23,"params_b":7.3,"hf_repo":"allenai/Olmo-3-1025-7B","x_tokens":6080.0,"x_flops":2.66304e+23,"c":{"regf_ev":{"bpb":0.7974068675317371,"lo":0.7901780443335868,"hi":0.8049865285242297,"ppl":4.2509523787394805,"plo":4.192107505442299,"phi":4.31204662270797,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.7969714138611076},"regf_notera":{"bpb":0.8066485825799375,"lo":0.7993454494380683,"hi":0.8135429759898104,"ppl":4.271543752106921,"plo":4.215991267169614,"phi":4.327112678547372,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.8061852447182086},"regmb_control":{"bpb":0.7782774964309521,"lo":0.7698755167879763,"hi":0.7869559771829241,"ppl":4.1626701766367615,"plo":4.095561159215971,"phi":4.22874602526681,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.7782281272631862}},"gap_mb":0.019129371100784942,"gap_tera":-0.009241715048200483},{"i":34,"key":"olmo2_32b__main","model":"olmo2_32b","revision":"main","stage":"final","kind":"final","tokens":6357.0,"stage1_tokens":6056.0,"flops":1.2281724000000002e+24,"params_b":32.2,"hf_repo":"allenai/OLMo-2-0325-32B","x_tokens":6357.0,"x_flops":1.2281724000000002e+24,"c":{"regf_ev":{"bpb":0.7479534013371523,"lo":0.7369523715965269,"hi":0.7594597936649439,"ppl":3.8860543399799496,"plo":3.8106786522814637,"phi":3.969865176333208,"n":250,"tokens":108489,"bytes":284048,"mean_paste_bpb":0.7471217934472241},"regf_notera":{"bpb":0.7526645784340708,"lo":0.7406060522380825,"hi":0.7638941108509427,"ppl":3.875999494818306,"plo":3.7929500682997723,"phi":3.9560644597373646,"n":250,"tokens":99525,"bytes":258453,"mean_paste_bpb":0.7517182764249903},"regmb_control":{"bpb":0.7044992342658721,"lo":0.6942597954577269,"hi":0.715132249359638,"ppl":3.636281372266719,"plo":3.565884632442736,"phi":3.707106033543142,"n":250,"tokens":85449,"bytes":225899,"mean_paste_bpb":0.704354648308936}},"gap_mb":0.043454167071280136,"gap_tera":-0.004711177096918484}],"milestones":[{"label":"0B","nominal":0,"reveal":3,"text":"At step 0 the untrained OLMo 2 1B, OLMo 2 13B and OLMo 3 7B spend 6.52–6.92 bits per byte on Regulation F pastes: random weights, before any text."},{"label":"50B","nominal":50,"reveal":12,"text":"By about 50B tokens the paste format is learned: OLMo 2 1B 1.127, OLMo 2 7B 1.009, OLMo 3 7B 0.922. OLMo 2 13B is the late one, still at 5.92 at 51B."},{"label":"500B","nominal":500,"reveal":18,"text":"At 500B, OLMo 3 7B reads Regulation F pastes at 0.741 bits per byte, 0.175 below OLMo 2 7B (0.916) at the same token count. OLMo 2 13B has dropped to 0.887."},{"label":"1,000B","nominal":1000,"reveal":22,"text":"From 1,000B, OLMo 3 7B finds Regulation F EV pastes easier than the post-cutoff Regulation M-B control (0.724 vs 0.758). No OLMo 2 snapshot ever does."},{"label":"3,000B","nominal":3000,"reveal":24,"text":"At 3,000B, OLMo 3 7B is at 0.692, already below the best OLMo 2 Stage 1 snapshot (OLMo 2 13B at 5,001B, 0.778)."},{"label":"5,930B Stage 1 peak","nominal":5930,"reveal":33,"text":"OLMo 3 7B's Stage 1 final reaches 0.623 bits per byte (perplexity 3.10) at 5,930B, below even OLMo 2 32B's final 0.748. The OLMo 2 models have finished Stage 2, and each final sits above its Stage 1 end."},{"label":"6,357B final","nominal":6357,"reveal":35,"text":"After Stage 2 annealing OLMo 3 7B rises to 0.797 (+0.174). It still beats OLMo 2 7B's final 0.850 by 0.053 bits per byte, so P2 holds, and lands within 0.003 of OLMo 2 13B's final (0.800)."}],"anchors":{"tokens":0.5,"flops":4.44e+18},"detail":{"bpb":[0.55,1.35],"ppl":[2.5,12],"tokens_min":20.0,"flops_min":1e+20},"stage2":[{"model":"olmo2_1b","final":29,"stage1":27,"anneal":28,"delta":{"regf_ev":0.07281465623027439,"regf_notera":0.08382749738051054,"regmb_control":0.07342080085373948}},{"model":"olmo2_7b","final":26,"stage1":24,"anneal":25,"delta":{"regf_ev":0.004850728924035597,"regf_notera":0.021528151180599253,"regmb_control":0.031856435224882906}},{"model":"olmo2_13b","final":31,"stage1":30,"anneal":null,"delta":{"regf_ev":0.022113634299472995,"regf_notera":0.03143436924603249,"regmb_control":0.03306295997145203}},{"model":"olmo2_32b","final":34,"stage1":null,"anneal":null,"delta":null},{"model":"olmo3_7b","final":33,"stage1":32,"anneal":null,"delta":{"regf_ev":0.1740829744115877,"regf_notera":0.16003889847033248,"regmb_control":0.07747631514456477}}],"p2":{"o2":26,"o3":33,"delta":-0.05275727979085676,"peak":32,"o2_32":34,"o2_13":31},"exposure":{"o2":{"name":"OLMo 2 Stage 1 pretraining mix","cutoff":"Dec 2023","total_tokens":4575475702047,"evs":161286,"tera":1,"terastallize":99,"sp_evs":0},"o3":{"name":"OLMo 3.5 Dolma 3.5 corpus (secondary mid-2025+ reference)","cutoff":"Mid-2025+","total_tokens":2378446511733,"evs":157721,"tera":8726,"terastallize":7183,"sp_evs":0},"o3_primary_name":"OLMo 3 32B Instruct corpus","o3_primary_status":"unavailable_503"},"inverted":[20,23,32],"late13":{"early":11,"late":17}};</script>
+<script>
+/* figure.js: chart builders shared by index.html and storyboard.html (inlined by build.py). Reads window.PROBE_DATA. */
+const FIG = (() => {
+  const D = window.PROBE_DATA;
+  const MODEL = Object.fromEntries(D.models.map(m => [m.id, m]));
+  const ORDER = D.models.map(m => m.id);
+  const CORPUS = Object.fromEntries(D.corpora.map(c => [c.id, c]));
+  const CK = D.checkpoints;
+  const S2 = Object.fromEntries(D.stage2.map(r => [r.model, r]));
+  const SUP = {"-": "⁻", "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹"};
+
+  function themeName() {
+    const t = document.documentElement.getAttribute("data-theme");
+    if (t === "dark" || t === "light") return t;
+    return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  function colors() {
+    const t = themeName();
+    const css = getComputedStyle(document.documentElement);
+    const g = n => css.getPropertyValue(n).trim();
+    return {
+      theme: t, ink: g("--ink"), ink2: g("--ink-2"), muted: g("--muted"), rule: g("--rule"), ruleStrong: g("--rule-strong"),
+      paper: g("--paper"), surface: g("--surface"), accent: g("--accent"), invert: g("--invert-tint"),
+      model: Object.fromEntries(D.models.map(m => [m.id, t === "dark" ? m.dark : m.light])),
+      font: g("--sans") || "system-ui, sans-serif", mono: g("--mono") || "ui-monospace, monospace",
+    };
+  }
+
+  const f3 = v => v.toFixed(3), f4 = v => v.toFixed(4);
+  const signed = (v, d = 3) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(d);
+  function fmtTokens(b) { return b === 0 ? "0B" : `${b.toLocaleString("en-US", {maximumFractionDigits: 0})}B`; }
+  function fmtFlops(f) {
+    if (f === 0) return "0";
+    const e = Math.floor(Math.log10(f)), m = f / 10 ** e;
+    return `${m.toFixed(m < 9.95 ? 1 : 0)}×10${String(e).split("").map(ch => SUP[ch]).join("")}`;
+  }
+  function pow10(v) {
+    const e = Math.round(Math.log10(v));
+    return Math.abs(v - 10 ** e) / 10 ** e < 1e-6 ? e : null;
+  }
+  function val(c, corpus, metric) {
+    const r = c.c[corpus];
+    return metric === "ppl" ? {y: r.ppl, lo: r.plo, hi: r.phi} : {y: r.bpb, lo: r.lo, hi: r.hi};
+  }
+  const xOf = (c, xaxis) => xaxis === "compute" ? c.x_flops : c.x_tokens;
+  const metricName = metric => metric === "ppl" ? "Perplexity (log scale)" : "Bits per byte";
+  const fmtVal = (v, metric) => metric === "ppl" ? (v >= 1000 ? Math.round(v).toLocaleString("en-US") : v.toFixed(2)) : f3(v);
+  const fmtTick = v => v >= 1000 ? `${(v / 1000).toLocaleString("en-US")}k` : `${+v.toPrecision(3)}`;
+  const revealedOf = (model, reveal) => CK.filter(c => c.model === model && c.i < reveal);
+  const latest = (model, reveal) => { const r = revealedOf(model, reveal); return r.length ? r[r.length - 1] : null; };
+
+  function symbolFor(c, compact) {
+    if (c.kind === "anneal") return {symbol: "diamond", symbolSize: compact ? 9 : 11};
+    if (c.kind === "final") return {symbol: "rect", symbolSize: compact ? 7 : 9};
+    return {symbol: "circle", symbolSize: compact ? 5 : 7};
+  }
+
+  function xAxis(xaxis, zoom, k, opts = {}) {
+    const anchor = xaxis === "compute" ? D.anchors.flops : D.anchors.tokens;
+    const detailMin = xaxis === "compute" ? D.detail.flops_min : D.detail.tokens_min;
+    const max = xaxis === "compute" ? 1e25 : 1e4;
+    return {
+      type: "log", logBase: 10, min: zoom === "detail" ? detailMin : anchor, max,
+      name: opts.noName ? "" : (xaxis === "compute" ? "Training compute 6ND (FLOPs)" : "Cumulative training tokens"),
+      nameLocation: "middle", nameGap: 30, nameTextStyle: {color: k.muted, fontSize: 12, fontFamily: k.font},
+      axisLine: {lineStyle: {color: k.ruleStrong}}, axisTick: {lineStyle: {color: k.ruleStrong}},
+      splitLine: {show: true, lineStyle: {color: k.rule, type: "dashed", opacity: 0.7}},
+      minorTick: {show: false}, minorSplitLine: {show: false},
+      axisLabel: {
+        color: k.muted, fontSize: opts.compact ? 11 : 12, fontFamily: k.font, hideOverlap: true, showMinLabel: true,
+        formatter: v => {
+          if (Math.abs(v - anchor) / anchor < 1e-6) return xaxis === "compute" ? "0" : "0B";
+          if (zoom === "detail" && Math.abs(v - detailMin) / detailMin < 1e-6) return xaxis === "compute" ? fmtFlops(v).replace("1.0×", "") : fmtTokens(v);
+          const e = pow10(v);
+          if (e === null) return "";
+          if (xaxis === "compute") return `10${String(e).split("").map(ch => SUP[ch]).join("")}`;
+          return fmtTokens(10 ** e);
+        },
+      },
+    };
+  }
+  function yAxis(metric, zoom, k, opts = {}) {
+    const ax = {
+      type: metric === "ppl" ? "log" : "value", name: opts.noName ? "" : metricName(metric), nameLocation: "middle",
+      nameGap: opts.compact ? 38 : 46, nameTextStyle: {color: k.muted, fontSize: 12, fontFamily: k.font},
+      axisLine: {show: false}, axisTick: {show: false}, scale: true,
+      splitLine: {lineStyle: {color: k.rule, opacity: 0.8}},
+      axisLabel: {color: k.muted, fontSize: opts.compact ? 11 : 12, fontFamily: k.font,
+                  formatter: v => metric === "ppl" ? (v >= 1000 ? `${(v / 1000).toLocaleString("en-US")}k` : `${+v.toPrecision(3)}`) : v.toFixed(2)},
+    };
+    if (zoom === "detail") {
+      const [lo, hi] = metric === "ppl" ? D.detail.ppl : D.detail.bpb;
+      Object.assign(ax, {min: lo, max: hi});
+      if (metric !== "ppl") ax.interval = 0.1;
+    } else if (metric !== "ppl") {
+      Object.assign(ax, {min: 0, max: 7, interval: 1});
+    } else {
+      Object.assign(ax, {min: 1, max: 1e6});
+    }
+    return ax;
+  }
+
+  function tooltipHtml(idxs, corpus, metric, k) {
+    const seen = new Set(), rows = [];
+    for (const i of idxs) {
+      const c = CK[i];
+      for (const s of CK.filter(o => o.model === c.model && o.tokens === c.tokens)) if (!seen.has(s.i)) { seen.add(s.i); rows.push(s); }
+    }
+    rows.sort((a, b) => ORDER.indexOf(a.model) - ORDER.indexOf(b.model) || a.i - b.i);
+    const r0 = rows[0];
+    const head = r0 ? `<div style="font-weight:600;margin-bottom:4px">${CORPUS[corpus].name}</div>` : "";
+    return head + rows.map(c => {
+      const r = c.c[corpus];
+      const stage = c.kind === "final" ? "final main" : c.kind === "anneal" ? "Stage 2 mid-anneal" : "Stage 1";
+      return `<div style="display:flex;gap:8px;align-items:baseline;margin-top:4px">` +
+        `<span style="width:9px;height:9px;border-radius:50%;background:${k.model[c.model]};flex:none;align-self:center"></span>` +
+        `<div><b>${MODEL[c.model].name}</b> <span style="opacity:.75">${stage} · ${fmtTokens(c.tokens)} tokens · ${fmtFlops(c.flops)} FLOPs</span><br>` +
+        `BPB <b>${f4(r.bpb)}</b> [${f4(r.lo)}, ${f4(r.hi)}] · PPL <b>${r.ppl.toFixed(2)}</b> [${r.plo.toFixed(2)}, ${r.phi.toFixed(2)}]<br>` +
+        `<span style="opacity:.7;font-family:${k.mono};font-size:11px">${c.revision}</span></div></div>`;
+    }).join("");
+  }
+  function tooltip(k, corpus, metric, trigger = "axis") {
+    return {
+      trigger, confine: true, backgroundColor: k.surface, borderColor: k.ruleStrong, borderWidth: 1, padding: [8, 10],
+      textStyle: {color: k.ink, fontSize: 12, fontFamily: k.font}, extraCssText: "max-width:340px;white-space:normal;line-height:1.45",
+      axisPointer: {type: "line", lineStyle: {color: k.muted, type: "dashed"}},
+      formatter: ps => {
+        const list = (Array.isArray(ps) ? ps : [ps]).filter(p => p.value && p.value[2] !== undefined && /^(s1|s2|gap)-/.test(p.seriesId));
+        return list.length ? tooltipHtml(list.map(p => p.value[2]), corpus, metric, k) : "";
+      },
+    };
+  }
+
+  function label(k, text, position, extra = {}) {
+    return Object.assign({show: true, formatter: text, position, color: k.ink, fontSize: 12, fontWeight: 600, fontFamily: k.font,
+                          backgroundColor: k.paper, borderColor: k.accent, borderWidth: 1, borderRadius: 4, padding: [3, 6]}, extra);
+  }
+
+  /* Panel 1: every model's trajectory with 95% bootstrap ribbons, revealed up to snapshot `reveal`. */
+  function trajectory(s) {
+    const k = s.colors, compact = !!s.compact, series = [];
+    for (const m of ORDER) {
+      const pts = revealedOf(m, s.reveal), col = k.model[m];
+      const s1 = pts.filter(c => c.kind === "stage1"), s2 = pts.filter(c => c.kind !== "stage1");
+      const item = c => ({value: [xOf(c, s.xaxis), val(c, s.corpus, s.metric).y, c.i], ...symbolFor(c, compact),
+                          itemStyle: {color: c.kind === "stage1" ? col : k.paper, borderColor: col, borderWidth: c.kind === "stage1" ? 0 : 2}});
+      const path = [...s1, ...s2];
+      if (s.ci) {
+        series.push({id: `blo-${m}`, name: MODEL[m].name, type: "line", stack: `band-${m}`, silent: true, symbol: "none",
+                     lineStyle: {opacity: 0}, data: path.map(c => [xOf(c, s.xaxis), val(c, s.corpus, s.metric).lo]), z: 1, tooltip: {show: false}});
+        series.push({id: `bhi-${m}`, name: MODEL[m].name, type: "line", stack: `band-${m}`, silent: true, symbol: "none",
+                     lineStyle: {opacity: 0}, areaStyle: {color: col, opacity: k.theme === "dark" ? 0.28 : 0.2},
+                     data: path.map(c => { const v = val(c, s.corpus, s.metric); return [xOf(c, s.xaxis), v.hi - v.lo]; }), z: 1, tooltip: {show: false}});
+      }
+      const isO3 = m === "olmo3_7b", s2row = S2[m];
+      const s1Series = {id: `s1-${m}`, name: MODEL[m].name, type: "line", data: s1.map(item), showAllSymbol: true,
+                        lineStyle: {width: isO3 ? 3 : 2.2, color: col}, itemStyle: {color: col}, emphasis: {focus: "series"}, z: isO3 ? 5 : 3};
+      const s2Path = s2.length ? [...(s1.length && s2row && s2row.stage1 !== null && s1[s1.length - 1].i === s2row.stage1 ? [s1[s1.length - 1]] : []), ...s2] : [];
+      const s2Series = {id: `s2-${m}`, name: MODEL[m].name, type: "line", data: s2Path.map(item), showAllSymbol: true,
+                        lineStyle: {width: isO3 ? 3 : 2.2, color: col, type: [6, 4]}, itemStyle: {color: col}, emphasis: {focus: "series"}, z: isO3 ? 6 : 4};
+      if (s.annotate !== false) {
+        const peak = CK[D.p2.peak], fin = CK[D.p2.o3];
+        if (isO3 && peak.i < s.reveal) {
+          const v = val(peak, s.corpus, s.metric).y;
+          s1Series.markPoint = {symbol: "circle", symbolSize: 1, silent: true, animation: !s.static,
+                                data: [{coord: [xOf(peak, s.xaxis), v], label: label(k, `Stage 1 peak ${fmtVal(v, s.metric)}`, "left", {distance: 12})}]};
+        }
+        if (isO3 && fin.i < s.reveal) {
+          const a = val(peak, s.corpus, s.metric).y, b = val(fin, s.corpus, s.metric).y;
+          const d = s.metric === "ppl" ? `${signed(b - a, 2)} PPL` : `${signed(b - a)}`;
+          s2Series.markPoint = {symbol: "circle", symbolSize: 1, silent: true,
+                                data: [{coord: [xOf(fin, s.xaxis), b], label: label(k, `Stage 2 ${d}`, compact ? "top" : "right", {distance: 10})}]};
+        }
+        const late = CK[D.late13.late], early = CK[D.late13.early];
+        if (m === "olmo2_13b" && late.i < s.reveal && !compact && s.zoom === "detail" && !s.storyboard) {
+          const v = val(late, s.corpus, s.metric).y;
+          s1Series.markPoint = {symbol: "circle", symbolSize: 1, silent: true,
+                                data: [{coord: [xOf(late, s.xaxis), v], label: label(k, `13B drops late: ${fmtVal(val(early, s.corpus, s.metric).y, s.metric)} at ${fmtTokens(early.tokens)}`, "top", {distance: 40, borderColor: col})}]};
+        }
+      }
+      series.push(s1Series, s2Series);
+    }
+    if (s.annotate !== false && s.reveal >= D.milestones[5].reveal) {
+      const ref = CK[D.p2.o2_32], v = val(ref, s.corpus, s.metric).y;
+      series.push({id: "ref-32b", name: MODEL.olmo2_32b.name, type: "line", data: [], silent: true,
+                   markLine: {silent: true, symbol: "none", animation: !s.static,
+                              lineStyle: {color: k.model.olmo2_32b, type: "dotted", width: 1.5},
+                              label: {formatter: `${compact ? "32B" : "OLMo 2 32B"} final ${fmtVal(v, s.metric)}`, position: "insideStartTop", color: k.model.olmo2_32b, fontSize: 11, fontWeight: 600, fontFamily: k.font},
+                              data: [{yAxis: v}]}});
+    }
+    const option = {
+      backgroundColor: "transparent", animation: !s.static,
+      animationDuration: s.static ? 0 : 600, animationDurationUpdate: s.static ? 0 : s.duration || 700, animationEasingUpdate: "cubicInOut",
+      textStyle: {fontFamily: k.font},
+      grid: s.grid || {left: compact ? 50 : 64, right: compact ? 16 : 110, top: s.legend === false ? 16 : (compact ? 64 : 44), bottom: s.dataZoom ? 80 : 48},
+      legend: s.legend === false ? undefined : {top: 0, left: compact ? 0 : "center", itemWidth: 14, itemHeight: 8, itemGap: compact ? 10 : 18,
+               textStyle: {color: k.ink2, fontSize: compact ? 11 : 12, fontFamily: k.font}, data: D.models.map(m => ({name: m.name, icon: "roundRect", itemStyle: {color: k.model[m.id]}}))},
+      tooltip: tooltip(k, s.corpus, s.metric),
+      xAxis: xAxis(s.xaxis, s.zoom, k, {compact}), yAxis: yAxis(s.metric, s.zoom, k, {compact}),
+      series,
+    };
+    if (s.zoom === "detail" && !s.storyboard) {
+      const [lo, hi] = s.metric === "ppl" ? D.detail.ppl : D.detail.bpb, xmin = s.xaxis === "compute" ? D.detail.flops_min : D.detail.tokens_min;
+      const shown = CK.filter(c => c.i < s.reveal).some(c => { const y = val(c, s.corpus, s.metric).y; return y >= lo && y <= hi && xOf(c, s.xaxis) >= xmin; });
+      if (!shown) {
+        const top = Math.min(...CK.filter(c => c.i < s.reveal).map(c => val(c, s.corpus, s.metric).y));
+        option.graphic = [{type: "text", left: "center", top: "middle", silent: true, style: {
+          text: `Every snapshot so far sits above this window (lowest ${fmtVal(top, s.metric)}).\nChoose Full trajectory to see step 0, or press Play.`,
+          fill: k.muted, font: `500 ${compact ? 12 : 14}px ${k.font}`, align: "center", lineHeight: compact ? 18 : 22}}];
+      } else option.graphic = [];
+    }
+    if (s.dataZoom) option.dataZoom = [
+      {type: "inside", xAxisIndex: 0, filterMode: "none"},
+      {type: "slider", xAxisIndex: 0, filterMode: "none", height: 18, bottom: 8, borderColor: k.rule, backgroundColor: "transparent",
+       fillerColor: k.theme === "dark" ? "rgba(148,163,184,0.18)" : "rgba(71,85,105,0.12)", handleStyle: {color: k.surface, borderColor: k.muted},
+       moveHandleStyle: {color: k.muted}, textStyle: {color: k.muted, fontSize: 11}, labelFormatter: () => "", dataBackground: {lineStyle: {color: k.ruleStrong}, areaStyle: {color: k.rule}}},
+    ];
+    return option;
+  }
+
+  /* Panel 2: the Regulation F EV minus Regulation M-B (or minus Tera-stripped) gap over training. */
+  function gap(s) {
+    const k = s.colors, compact = !!s.compact, key = s.gap === "tera" ? "gap_tera" : "gap_mb", series = [];
+    for (const m of ORDER) {
+      const pts = revealedOf(m, s.reveal), col = k.model[m], isO3 = m === "olmo3_7b";
+      const item = c => ({value: [xOf(c, s.xaxis), c[key], c.i], ...symbolFor(c, compact),
+                          itemStyle: {color: c.kind === "stage1" ? col : k.paper, borderColor: col, borderWidth: c.kind === "stage1" ? 0 : 2}});
+      const ser = {id: `gap-${m}`, name: MODEL[m].name, type: "line", data: pts.map(item), showAllSymbol: true,
+                   lineStyle: {width: isO3 ? 3 : 2, color: col, opacity: isO3 ? 1 : 0.85}, itemStyle: {color: col}, emphasis: {focus: "series"}, z: isO3 ? 5 : 3};
+      if (isO3 && key === "gap_mb" && s.annotate !== false) {
+        const inv = D.inverted.filter(i => i < s.reveal).map(i => CK[i]);
+        if (inv.length) {
+          const low = inv.reduce((a, b) => (b.gap_mb < a.gap_mb ? b : a));
+          ser.markPoint = {symbol: "circle", symbolSize: 1, silent: true,
+                           data: [{coord: [xOf(low, s.xaxis), low.gap_mb], label: label(k, `${signed(low.gap_mb)} at ${fmtTokens(low.tokens)}`, "left", {distance: 12})}]};
+        }
+      }
+      series.push(ser);
+    }
+    series.push({id: "zero", type: "line", data: [], silent: true,
+                 markLine: {silent: true, symbol: "none", lineStyle: {color: k.ink2, width: 1.2}, label: {show: false}, data: [{yAxis: 0}]},
+                 markArea: {silent: true, itemStyle: {color: k.invert}, label: {show: !s.noAreaLabel, position: "insideBottomLeft", color: k.ink2, fontSize: 11, fontFamily: k.font,
+                            formatter: key === "gap_mb" ? "Reg F EV easier than Reg M-B" : "Easier with Tera lines kept"},
+                            data: [[{yAxis: -1}, {yAxis: 0}]]}});
+    const vals = CK.filter(c => c.tokens > 0 || s.zoom !== "detail").filter(c => s.zoom !== "detail" || c.c.regf_ev.bpb <= D.detail.bpb[1]).map(c => c[key]);
+    const lo = Math.min(...vals, 0), hi = Math.max(...vals, 0), pad = (hi - lo) * 0.12;
+    return {
+      backgroundColor: "transparent", animation: !s.static, animationDurationUpdate: s.static ? 0 : s.duration || 700, animationEasingUpdate: "cubicInOut",
+      textStyle: {fontFamily: k.font},
+      grid: s.grid || {left: compact ? 52 : 62, right: 18, top: s.legend === false ? 14 : (compact ? 58 : 40), bottom: 48},
+      legend: s.legend === false ? undefined : {top: 0, itemWidth: 14, itemHeight: 8, itemGap: 12, textStyle: {color: k.ink2, fontSize: 11, fontFamily: k.font},
+               data: D.models.map(m => ({name: m.name, icon: "roundRect", itemStyle: {color: k.model[m.id]}}))},
+      tooltip: tooltip(k, s.gap === "tera" ? "regf_notera" : "regmb_control", "bpb"),
+      xAxis: xAxis(s.xaxis, s.zoom, k, {compact, noName: s.noXName}),
+      yAxis: {type: "value", min: +(lo - pad).toFixed(2), max: +(hi + pad).toFixed(2), name: s.noYName ? "" : (key === "gap_mb" ? "Reg F EV − Reg M-B (bits per byte)" : "Reg F EV − Tera-stripped (bits per byte)"),
+              nameLocation: "middle", nameGap: compact ? 40 : 48, nameTextStyle: {color: k.muted, fontSize: 12, fontFamily: k.font},
+              splitLine: {lineStyle: {color: k.rule, opacity: 0.8}}, axisLabel: {color: k.muted, fontSize: compact ? 11 : 12, fontFamily: k.font, formatter: v => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2)}},
+      series,
+    };
+  }
+
+  /* Error-bar custom series: points [{x, lo, hi, color, dx}] on a category or value axis (vertical bars). */
+  function errorBars(id, points, horizontal = false) {
+    return {
+      id, type: "custom", silent: true, z: 2, data: points.map(p => [p.x, p.lo, p.hi]),
+      encode: horizontal ? {y: 0, x: [1, 2]} : {x: 0, y: [1, 2]},
+      renderItem: (params, api) => {
+        const p = points[params.dataIndex];
+        const a = horizontal ? api.coord([api.value(1), api.value(0)]) : api.coord([api.value(0), api.value(1)]);
+        const b = horizontal ? api.coord([api.value(2), api.value(0)]) : api.coord([api.value(0), api.value(2)]);
+        const off = p.dx || 0, cap = 4;
+        const style = {stroke: p.color, lineWidth: 1.6};
+        const line = (x1, y1, x2, y2) => ({type: "line", shape: {x1, y1, x2, y2}, style});
+        return {type: "group", children: horizontal
+          ? [line(a[0], a[1] + off, b[0], b[1] + off), line(a[0], a[1] + off - cap, a[0], a[1] + off + cap), line(b[0], b[1] + off - cap, b[0], b[1] + off + cap)]
+          : [line(a[0] + off, a[1], b[0] + off, b[1]), line(a[0] + off - cap, a[1], a[0] + off + cap, a[1]), line(b[0] + off - cap, b[1], b[0] + off + cap, b[1])]};
+      },
+    };
+  }
+
+  /* Panel 3: Stage 1 final -> mid-anneal -> final main for the selected corpus, with 95% intervals. */
+  const STAGES = ["Stage 1 final", "Stage 2 mid-anneal", "Final main"];
+  function slope(s) {
+    const k = s.colors, compact = !!s.compact, series = [], bars = [];
+    const models = ORDER.filter(m => S2[m]);
+    models.forEach((m, mi) => {
+      const r = S2[m], col = k.model[m], dx = (mi - (models.length - 1) / 2) * (compact ? 3 : 5);
+      const pts = [r.stage1, r.anneal, r.final].map((i, xi) => i === null ? null : {i, xi});
+      const data = pts.filter(Boolean).map(p => ({value: [p.xi, val(CK[p.i], s.corpus, s.metric).y, p.i]}));
+      pts.forEach(p => { if (p) { const v = val(CK[p.i], s.corpus, s.metric); bars.push({x: p.xi, lo: v.lo, hi: v.hi, color: col, dx}); } });
+      const ser = {id: `s2-slope-${m}`, name: MODEL[m].name, type: "line", data, connectNulls: true, symbol: m === "olmo2_32b" ? "rect" : "circle",
+                   symbolSize: m === "olmo3_7b" ? 9 : 7, lineStyle: {width: m === "olmo3_7b" ? 3 : 2, color: col}, itemStyle: {color: col}, emphasis: {focus: "series"}, z: m === "olmo3_7b" ? 5 : 3};
+      if (r.delta && s.annotate !== false && (m === "olmo3_7b" || (!compact && m === "olmo2_1b"))) {
+        const a = val(CK[r.stage1], s.corpus, s.metric).y, b = val(CK[r.final], s.corpus, s.metric).y;
+        const d = s.metric === "ppl" ? `${signed(b - a, 2)} PPL` : signed(b - a);
+        ser.markPoint = {symbol: "circle", symbolSize: 1, silent: true, data: [{coord: [2, b], label: label(k, `${MODEL[m].name} ${d}`, "right", {distance: 10, borderColor: col, fontSize: 11})}]};
+      }
+      series.push(ser);
+    });
+    series.push(errorBars("slope-ci", bars));
+    return {
+      backgroundColor: "transparent", animation: !s.static, animationDurationUpdate: s.static ? 0 : 600, textStyle: {fontFamily: k.font},
+      grid: s.grid || {left: compact ? 48 : 60, right: compact ? 112 : 112, top: s.legend === false ? 14 : (compact ? 60 : 44), bottom: 36},
+      legend: s.legend === false ? undefined : {top: 0, itemWidth: 14, itemHeight: 8, itemGap: 12, textStyle: {color: k.ink2, fontSize: 11, fontFamily: k.font},
+               data: models.map(m => ({name: MODEL[m].name, icon: "roundRect", itemStyle: {color: k.model[m]}}))},
+      tooltip: {...tooltip(k, s.corpus, s.metric, "item"), formatter: p => p.value && p.value[2] !== undefined ? tooltipHtml([p.value[2]], s.corpus, s.metric, k) : ""},
+      xAxis: {type: "category", data: compact ? ["Stage 1 end", "Mid-anneal", "Final"] : STAGES, boundaryGap: true,
+              axisLine: {lineStyle: {color: k.ruleStrong}}, axisTick: {show: false}, axisLabel: {color: k.ink2, fontSize: compact ? 11 : 12, fontFamily: k.font, interval: 0}},
+      yAxis: {type: s.metric === "ppl" ? "log" : "value", scale: true, name: s.noYName ? "" : metricName(s.metric), nameLocation: "middle", nameGap: compact ? 38 : 46,
+              nameTextStyle: {color: k.muted, fontSize: 12, fontFamily: k.font}, splitLine: {lineStyle: {color: k.rule, opacity: 0.8}},
+              axisLabel: {color: k.muted, fontSize: compact ? 11 : 12, fontFamily: k.font, formatter: v => s.metric === "ppl" ? `${+v.toPrecision(3)}` : v.toFixed(2)}},
+      series,
+    };
+  }
+
+  return {D, MODEL, ORDER, CORPUS, CK, S2, colors, themeName, trajectory, gap, slope, errorBars, val, xOf, latest, revealedOf,
+          fmtTokens, fmtFlops, fmtVal, fmtTick, f3, f4, signed, symbolFor, tooltipHtml, tooltip, label, metricName};
+})();
+
+</script>
+<script>
+(() => {
+  const {D, MODEL, ORDER, CORPUS, CK, S2} = FIG;
+  const P = new URLSearchParams(location.search);
+  const pick = (k, ok, d) => (ok.includes(P.get(k)) ? P.get(k) : d);
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const N = CK.length, MS = D.milestones;
+  const state = {
+    metric: pick("metric", ["bpb", "ppl"], "bpb"), corpus: pick("corpus", ["regf_ev", "regf_notera", "regmb_control"], "regf_ev"),
+    xaxis: pick("xaxis", ["tokens", "compute"], "tokens"), zoom: pick("zoom", ["detail", "full"], "detail"),
+    ci: pick("ci", ["1", "0"], "1"), gap: pick("gap", ["mb", "tera"], "mb"), speed: 1, playing: false,
+  };
+  const msParam = P.get("milestone"), snapParam = P.get("snap");
+  const autoplay = !reduced && P.get("autoplay") !== "0" && msParam === null && snapParam === null;
+  state.reveal = msParam !== null && MS[+msParam] ? MS[+msParam].reveal
+               : snapParam !== null && +snapParam >= 1 && +snapParam <= N ? +snapParam
+               : autoplay ? MS[state.zoom === "detail" ? 1 : 0].reveal : N;
+
+  /* ---------- static text from data ---------- */
+  const $ = id => document.getElementById(id);
+  const v = (i, k = "regf_ev") => CK[i].c[k].bpb;
+  const o3f = CK[D.p2.o3], o2f = CK[D.p2.o2], peak = CK[D.p2.peak], o32 = CK[D.p2.o2_32], o13 = CK[D.p2.o2_13];
+  const o3s2 = S2.olmo3_7b.delta;
+  $("kicker").textContent = `Probe 1A · ${N} snapshots · ${D.models.length} models · 3 × ${D.source.n_pastes} Showdown pastes`;
+  $("tile-p2").textContent = `${FIG.signed(D.p2.delta)} BPB`;
+  $("tile-p2-sub").textContent = `OLMo 3 7B ${FIG.f3(v(o3f.i))} vs OLMo 2 7B ${FIG.f3(v(o2f.i))} bits per byte on Regulation F EV pastes. Prediction P2 holds.`;
+  $("tile-peak").textContent = `${FIG.f3(v(peak.i))} BPB`;
+  $("tile-peak-sub").textContent = `Perplexity ${peak.c.regf_ev.ppl.toFixed(2)} at ${FIG.fmtTokens(peak.tokens)} tokens, below OLMo 2 32B's final ${FIG.f3(v(o32.i))}.`;
+  $("tile-stage2").textContent = `${FIG.signed(o3s2.regf_ev)} BPB`;
+  $("tile-stage2-sub").textContent = `Regulation F EV ${FIG.f3(v(peak.i))} → ${FIG.f3(v(o3f.i))}, against ${FIG.signed(o3s2.regmb_control)} on the Regulation M-B control.`;
+  const ex = D.exposure;
+  const expTerms = [["Tera Type:", "tera", "Gen 9 paste line"], ["EVs:", "evs", "paste line, every generation"], ["Stat Points + EVs:", "sp_evs", "Champions-format marker, co-occurring"]];
+  const maxLog = Math.log10(Math.max(ex.o2.evs, ex.o3.evs) + 1);
+  $("exp-rows").innerHTML = expTerms.map(([t, key, what]) => `<div class="exp-row"><div><div class="exp-term">${t}</div><div style="font-size:12px;color:var(--muted)">${what}</div></div><div class="exp-bars">` +
+    [["o2", "olmo2_7b", "OLMo 2 Stage 1 mix"], ["o3", "olmo3_7b", "Dolma 3.5 (mid-2025+ reference)"]].map(([side, m, nm]) =>
+      `<div class="exp-bar"><i data-model="${m}" style="width:${Math.max(0.4, 100 * Math.log10(ex[side][key] + 1) / maxLog) * 0.62}%"></i><span><b>${ex[side][key].toLocaleString("en-US")}</b> · ${nm}</span></div>`).join("") + `</div></div>`).join("");
+  $("exp-note").textContent = `Exact Infini-gram counts. Bar length is log-scaled. OLMo 3's own corpus index (${ex.o3_primary_name}) returned "${ex.o3_primary_status}", so ${ex.o3.name} stands in as the mid-2025+ reference. Source: ${D.source.trace}.`;
+  const crossTxt = D.inverted.map(i => `${FIG.fmtTokens(CK[i].tokens)} (${FIG.signed(CK[i].gap_mb)})`).join(", ");
+  $("cross-sub").textContent = `In every OLMo 2 snapshot the shorter Regulation M-B control pastes cost fewer bits per byte than Regulation F EV pastes. OLMo 3 7B inverts that at ${crossTxt}, then Stage 2 puts it back above (${FIG.f3(v(o3f.i))} vs ${FIG.f3(v(o3f.i, "regmb_control"))}). The right chart compares all three paste sets at the scrubber's snapshot.`;
+  const s2txt = ORDER.filter(m => S2[m].delta).map(m => `${MODEL[m].name} ${FIG.signed(S2[m].delta.regf_ev)}`).join(", ");
+  $("s2-sub").textContent = `Final minus Stage 1 end on Regulation F EV pastes: ${s2txt} bits per byte. OLMo 2 32B was scored at its final checkpoint only.`;
+  $("method").innerHTML = [
+    `Bits per byte (BPB) is the summed negative log₂-likelihood of a paste set divided by its UTF-8 bytes, so models with different tokenizers compare directly. Perplexity is per token. Every snapshot reads the paste after an explicit <code>&lt;|endoftext|&gt;</code> prefix.`,
+    `Paste sets, ${D.source.n_pastes} each: ${D.corpora.map(c => `<b>${c.name}</b>, ${c.about}`).join("; ")}.`,
+    `95% intervals are bootstrap intervals over pastes, as stored in the sweep summary. Gaps between paste sets are differences of point estimates.`,
+    `Compute is 6ND: six times parameters times cumulative training tokens (Biderman et al., Pythia, ICML 2023, §2.4 and §3.3). Step 0 sits at half the smallest nonzero value on the log axes and is labelled 0.`,
+    `Data: <code>${D.source.sweep}</code> (schema <code>${D.source.schema}</code>) and <code>${D.source.trace}</code>.`,
+  ].map(t => `<li>${t}</li>`).join("");
+  $("table-src").innerHTML = `Source: <code>${D.source.sweep}</code>. Shaded rows: Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.`;
+
+  function buildTable(k) {
+    const cell = r => `${FIG.f4(r.bpb)} <span class="ci">[${FIG.f4(r.lo)}, ${FIG.f4(r.hi)}]</span>`;
+    const rows = [...CK].sort((a, b) => ORDER.indexOf(a.model) - ORDER.indexOf(b.model) || a.i - b.i);
+    $("snap-table").innerHTML = `<thead><tr><th class="l">Model</th><th class="l">Revision</th><th class="l">Stage</th><th>Tokens</th><th>6ND FLOPs</th>` +
+      D.corpora.map(c => `<th>${c.short} BPB [95% CI]</th><th>${c.short} PPL</th>`).join("") + `</tr></thead><tbody>` +
+      rows.map(c => `<tr class="${c.gap_mb < 0 ? "inv" : ""}"><td class="l"><span class="sw" style="background:${k.model[c.model]}"></span>${MODEL[c.model].name}</td>` +
+        `<td class="l mono">${c.revision}</td><td class="l">${c.kind === "final" ? "final main" : c.kind === "anneal" ? "Stage 2" : "Stage 1"}</td>` +
+        `<td>${FIG.fmtTokens(c.tokens)}</td><td>${FIG.fmtFlops(c.flops)}</td>` +
+        D.corpora.map(x => `<td>${cell(c.c[x.id])}</td><td>${c.c[x.id].ppl < 1000 ? c.c[x.id].ppl.toFixed(2) : Math.round(c.c[x.id].ppl).toLocaleString("en-US")}</td>`).join("") + `</tr>`).join("") + `</tbody>`;
+  }
+
+  /* ---------- stops, readout scaffolding ---------- */
+  $("stops").innerHTML = MS.map((m, i) => `<button type="button" class="stop${i === 5 ? " peak" : ""}" id="ms-${i}" data-i="${i}" aria-label="Jump to ${m.label}">${m.label}</button>`).join("");
+  $("readout").innerHTML = ORDER.map(m => `<div class="ro" id="ro-${m}" data-model="${m}"><div class="r-name">${MODEL[m].name}<span class="r-cut">data to ${MODEL[m].cutoff}</span></div>` +
+    `<div class="r-val" id="ro-${m}-val">–</div><div class="r-meta" id="ro-${m}-meta"></div></div>`).join("") +
+    `<div class="ro p2" id="ro-p2"><div class="r-name">P2 gap<span class="r-cut">OLMo 3 7B − OLMo 2 7B</span></div><div class="r-val" id="p2-delta">–</div><div class="r-meta" id="p2-meta"></div></div>`;
+  $("scrub").max = N;
+
+  /* ---------- charts ---------- */
+  const charts = {};
+  for (const id of ["main", "gap", "dots", "slope", "bars"]) charts[id] = echarts.init($(`chart-${id}`), null, {renderer: "canvas"});
+  const compact = id => $(`chart-${id}`).clientWidth < 560;
+
+  function dotsOption(k, anim) {
+    const cmp = compact("dots");
+    const shapes = {regf_ev: "circle", regf_notera: "emptyCircle", regmb_control: "diamond"};
+    const offs = {regf_ev: -9, regf_notera: 0, regmb_control: 9};
+    const cats = [...ORDER].reverse();
+    const bars = [], series = [];
+    for (const c of D.corpora) {
+      const data = [];
+      cats.forEach((m, yi) => {
+        const ck = FIG.latest(m, state.reveal); if (!ck) return;
+        const r = FIG.val(ck, c.id, state.metric);
+        data.push({value: [r.y, yi, ck.i], itemStyle: {color: c.id === "regf_notera" ? k.paper : k.model[m], borderColor: k.model[m], borderWidth: 2}});
+        bars.push({x: yi, lo: r.lo, hi: r.hi, color: k.model[m], dx: offs[c.id]});
+      });
+      series.push({id: `dot-${c.id}`, name: c.short, type: "scatter", symbol: shapes[c.id], symbolSize: c.id === "regmb_control" ? 11 : 9, symbolOffset: [0, offs[c.id]],
+                   itemStyle: {color: k.ink2}, data, z: 4});
+    }
+    series.push(FIG.errorBars("dots-ci", bars, true));
+    return {
+      backgroundColor: "transparent", animation: anim, animationDurationUpdate: anim ? 600 / state.speed : 0, textStyle: {fontFamily: k.font},
+      grid: {left: cmp ? 84 : 96, right: 18, top: 34, bottom: 44},
+      legend: {top: 0, itemWidth: 12, itemHeight: 10, textStyle: {color: k.ink2, fontSize: 11, fontFamily: k.font},
+               data: D.corpora.map(c => ({name: c.short, icon: shapes[c.id] === "emptyCircle" ? "emptyCircle" : shapes[c.id], itemStyle: {color: c.id === "regf_notera" ? k.paper : k.ink2, borderColor: k.ink2, borderWidth: 2}}))},
+      tooltip: {...FIG.tooltip(k, state.corpus, state.metric, "item"), formatter: p => {
+        if (!p.value || p.value[2] === undefined) return "";
+        const corpus = p.seriesId.replace("dot-", "");
+        return FIG.tooltipHtml([p.value[2]], corpus, state.metric, k);
+      }},
+      xAxis: {type: state.metric === "ppl" ? "log" : "value", scale: true, name: FIG.metricName(state.metric), nameLocation: "middle", nameGap: 28,
+              nameTextStyle: {color: k.muted, fontSize: 12}, splitLine: {lineStyle: {color: k.rule, opacity: 0.8}},
+              axisLabel: {color: k.muted, fontSize: cmp ? 11 : 12, hideOverlap: true, formatter: x => state.metric === "ppl" ? FIG.fmtTick(x) : x.toFixed(2)}},
+      yAxis: {type: "category", data: cats.map(m => MODEL[m].name), axisTick: {show: false}, axisLine: {lineStyle: {color: k.ruleStrong}},
+              axisLabel: {fontSize: cmp ? 11 : 12, fontWeight: 600, color: p => k.model[cats.find(m => MODEL[m].name === p) || cats[0]],
+                          formatter: (name, idx) => FIG.latest(cats[idx], state.reveal) ? name : `{dim|${name}}`, rich: {dim: {color: k.muted, fontSize: cmp ? 11 : 12}}}},
+      series,
+    };
+  }
+  function barsOption(k, anim) {
+    const cmp = compact("bars");
+    const models = ORDER.filter(m => S2[m].delta);
+    const cats = [...models].reverse();
+    const style = {regf_ev: {opacity: 1}, regf_notera: {opacity: 0.5}, regmb_control: {opacity: 0.9, decal: {symbol: "rect", symbolSize: 1, dashArrayX: [1, 0], dashArrayY: [2, 3], rotation: -Math.PI / 4, color: k.theme === "dark" ? "rgba(15,23,42,0.65)" : "rgba(255,255,255,0.7)"}}};
+    const series = D.corpora.map(c => ({
+      id: `bar-${c.id}`, name: c.short, type: "bar", barGap: "12%", barCategoryGap: "28%", itemStyle: {color: k.ink2, ...style[c.id]},
+      data: cats.map(m => ({value: S2[m].delta[c.id], itemStyle: {color: k.model[m], ...style[c.id]}})),
+      label: {show: true, position: "right", opacity: 1, color: k.ink2, fontSize: 11, fontFamily: k.font, formatter: p => FIG.signed(p.value)},
+      emphasis: {focus: "series"},
+    }));
+    return {
+      backgroundColor: "transparent", animation: anim, textStyle: {fontFamily: k.font},
+      grid: {left: cmp ? 84 : 96, right: 54, top: 34, bottom: 40},
+      legend: {top: 0, itemWidth: 14, itemHeight: 10, textStyle: {color: k.ink2, fontSize: 11, fontFamily: k.font},
+               data: D.corpora.map(c => ({name: c.short, itemStyle: {color: k.ink2, ...style[c.id]}}))},
+      tooltip: {trigger: "axis", axisPointer: {type: "shadow"}, confine: true, backgroundColor: k.surface, borderColor: k.ruleStrong, textStyle: {color: k.ink, fontSize: 12},
+                formatter: ps => {
+                  const m = cats[ps[0].dataIndex], r = S2[m];
+                  return `<b>${MODEL[m].name}</b><br>` + D.corpora.map(c => `${c.name}: ${FIG.f4(CK[r.stage1].c[c.id].bpb)} → ${FIG.f4(CK[r.final].c[c.id].bpb)} (<b>${FIG.signed(r.delta[c.id], 4)}</b>)`).join("<br>");
+                }},
+      xAxis: {type: "value", name: "Final − Stage 1 end (bits per byte)", nameLocation: "middle", nameGap: 26, nameTextStyle: {color: k.muted, fontSize: 12},
+              splitLine: {lineStyle: {color: k.rule, opacity: 0.8}}, axisLabel: {color: k.muted, fontSize: cmp ? 11 : 12, formatter: x => x === 0 ? "0" : (x > 0 ? "+" : "−") + Math.abs(x).toFixed(2)}},
+      yAxis: {type: "category", data: cats.map(m => MODEL[m].name), axisTick: {show: false}, axisLine: {lineStyle: {color: k.ruleStrong}},
+              axisLabel: {fontSize: cmp ? 11 : 12, fontWeight: 600, color: p => k.model[cats.find(m => MODEL[m].name === p)]}},
+      series,
+    };
+  }
+
+  function renderAll({anim = true} = {}) {
+    const k = FIG.colors();
+    const a = anim && !reduced;
+    const dur = 700 / state.speed;
+    charts.main.setOption(FIG.trajectory({...state, ci: state.ci === "1", colors: k, compact: compact("main"), static: !a, duration: dur, dataZoom: true}), {notMerge: false, replaceMerge: ["series", "dataZoom"]});
+    charts.gap.setOption(FIG.gap({...state, colors: k, compact: compact("gap"), static: !a, duration: dur}), {replaceMerge: ["series"]});
+    charts.dots.setOption(dotsOption(k, a), {replaceMerge: ["series"]});
+    charts.slope.setOption(FIG.slope({...state, colors: k, compact: compact("slope"), static: !a}), {replaceMerge: ["series"]});
+    charts.bars.setOption(barsOption(k, a), {replaceMerge: ["series"]});
+    document.querySelectorAll(".exp-bar i").forEach(el => { el.style.background = k.model[el.dataset.model]; });
+    document.querySelectorAll(".ro[data-model]").forEach(el => el.style.setProperty("--c", k.model[el.dataset.model]));
+  }
+  let lastZoomKey = null;
+  function resetZoom() {
+    const key = `${state.zoom}|${state.xaxis}`;
+    if (key === lastZoomKey) return;
+    lastZoomKey = key;
+    charts.main.dispatchAction({type: "dataZoom", start: 0, end: 100});
+  }
+
+  /* ---------- readouts ---------- */
+  const tweens = {};
+  function tween(el, to, fmt) {
+    const from = tweens[el.id] ?? to;
+    tweens[el.id] = to;
+    if (reduced || from === to || !isFinite(from)) { el.textContent = fmt(to); return; }
+    const t0 = performance.now(), d = 450 / state.speed;
+    const step = now => {
+      const p = Math.min(1, (now - t0) / d), e = 1 - Math.pow(1 - p, 3);
+      el.textContent = fmt(from + (to - from) * e);
+      if (p < 1 && tweens[el.id] === to) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+  function msIndex() { let i = 0; MS.forEach((m, j) => { if (m.reveal <= state.reveal) i = j; }); return i; }
+  let lastStop = null;
+  function updateReadout() {
+    const unit = state.metric === "ppl" ? "PPL" : "BPB", fmt = x => FIG.fmtVal(x, state.metric);
+    for (const m of ORDER) {
+      const ck = FIG.latest(m, state.reveal), box = $(`ro-${m}`);
+      box.classList.toggle("empty", !ck);
+      if (!ck) { $(`ro-${m}-val`).textContent = "not yet"; tweens[`ro-${m}-val`] = undefined;
+                 $(`ro-${m}-meta`).textContent = m === "olmo2_32b" ? "scored at its final checkpoint only" : "first snapshot comes later"; continue; }
+      const r = FIG.val(ck, state.corpus, state.metric), other = state.metric === "ppl" ? `BPB ${FIG.f3(ck.c[state.corpus].bpb)}` : `PPL ${ck.c[state.corpus].ppl < 1000 ? ck.c[state.corpus].ppl.toFixed(2) : Math.round(ck.c[state.corpus].ppl).toLocaleString("en-US")}`;
+      tween($(`ro-${m}-val`), r.y, x => `${fmt(x)} ${unit}`);
+      $(`ro-${m}-meta`).textContent = `[${fmt(r.lo)}, ${fmt(r.hi)}] · ${other} · ${FIG.fmtTokens(ck.tokens)}${ck.kind === "final" ? " final" : ck.kind === "anneal" ? " mid-anneal" : ""}`;
+    }
+    const a = FIG.latest("olmo3_7b", state.reveal), b = FIG.latest("olmo2_7b", state.reveal);
+    if (a && b) {
+      const d = FIG.val(a, state.corpus, state.metric).y - FIG.val(b, state.corpus, state.metric).y;
+      tween($("p2-delta"), d, x => `${FIG.signed(x, state.metric === "ppl" ? 2 : 3)} ${unit}`);
+      $("p2-meta").textContent = `${CORPUS[state.corpus].short}: OLMo 3 at ${FIG.fmtTokens(a.tokens)}${a.kind === "final" ? " final" : ""}, OLMo 2 at ${FIG.fmtTokens(b.tokens)}${b.kind === "final" ? " final" : ""}`;
+    } else { $("p2-delta").textContent = "–"; tweens["p2-delta"] = undefined; $("p2-meta").textContent = "needs both 7B models on the chart"; }
+    const mi = msIndex(), atStop = MS[mi].reveal === state.reveal;
+    const last = CK[state.reveal - 1];
+    $("scrub").value = state.reveal;
+    $("scrub").setAttribute("aria-valuetext", `${state.reveal} of ${N} snapshots, up to ${FIG.fmtTokens(last.tokens)} tokens`);
+    $("scrub-label").textContent = `Snapshot ${state.reveal} of ${N} · newest: ${MODEL[last.model].name} ${last.revision} (${FIG.fmtTokens(last.tokens)})`;
+    MS.forEach((m, i) => $(`ms-${i}`).setAttribute("aria-pressed", String(atStop && i === mi)));
+    const stopKey = `${mi}|${atStop}`;
+    $("callout-stop").textContent = atStop ? `${MS[mi].label} · Regulation F EV pastes` : `Between ${MS[mi].label} and ${MS[Math.min(mi + 1, MS.length - 1)].label}`;
+    $("callout-text").textContent = MS[mi].text;
+    if (stopKey !== lastStop && !reduced) { const c = $("callout"); c.classList.remove("fade"); void c.offsetWidth; c.classList.add("fade"); }
+    lastStop = stopKey;
+    $("dots-sub").textContent = `Each model's latest snapshot up to ${FIG.fmtTokens(last.tokens)} tokens, with 95% intervals. ● Reg F EV ○ Tera-stripped ◆ Reg M-B.`;
+    $("slope-sub").textContent = `${CORPUS[state.corpus].name}, ${state.metric === "ppl" ? "perplexity" : "bits per byte"}, with 95% intervals. OLMo 2 32B: final only.`;
+    $("gap-sub").textContent = state.gap === "tera" ? "Below zero, keeping the Tera Type: lines makes the pastes cheaper per byte." : "Below zero, Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.";
+  }
+
+  /* ---------- state, URL ---------- */
+  function syncControls() {
+    document.querySelectorAll(".seg[data-key]").forEach(seg => seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(state[seg.dataset.key] === b.dataset.v))));
+    const t = FIG.themeName();
+    $("theme-text").textContent = t === "dark" ? "Light" : "Dark";
+    $("theme-icon").textContent = t === "dark" ? "☀" : "☾";
+    $("theme-toggle").setAttribute("aria-label", `Switch to ${t === "dark" ? "light" : "dark"} theme`);
+  }
+  function writeURL() {
+    const q = new URLSearchParams(location.search);
+    for (const key of ["metric", "corpus", "xaxis", "zoom", "ci", "gap"]) q.set(key, state[key]);
+    const mi = msIndex();
+    q.delete("milestone"); q.delete("snap");
+    if (MS[mi].reveal === state.reveal) q.set("milestone", mi); else q.set("snap", state.reveal);
+    q.delete("autoplay");
+    history.replaceState(null, "", `${location.href.split(/[?#]/)[0]}?${q}`);
+  }
+  function setReveal(n, {anim = true, url = true} = {}) {
+    state.reveal = Math.max(1, Math.min(N, n));
+    renderAll({anim}); updateReadout(); if (url) writeURL();
+  }
+
+  document.querySelectorAll(".seg[data-key]").forEach(seg => seg.addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    state[seg.dataset.key] = b.dataset.v;
+    syncControls(); renderAll(); resetZoom(); updateReadout(); writeURL();
+  }));
+  $("theme-toggle").addEventListener("click", () => {
+    const next = FIG.themeName() === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    const q = new URLSearchParams(location.search); q.set("theme", next); history.replaceState(null, "", `${location.href.split(/[?#]/)[0]}?${q}`);
+    syncControls(); renderAll({anim: false}); buildTable(FIG.colors());
+  });
+
+  /* ---------- playback ---------- */
+  let timer = null;
+  function nextStop() { return MS.findIndex(m => m.reveal > state.reveal); }
+  function prevStop() { let j = -1; MS.forEach((m, i) => { if (m.reveal < state.reveal) j = i; }); return j; }
+  function setPlaying(on) {
+    state.playing = on;
+    $("play-text").textContent = on ? "Pause" : "Play";
+    $("btn-play").setAttribute("aria-label", on ? "Pause" : "Play");
+    $("play-icon").innerHTML = on ? '<path d="M3 2h4v12H3zM9 2h4v12H9z"/>' : '<path d="M4 2l10 6-10 6z"/>';
+    clearTimeout(timer);
+    if (on) schedule();
+  }
+  function schedule() {
+    timer = setTimeout(() => {
+      const j = nextStop();
+      if (j < 0) { setPlaying(false); return; }
+      setReveal(MS[j].reveal);
+      if (nextStop() < 0) setPlaying(false); else schedule();
+    }, (reduced ? 1600 : 2100) / state.speed);
+  }
+  function play() {
+    if (nextStop() < 0) setReveal(MS[0].reveal);
+    setPlaying(true);
+  }
+  $("btn-play").addEventListener("click", () => (state.playing ? setPlaying(false) : play()));
+  $("btn-fwd").addEventListener("click", () => { setPlaying(false); const j = nextStop(); if (j >= 0) setReveal(MS[j].reveal); });
+  $("btn-back").addEventListener("click", () => { setPlaying(false); const j = prevStop(); setReveal(j >= 0 ? MS[j].reveal : MS[0].reveal); });
+  $("btn-replay").addEventListener("click", () => { setReveal(MS[0].reveal, {anim: false}); setPlaying(true); });
+  $("speed").addEventListener("change", e => { state.speed = +e.target.value; if (state.playing) setPlaying(true); });
+  $("scrub").addEventListener("input", e => { setPlaying(false); setReveal(+e.target.value, {anim: true}); });
+  $("stops").addEventListener("click", e => { const b = e.target.closest(".stop"); if (!b) return; setPlaying(false); setReveal(MS[+b.dataset.i].reveal); });
+  document.addEventListener("keydown", e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = (e.target.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "select" || tag === "textarea") return;
+    if (e.key === "r" || e.key === "R") { e.preventDefault(); $("btn-replay").click(); }
+    else if (e.key === "k" || (e.key === " " && tag !== "button" && tag !== "summary")) { e.preventDefault(); $("btn-play").click(); }
+    else if (e.key === "ArrowRight" && tag !== "button") { $("btn-fwd").click(); }
+    else if (e.key === "ArrowLeft" && tag !== "button") { $("btn-back").click(); }
+  });
+
+  /* ---------- boot ---------- */
+  syncControls(); buildTable(FIG.colors());
+  renderAll({anim: false}); lastZoomKey = `${state.zoom}|${state.xaxis}`; updateReadout();
+  const compactNow = () => Object.keys(charts).map(compact).join();
+  let compactKey = compactNow();
+  new ResizeObserver(() => {
+    Object.values(charts).forEach(c => c.resize());
+    const key = compactNow(); if (key !== compactKey) { compactKey = key; renderAll({anim: false}); }
+  }).observe(document.body);
+  matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { syncControls(); renderAll({anim: false}); buildTable(FIG.colors()); });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => renderAll({anim: false}));
+  if (autoplay) {
+    const io = new IntersectionObserver(entries => {
+      if (entries.some(en => en.isIntersecting)) { io.disconnect(); setTimeout(() => { if (!state.playing && state.reveal === MS[state.zoom === "detail" ? 1 : 0].reveal) setPlaying(true); }, 700); }
+    }, {threshold: 0.35});
+    io.observe($("stage"));
+  }
+  window.__probe = {state, setReveal, charts};
+})();
+</script>
+</body>
+</html>

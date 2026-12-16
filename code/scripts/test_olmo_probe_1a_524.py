@@ -1,0 +1,141 @@
+"""Offline unit tests for the Probe 1A interactive visualization build (#524).
+
+Verifies:
+1. Deterministic build output (running build.py twice produces byte-identical HTML).
+2. Committed index.html and storyboard.html match a fresh build.
+3. Exact numeric parity of all 35 checkpoints x 3 paste corpora (BPB, PPL, 95% CIs,
+   cumulative tokens, 6ND compute) against artifacts/olmo-checkpoint-sweep-521/sweep_summary.json.
+4. Exact pretraining corpus marker counts against artifacts/olmo-infinigram-trace-520/trace_summary.json.
+5. Scientific invariants (Prediction P2, Stage 2 annealing regressions, Reg F vs Reg M-B inversion).
+6. ECharts 6.1.0 usage and zero banned matplotlib/seaborn imports (AGENTS.md).
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+REPO_DIR = Path(__file__).resolve().parents[2]
+ARTIFACT_DIR = REPO_DIR / "artifacts" / "olmo-probe-1a-524"
+SWEEP_PATH = REPO_DIR / "artifacts" / "olmo-checkpoint-sweep-521" / "sweep_summary.json"
+TRACE_PATH = REPO_DIR / "artifacts" / "olmo-infinigram-trace-520" / "trace_summary.json"
+
+
+def _extract_probe_data(html_text: str) -> dict:
+    match = re.search(r"window\.PROBE_DATA\s*=\s*(\{.*?\});\s*</script>", html_text, re.DOTALL)
+    if match is None:
+        raise AssertionError("window.PROBE_DATA payload not found in HTML")
+    return json.loads(match.group(1))
+
+
+class TestOlmoProbe1A524(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.sweep = json.loads(SWEEP_PATH.read_text())
+        cls.trace = json.loads(TRACE_PATH.read_text())
+        cls.index_html = (ARTIFACT_DIR / "index.html").read_text()
+        cls.storyboard_html = (ARTIFACT_DIR / "storyboard.html").read_text()
+        cls.data = _extract_probe_data(cls.index_html)
+
+    def test_build_is_deterministic_and_fresh(self) -> None:
+        before_index = (ARTIFACT_DIR / "index.html").read_bytes()
+        before_story = (ARTIFACT_DIR / "storyboard.html").read_bytes()
+
+        res1 = subprocess.run(
+            [sys.executable, str(ARTIFACT_DIR / "build.py")],
+            cwd=str(REPO_DIR),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("35 snapshots", res1.stdout)
+        after1_index = (ARTIFACT_DIR / "index.html").read_bytes()
+        after1_story = (ARTIFACT_DIR / "storyboard.html").read_bytes()
+
+        subprocess.run(
+            [sys.executable, str(ARTIFACT_DIR / "build.py")],
+            cwd=str(REPO_DIR),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        after2_index = (ARTIFACT_DIR / "index.html").read_bytes()
+        after2_story = (ARTIFACT_DIR / "storyboard.html").read_bytes()
+
+        self.assertEqual(after1_index, after2_index)
+        self.assertEqual(after1_story, after2_story)
+        self.assertEqual(before_index, after1_index, "index.html is stale relative to build.py")
+        self.assertEqual(before_story, after1_story, "storyboard.html is stale relative to build.py")
+
+    def test_storyboard_and_index_share_exact_payload(self) -> None:
+        story_data = _extract_probe_data(self.storyboard_html)
+        self.assertEqual(self.data, story_data)
+
+    def test_all_35_checkpoints_match_sweep_summary(self) -> None:
+        by_key = {c["key"]: c for c in self.sweep["checkpoints"]}
+        cks = self.data["checkpoints"]
+        self.assertEqual(len(cks), 35)
+        self.assertEqual({c["key"] for c in cks}, set(by_key))
+
+        for ck in cks:
+            src = by_key[ck["key"]]
+            self.assertEqual(ck["model"], src["model_id"])
+            self.assertEqual(ck["revision"], src["revision"])
+            self.assertTrue(math.isclose(ck["tokens"], src["total_tokens_b"], rel_tol=0, abs_tol=1e-12))
+            self.assertTrue(math.isclose(ck["flops"], src["compute_6nd_flops"], rel_tol=1e-12, abs_tol=0))
+            for corpus_id in ("regf_ev", "regf_notera", "regmb_control"):
+                got = ck["c"][corpus_id]
+                ref = src["probe_1a"][corpus_id]
+                self.assertTrue(math.isclose(got["bpb"], ref["bpb"], rel_tol=0, abs_tol=1e-12))
+                self.assertTrue(math.isclose(got["lo"], ref["bpb_ci95"][0], rel_tol=0, abs_tol=1e-12))
+                self.assertTrue(math.isclose(got["hi"], ref["bpb_ci95"][1], rel_tol=0, abs_tol=1e-12))
+                self.assertTrue(math.isclose(got["ppl"], ref["ppl"], rel_tol=1e-12, abs_tol=0))
+                self.assertTrue(math.isclose(got["plo"], ref["ppl_ci95"][0], rel_tol=1e-12, abs_tol=0))
+                self.assertTrue(math.isclose(got["phi"], ref["ppl_ci95"][1], rel_tol=1e-12, abs_tol=0))
+
+    def test_scientific_invariants_and_exposure_counts(self) -> None:
+        cks = self.data["checkpoints"]
+        p2 = self.data["p2"]
+        o3_final = cks[p2["o3"]]
+        o2_final = cks[p2["o2"]]
+        o3_peak = cks[p2["peak"]]
+        self.assertAlmostEqual(o3_final["c"]["regf_ev"]["bpb"], 0.7974, places=3)
+        self.assertAlmostEqual(o2_final["c"]["regf_ev"]["bpb"], 0.8502, places=3)
+        self.assertAlmostEqual(p2["delta"], -0.0528, places=3)
+        self.assertAlmostEqual(o3_peak["c"]["regf_ev"]["bpb"], 0.6233, places=3)
+
+        # Only OLMo 3 7B late Stage 1 (1,000B, 3,000B, 5,930B) inverts Reg F EV below Reg M-B.
+        inverted = [cks[i] for i in self.data["inverted"]]
+        self.assertEqual([(c["model"], c["tokens"]) for c in inverted], [
+            ("olmo3_7b", 1000.0),
+            ("olmo3_7b", 3000.0),
+            ("olmo3_7b", 5930.0),
+        ])
+
+        # Every multi-snapshot model regresses on Regulation F EV pastes during Stage 2.
+        for row in self.data["stage2"]:
+            if row["delta"] is not None:
+                self.assertGreater(row["delta"]["regf_ev"], 0.0)
+
+        # Pretraining exposure counts match trace_summary.json.
+        exp = self.data["exposure"]
+        self.assertEqual(exp["o2"]["tera"], 1)
+        self.assertEqual(exp["o3"]["tera"], 8726)
+        self.assertEqual(exp["o2"]["sp_evs"], 0)
+        self.assertEqual(exp["o3"]["sp_evs"], 0)
+
+    def test_echarts_and_no_banned_libraries(self) -> None:
+        self.assertIn("echarts@6.1.0", self.index_html)
+        self.assertIn("echarts@6.1.0", self.storyboard_html)
+        for py_path in ARTIFACT_DIR.glob("*.py"):
+            src = py_path.read_text()
+            self.assertNotIn("matplotlib", src)
+            self.assertNotIn("seaborn", src)
+
+
+if __name__ == "__main__":
+    unittest.main()

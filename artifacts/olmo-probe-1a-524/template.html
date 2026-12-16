@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Probe 1A: Pokémon paste bits per byte across 35 OLMo 2 and OLMo 3 snapshots</title>
+<meta name="description" content="How well 35 OLMo 2 and OLMo 3 checkpoints predict 750 Pokémon Showdown team pastes, in bits per byte, across pretraining and Stage 2 annealing.">
+<script>
+  // Theme before first paint: ?theme=light|dark wins, otherwise the system setting (dark when none is set).
+  (function () {
+    var t = new URLSearchParams(location.search).get("theme");
+    if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<style>
+  :root {
+    --paper: #0f172a; --surface: #1e293b; --surface-2: #172033; --ink: #f1f5f9; --ink-2: #cbd5e1; --muted: #94a3b8;
+    --rule: #334155; --rule-strong: #475569; --accent: #fbbf24; --focus: #60a5fa; --o3: #2dd4bf;
+    --invert-tint: rgba(45, 212, 191, 0.10); --chip-on: #f1f5f9; --chip-on-ink: #0f172a;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --paper: #ffffff; --surface: #f8fafc; --surface-2: #f1f5f9; --ink: #0f172a; --ink-2: #334155; --muted: #526176;
+      --rule: #e2e8f0; --rule-strong: #cbd5e1; --accent: #b45309; --focus: #2563eb; --o3: #0f766e;
+      --invert-tint: rgba(15, 118, 110, 0.08); --chip-on: #0f172a; --chip-on-ink: #ffffff; color-scheme: light;
+    }
+  }
+  :root[data-theme="light"] {
+    --paper: #ffffff; --surface: #f8fafc; --surface-2: #f1f5f9; --ink: #0f172a; --ink-2: #334155; --muted: #526176;
+    --rule: #e2e8f0; --rule-strong: #cbd5e1; --accent: #b45309; --focus: #2563eb; --o3: #0f766e;
+    --invert-tint: rgba(15, 118, 110, 0.08); --chip-on: #0f172a; --chip-on-ink: #ffffff; color-scheme: light;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 400 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+  code, .mono { font-family: var(--mono); font-size: max(0.86em, 11.5px); }
+  .page { max-width: 1160px; margin: 0 auto; padding: 0 20px; }
+  .topbar { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--paper) 92%, transparent); backdrop-filter: blur(6px); border-bottom: 1px solid var(--rule); }
+  .topbar .page { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 48px; }
+  .crumb { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .crumb strong { color: var(--ink); font-weight: 600; }
+  button { font: inherit; color: inherit; }
+  .theme-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer; }
+  .theme-btn:hover { border-color: var(--muted); }
+
+  .hero { padding: 36px 0 8px; }
+  .kicker { margin: 0 0 10px; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--o3); }
+  h1 { margin: 0; font-size: clamp(26px, 3.4vw, 38px); line-height: 1.15; letter-spacing: -0.02em; font-weight: 700; max-width: 34ch; text-wrap: balance; }
+  .dek { margin: 14px 0 0; max-width: 70ch; color: var(--ink-2); font-size: 17px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin: 26px 0 0; }
+  .tile { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; }
+  .tile .t-label { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .tile .t-big { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; margin: 2px 0; }
+  .tile .t-sub { font-size: 14px; color: var(--ink-2); line-height: 1.45; }
+  .tile.o3 { border-left: 3px solid var(--o3); } .tile.anneal { border-left: 3px solid var(--accent); }
+
+  .exposure { margin: 18px 0 0; background: var(--surface-2); border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; }
+  .exposure h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  .exp-row { display: grid; grid-template-columns: 9.5em 1fr; gap: 4px 12px; align-items: center; font-size: 13px; margin-top: 8px; }
+  .exp-term { font-family: var(--mono); font-size: 12.5px; color: var(--ink); }
+  .exp-bars { display: grid; gap: 3px; min-width: 0; }
+  .exp-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .exp-bar i { display: block; height: 10px; border-radius: 3px; flex: none; min-width: 2px; }
+  .exp-bar span { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .exp-note { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+
+  .panel { margin: 40px 0 0; padding: 22px 0 0; border-top: 1px solid var(--rule); }
+  .panel h2 { margin: 0; font-size: clamp(19px, 2.2vw, 24px); line-height: 1.25; letter-spacing: -0.01em; font-weight: 650; max-width: 48ch; text-wrap: balance; }
+  .panel h2 .n { color: var(--muted); font-weight: 600; margin-right: 6px; }
+  .panel .sub { margin: 8px 0 0; color: var(--ink-2); max-width: 75ch; font-size: 15px; }
+
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 16px 0 6px; align-items: flex-end; }
+  .ctl { display: grid; gap: 4px; min-width: 0; }
+  .ctl > span { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--rule-strong); border-radius: 8px; overflow: hidden; background: var(--surface); }
+  .seg button { border: 0; background: transparent; padding: 6px 11px; font-size: 13px; font-weight: 500; cursor: pointer; color: var(--ink-2); border-right: 1px solid var(--rule); white-space: nowrap; }
+  .seg button:last-child { border-right: 0; }
+  .seg button[aria-pressed="true"] { background: var(--chip-on); color: var(--chip-on-ink); font-weight: 600; }
+  .seg button:hover:not([aria-pressed="true"]) { background: var(--surface-2); color: var(--ink); }
+  .scope-note { font-size: 12.5px; color: var(--muted); margin: 2px 0 0; }
+
+  .chart { width: 100%; min-width: 0; }
+  .chart-main { height: 470px; margin-top: 8px; }
+  .chart-mid { height: 340px; }
+  .stage-frame { background: var(--surface-2); border: 1px solid var(--rule); border-radius: 12px; padding: 14px 14px 10px; margin-top: 10px; }
+
+  .player { display: grid; grid-template-columns: auto 1fr; gap: 10px 16px; align-items: center; margin-top: 8px; }
+  .transport { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .tbtn { height: 34px; min-width: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); cursor: pointer; font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  .tbtn.primary { background: var(--chip-on); color: var(--chip-on-ink); border-color: var(--chip-on); min-width: 84px; }
+  .tbtn svg { width: 14px; height: 14px; fill: currentColor; }
+  select.speed { height: 34px; border-radius: 8px; border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); font: 600 13px var(--sans); padding: 0 6px; }
+  .scrub-wrap { min-width: 0; }
+  input[type="range"] { width: 100%; accent-color: var(--o3); margin: 0; height: 22px; }
+  .scrub-label { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stops { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; grid-column: 1 / -1; }
+  .stop { border: 1px solid var(--rule-strong); background: transparent; color: var(--ink-2); border-radius: 999px; padding: 3px 10px; font-size: 12.5px; font-weight: 500; cursor: pointer; font-variant-numeric: tabular-nums; }
+  .stop[aria-pressed="true"] { background: var(--o3); border-color: var(--o3); color: var(--paper); font-weight: 650; }
+  .stop.peak { border-style: dashed; }
+
+  .callout { margin-top: 14px; border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 10px 10px 0; padding: 12px 16px; min-height: 76px; }
+  .callout .c-stop { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); }
+  .callout p { margin: 4px 0 0; font-size: 15.5px; line-height: 1.5; max-width: 80ch; }
+  .callout.fade p { animation: fadeIn 320ms ease-out both; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+  .readout { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 12px; }
+  .ro { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 8px 11px; border-top: 3px solid var(--c); min-width: 0; }
+  .ro .r-name { font-size: 12.5px; font-weight: 650; color: var(--ink); line-height: 1.3; }
+  .ro .r-cut { display: block; font-size: 11.5px; font-weight: 500; color: var(--muted); }
+  .ro .r-val { font-size: 19px; white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .ro .r-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.4; }
+  .ro.empty .r-val { color: var(--muted); font-weight: 500; font-size: 15px; }
+  .ro.p2 { --c: var(--accent); background: var(--surface-2); }
+  .keyline { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+  .keyline b { color: var(--ink-2); font-weight: 600; }
+  .keyline code, .card h3 code { font-size: 12px; }
+
+  .two { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; margin-top: 12px; }
+  .card { background: var(--surface-2); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 12px 6px; min-width: 0; }
+  .card h3 { margin: 2px 4px 6px; font-size: 14px; font-weight: 650; }
+  .card .c-sub { margin: 0 4px 6px; font-size: 12.5px; color: var(--muted); }
+  @media (max-width: 860px) { .two { grid-template-columns: 1fr; } }
+  @media (max-width: 600px) {
+    .page { padding: 0 14px; }
+    .chart-main { height: 380px; }
+    .chart-mid { height: 310px; }
+    .player { grid-template-columns: 1fr; }
+    .stage-frame { padding: 10px 6px 8px; }
+    .exp-row { grid-template-columns: 1fr; }
+  }
+
+  details.tbl { margin-top: 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); }
+  details.tbl summary { cursor: pointer; padding: 12px 16px; font-weight: 600; font-size: 15px; }
+  .table-wrap { overflow-x: auto; border-top: 1px solid var(--rule); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--rule); }
+  th { position: sticky; top: 0; background: var(--surface-2); color: var(--ink-2); font-weight: 600; font-size: 12px; }
+  td.l, th.l { text-align: left; }
+  td .sw { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+  td .ci { color: var(--muted); font-size: 12px; }
+  tr.inv td { background: var(--invert-tint); }
+  .src { font-size: 12.5px; color: var(--muted); padding: 10px 16px; margin: 0; }
+
+  footer { margin: 44px 0 40px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 13.5px; color: var(--ink-2); }
+  footer h4 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  footer ul { margin: 0; padding-left: 18px; } footer li { margin: 4px 0; max-width: 90ch; }
+  @media (prefers-reduced-motion: reduce) { .callout.fade p { animation: none; } }
+</style>
+</head>
+<body>
+<div class="topbar"><div class="page">
+  <div class="crumb"><strong>Probe 1A</strong> · OLMo checkpoint sweep · issue #524</div>
+  <button class="theme-btn" id="theme-toggle" type="button" aria-label="Switch to light theme"><span id="theme-icon" aria-hidden="true">☀</span><span id="theme-text">Light</span></button>
+</div></div>
+
+<main class="page">
+  <section class="hero">
+    <p class="kicker" id="kicker">Probe 1A · 35 snapshots · 5 models · 3 × 250 Showdown pastes</p>
+    <h1>A mid-2025 cutoff lets OLMo 3 7B read Regulation F team pastes better than any OLMo 2 model, until Stage 2 annealing</h1>
+    <p class="dek" id="dek">Each snapshot reads Pokémon Showdown team pastes, and we score how many bits it needs per byte of paste text: lower means the model has seen text like it. OLMo 2 was trained on data up to December 2023, OLMo 3 on data up to mid-2025, after the VGC 2024 Regulation F season.</p>
+    <div class="tiles">
+      <div class="tile o3"><div class="t-label">P2 · 7B cutoff test, final checkpoints</div><div class="t-big" id="tile-p2">–</div><div class="t-sub" id="tile-p2-sub"></div></div>
+      <div class="tile o3"><div class="t-label">OLMo 3 7B, Stage 1 end</div><div class="t-big" id="tile-peak">–</div><div class="t-sub" id="tile-peak-sub"></div></div>
+      <div class="tile anneal"><div class="t-label">Stage 2 annealing, OLMo 3 7B</div><div class="t-big" id="tile-stage2">–</div><div class="t-sub" id="tile-stage2-sub"></div></div>
+    </div>
+    <div class="exposure" id="exposure" aria-label="Paste markers in each pretraining corpus">
+      <h3>Why the cutoff matters: paste markers in each pretraining corpus</h3>
+      <div id="exp-rows"></div>
+      <p class="exp-note" id="exp-note"></p>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-trajectory" aria-labelledby="h-traj">
+    <h2 id="h-traj"><span class="n">1</span>OLMo 3 7B pulls away from OLMo 2 7B early in pretraining, then gives part of the lead back in Stage 2</h2>
+    <p class="sub">Every model and snapshot over training. Ribbons are 95% bootstrap intervals over the 250 pastes. Press play to step through the seven token stops, or drag the scrubber through all 35 snapshots.</p>
+    <div class="controls" role="group" aria-label="Chart settings">
+      <div class="ctl"><span>Measure</span><div class="seg" data-key="metric">
+        <button type="button" id="ctl-metric-bpb" data-v="bpb">Bits per byte</button><button type="button" id="ctl-metric-ppl" data-v="ppl">Perplexity (log)</button></div></div>
+      <div class="ctl"><span>Pastes</span><div class="seg" data-key="corpus">
+        <button type="button" id="ctl-corpus-regf_ev" data-v="regf_ev">Reg F EV</button><button type="button" id="ctl-corpus-regf_notera" data-v="regf_notera">Tera-stripped</button><button type="button" id="ctl-corpus-regmb_control" data-v="regmb_control">Reg M-B control</button></div></div>
+      <div class="ctl"><span>X axis</span><div class="seg" data-key="xaxis">
+        <button type="button" id="ctl-xaxis-tokens" data-v="tokens">Tokens</button><button type="button" id="ctl-xaxis-compute" data-v="compute">Compute 6ND</button></div></div>
+      <div class="ctl"><span>Range</span><div class="seg" data-key="zoom">
+        <button type="button" id="ctl-zoom-detail" data-v="detail">Post-warmup detail</button><button type="button" id="ctl-zoom-full" data-v="full">Full trajectory</button></div></div>
+      <div class="ctl"><span>Ribbons</span><div class="seg" data-key="ci">
+        <button type="button" id="ctl-ci-1" data-v="1">95% CI on</button><button type="button" id="ctl-ci-0" data-v="0">Off</button></div></div>
+    </div>
+    <p class="scope-note">These settings drive all three panels.</p>
+
+    <div class="stage-frame" id="stage">
+      <div id="chart-main" class="chart chart-main" role="img" aria-label="Line chart of bits per byte against cumulative training tokens for five OLMo models"></div>
+      <div class="player">
+        <div class="transport">
+          <button type="button" class="tbtn" id="btn-back" aria-label="Step back"><svg viewBox="0 0 16 16"><path d="M3 2h2v12H3zM14 2v12L6 8z"/></svg></button>
+          <button type="button" class="tbtn primary" id="btn-play" aria-label="Play"><svg viewBox="0 0 16 16" id="play-icon"><path d="M4 2l10 6-10 6z"/></svg><span id="play-text">Play</span></button>
+          <button type="button" class="tbtn" id="btn-fwd" aria-label="Step forward"><svg viewBox="0 0 16 16"><path d="M11 2h2v12h-2zM2 2v12l8-6z"/></svg></button>
+          <button type="button" class="tbtn" id="btn-replay" aria-label="Replay from 0B" title="Replay (R)"><svg viewBox="0 0 16 16"><path d="M8 3V0L4 4l4 4V5a4 4 0 1 1-4 4H2a6 6 0 1 0 6-6z"/></svg></button>
+          <select class="speed" id="speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+        </div>
+        <div class="scrub-wrap">
+          <input type="range" id="scrub" min="1" max="35" step="1" value="35" aria-label="Snapshot scrubber">
+          <div class="scrub-label" id="scrub-label"></div>
+        </div>
+        <div class="stops" id="stops" role="group" aria-label="Token stops"></div>
+      </div>
+      <div class="callout" id="callout" aria-live="polite"><div class="c-stop" id="callout-stop"></div><p id="callout-text"></p></div>
+      <div class="readout" id="readout"></div>
+      <div class="keyline"><span><b>●</b> Stage 1 snapshot</span><span><b>◆</b> Stage 2 mid-anneal</span><span><b>■</b> final <code>main</code></span><span><b>- - -</b> Stage 2 annealing</span><span><b>⋯</b> OLMo 2 32B final, for reference</span></div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-crossover" aria-labelledby="h-cross">
+    <h2 id="h-cross"><span class="n">2</span>Only OLMo 3 7B's late Stage 1 finds Regulation F EV pastes easier than the post-cutoff Regulation M-B control</h2>
+    <p class="sub" id="cross-sub"></p>
+    <div class="controls" role="group" aria-label="Gap settings">
+      <div class="ctl"><span>Gap</span><div class="seg" data-key="gap">
+        <button type="button" id="ctl-gap-mb" data-v="mb">Reg F EV − Reg M-B</button><button type="button" id="ctl-gap-tera" data-v="tera">Reg F EV − Tera-stripped</button></div></div>
+    </div>
+    <div class="two">
+      <div class="card"><h3 id="gap-title">Gap between paste sets over training</h3><p class="c-sub" id="gap-sub">Below zero, Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.</p>
+        <div id="chart-gap" class="chart chart-mid" role="img" aria-label="Line chart of the bits-per-byte gap between paste sets over training"></div></div>
+      <div class="card"><h3>All three paste sets at the active snapshot</h3><p class="c-sub" id="dots-sub">Each model's latest snapshot at the scrubber position, with 95% intervals.</p>
+        <div id="chart-dots" class="chart chart-mid" role="img" aria-label="Dot plot of the three paste sets for each model at the active snapshot"></div></div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-stage2" aria-labelledby="h-s2">
+    <h2 id="h-s2"><span class="n">3</span>Stage 2 annealing makes every scored model worse at Pokémon pastes, OLMo 3 7B most</h2>
+    <p class="sub" id="s2-sub"></p>
+    <div class="two">
+      <div class="card"><h3>Stage 1 end to final <code>main</code></h3><p class="c-sub" id="slope-sub"></p>
+        <div id="chart-slope" class="chart chart-mid" role="img" aria-label="Slope chart from Stage 1 final to final main checkpoint for each model"></div></div>
+      <div class="card"><h3>Change from Stage 1 end to final, bits per byte</h3><p class="c-sub">Above zero is worse. Three paste sets per model.</p>
+        <div id="chart-bars" class="chart chart-mid" role="img" aria-label="Bar chart of the Stage 2 change in bits per byte for each model and paste set"></div></div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-table" aria-labelledby="h-table">
+    <h2 id="h-table"><span class="n">4</span>Every measured snapshot</h2>
+    <details class="tbl" id="table-details">
+      <summary>Show all 35 snapshots: bits per byte with 95% interval and perplexity for each paste set</summary>
+      <div class="table-wrap"><table id="snap-table" aria-label="All 35 snapshots"></table></div>
+      <p class="src" id="table-src"></p>
+    </details>
+  </section>
+
+  <footer>
+    <h4>How these numbers are made</h4>
+    <ul id="method"></ul>
+  </footer>
+</main>
+
+<script>window.PROBE_DATA = /*DATA*/null;</script>
+<script>
+/*FIGURE_JS*/
+</script>
+<script>
+(() => {
+  const {D, MODEL, ORDER, CORPUS, CK, S2} = FIG;
+  const P = new URLSearchParams(location.search);
+  const pick = (k, ok, d) => (ok.includes(P.get(k)) ? P.get(k) : d);
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const N = CK.length, MS = D.milestones;
+  const state = {
+    metric: pick("metric", ["bpb", "ppl"], "bpb"), corpus: pick("corpus", ["regf_ev", "regf_notera", "regmb_control"], "regf_ev"),
+    xaxis: pick("xaxis", ["tokens", "compute"], "tokens"), zoom: pick("zoom", ["detail", "full"], "detail"),
+    ci: pick("ci", ["1", "0"], "1"), gap: pick("gap", ["mb", "tera"], "mb"), speed: 1, playing: false,
+  };
+  const msParam = P.get("milestone"), snapParam = P.get("snap");
+  const autoplay = !reduced && P.get("autoplay") !== "0" && msParam === null && snapParam === null;
+  state.reveal = msParam !== null && MS[+msParam] ? MS[+msParam].reveal
+               : snapParam !== null && +snapParam >= 1 && +snapParam <= N ? +snapParam
+               : autoplay ? MS[state.zoom === "detail" ? 1 : 0].reveal : N;
+
+  /* ---------- static text from data ---------- */
+  const $ = id => document.getElementById(id);
+  const v = (i, k = "regf_ev") => CK[i].c[k].bpb;
+  const o3f = CK[D.p2.o3], o2f = CK[D.p2.o2], peak = CK[D.p2.peak], o32 = CK[D.p2.o2_32], o13 = CK[D.p2.o2_13];
+  const o3s2 = S2.olmo3_7b.delta;
+  $("kicker").textContent = `Probe 1A · ${N} snapshots · ${D.models.length} models · 3 × ${D.source.n_pastes} Showdown pastes`;
+  $("tile-p2").textContent = `${FIG.signed(D.p2.delta)} BPB`;
+  $("tile-p2-sub").textContent = `OLMo 3 7B ${FIG.f3(v(o3f.i))} vs OLMo 2 7B ${FIG.f3(v(o2f.i))} bits per byte on Regulation F EV pastes. Prediction P2 holds.`;
+  $("tile-peak").textContent = `${FIG.f3(v(peak.i))} BPB`;
+  $("tile-peak-sub").textContent = `Perplexity ${peak.c.regf_ev.ppl.toFixed(2)} at ${FIG.fmtTokens(peak.tokens)} tokens, below OLMo 2 32B's final ${FIG.f3(v(o32.i))}.`;
+  $("tile-stage2").textContent = `${FIG.signed(o3s2.regf_ev)} BPB`;
+  $("tile-stage2-sub").textContent = `Regulation F EV ${FIG.f3(v(peak.i))} → ${FIG.f3(v(o3f.i))}, against ${FIG.signed(o3s2.regmb_control)} on the Regulation M-B control.`;
+  const ex = D.exposure;
+  const expTerms = [["Tera Type:", "tera", "Gen 9 paste line"], ["EVs:", "evs", "paste line, every generation"], ["Stat Points + EVs:", "sp_evs", "Champions-format marker, co-occurring"]];
+  const maxLog = Math.log10(Math.max(ex.o2.evs, ex.o3.evs) + 1);
+  $("exp-rows").innerHTML = expTerms.map(([t, key, what]) => `<div class="exp-row"><div><div class="exp-term">${t}</div><div style="font-size:12px;color:var(--muted)">${what}</div></div><div class="exp-bars">` +
+    [["o2", "olmo2_7b", "OLMo 2 Stage 1 mix"], ["o3", "olmo3_7b", "Dolma 3.5 (mid-2025+ reference)"]].map(([side, m, nm]) =>
+      `<div class="exp-bar"><i data-model="${m}" style="width:${Math.max(0.4, 100 * Math.log10(ex[side][key] + 1) / maxLog) * 0.62}%"></i><span><b>${ex[side][key].toLocaleString("en-US")}</b> · ${nm}</span></div>`).join("") + `</div></div>`).join("");
+  $("exp-note").textContent = `Exact Infini-gram counts. Bar length is log-scaled. OLMo 3's own corpus index (${ex.o3_primary_name}) returned "${ex.o3_primary_status}", so ${ex.o3.name} stands in as the mid-2025+ reference. Source: ${D.source.trace}.`;
+  const crossTxt = D.inverted.map(i => `${FIG.fmtTokens(CK[i].tokens)} (${FIG.signed(CK[i].gap_mb)})`).join(", ");
+  $("cross-sub").textContent = `In every OLMo 2 snapshot the shorter Regulation M-B control pastes cost fewer bits per byte than Regulation F EV pastes. OLMo 3 7B inverts that at ${crossTxt}, then Stage 2 puts it back above (${FIG.f3(v(o3f.i))} vs ${FIG.f3(v(o3f.i, "regmb_control"))}). The right chart compares all three paste sets at the scrubber's snapshot.`;
+  const s2txt = ORDER.filter(m => S2[m].delta).map(m => `${MODEL[m].name} ${FIG.signed(S2[m].delta.regf_ev)}`).join(", ");
+  $("s2-sub").textContent = `Final minus Stage 1 end on Regulation F EV pastes: ${s2txt} bits per byte. OLMo 2 32B was scored at its final checkpoint only.`;
+  $("method").innerHTML = [
+    `Bits per byte (BPB) is the summed negative log₂-likelihood of a paste set divided by its UTF-8 bytes, so models with different tokenizers compare directly. Perplexity is per token. Every snapshot reads the paste after an explicit <code>&lt;|endoftext|&gt;</code> prefix.`,
+    `Paste sets, ${D.source.n_pastes} each: ${D.corpora.map(c => `<b>${c.name}</b>, ${c.about}`).join("; ")}.`,
+    `95% intervals are bootstrap intervals over pastes, as stored in the sweep summary. Gaps between paste sets are differences of point estimates.`,
+    `Compute is 6ND: six times parameters times cumulative training tokens (Biderman et al., Pythia, ICML 2023, §2.4 and §3.3). Step 0 sits at half the smallest nonzero value on the log axes and is labelled 0.`,
+    `Data: <code>${D.source.sweep}</code> (schema <code>${D.source.schema}</code>) and <code>${D.source.trace}</code>.`,
+  ].map(t => `<li>${t}</li>`).join("");
+  $("table-src").innerHTML = `Source: <code>${D.source.sweep}</code>. Shaded rows: Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.`;
+
+  function buildTable(k) {
+    const cell = r => `${FIG.f4(r.bpb)} <span class="ci">[${FIG.f4(r.lo)}, ${FIG.f4(r.hi)}]</span>`;
+    const rows = [...CK].sort((a, b) => ORDER.indexOf(a.model) - ORDER.indexOf(b.model) || a.i - b.i);
+    $("snap-table").innerHTML = `<thead><tr><th class="l">Model</th><th class="l">Revision</th><th class="l">Stage</th><th>Tokens</th><th>6ND FLOPs</th>` +
+      D.corpora.map(c => `<th>${c.short} BPB [95% CI]</th><th>${c.short} PPL</th>`).join("") + `</tr></thead><tbody>` +
+      rows.map(c => `<tr class="${c.gap_mb < 0 ? "inv" : ""}"><td class="l"><span class="sw" style="background:${k.model[c.model]}"></span>${MODEL[c.model].name}</td>` +
+        `<td class="l mono">${c.revision}</td><td class="l">${c.kind === "final" ? "final main" : c.kind === "anneal" ? "Stage 2" : "Stage 1"}</td>` +
+        `<td>${FIG.fmtTokens(c.tokens)}</td><td>${FIG.fmtFlops(c.flops)}</td>` +
+        D.corpora.map(x => `<td>${cell(c.c[x.id])}</td><td>${c.c[x.id].ppl < 1000 ? c.c[x.id].ppl.toFixed(2) : Math.round(c.c[x.id].ppl).toLocaleString("en-US")}</td>`).join("") + `</tr>`).join("") + `</tbody>`;
+  }
+
+  /* ---------- stops, readout scaffolding ---------- */
+  $("stops").innerHTML = MS.map((m, i) => `<button type="button" class="stop${i === 5 ? " peak" : ""}" id="ms-${i}" data-i="${i}" aria-label="Jump to ${m.label}">${m.label}</button>`).join("");
+  $("readout").innerHTML = ORDER.map(m => `<div class="ro" id="ro-${m}" data-model="${m}"><div class="r-name">${MODEL[m].name}<span class="r-cut">data to ${MODEL[m].cutoff}</span></div>` +
+    `<div class="r-val" id="ro-${m}-val">–</div><div class="r-meta" id="ro-${m}-meta"></div></div>`).join("") +
+    `<div class="ro p2" id="ro-p2"><div class="r-name">P2 gap<span class="r-cut">OLMo 3 7B − OLMo 2 7B</span></div><div class="r-val" id="p2-delta">–</div><div class="r-meta" id="p2-meta"></div></div>`;
+  $("scrub").max = N;
+
+  /* ---------- charts ---------- */
+  const charts = {};
+  for (const id of ["main", "gap", "dots", "slope", "bars"]) charts[id] = echarts.init($(`chart-${id}`), null, {renderer: "canvas"});
+  const compact = id => $(`chart-${id}`).clientWidth < 560;
+
+  function dotsOption(k, anim) {
+    const cmp = compact("dots");
+    const shapes = {regf_ev: "circle", regf_notera: "emptyCircle", regmb_control: "diamond"};
+    const offs = {regf_ev: -9, regf_notera: 0, regmb_control: 9};
+    const cats = [...ORDER].reverse();
+    const bars = [], series = [];
+    for (const c of D.corpora) {
+      const data = [];
+      cats.forEach((m, yi) => {
+        const ck = FIG.latest(m, state.reveal); if (!ck) return;
+        const r = FIG.val(ck, c.id, state.metric);
+        data.push({value: [r.y, yi, ck.i], itemStyle: {color: c.id === "regf_notera" ? k.paper : k.model[m], borderColor: k.model[m], borderWidth: 2}});
+        bars.push({x: yi, lo: r.lo, hi: r.hi, color: k.model[m], dx: offs[c.id]});
+      });
+      series.push({id: `dot-${c.id}`, name: c.short, type: "scatter", symbol: shapes[c.id], symbolSize: c.id === "regmb_control" ? 11 : 9, symbolOffset: [0, offs[c.id]],
+                   itemStyle: {color: k.ink2}, data, z: 4});
+    }
+    series.push(FIG.errorBars("dots-ci", bars, true));
+    return {
+      backgroundColor: "transparent", animation: anim, animationDurationUpdate: anim ? 600 / state.speed : 0, textStyle: {fontFamily: k.font},
+      grid: {left: cmp ? 84 : 96, right: 18, top: 34, bottom: 44},
+      legend: {top: 0, itemWidth: 12, itemHeight: 10, textStyle: {color: k.ink2, fontSize: 11, fontFamily: k.font},
+               data: D.corpora.map(c => ({name: c.short, icon: shapes[c.id] === "emptyCircle" ? "emptyCircle" : shapes[c.id], itemStyle: {color: c.id === "regf_notera" ? k.paper : k.ink2, borderColor: k.ink2, borderWidth: 2}}))},
+      tooltip: {...FIG.tooltip(k, state.corpus, state.metric, "item"), formatter: p => {
+        if (!p.value || p.value[2] === undefined) return "";
+        const corpus = p.seriesId.replace("dot-", "");
+        return FIG.tooltipHtml([p.value[2]], corpus, state.metric, k);
+      }},
+      xAxis: {type: state.metric === "ppl" ? "log" : "value", scale: true, name: FIG.metricName(state.metric), nameLocation: "middle", nameGap: 28,
+              nameTextStyle: {color: k.muted, fontSize: 12}, splitLine: {lineStyle: {color: k.rule, opacity: 0.8}},
+              axisLabel: {color: k.muted, fontSize: cmp ? 11 : 12, hideOverlap: true, formatter: x => state.metric === "ppl" ? FIG.fmtTick(x) : x.toFixed(2)}},
+      yAxis: {type: "category", data: cats.map(m => MODEL[m].name), axisTick: {show: false}, axisLine: {lineStyle: {color: k.ruleStrong}},
+              axisLabel: {fontSize: cmp ? 11 : 12, fontWeight: 600, color: p => k.model[cats.find(m => MODEL[m].name === p) || cats[0]],
+                          formatter: (name, idx) => FIG.latest(cats[idx], state.reveal) ? name : `{dim|${name}}`, rich: {dim: {color: k.muted, fontSize: cmp ? 11 : 12}}}},
+      series,
+    };
+  }
+  function barsOption(k, anim) {
+    const cmp = compact("bars");
+    const models = ORDER.filter(m => S2[m].delta);
+    const cats = [...models].reverse();
+    const style = {regf_ev: {opacity: 1}, regf_notera: {opacity: 0.5}, regmb_control: {opacity: 0.9, decal: {symbol: "rect", symbolSize: 1, dashArrayX: [1, 0], dashArrayY: [2, 3], rotation: -Math.PI / 4, color: k.theme === "dark" ? "rgba(15,23,42,0.65)" : "rgba(255,255,255,0.7)"}}};
+    const series = D.corpora.map(c => ({
+      id: `bar-${c.id}`, name: c.short, type: "bar", barGap: "12%", barCategoryGap: "28%", itemStyle: {color: k.ink2, ...style[c.id]},
+      data: cats.map(m => ({value: S2[m].delta[c.id], itemStyle: {color: k.model[m], ...style[c.id]}})),
+      label: {show: true, position: "right", opacity: 1, color: k.ink2, fontSize: 11, fontFamily: k.font, formatter: p => FIG.signed(p.value)},
+      emphasis: {focus: "series"},
+    }));
+    return {
+      backgroundColor: "transparent", animation: anim, textStyle: {fontFamily: k.font},
+      grid: {left: cmp ? 84 : 96, right: 54, top: 34, bottom: 40},
+      legend: {top: 0, itemWidth: 14, itemHeight: 10, textStyle: {color: k.ink2, fontSize: 11, fontFamily: k.font},
+               data: D.corpora.map(c => ({name: c.short, itemStyle: {color: k.ink2, ...style[c.id]}}))},
+      tooltip: {trigger: "axis", axisPointer: {type: "shadow"}, confine: true, backgroundColor: k.surface, borderColor: k.ruleStrong, textStyle: {color: k.ink, fontSize: 12},
+                formatter: ps => {
+                  const m = cats[ps[0].dataIndex], r = S2[m];
+                  return `<b>${MODEL[m].name}</b><br>` + D.corpora.map(c => `${c.name}: ${FIG.f4(CK[r.stage1].c[c.id].bpb)} → ${FIG.f4(CK[r.final].c[c.id].bpb)} (<b>${FIG.signed(r.delta[c.id], 4)}</b>)`).join("<br>");
+                }},
+      xAxis: {type: "value", name: "Final − Stage 1 end (bits per byte)", nameLocation: "middle", nameGap: 26, nameTextStyle: {color: k.muted, fontSize: 12},
+              splitLine: {lineStyle: {color: k.rule, opacity: 0.8}}, axisLabel: {color: k.muted, fontSize: cmp ? 11 : 12, formatter: x => x === 0 ? "0" : (x > 0 ? "+" : "−") + Math.abs(x).toFixed(2)}},
+      yAxis: {type: "category", data: cats.map(m => MODEL[m].name), axisTick: {show: false}, axisLine: {lineStyle: {color: k.ruleStrong}},
+              axisLabel: {fontSize: cmp ? 11 : 12, fontWeight: 600, color: p => k.model[cats.find(m => MODEL[m].name === p)]}},
+      series,
+    };
+  }
+
+  function renderAll({anim = true} = {}) {
+    const k = FIG.colors();
+    const a = anim && !reduced;
+    const dur = 700 / state.speed;
+    charts.main.setOption(FIG.trajectory({...state, ci: state.ci === "1", colors: k, compact: compact("main"), static: !a, duration: dur, dataZoom: true}), {notMerge: false, replaceMerge: ["series", "dataZoom"]});
+    charts.gap.setOption(FIG.gap({...state, colors: k, compact: compact("gap"), static: !a, duration: dur}), {replaceMerge: ["series"]});
+    charts.dots.setOption(dotsOption(k, a), {replaceMerge: ["series"]});
+    charts.slope.setOption(FIG.slope({...state, colors: k, compact: compact("slope"), static: !a}), {replaceMerge: ["series"]});
+    charts.bars.setOption(barsOption(k, a), {replaceMerge: ["series"]});
+    document.querySelectorAll(".exp-bar i").forEach(el => { el.style.background = k.model[el.dataset.model]; });
+    document.querySelectorAll(".ro[data-model]").forEach(el => el.style.setProperty("--c", k.model[el.dataset.model]));
+  }
+  let lastZoomKey = null;
+  function resetZoom() {
+    const key = `${state.zoom}|${state.xaxis}`;
+    if (key === lastZoomKey) return;
+    lastZoomKey = key;
+    charts.main.dispatchAction({type: "dataZoom", start: 0, end: 100});
+  }
+
+  /* ---------- readouts ---------- */
+  const tweens = {};
+  function tween(el, to, fmt) {
+    const from = tweens[el.id] ?? to;
+    tweens[el.id] = to;
+    if (reduced || from === to || !isFinite(from)) { el.textContent = fmt(to); return; }
+    const t0 = performance.now(), d = 450 / state.speed;
+    const step = now => {
+      const p = Math.min(1, (now - t0) / d), e = 1 - Math.pow(1 - p, 3);
+      el.textContent = fmt(from + (to - from) * e);
+      if (p < 1 && tweens[el.id] === to) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+  function msIndex() { let i = 0; MS.forEach((m, j) => { if (m.reveal <= state.reveal) i = j; }); return i; }
+  let lastStop = null;
+  function updateReadout() {
+    const unit = state.metric === "ppl" ? "PPL" : "BPB", fmt = x => FIG.fmtVal(x, state.metric);
+    for (const m of ORDER) {
+      const ck = FIG.latest(m, state.reveal), box = $(`ro-${m}`);
+      box.classList.toggle("empty", !ck);
+      if (!ck) { $(`ro-${m}-val`).textContent = "not yet"; tweens[`ro-${m}-val`] = undefined;
+                 $(`ro-${m}-meta`).textContent = m === "olmo2_32b" ? "scored at its final checkpoint only" : "first snapshot comes later"; continue; }
+      const r = FIG.val(ck, state.corpus, state.metric), other = state.metric === "ppl" ? `BPB ${FIG.f3(ck.c[state.corpus].bpb)}` : `PPL ${ck.c[state.corpus].ppl < 1000 ? ck.c[state.corpus].ppl.toFixed(2) : Math.round(ck.c[state.corpus].ppl).toLocaleString("en-US")}`;
+      tween($(`ro-${m}-val`), r.y, x => `${fmt(x)} ${unit}`);
+      $(`ro-${m}-meta`).textContent = `[${fmt(r.lo)}, ${fmt(r.hi)}] · ${other} · ${FIG.fmtTokens(ck.tokens)}${ck.kind === "final" ? " final" : ck.kind === "anneal" ? " mid-anneal" : ""}`;
+    }
+    const a = FIG.latest("olmo3_7b", state.reveal), b = FIG.latest("olmo2_7b", state.reveal);
+    if (a && b) {
+      const d = FIG.val(a, state.corpus, state.metric).y - FIG.val(b, state.corpus, state.metric).y;
+      tween($("p2-delta"), d, x => `${FIG.signed(x, state.metric === "ppl" ? 2 : 3)} ${unit}`);
+      $("p2-meta").textContent = `${CORPUS[state.corpus].short}: OLMo 3 at ${FIG.fmtTokens(a.tokens)}${a.kind === "final" ? " final" : ""}, OLMo 2 at ${FIG.fmtTokens(b.tokens)}${b.kind === "final" ? " final" : ""}`;
+    } else { $("p2-delta").textContent = "–"; tweens["p2-delta"] = undefined; $("p2-meta").textContent = "needs both 7B models on the chart"; }
+    const mi = msIndex(), atStop = MS[mi].reveal === state.reveal;
+    const last = CK[state.reveal - 1];
+    $("scrub").value = state.reveal;
+    $("scrub").setAttribute("aria-valuetext", `${state.reveal} of ${N} snapshots, up to ${FIG.fmtTokens(last.tokens)} tokens`);
+    $("scrub-label").textContent = `Snapshot ${state.reveal} of ${N} · newest: ${MODEL[last.model].name} ${last.revision} (${FIG.fmtTokens(last.tokens)})`;
+    MS.forEach((m, i) => $(`ms-${i}`).setAttribute("aria-pressed", String(atStop && i === mi)));
+    const stopKey = `${mi}|${atStop}`;
+    $("callout-stop").textContent = atStop ? `${MS[mi].label} · Regulation F EV pastes` : `Between ${MS[mi].label} and ${MS[Math.min(mi + 1, MS.length - 1)].label}`;
+    $("callout-text").textContent = MS[mi].text;
+    if (stopKey !== lastStop && !reduced) { const c = $("callout"); c.classList.remove("fade"); void c.offsetWidth; c.classList.add("fade"); }
+    lastStop = stopKey;
+    $("dots-sub").textContent = `Each model's latest snapshot up to ${FIG.fmtTokens(last.tokens)} tokens, with 95% intervals. ● Reg F EV ○ Tera-stripped ◆ Reg M-B.`;
+    $("slope-sub").textContent = `${CORPUS[state.corpus].name}, ${state.metric === "ppl" ? "perplexity" : "bits per byte"}, with 95% intervals. OLMo 2 32B: final only.`;
+    $("gap-sub").textContent = state.gap === "tera" ? "Below zero, keeping the Tera Type: lines makes the pastes cheaper per byte." : "Below zero, Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.";
+  }
+
+  /* ---------- state, URL ---------- */
+  function syncControls() {
+    document.querySelectorAll(".seg[data-key]").forEach(seg => seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(state[seg.dataset.key] === b.dataset.v))));
+    const t = FIG.themeName();
+    $("theme-text").textContent = t === "dark" ? "Light" : "Dark";
+    $("theme-icon").textContent = t === "dark" ? "☀" : "☾";
+    $("theme-toggle").setAttribute("aria-label", `Switch to ${t === "dark" ? "light" : "dark"} theme`);
+  }
+  function writeURL() {
+    const q = new URLSearchParams(location.search);
+    for (const key of ["metric", "corpus", "xaxis", "zoom", "ci", "gap"]) q.set(key, state[key]);
+    const mi = msIndex();
+    q.delete("milestone"); q.delete("snap");
+    if (MS[mi].reveal === state.reveal) q.set("milestone", mi); else q.set("snap", state.reveal);
+    q.delete("autoplay");
+    history.replaceState(null, "", `${location.href.split(/[?#]/)[0]}?${q}`);
+  }
+  function setReveal(n, {anim = true, url = true} = {}) {
+    state.reveal = Math.max(1, Math.min(N, n));
+    renderAll({anim}); updateReadout(); if (url) writeURL();
+  }
+
+  document.querySelectorAll(".seg[data-key]").forEach(seg => seg.addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    state[seg.dataset.key] = b.dataset.v;
+    syncControls(); renderAll(); resetZoom(); updateReadout(); writeURL();
+  }));
+  $("theme-toggle").addEventListener("click", () => {
+    const next = FIG.themeName() === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    const q = new URLSearchParams(location.search); q.set("theme", next); history.replaceState(null, "", `${location.href.split(/[?#]/)[0]}?${q}`);
+    syncControls(); renderAll({anim: false}); buildTable(FIG.colors());
+  });
+
+  /* ---------- playback ---------- */
+  let timer = null;
+  function nextStop() { return MS.findIndex(m => m.reveal > state.reveal); }
+  function prevStop() { let j = -1; MS.forEach((m, i) => { if (m.reveal < state.reveal) j = i; }); return j; }
+  function setPlaying(on) {
+    state.playing = on;
+    $("play-text").textContent = on ? "Pause" : "Play";
+    $("btn-play").setAttribute("aria-label", on ? "Pause" : "Play");
+    $("play-icon").innerHTML = on ? '<path d="M3 2h4v12H3zM9 2h4v12H9z"/>' : '<path d="M4 2l10 6-10 6z"/>';
+    clearTimeout(timer);
+    if (on) schedule();
+  }
+  function schedule() {
+    timer = setTimeout(() => {
+      const j = nextStop();
+      if (j < 0) { setPlaying(false); return; }
+      setReveal(MS[j].reveal);
+      if (nextStop() < 0) setPlaying(false); else schedule();
+    }, (reduced ? 1600 : 2100) / state.speed);
+  }
+  function play() {
+    if (nextStop() < 0) setReveal(MS[0].reveal);
+    setPlaying(true);
+  }
+  $("btn-play").addEventListener("click", () => (state.playing ? setPlaying(false) : play()));
+  $("btn-fwd").addEventListener("click", () => { setPlaying(false); const j = nextStop(); if (j >= 0) setReveal(MS[j].reveal); });
+  $("btn-back").addEventListener("click", () => { setPlaying(false); const j = prevStop(); setReveal(j >= 0 ? MS[j].reveal : MS[0].reveal); });
+  $("btn-replay").addEventListener("click", () => { setReveal(MS[0].reveal, {anim: false}); setPlaying(true); });
+  $("speed").addEventListener("change", e => { state.speed = +e.target.value; if (state.playing) setPlaying(true); });
+  $("scrub").addEventListener("input", e => { setPlaying(false); setReveal(+e.target.value, {anim: true}); });
+  $("stops").addEventListener("click", e => { const b = e.target.closest(".stop"); if (!b) return; setPlaying(false); setReveal(MS[+b.dataset.i].reveal); });
+  document.addEventListener("keydown", e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = (e.target.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "select" || tag === "textarea") return;
+    if (e.key === "r" || e.key === "R") { e.preventDefault(); $("btn-replay").click(); }
+    else if (e.key === "k" || (e.key === " " && tag !== "button" && tag !== "summary")) { e.preventDefault(); $("btn-play").click(); }
+    else if (e.key === "ArrowRight" && tag !== "button") { $("btn-fwd").click(); }
+    else if (e.key === "ArrowLeft" && tag !== "button") { $("btn-back").click(); }
+  });
+
+  /* ---------- boot ---------- */
+  syncControls(); buildTable(FIG.colors());
+  renderAll({anim: false}); lastZoomKey = `${state.zoom}|${state.xaxis}`; updateReadout();
+  const compactNow = () => Object.keys(charts).map(compact).join();
+  let compactKey = compactNow();
+  new ResizeObserver(() => {
+    Object.values(charts).forEach(c => c.resize());
+    const key = compactNow(); if (key !== compactKey) { compactKey = key; renderAll({anim: false}); }
+  }).observe(document.body);
+  matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { syncControls(); renderAll({anim: false}); buildTable(FIG.colors()); });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => renderAll({anim: false}));
+  if (autoplay) {
+    const io = new IntersectionObserver(entries => {
+      if (entries.some(en => en.isIntersecting)) { io.disconnect(); setTimeout(() => { if (!state.playing && state.reveal === MS[state.zoom === "detail" ? 1 : 0].reveal) setPlaying(true); }, 700); }
+    }, {threshold: 0.35});
+    io.observe($("stage"));
+  }
+  window.__probe = {state, setReveal, charts};
+})();
+</script>
+</body>
+</html>

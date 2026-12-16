@@ -1,0 +1,52 @@
+{
+  "page": "artifacts/olmo-probe-1a-524/index.html?autoplay=0&milestone=6",
+  "viewport": "1440x900",
+  "theme": "dark",
+  "steps": [
+    {"id": "initial-final", "scroll": "#stage"},
+    {"id": "initial-final", "expect": "#ro-olmo3_7b-val", "text": "0.797 BPB", "within": 3000},
+    {"id": "initial-final", "expect": "#ro-olmo2_7b-val", "text": "0.850 BPB", "within": 3000},
+    {"id": "initial-final", "expect": "#ro-olmo2_32b-val", "text": "0.748 BPB", "within": 3000},
+    {"id": "initial-final", "expect": "#p2-delta", "contains": "0.053 BPB", "within": 3000},
+    {"id": "initial-final", "expect": "#callout-stop", "contains": "6,357B final", "within": 1500},
+    {"shot": "01-final-regf-bpb"},
+
+    {"id": "step-to-stage1-peak", "click": {"role": "button", "name": "5,930B Stage 1 peak"}},
+    {"id": "step-to-stage1-peak", "expect": "#ro-olmo3_7b-val", "text": "0.623 BPB", "within": 3000},
+    {"id": "step-to-stage1-peak", "expect": "#callout-stop", "contains": "5,930B Stage 1 peak", "within": 1500},
+    {"shot": "02-stage1-peak"},
+
+    {"id": "switch-corpus-regmb", "click": {"role": "button", "name": "Reg M-B control"}},
+    {"id": "switch-corpus-regmb", "expect": "#ctl-corpus-regmb_control", "attr": "aria-pressed", "value": "true"},
+    {"id": "switch-corpus-regmb", "expect": "#ro-olmo3_7b-val", "text": "0.701 BPB", "within": 3000},
+    {"shot": "03-stage1-peak-regmb"},
+
+    {"id": "switch-metric-ppl", "click": {"role": "button", "name": "Reg F EV"}},
+    {"id": "switch-metric-ppl", "click": {"role": "button", "name": "Perplexity (log)"}},
+    {"id": "switch-metric-ppl", "expect": "#ctl-metric-ppl", "attr": "aria-pressed", "value": "true"},
+    {"id": "switch-metric-ppl", "expect": "#ro-olmo3_7b-val", "text": "3.10 PPL", "within": 3000},
+    {"shot": "04-stage1-peak-ppl"},
+
+    {"id": "switch-xaxis-compute", "click": {"role": "button", "name": "Bits per byte"}},
+    {"id": "switch-xaxis-compute", "click": {"role": "button", "name": "Compute 6ND"}},
+    {"id": "switch-xaxis-compute", "expect": "#ctl-xaxis-compute", "attr": "aria-pressed", "value": "true"},
+    {"id": "switch-xaxis-compute", "click": {"role": "button", "name": "500B"}},
+    {"id": "switch-xaxis-compute", "expect": "#ro-olmo3_7b-val", "text": "0.741 BPB", "within": 3000},
+    {"shot": "05-compute-500b"},
+
+    {"id": "step-forward-and-back", "click": {"role": "button", "name": "Tokens"}},
+    {"id": "step-forward-and-back", "click": "#btn-fwd"},
+    {"id": "step-forward-and-back", "expect": "#scrub-label", "contains": "Snapshot 22 of 35", "within": 1500},
+    {"id": "step-forward-and-back", "click": "#btn-back"},
+    {"id": "step-forward-and-back", "expect": "#scrub-label", "contains": "Snapshot 18 of 35", "within": 1500},
+
+    {"id": "toggle-gap-tera", "scroll": "#panel-crossover"},
+    {"id": "toggle-gap-tera", "click": {"role": "button", "name": "Reg F EV − Tera-stripped"}},
+    {"id": "toggle-gap-tera", "expect": "#gap-sub", "contains": "Tera Type:", "within": 1500},
+    {"shot": "06-gap-tera"},
+
+    {"id": "theme-toggle", "click": "#theme-toggle"},
+    {"id": "theme-toggle", "expect": "#theme-text", "text": "Dark", "within": 1500},
+    {"shot": "07-light-theme"}
+  ]
+}
