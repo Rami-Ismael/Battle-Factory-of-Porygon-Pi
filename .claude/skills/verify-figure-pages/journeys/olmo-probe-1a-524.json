@@ -3,6 +3,15 @@
   "viewport": "1440x900",
   "theme": "dark",
   "steps": [
+    {"id": "vocab-cards", "scroll": "#panel-vocab"},
+    {"id": "vocab-cards", "expect": "#vocab-tok-avg-label", "contains": "2.72", "within": 1500},
+    {"id": "vocab-cards", "expect": "#vocab-ppl-val", "text": "3.89", "within": 1500},
+    {"shot": "00-vocab-grid"},
+    {"id": "vocab-ppl-toggle", "click": "#vocab-ppl-0"},
+    {"id": "vocab-ppl-toggle", "expect": "#vocab-ppl-val", "text": "254,709", "within": 1500},
+    {"id": "vocab-ppl-toggle", "click": "#vocab-ppl-2"},
+    {"id": "vocab-ppl-toggle", "expect": "#vocab-ppl-val", "text": "2.77", "within": 1500},
+
     {"id": "how-defaults", "scroll": "#panel-how"},
     {"id": "how-defaults", "expect": "#how-txt-bytes", "text": "1,104", "within": 1500},
     {"id": "how-defaults", "expect": "#how-txt-bpb", "text": "0.721", "within": 3000},

@@ -91,6 +91,10 @@ def worked_example(worked, cks):
         assert sum(t["bytes"] for t in pieces) == paste["first_block_bytes"] and len(pieces) == paste["first_block_tokens"]
         assert all(len(t["text"].encode("utf-8")) == t["bytes"] for t in pieces)
         assert all(t["text"].encode("utf-8").hex().upper() == "".join(t["hex"]) for t in pieces)
+        hist = paste["token_byte_hist"]  # token count by UTF-8 width, for the vocabulary card's histogram
+        assert sum(hist.values()) == paste["n_tokens"], f"{k}: histogram counts differ from the token count"
+        assert sum(int(b) * n for b, n in hist.items()) == paste["utf8_bytes"], f"{k}: histogram bytes differ from the paste"
+        assert math.isclose(paste["bytes_per_token"], paste["utf8_bytes"] / paste["n_tokens"], rel_tol=1e-12)
     snaps = []
     for key, label, phrase in HOW_SNAPSHOTS:
         ck = by_key[key]
@@ -105,7 +109,8 @@ def worked_example(worked, cks):
         model_name = next(m["name"] for m in MODELS if m["id"] == ck["model"])
         snaps.append({"key": key, "i": ck["i"], "model": ck["model"], "label": label, "pill": f"{model_name} · {label}",
                       "phrase": phrase, "s": {k: scores[k] for k in corpus_ids}})
-    fields = ("id", "text", "utf8_bytes", "n_tokens", "first_block_bytes", "first_block_tokens", "first_block_pieces")
+    fields = ("id", "text", "utf8_bytes", "n_tokens", "bytes_per_token", "token_byte_hist", "first_block_bytes",
+              "first_block_tokens", "first_block_pieces")
     pastes = {k: {f: worked["pastes"][k][f] for f in fields} for k in corpus_ids}
     return {"source": WORKED_REL, "tokenizer": worked["tokenizer_repo"], "eos": worked["eos_token"],
             "eos_id": worked["eos_token_id"], "vocab": worked["vocab_size"], "pastes": pastes, "snapshots": snaps,

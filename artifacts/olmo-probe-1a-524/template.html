@@ -156,7 +156,7 @@
   footer ul { margin: 0; padding-left: 18px; } footer li { margin: 4px 0; max-width: 90ch; }
   @media (prefers-reduced-motion: reduce) { .callout.fade p { animation: none; } }
 
-  /* ---------- section 1: how the scorer works ---------- */
+  /* ---------- section 2: how the scorer works ---------- */
   .how-block { margin-top: 26px; }
   #panel-how code, #panel-how .chip, #panel-how .tr-text, #panel-how .paste, #panel-how dd { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
   .eq-brk { flex-basis: 100%; height: 0; }
@@ -401,6 +401,132 @@
     .samp-card, .sx-bar i, .samp-card .sc-bar i { transition: none; }
     .samp-preview { animation: none; }
   }
+
+  /* ---------- section 1: visual vocabulary ---------- */
+  .vocab-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 18px; }
+  .vc { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 14px 16px 16px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+  .vc-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .vc-head .vc-i { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--chip-on); color: var(--chip-on-ink); }
+  .vc-head h3 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.005em; min-width: 0; }
+  .vc-head .vc-unit { margin-left: auto; flex: none; font: 600 11px/1 var(--mono); color: var(--ink-2); border: 1px solid var(--rule-strong); border-radius: 999px; padding: 4px 8px; white-space: nowrap; }
+  .vc > p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--ink-2); max-width: 64ch; }
+  .vv { margin-top: auto; background: var(--surface-2); border: 1px solid var(--rule); border-radius: 10px; padding: 12px; min-width: 0; }
+  .vv-cap { margin: 8px 0 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .vv-cap b { color: var(--ink-2); font-weight: 650; }
+  .vv-k { font-size: 10.5px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+
+  /* byte: three glyphs, their hex and their eight stored bits */
+  .vb-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .vb { background: var(--paper); border: 1px solid var(--rule-strong); border-radius: 8px; padding: 8px 6px 7px; text-align: center; min-width: 0; }
+  .vb .g { font: 700 24px/1 var(--mono); color: var(--ink); }
+  .vb .h { font: 600 11.5px/1 var(--mono); color: var(--o3); margin-top: 5px; }
+  .vb .bits { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px; margin-top: 7px; }
+  .vb .bits i { font: 600 10px/15px var(--mono); font-style: normal; border-radius: 2px; background: var(--rule); color: var(--muted); }
+  .vb .bits i.on { background: var(--o3); color: var(--paper); }
+  .vb-total { position: relative; margin-top: 8px; padding-top: 9px; text-align: center; font-size: 12.5px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .vb-total::before { content: ""; position: absolute; left: 4px; right: 4px; top: 0; height: 6px; border: 1.5px solid var(--rule-strong); border-top: 0; border-radius: 0 0 4px 4px; }
+
+  /* token: real chunks with byte widths, then the byte-width histogram of all tokens */
+  .vt-strip { display: flex; gap: 3px; min-width: 0; }
+  .vt-chip { flex: var(--w) 1 0; min-width: 0; background: var(--ctx-bg); border-radius: 5px; padding: 5px 2px 4px; text-align: center; overflow: hidden;
+    background-image: repeating-linear-gradient(90deg, transparent 0 calc(100% / var(--w) - 1px), color-mix(in srgb, var(--o3) 35%, transparent) calc(100% / var(--w) - 1px) calc(100% / var(--w))); }
+  .vt-chip .t { display: block; font: 600 12px/1.2 var(--mono); color: var(--ink); white-space: pre; overflow: hidden; text-overflow: clip; }
+  .vt-chip .t .ws { color: var(--muted); }
+  .vt-chip .b { display: block; font: 600 10.5px/1.2 var(--sans); color: var(--o3); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .vt-hist { position: relative; margin-top: 14px; padding-top: 22px; }
+  .vt-plot { position: relative; height: 92px; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 4px; align-items: end; border-bottom: 1px solid var(--rule-strong); }
+  .vt-bar { position: relative; height: var(--h); background: color-mix(in srgb, var(--o3) 60%, transparent); border-radius: 3px 3px 0 0; min-height: 2px; }
+  .vt-bar b { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); margin-bottom: 2px; font: 600 10.5px/1 var(--sans); color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .vt-x { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 4px; margin-top: 4px; font: 600 10.5px/1 var(--sans); color: var(--muted); text-align: center; }
+  .vt-avg { position: absolute; top: 0; bottom: 18px; width: 0; border-left: 2px dashed var(--accent); }
+  .vt-avg span { position: absolute; top: 0; left: 5px; font: 700 11.5px/1.2 var(--sans); color: var(--accent-ink); white-space: nowrap; background: var(--surface-2); padding: 0 3px; border-radius: 3px; font-variant-numeric: tabular-nums; }
+
+  /* bit: halving ladder */
+  .vbit { display: grid; grid-template-columns: 3.6em minmax(0, 1fr) 4.9em 3.6em; gap: 6px 10px; align-items: center; font-variant-numeric: tabular-nums; }
+  .vbit .p { font: 600 12px/1 var(--sans); color: var(--ink); text-align: right; white-space: nowrap; }
+  .vbit .tr { height: 12px; border-radius: 3px; background: var(--rule); overflow: hidden; }
+  .vbit .tr i { display: block; height: 100%; background: var(--o3); border-radius: 3px; }
+  .vbit .blk { display: flex; gap: 3px; }
+  .vbit .blk i { width: 11px; height: 11px; border-radius: 2px; background: var(--accent); }
+  .vbit .c { font: 650 12px/1 var(--sans); color: var(--accent-ink); white-space: nowrap; }
+  .vbit .hd { font-size: 10.5px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+  .vbit .hd.r { text-align: right; }
+
+  /* nat: two lengths on one bit ruler */
+  .vnat { display: grid; grid-template-columns: 4.6em minmax(0, 1fr); gap: 6px 10px; align-items: center; font-variant-numeric: tabular-nums; }
+  .vnat .l { font: 650 12.5px/1.2 var(--sans); color: var(--ink); }
+  .vnat .l small { display: block; font-size: 10.5px; font-weight: 500; color: var(--muted); }
+  .vnat .tr { position: relative; height: 22px; }
+  .vnat .tr i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; }
+  .vnat .tr.nat i { background: var(--o3); } .vnat .tr.bit i { background: var(--accent); }
+  .vnat .tr b { position: absolute; top: 50%; transform: translateY(-50%); font: 700 12px/1 var(--sans); color: var(--ink); white-space: nowrap; padding-left: 6px; }
+  .vnat .bridge { grid-column: 2; display: flex; align-items: center; gap: 8px; font: 600 11.5px/1.2 var(--sans); color: var(--o3); }
+  .vnat .bridge::before { content: ""; width: 14px; height: 14px; flex: none; border-left: 1.5px solid var(--o3); border-bottom: 1.5px solid var(--o3); border-radius: 0 0 0 4px; transform: translateY(-4px); }
+  .vnat .sc { grid-column: 2; position: relative; height: 16px; border-top: 1px solid var(--rule-strong); }
+  .vnat .sc span { position: absolute; top: 3px; transform: translateX(-50%); font: 500 10.5px/1 var(--sans); color: var(--muted); }
+  .vnat .sc span::before { content: ""; position: absolute; left: 50%; top: -7px; height: 4px; border-left: 1px solid var(--rule-strong); }
+  .vnat .sc-u { font: 600 10.5px/1 var(--sans); color: var(--muted); text-align: right; letter-spacing: 0.04em; text-transform: uppercase; }
+
+  /* perplexity: branching choices */
+  .vppl-ctl { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+  .vppl-body { display: grid; grid-template-columns: minmax(0, 1fr) 8.6em; gap: 10px; align-items: center; margin-top: 10px; }
+  .vppl-fan { width: 100%; height: 150px; display: block; }
+  .vppl-fan.fade { animation: fadeIn 300ms ease-out both; }
+  .vppl-ro { min-width: 0; }
+  .vppl-ro .v { font: 700 26px/1.05 var(--sans); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; color: var(--accent-ink); white-space: nowrap; }
+  .vppl-ro .u { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
+  .vppl-ro .e { margin-top: 6px; font: 650 13px/1.2 var(--sans); color: var(--ink); font-variant-numeric: tabular-nums; }
+  .vppl-desc { margin: 8px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-2); min-height: 3em; }
+
+  /* bits per byte: raw 8-bit meter */
+  .vbpb { display: grid; grid-template-columns: 6.6em minmax(0, 1fr) 5.4em; gap: 7px 10px; align-items: center; font-variant-numeric: tabular-nums; }
+  .vbpb .l { font: 600 12px/1.2 var(--sans); color: var(--ink); white-space: nowrap; }
+  .vbpb .l.on { color: var(--accent-ink); font-weight: 700; }
+  .vbpb .tr { position: relative; height: 16px; border-radius: 3px; overflow: hidden;
+    background: repeating-linear-gradient(90deg, var(--paper) 0 calc(12.5% - 2px), transparent calc(12.5% - 2px) 12.5%); box-shadow: inset 0 0 0 1px var(--rule); }
+  .vbpb .tr i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--o3); }
+  .vbpb .tr.raw i { background: var(--rule-strong); }
+  .vbpb .tr.on i { background: var(--accent); }
+  .vbpb .v { font: 650 12px/1.2 var(--sans); color: var(--ink); white-space: nowrap; text-align: right; }
+  .vbpb .v small { display: block; font-size: 10.5px; font-weight: 500; color: var(--muted); }
+  .vbpb .sc { grid-column: 2; position: relative; height: 14px; }
+  .vbpb .sc span { position: absolute; top: 0; transform: translateX(-50%); font: 500 10.5px/1 var(--sans); color: var(--muted); }
+
+  /* snapshot: OLMo 3 7B frozen checkpoints on one track */
+  .vsnap { position: relative; height: 92px; margin: 0 14px; }
+  .vsnap .line { position: absolute; left: 0; right: 0; top: 42px; height: 2px; background: var(--rule-strong); }
+  .vsnap .s2 { position: absolute; top: 42px; height: 0; border-top: 2px dashed var(--accent); }
+  .vsnap .s2 span { position: absolute; left: 50%; top: -20px; transform: translateX(-50%); font: 650 10.5px/1 var(--sans); color: var(--accent-ink); white-space: nowrap; }
+  .vsnap .pt { position: absolute; top: 43px; transform: translate(-50%, -50%); width: 14px; height: 14px; border-radius: 50%; background: var(--o3); box-shadow: 0 0 0 3px var(--surface-2); }
+  .vsnap .pt.peak { border-radius: 3px; }
+  .vsnap .pt.final { background: var(--surface-2); box-shadow: 0 0 0 3px var(--surface-2), inset 0 0 0 3px var(--accent); }
+  .vsnap .lb { position: absolute; top: 58px; transform: translateX(-50%); text-align: center; font: 600 11px/1.25 var(--sans); color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .vsnap .lb small { display: block; font-size: 10px; font-weight: 500; color: var(--muted); }
+
+  /* bootstrap interval */
+  .vci { position: relative; height: 84px; margin: 0 8px; }
+  .vci .ax { position: absolute; left: 0; right: 0; top: 52px; height: 1px; background: var(--rule-strong); }
+  .vci .band { position: absolute; top: 30px; height: 22px; background: var(--res-bg); border: 1.5px solid var(--accent); border-radius: 4px; }
+  .vci .pt { position: absolute; top: 26px; width: 0; height: 30px; border-left: 3px solid var(--accent-ink); transform: translateX(-1.5px); }
+  .vci .pv { position: absolute; top: 2px; transform: translateX(-50%); font: 700 14px/1 var(--sans); color: var(--accent-ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .vci .ev { position: absolute; top: 60px; transform: translateX(-50%); font: 600 11.5px/1.2 var(--sans); color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: center; }
+  .vci .ev small { display: block; font-size: 10px; font-weight: 500; color: var(--muted); }
+
+  @media (max-width: 860px) { .vocab-grid { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 600px) {
+    .vc { padding: 12px 12px 14px; }
+    .vv { padding: 10px; }
+    .vppl-body { grid-template-columns: minmax(0, 1fr); }
+    .vppl-ro { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+    .vppl-ro .e { margin-top: 0; }
+    .vbpb { grid-template-columns: 5.8em minmax(0, 1fr) 4.8em; gap: 7px 8px; }
+    .vsnap { margin: 0 12px; }
+    .vsnap { height: 112px; }
+    .vsnap .line, .vsnap .s2 { top: 54px; } .vsnap .pt { top: 55px; } .vsnap .s2 span { display: none; }
+    .vsnap .lb { top: 70px; font-size: 10.5px; } .vsnap .lb small { font-size: 10px; }
+    .vsnap .lb.up { top: auto; bottom: 70px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .vppl-fan.fade { animation: none; } }
 </style>
 </head>
 <body>
@@ -426,8 +552,93 @@
     </div>
   </section>
 
+  <section class="panel" id="panel-vocab" aria-labelledby="h-vocab">
+    <h2 id="h-vocab"><span class="n">1</span>Visual vocabulary for every metric and unit on this page</h2>
+    <p class="sub">Every chart below builds on eight measurements. Each card pairs a plain definition with a diagram wired to the real Metagross and Chien-Pao team paste, benchmark ID F385.</p>
+    <div class="vocab-grid">
+      <article class="vc" id="vocab-byte" aria-labelledby="h-vocab-byte">
+        <div class="vc-head"><span class="vc-i">1</span><h3 id="h-vocab-byte">Byte</h3><span class="vc-unit">B</span></div>
+        <p>One byte is eight stored binary digits of raw UTF-8 text. Each standard English letter, digit, space, or newline takes one byte, so Metagross starts with three bytes for Met. Dividing by bytes puts every model on the same ruler regardless of tokenizer.</p>
+        <div class="vv" role="img" id="vocab-byte-fig" aria-label="The letters M, e and t of Metagross, each one byte">
+          <div class="vb-row" id="vocab-byte-boxes"></div>
+          <div class="vb-total" id="vocab-byte-total">–</div>
+        </div>
+      </article>
+      <article class="vc" id="vocab-token" aria-labelledby="h-vocab-token">
+        <div class="vc-head"><span class="vc-i">2</span><h3 id="h-vocab-token">Token</h3><span class="vc-unit">tok</span></div>
+        <p>A token is one text chunk from the model vocabulary. Byte-pair encoding merges common strings like Assault into one eight-byte token while keeping punctuation at one byte. Across team F385, 1,104 bytes divided by 406 tokens averages 2.72 bytes per token.</p>
+        <div class="vv">
+          <p class="vv-k" id="vocab-tok-k">–</p>
+          <div class="vt-strip" id="vocab-tok-strip"></div>
+          <div class="vt-hist" id="vocab-tok-hist" role="img" aria-label="Histogram of token byte widths across team F385">
+            <div class="vt-plot" id="vocab-tok-plot"></div>
+            <div class="vt-x" id="vocab-tok-x" aria-hidden="true"></div>
+            <div class="vt-avg" id="vocab-tok-avg"><span id="vocab-tok-avg-label">–</span></div>
+          </div>
+          <p class="vv-cap" id="vocab-tok-cap">–</p>
+        </div>
+      </article>
+      <article class="vc" id="vocab-bit" aria-labelledby="h-vocab-bit">
+        <div class="vc-head"><span class="vc-i">3</span><h3 id="h-vocab-bit">Bit</h3><span class="vc-unit">bit</span></div>
+        <p>One bit is the surprise of a fair coin flip at 50% probability. Each time the probability cuts in half, the cost climbs by exactly one bit via −log₂ p. A model that predicts the exact next token with 100% certainty pays zero bits.</p>
+        <div class="vv" role="img" aria-label="Halving ladder: 100% costs 0 bits, 50% costs 1 bit, 25% costs 2 bits, 12.5% costs 3 bits, 6.25% costs 4 bits">
+          <div class="vbit" id="vocab-bit-ladder"></div>
+        </div>
+      </article>
+      <article class="vc" id="vocab-nat" aria-labelledby="h-vocab-nat">
+        <div class="vc-head"><span class="vc-i">4</span><h3 id="h-vocab-nat">Nat</h3><span class="vc-unit">nat</span></div>
+        <p>One nat is the natural-logarithm twin of a bit, built on Euler's number e near 2.718 instead of 2. An event with probability 1/e, roughly 36.8%, costs exactly 1.00 nat. PyTorch computes loss in nats, and dividing by ln 2 converts each nat into 1.443 bits.</p>
+        <div class="vv" role="img" aria-label="One nat at 36.8% spans 1.443 bits. One bit at 50% spans 0.693 nat.">
+          <div class="vnat" id="vocab-nat-fig"></div>
+        </div>
+      </article>
+      <article class="vc" id="vocab-ppl" aria-labelledby="h-vocab-ppl">
+        <div class="vc-head"><span class="vc-i">5</span><h3 id="h-vocab-ppl">Perplexity</h3><span class="vc-unit">PPL</span></div>
+        <p>Token perplexity turns average bits per token into an effective number of equally likely guesses. A perplexity of 3.89 means the model is about as uncertain as rolling a four-sided die on each token. Lower perplexity means fewer candidates and higher average probability on the right token.</p>
+        <div class="vv">
+          <div class="vppl-ctl">
+            <div class="seg" role="group" aria-label="OLMo 3 7B snapshot for the perplexity diagram" id="vocab-ppl-seg"><button type="button" id="vocab-ppl-0" data-i="0">Step 0</button><button type="button" id="vocab-ppl-1" data-i="1">Final</button><button type="button" id="vocab-ppl-2" data-i="2">Stage 1 peak</button></div>
+          </div>
+          <div class="vppl-body">
+            <svg class="vppl-fan" id="vocab-ppl-fan" viewBox="0 0 300 150" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Branching choices for the next token"></svg>
+            <div class="vppl-ro" aria-live="polite">
+              <div class="v" id="vocab-ppl-val">–</div>
+              <div class="u">effective choices per token</div>
+              <div class="e" id="vocab-ppl-each">–</div>
+            </div>
+          </div>
+          <p class="vppl-desc" id="vocab-ppl-desc">–</p>
+        </div>
+      </article>
+      <article class="vc" id="vocab-bpb" aria-labelledby="h-vocab-bpb">
+        <div class="vc-head"><span class="vc-i">6</span><h3 id="h-vocab-bpb">Bits per byte</h3><span class="vc-unit">BPB</span></div>
+        <p>Bits per byte divides the total bits of surprise across a paste by its raw UTF-8 byte count. On team F385, OLMo 3 7B final needs 795.89 bits across 1,104 bytes, or 0.721 bits per byte. Because every raw ASCII byte holds eight stored bits, 0.721 bits per byte compresses the paste to 9.0% of its raw size.</p>
+        <div class="vv" role="img" id="vocab-bpb-fig" aria-label="Bits per byte against the 8 stored bits of a raw byte">
+          <div class="vbpb" id="vocab-bpb-meter"></div>
+          <p class="vv-cap" id="vocab-bpb-cap">–</p>
+        </div>
+      </article>
+      <article class="vc" id="vocab-snap" aria-labelledby="h-vocab-snap">
+        <div class="vc-head"><span class="vc-i">7</span><h3 id="h-vocab-snap">Snapshot</h3><span class="vc-unit">ckpt</span></div>
+        <p>A snapshot is one saved copy of model weights frozen partway through pretraining. Scoring 35 snapshots from 0B to 6,357B cumulative tokens traces when Pokémon paste syntax emerges and when Stage 2 annealing shifts it.</p>
+        <div class="vv" role="img" id="vocab-snap-fig" aria-label="OLMo 3 7B snapshots along pretraining">
+          <div class="vsnap" id="vocab-snap-track"></div>
+          <p class="vv-cap" id="vocab-snap-cap">–</p>
+        </div>
+      </article>
+      <article class="vc" id="vocab-ci" aria-labelledby="h-vocab-ci">
+        <div class="vc-head"><span class="vc-i">8</span><h3 id="h-vocab-ci">Bootstrap 95% interval</h3><span class="vc-unit">CI</span></div>
+        <p>A bootstrap interval measures how much the average score wobbles across the 250 pastes in a panel. The scorer resamples 250 pastes with replacement many times and shades the middle 95% of those averages. On OLMo 3 7B final, the Regulation F interval runs from 0.790 to 0.805 bits per byte around 0.797.</p>
+        <div class="vv" role="img" id="vocab-ci-fig" aria-label="Bootstrap 95% interval of OLMo 3 7B final on Regulation F EV pastes">
+          <div class="vci" id="vocab-ci-band"></div>
+          <p class="vv-cap" id="vocab-ci-cap">–</p>
+        </div>
+      </article>
+    </div>
+  </section>
+
   <section class="panel" id="panel-how" aria-labelledby="h-how">
-    <h2 id="h-how"><span class="n">1</span>How the scorer calculates bits per byte on a team paste</h2>
+    <h2 id="h-how"><span class="n">2</span>How the scorer calculates bits per byte on a team paste</h2>
     <p class="sub">No prompt, no question, and no generation happen here. The evaluation script feeds a plain Pokémon Showdown team paste straight into each model snapshot, one subword token at a time. At every token, the model assigns a probability to the real next token in the paste, and the scorer turns those probabilities into bits per byte.</p>
 
     <div class="how-block" id="how-read">
@@ -501,7 +712,7 @@
       <div class="how-two">
         <div class="how-left">
         <ol class="how-steps" id="how-steps">
-          <li data-step="1"><b class="lead">Start with a document boundary and slice into tokens.</b> <code>eval_olmo_checkpoint_521.py</code> prepends one <code>&lt;|endoftext|&gt;</code> token, ID <span data-f="eos_id">100257</span>, to the raw paste text. The dolma2 tokenizer splits paste <span class="live" data-f="id"></span> into <span class="live" data-f="n_tokens"></span> tokens across <span class="live" data-f="utf8_bytes"></span> UTF-8 bytes, an average of <span class="live" data-f="bytes_per_token"></span> bytes per token.</li>
+          <li data-step="1"><b class="lead">Start with a document boundary and slice into tokens.</b> <code>eval_olmo_checkpoint_521.py</code> prepends one <code>&lt;|endoftext|&gt;</code> token, ID <span data-f="eos_id">100257</span>, to the raw paste text. The dolma2 tokenizer splits team paste <span class="live" data-f="id"></span> into <span class="live" data-f="n_tokens"></span> tokens across <span class="live" data-f="utf8_bytes"></span> UTF-8 bytes, so <span class="live" data-f="utf8_bytes"></span> divided by <span class="live" data-f="n_tokens"></span> averages <span class="live" data-f="bytes_per_token"></span> bytes per token.</li>
           <li data-step="2"><b class="lead">Predict every next token from the text before it.</b> In one forward pass, the model reads all prior tokens and outputs a probability <var>p</var><sub>t</sub> for the true next token at each position <var>t</var> from 1 to <span class="live" data-f="n_tokens"></span>. Because every true prefix token stays fixed, the model never drifts off format.</li>
           <li data-step="3"><b class="lead">Turn each probability into bits of surprise.</b> The scorer converts every probability <var>p</var><sub>t</sub> into bits with −log₂(<var>p</var><sub>t</sub>). A confident 50% guess costs 1.00 bit, a 90% guess costs 0.15 bits, and a 1% guess costs 6.64 bits. PyTorch computes negative log-likelihood in nats, so the scorer divides by ln(2) to get bits.</li>
           <li data-step="4"><b class="lead">Divide total bits by UTF-8 bytes.</b> Summing across all <span class="live" data-f="n_tokens"></span> tokens of paste <span class="live" data-f="id"></span> gives <span class="live" data-f="bits"></span> total bits for <span class="live" data-f="model_name"></span> at <span class="live" data-f="snapshot_label"></span>. Dividing <span class="live" data-f="bits"></span> bits by <span class="live" data-f="utf8_bytes"></span> UTF-8 bytes yields <span class="live" data-f="bpb"></span> bits per byte. Dividing by <span class="live" data-f="n_tokens"></span> tokens instead and taking 2 to that power gives token perplexity <span class="live" data-f="ppl"></span>, which corresponds to a geometric-mean probability of <span class="live"><span data-f="avg_p"></span>%</span> on each true next token.</li>
@@ -571,7 +782,7 @@
   </section>
 
   <section class="panel" id="panel-trajectory" aria-labelledby="h-traj">
-    <h2 id="h-traj"><span class="n">2</span>OLMo 3 7B pulls away from OLMo 2 7B early in pretraining, then gives part of the lead back in Stage 2</h2>
+    <h2 id="h-traj"><span class="n">3</span>OLMo 3 7B pulls away from OLMo 2 7B early in pretraining, then gives part of the lead back in Stage 2</h2>
     <p class="sub">Every model and snapshot over training. Ribbons are 95% bootstrap intervals over the 250 pastes. Press play to step through the seven token stops, or drag the scrubber through all 35 snapshots.</p>
     <div class="controls" role="group" aria-label="Chart settings">
       <div class="ctl"><span>Measure</span><div class="seg" data-key="metric">
@@ -610,7 +821,7 @@
   </section>
 
   <section class="panel" id="panel-crossover" aria-labelledby="h-cross">
-    <h2 id="h-cross"><span class="n">3</span>Only OLMo 3 7B's late Stage 1 finds Regulation F EV pastes easier than the post-cutoff Regulation M-B control</h2>
+    <h2 id="h-cross"><span class="n">4</span>Only OLMo 3 7B's late Stage 1 finds Regulation F EV pastes easier than the post-cutoff Regulation M-B control</h2>
     <p class="sub" id="cross-sub"></p>
     <div class="controls" role="group" aria-label="Gap settings">
       <div class="ctl"><span>Gap</span><div class="seg" data-key="gap">
@@ -625,7 +836,7 @@
   </section>
 
   <section class="panel" id="panel-stage2" aria-labelledby="h-s2">
-    <h2 id="h-s2"><span class="n">4</span>Stage 2 annealing makes every scored model worse at Pokémon pastes, OLMo 3 7B most</h2>
+    <h2 id="h-s2"><span class="n">5</span>Stage 2 annealing makes every scored model worse at Pokémon pastes, OLMo 3 7B most</h2>
     <p class="sub" id="s2-sub"></p>
     <div class="two">
       <div class="card"><h3>Stage 1 end to final <code>main</code></h3><p class="c-sub" id="slope-sub"></p>
@@ -636,7 +847,7 @@
   </section>
 
   <section class="panel" id="panel-table" aria-labelledby="h-table">
-    <h2 id="h-table"><span class="n">5</span>Every measured snapshot</h2>
+    <h2 id="h-table"><span class="n">6</span>Every measured snapshot</h2>
     <details class="tbl" id="table-details">
       <summary>Show all 35 snapshots: bits per byte with 95% interval and perplexity for each paste set</summary>
       <div class="table-wrap"><table id="snap-table" aria-label="All 35 snapshots"></table></div>
@@ -700,7 +911,7 @@
     `Paste sets, ${D.source.n_pastes} each: ${D.corpora.map(c => `<b>${c.name}</b>, ${c.about}`).join("; ")}.`,
     `95% intervals are bootstrap intervals over pastes, as stored in the sweep summary. Gaps between paste sets are differences of point estimates.`,
     `Compute is 6ND: six times parameters times cumulative training tokens (Biderman et al., Pythia, ICML 2023, §2.4 and §3.3). Step 0 sits at half the smallest nonzero value on the log axes and is labelled 0.`,
-    `The worked example in section 1 uses one real paste per set, tokenized with the <code>${D.how.tokenizer}</code> dolma2 tokenizer, vocabulary ${D.how.vocab.toLocaleString("en-US")}, and each snapshot's measured score on that paste alone: <code>${D.how.source}</code>.`,
+    `The worked example in section 2 uses one real paste per set, tokenized with the <code>${D.how.tokenizer}</code> dolma2 tokenizer, vocabulary ${D.how.vocab.toLocaleString("en-US")}, and each snapshot's measured score on that paste alone: <code>${D.how.source}</code>.`,
     `Data: <code>${D.source.sweep}</code> (schema <code>${D.source.schema}</code>) and <code>${D.source.trace}</code>.`,
   ].map(t => `<li>${t}</li>`).join("");
   $("table-src").innerHTML = `Source: <code>${D.source.sweep}</code>. Shaded rows: Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.`;
@@ -939,7 +1150,7 @@
     else if (e.key === "ArrowLeft" && tag !== "button") { $("btn-back").click(); }
   });
 
-  /* ---------- section 1: how the scorer works ---------- */
+  /* ---------- section 2: how the scorer works ---------- */
   const H = D.how, HS = H.snapshots;
   const how = {
     corpus: pick("howc", D.corpora.map(c => c.id), "regf_ev"), view: pick("howv", ["tokens", "paste"], "tokens"),
@@ -1067,11 +1278,17 @@
     if (how.sample >= 0) q.set("howx", how.sample); else q.delete("howx");
     history.replaceState(null, "", `${location.href.split(/[?#]/)[0]}?${q}`);
   }
+  // what a team ID such as F385 names: the paste file F385.txt in the vgc-bench team folder the panel was drawn from
+  const TEAM_SOURCE = {
+    regf_ev: "Regulation F paste file from vgc-bench",
+    regf_notera: "the same Regulation F paste with its Tera Type lines removed",
+    regmb_control: "Champions Regulation M-B paste file from vgc-bench",
+  };
   function howNumbers() {
     const sn = HS[how.snap], r = sn.s[how.corpus], P2 = H.pastes[how.corpus];
     const F = {
       eos_id: String(H.eos_id), id: P2.id, n_tokens: int(P2.n_tokens), utf8_bytes: int(P2.utf8_bytes),
-      bytes_per_token: (P2.utf8_bytes / P2.n_tokens).toFixed(2), bits: r.bits.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}), model_name: MODEL[sn.model].name,
+      bytes_per_token: P2.bytes_per_token.toFixed(2), bits: r.bits.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}), model_name: MODEL[sn.model].name,
       snapshot_label: sn.phrase, bpb: r.bpb.toFixed(3), ppl: pplFmt(r.ppl), avg_p: pct(r.geo_mean_prob),
     };
     document.querySelectorAll("#panel-how [data-f]").forEach(el => { el.textContent = F[el.dataset.f]; });
@@ -1085,7 +1302,7 @@
     $("how-eq-ppl").textContent = pplFmt(r.ppl); tweens["how-eq-ppl"] = undefined;
     $("how-eq-prob").textContent = `${pct(r.geo_mean_prob)}%`;
     if (!reduced) document.querySelectorAll("#how-eqn .eq-tile.result").forEach(el => { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
-    $("how-txt-cap").innerHTML = `Paste <b>${P2.id}</b> scored by <b>${sn.pill}</b>`;
+    $("how-txt-cap").innerHTML = `Team <b>${P2.id}</b> · ${TEAM_SOURCE[how.corpus]} · scored by <b>${sn.pill}</b>`;
     $("how-txt-bytes").textContent = int(P2.utf8_bytes);
     $("how-txt-tokens").textContent = int(P2.n_tokens);
     tween($("how-txt-nats"), r.nll_nats, f2);
@@ -1104,7 +1321,7 @@
     $("how-insp-body").classList.toggle("paste-mode", paste);
   }
 
-  /* ---------- section 1, part C: real texts side by side ---------- */
+  /* ---------- section 2, part C: real texts side by side ---------- */
   const SX = H.samples, SA = SX.findIndex(x => x.slug === "regf_easy"), SB = SX.findIndex(x => x.slug === "regf_hard");
   const sampleName = x => x.label.replace("Reg F", "Regulation F").replace("Reg M-B", "Regulation M-B").toLowerCase();
   $("how-sample-grid").innerHTML = SX.map((x, i) => `<button type="button" class="samp-card" id="how-sample-${i}" data-i="${i}" aria-expanded="false" aria-controls="how-sample-preview" aria-label="Inspect paste ${x.id}, ${sampleName(x)}">
@@ -1311,6 +1528,132 @@
   buildChips(); buildPaste();
   const tParam = +P.get("howt");
   if (tParam >= 1) how.t = tParam;
+
+
+  /* ---------- section 1: visual vocabulary, every number from the data ---------- */
+  (function vocab() {
+    const VP = H.pastes.regf_ev, VS = HS.map(sn => sn.s.regf_ev);
+    const iStep0 = HS.findIndex(sn => sn.key === "olmo3_7b__stage1-step0");
+    const iFinal = HS.findIndex(sn => sn.key === "olmo3_7b__main");
+    const iPeak = HS.findIndex(sn => sn.key === CK[D.p2.peak].key);
+    const wsGlyph = t => esc(t).replace(/ /g, '<span class="ws">·</span>').replace(/\n/g, '<span class="ws">↵</span>');
+
+    // 1. byte: the first token of the paste, one box per byte
+    const first = VP.first_block_pieces[0];
+    $("vocab-byte-boxes").innerHTML = Array.from(first.text).map((ch, j) => {
+      const b = bin8(first.hex[j]);
+      return `<div class="vb"><div class="g">${esc(ch)}</div><div class="h">0x${first.hex[j]}</div><div class="bits">${Array.from(b).map(d => `<i${d === "1" ? ' class="on"' : ""}>${d}</i>`).join("")}</div></div>`;
+    }).join("");
+    $("vocab-byte-total").textContent = `${first.bytes} bytes = ${first.bytes * 8} stored bits`;
+    $("vocab-byte-fig").setAttribute("aria-label", Array.from(first.text).map((ch, j) => `${ch} is byte 0x${first.hex[j]}, bits ${bin8(first.hex[j])}`).join("; ") + `. ${first.bytes} bytes hold ${first.bytes * 8} stored bits.`);
+
+    // 2. token: the first line's real dolma2 chunks, then every token's byte width
+    const line = []; for (const p of VP.first_block_pieces) { if (p.text === "\n") break; line.push(p); }
+    $("vocab-tok-k").textContent = `First line of team ${VP.id} as ${line.length} dolma2 tokens`;
+    $("vocab-tok-strip").innerHTML = line.map(p => `<span class="vt-chip" style="--w:${p.bytes}" title="token ${p.id}"><span class="t">${wsGlyph(p.text)}</span><span class="b">${p.bytes}B</span></span>`).join("");
+    const hist = VP.token_byte_hist, nb = Math.max(...Object.keys(hist).map(Number));
+    const counts = Array.from({length: nb}, (_, j) => hist[String(j + 1)] || 0), cmax = Math.max(...counts);
+    const plot = $("vocab-tok-plot");
+    plot.style.setProperty("--n", nb); $("vocab-tok-x").style.setProperty("--n", nb);
+    plot.innerHTML = counts.map((n, j) => `<span class="vt-bar" style="--h:${(100 * n / cmax).toFixed(1)}%" title="${n} tokens of ${j + 1} byte${j ? "s" : ""}"><b>${n}</b></span>`).join("");
+    $("vocab-tok-x").innerHTML = counts.map((_, j) => `<span>${j + 1}B</span>`).join("");
+    // bar b is centred at (b - 0.5) / n of the width, less the 4px gaps: interpolate the average between bar centres
+    const avg = VP.bytes_per_token, frac = (avg - 0.5) / nb;
+    $("vocab-tok-avg").style.left = `calc(${(100 * frac).toFixed(3)}% + ${(4 * (2 * avg - 1 - nb) / (2 * nb)).toFixed(2)}px)`;
+    $("vocab-tok-avg-label").textContent = `avg ${avg.toFixed(2)} B/tok`;
+    $("vocab-tok-cap").innerHTML = `Bars count all <b>${int(VP.n_tokens)}</b> tokens of team ${VP.id} by UTF-8 width. <b>${int(VP.utf8_bytes)} bytes ÷ ${int(VP.n_tokens)} tokens = ${avg.toFixed(2)}</b> bytes per token.`;
+    $("vocab-tok-hist").setAttribute("aria-label", `Histogram of token byte widths across team ${VP.id}: ${counts.map((n, j) => `${n} tokens of ${j + 1} byte${j ? "s" : ""}`).join(", ")}. Average ${avg.toFixed(2)} bytes per token.`);
+
+    // 3. bit: halving ladder
+    const ladder = [1, 0.5, 0.25, 0.125, 0.0625];
+    const pLab = p => `${+(p * 100).toFixed(2)}%`;
+    $("vocab-bit-ladder").innerHTML = `<span class="hd r">p</span><span class="hd">probability</span><span class="hd">bits</span><span class="hd">cost</span>` +
+      ladder.map(p => { const b = Math.round(-Math.log2(p));
+        return `<span class="p">${pLab(p)}</span><span class="tr"><i style="width:${(100 * p).toFixed(2)}%"></i></span><span class="blk">${"<i></i>".repeat(b)}</span><span class="c">${b} bit${b === 1 ? "" : "s"}</span>`; }).join("");
+
+    // 4. nat: one nat and one bit, both measured in bits
+    const MAXB = 2.1, at = b => `${(100 * b / MAXB).toFixed(2)}%`;
+    $("vocab-nat-fig").innerHTML =
+      `<span class="l">1 nat<small>p = ${(100 / Math.E).toFixed(1)}%</small></span><div class="tr nat"><i style="width:${at(BPN)}"></i><b style="left:${at(BPN)}">${BPN.toFixed(3)} bits</b></div>` +
+      `<span></span><div class="bridge">÷ ln 2 = ÷ ${LN2.toFixed(4)}</div>` +
+      `<span class="l">1 bit<small>p = 50%</small></span><div class="tr bit"><i style="width:${at(1)}"></i><b style="left:${at(1)}">${LN2.toFixed(3)} nat</b></div>` +
+      `<span class="sc-u">bits</span><div class="sc">${[0, 0.5, 1, 1.5, 2].map(b => `<span style="left:${at(b)}">${b}</span>`).join("")}</div>`;
+
+    // 5. perplexity: effective number of equally likely next tokens
+    const PPL_SNAPS = [{i: iStep0, name: "Step 0"}, {i: iFinal, name: "Final"}, {i: iPeak, name: "Stage 1 peak"}];
+    let pplSel = 1;
+    function fan(ppl) {
+      const ox = 26, oy = 75;
+      let g = `<circle cx="${ox}" cy="${oy}" r="15" fill="var(--paper)" stroke="var(--rule-strong)" stroke-width="1.5"/><text x="${ox}" y="${oy + 5}" text-anchor="middle" font-size="15" font-weight="700" fill="var(--ink)" font-family="var(--sans)">?</text>` +
+        `<text x="${ox}" y="${oy + 32}" text-anchor="middle" font-size="11" fill="var(--muted)" font-family="var(--sans)">next</text><text x="${ox}" y="${oy + 45}" text-anchor="middle" font-size="11" fill="var(--muted)" font-family="var(--sans)">token</text>`;
+      if (ppl <= 16) {
+        const k = Math.ceil(ppl - 1e-9), fr = ppl - (k - 1), top = 10, bot = 140, sp = (bot - top) / k, h = Math.min(26, sp - 5), x = 168, w = 120;
+        const each = pct(1 / ppl);
+        for (let j = 0; j < k; j++) {
+          const cy = top + sp * (j + 0.5), tgt = j === 0, part = j === k - 1 && fr < 0.999;
+          const op = part ? Math.max(0.3, fr).toFixed(2) : "1";
+          g += `<path d="M${ox + 15} ${oy} C ${ox + 80} ${oy}, ${x - 70} ${cy}, ${x} ${cy}" fill="none" stroke="${tgt ? "var(--accent)" : "var(--rule-strong)"}" stroke-width="${tgt ? 2.5 : 1.5}" opacity="${op}"/>`;
+          g += `<rect x="${x}" y="${(cy - h / 2).toFixed(1)}" width="${part ? (w * fr).toFixed(1) : w}" height="${h.toFixed(1)}" rx="5" fill="${tgt ? "var(--tgt-bg)" : "var(--paper)"}" stroke="${tgt ? "var(--accent)" : "var(--rule-strong)"}" stroke-width="1.5"${part ? ' stroke-dasharray="4 3"' : ""} opacity="${op}"/>`;
+          g += `<text x="${x + 8}" y="${(cy + 4).toFixed(1)}" font-size="11" font-weight="${tgt ? 700 : 500}" fill="${tgt ? "var(--accent-ink)" : "var(--ink-2)"}" font-family="var(--sans)" opacity="${op}">${tgt ? `true token · ${each}%` : part ? `${fr.toFixed(2)} of a choice` : `${each}%`}</text>`;
+        }
+      } else {
+        // a random-weight model spreads its guess over hundreds of thousands of tokens; draw a sample cloud
+        let seed = 524; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+        const pts = Array.from({length: 260}, () => [150 + rnd() * 140, 8 + rnd() * 134]);
+        pts.slice(0, 46).forEach(([x, y]) => { g += `<line x1="${ox + 15}" y1="${oy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--rule-strong)" stroke-width="0.6" opacity="0.7"/>`; });
+        pts.forEach(([x, y]) => { g += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.7" fill="var(--muted)" opacity="0.75"/>`; });
+        const [tx, ty] = [222, 84];
+        g += `<line x1="${ox + 15}" y1="${oy}" x2="${tx}" y2="${ty}" stroke="var(--accent)" stroke-width="2"/><circle cx="${tx}" cy="${ty}" r="5" fill="var(--accent)" stroke="var(--paper)" stroke-width="1.5"/>`;
+        g += `<rect x="${tx - 38}" y="${ty + 9}" width="76" height="16" rx="4" fill="var(--paper)" opacity="0.92"/><text x="${tx}" y="${ty + 21}" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--accent-ink)" font-family="var(--sans)">true token</text>`;
+      }
+      return g;
+    }
+    function renderPpl() {
+      const sel = PPL_SNAPS[pplSel], r = VS[sel.i], sn = HS[sel.i];
+      PPL_SNAPS.forEach((_, j) => $(`vocab-ppl-${j}`).setAttribute("aria-pressed", String(j === pplSel)));
+      const svg = $("vocab-ppl-fan");
+      svg.innerHTML = fan(r.ppl);
+      svg.setAttribute("aria-label", `${MODEL[sn.model].name} at ${sel.name}: about ${pplFmt(r.ppl)} equally likely choices per token on team ${VP.id}, ${pct(r.geo_mean_prob)}% each`);
+      if (!reduced) { svg.classList.remove("fade"); void svg.getBoundingClientRect(); svg.classList.add("fade"); }
+      $("vocab-ppl-val").textContent = pplFmt(r.ppl);
+      $("vocab-ppl-each").textContent = `${pct(r.geo_mean_prob)}% each`;
+      const head = `${MODEL[sn.model].name} at ${sn.phrase} spends ${r.bpt.toFixed(2)} bits per token on team ${VP.id}, so 2 to that power gives ${pplFmt(r.ppl)} choices`;
+      $("vocab-ppl-desc").textContent = r.ppl <= 16 ? `${head}, about as uncertain as a ${Math.round(r.ppl)}-sided die.`
+        : r.ppl > H.vocab ? `${head}. That beats the ${int(H.vocab)} tokens in the whole vocabulary, so random weights do worse than a uniform guess. The cloud draws 260 of those choices.`
+        : `${head}. The cloud draws 260 of those choices.`;
+    }
+    $("vocab-ppl-seg").addEventListener("click", e => { const b = e.target.closest("button"); if (!b || +b.dataset.i === pplSel) return; pplSel = +b.dataset.i; renderPpl(); });
+    renderPpl();
+
+    // 6. bits per byte against the 8 stored bits of a raw byte
+    const rows = [{name: "Raw ASCII", bpb: 8, cls: "raw"}, {name: "Step 0", bpb: VS[iStep0].bpb, cls: ""}, {name: "Final", bpb: VS[iFinal].bpb, cls: "on"}, {name: "Stage 1 peak", bpb: VS[iPeak].bpb, cls: ""}];
+    $("vocab-bpb-meter").innerHTML = rows.map(r => `<span class="l${r.cls === "on" ? " on" : ""}">${r.name}</span><span class="tr ${r.cls}"><i style="width:${(100 * r.bpb / 8).toFixed(2)}%"></i></span><span class="v">${r.bpb.toFixed(r.cls === "raw" ? 2 : 3)} BPB<small>${(100 * r.bpb / 8).toFixed(1)}% of raw</small></span>`).join("") +
+      `<div class="sc">${[0, 2, 4, 6, 8].map(b => `<span style="left:${12.5 * b}%">${b}</span>`).join("")}</div>`;
+    $("vocab-bpb-cap").innerHTML = `OLMo 3 7B on team ${VP.id}. Each track holds the <b>8 stored bits</b> of one raw byte, and the fill shows the bits the model still needs.`;
+    $("vocab-bpb-fig").setAttribute("aria-label", "Bits per byte against 8 stored bits per raw byte: " + rows.map(r => `${r.name} ${r.bpb.toFixed(3)}, ${(100 * r.bpb / 8).toFixed(1)}% of raw`).join("; "));
+
+    // 7. snapshot: OLMo 3 7B's scored checkpoints, evenly spaced
+    const o3 = CK.filter(c => c.model === "olmo3_7b"), n3 = o3.length, xs = j => `${(100 * j / (n3 - 1)).toFixed(2)}%`;
+    const jPeak = o3.findIndex(c => c.i === D.p2.peak), jFin = o3.findIndex(c => c.kind === "final");
+    let tk = `<span class="line"></span><span class="s2" style="left:${xs(jPeak)};width:calc(${xs(jFin)} - ${xs(jPeak)})"><span>Stage 2</span></span>`;
+    o3.forEach((c, j) => {
+      const cls = c.kind === "final" ? "final" : j === jPeak ? "peak" : "";
+      const sub = c.kind === "final" ? "final" : j === jPeak ? "Stage 1 end" : c.tokens === 0 ? "random init" : "";
+      tk += `<span class="pt ${cls}" style="left:${xs(j)}" title="${c.revision}"></span><span class="lb${j % 2 ? " up" : ""}" style="left:${xs(j)}">${FIG.fmtTokens(c.tokens)}${sub ? `<small>${sub}</small>` : ""}</span>`;
+    });
+    $("vocab-snap-track").innerHTML = tk;
+    const allMax = Math.max(...CK.map(c => c.tokens));
+    $("vocab-snap-cap").innerHTML = `OLMo 3 7B, <b>${n3} of the ${N}</b> scored snapshots, spaced evenly rather than to token scale. The dashed segment marks Stage 2 annealing. Across all five models the snapshots run from 0B to ${FIG.fmtTokens(allMax)} tokens.`;
+    $("vocab-snap-fig").setAttribute("aria-label", `OLMo 3 7B snapshots at ${o3.map(c => FIG.fmtTokens(c.tokens)).join(", ")} cumulative tokens; Stage 2 annealing runs from the Stage 1 end to the final checkpoint.`);
+
+    // 8. bootstrap interval of OLMo 3 7B final on Regulation F EV pastes
+    const ci = o3f.c.regf_ev, pad = (ci.hi - ci.lo) * 0.9, lo0 = ci.lo - pad, hi0 = ci.hi + pad, cx = x => `${(100 * (x - lo0) / (hi0 - lo0)).toFixed(2)}%`;
+    $("vocab-ci-band").innerHTML = `<span class="ax"></span><span class="band" style="left:${cx(ci.lo)};width:calc(${cx(ci.hi)} - ${cx(ci.lo)})"></span><span class="pt" style="left:${cx(ci.bpb)}"></span>` +
+      `<span class="pv" style="left:${cx(ci.bpb)}">${ci.bpb.toFixed(3)}</span>` +
+      `<span class="ev" style="left:${cx(ci.lo)}">${ci.lo.toFixed(3)}<small>2.5th pct</small></span><span class="ev" style="left:${cx(ci.hi)}">${ci.hi.toFixed(3)}<small>97.5th pct</small></span>`;
+    $("vocab-ci-cap").innerHTML = `OLMo 3 7B final, Regulation F EV, <b>${ci.n}</b> pastes. The shaded band is the 95% bootstrap interval in bits per byte, and the line marks the point estimate.`;
+    $("vocab-ci-fig").setAttribute("aria-label", `OLMo 3 7B final on ${ci.n} Regulation F EV pastes: ${ci.bpb.toFixed(3)} bits per byte, 95% bootstrap interval ${ci.lo.toFixed(3)} to ${ci.hi.toFixed(3)}`);
+  })();
 
   /* ---------- boot ---------- */
   syncControls(); buildTable(FIG.colors());

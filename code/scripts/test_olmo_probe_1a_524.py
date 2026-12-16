@@ -142,6 +142,10 @@ class TestOlmoProbe1A524(unittest.TestCase):
             self.assertEqual(got_p["id"], ref_p["id"])
             self.assertEqual(got_p["utf8_bytes"], ref_p["utf8_bytes"])
             self.assertEqual(got_p["n_tokens"], ref_p["n_tokens"])
+            self.assertEqual(got_p["token_byte_hist"], ref_p["token_byte_hist"])
+            self.assertEqual(sum(got_p["token_byte_hist"].values()), got_p["n_tokens"])
+            self.assertEqual(sum(int(b) * n for b, n in got_p["token_byte_hist"].items()), got_p["utf8_bytes"])
+            self.assertTrue(math.isclose(got_p["bytes_per_token"], ref_p["bytes_per_token"], rel_tol=0, abs_tol=1e-12))
             joined = "".join(piece["text"] for piece in got_p["first_block_pieces"])
             self.assertEqual(joined, ref_p["first_block_text"])
 
