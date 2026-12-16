@@ -19,7 +19,7 @@ const FIG = (() => {
     const g = n => css.getPropertyValue(n).trim();
     return {
       theme: t, ink: g("--ink"), ink2: g("--ink-2"), muted: g("--muted"), rule: g("--rule"), ruleStrong: g("--rule-strong"),
-      paper: g("--paper"), surface: g("--surface"), accent: g("--accent"), invert: g("--invert-tint"),
+      paper: g("--paper"), surface: g("--surface"), accent: g("--accent"), o3: g("--o3"), invert: g("--invert-tint"),
       model: Object.fromEntries(D.models.map(m => [m.id, t === "dark" ? m.dark : m.light])),
       font: g("--sans") || "system-ui, sans-serif", mono: g("--mono") || "ui-monospace, monospace",
     };

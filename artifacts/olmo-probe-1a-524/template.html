@@ -252,7 +252,7 @@
   @keyframes tileFlash { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
   .bits-head { margin: 16px 0 0; font-size: 14px; font-weight: 650; }
   .bits-sub { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
-  .chart-bits { height: 426px; margin-top: 6px; }
+  .chart-bits { height: 448px; margin-top: 6px; }
 
   .why { margin-top: 18px; border-left: 3px solid var(--o3); background: var(--surface); border-radius: 0 10px 10px 0; padding: 12px 16px; }
   .why h3 { margin: 0; font-size: 15px; font-weight: 650; }
@@ -267,7 +267,114 @@
   :root[data-theme="light"] { --ctx-bg: rgba(15, 118, 110, 0.12); --tgt-bg: rgba(180, 83, 9, 0.13); --eos-bg: rgba(82, 97, 118, 0.12); --hl: #b45309; --hl-bg: rgba(180, 83, 9, 0.09); --live-bg: rgba(180, 83, 9, 0.09); --res-bg: rgba(180, 83, 9, 0.06); --accent-ink: #92400e; }
   :root[data-theme="light"] .hl-mb { --hl: #0f766e; --hl-bg: rgba(15, 118, 110, 0.10); }
 
-  @media (max-width: 960px) { .how-two { grid-template-columns: minmax(0, 1fr); } .insp-body { grid-template-columns: minmax(0, 1fr); } }
+  /* per-text metric ribbon */
+  .txt-metrics { margin-top: 12px; background: var(--paper); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px 11px; }
+  .tm-cap { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .tm-cap b { color: var(--ink-2); font-weight: 650; }
+  .tm-row { display: grid; grid-template-columns: repeat(2, minmax(0, 0.9fr)) 10px repeat(2, minmax(0, 1fr)) 10px repeat(2, minmax(0, 1fr)); gap: 8px; margin: 8px 0 0; align-items: stretch; }
+  .tm-sep { width: 1px; background: var(--rule); justify-self: center; }
+  .tm { min-width: 0; border-radius: 8px; padding: 6px 9px 7px; background: var(--surface); border: 1px solid var(--rule); border-top: 3px solid var(--tm-c, var(--rule-strong)); }
+  .tm .tm-k { display: block; font-size: 11px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tm .tm-v { display: block; margin: 1px 0 0; font: 700 19px/1.2 var(--sans); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; color: var(--ink); white-space: nowrap; }
+  .tm .tm-u { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tm.size { --tm-c: var(--rule-strong); } .tm.surprise { --tm-c: var(--o3); } .tm.ratio { --tm-c: var(--accent); background: var(--res-bg); }
+  .tm.ratio .tm-v { color: var(--accent-ink); }
+
+  /* raw UTF-8 byte chips in the token readout */
+  .tr-hex-h { margin: 10px 0 5px; font-size: 11px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+  .tr-hex { display: flex; flex-wrap: wrap; gap: 5px; min-height: 44px; }
+  .hxg { display: grid; grid-template-rows: auto auto; justify-items: stretch; border: 1px solid var(--rule-strong); border-radius: 6px; overflow: hidden; background: var(--paper); }
+  .hxg .hxc { font: 700 13px/1.2 var(--mono); text-align: center; padding: 3px 6px 2px; color: var(--ink); border-bottom: 1px dashed var(--rule-strong); white-space: pre; }
+  .hxg .hxc.ws { color: var(--muted); }
+  .hxg .hxb { display: flex; }
+  .hxg .hxb i { font: 600 11.5px/1 var(--mono); font-style: normal; padding: 4px 6px; color: var(--o3); background: var(--ctx-bg); text-align: center; flex: 1; }
+  .hxg .hxb i + i { border-left: 1px solid var(--rule); }
+  .tr-hex .hx-none { font-size: 12.5px; color: var(--muted); align-self: center; }
+  .tr-hex-note { margin: 6px 0 0; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .tr-hex-note code { color: var(--ink-2); font-size: 11.5px; }
+
+  /* what a nat is */
+  .how-left { display: grid; gap: 14px; min-width: 0; align-content: start; }
+  .nat-card { background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--o3); border-radius: 0 10px 10px 0; padding: 12px 14px 14px; min-width: 0; }
+  .nat-card h4 { margin: 0; font-size: 15px; font-weight: 650; }
+  .nat-card p { margin: 5px 0 0; font-size: 14px; line-height: 1.55; color: var(--ink-2); }
+  .nat-ruler { --nr-w: 1fr; display: grid; grid-template-columns: 5.6em minmax(0, 1fr) 6.4em; gap: 6px 10px; align-items: center; margin-top: 14px; font-variant-numeric: tabular-nums; }
+  .nr-lab { font-size: 13px; font-weight: 650; color: var(--ink); line-height: 1.2; }
+  .nr-lab small { display: block; font-size: 11px; font-weight: 500; color: var(--muted); }
+  .nr-val { font-size: 13px; font-weight: 650; color: var(--ink); white-space: nowrap; }
+  .nr-val small { display: block; font-size: 11px; font-weight: 500; color: var(--muted); }
+  .nr-track { position: relative; height: 18px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--rule); }
+  .nr-track i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; }
+  .nr-track.nat i { background: var(--o3); } .nr-track.bit i { background: var(--accent); }
+  .nr-track b { position: absolute; top: 50%; transform: translateY(-50%); font-size: 10.5px; font-weight: 700; color: var(--paper); padding: 0 6px; white-space: nowrap; }
+  .nr-scale { position: relative; height: 26px; }
+  .nr-scale.bits { border-bottom: 1px solid var(--rule-strong); }
+  .nr-scale.nats { border-top: 1px solid var(--rule-strong); }
+  .nr-scale span { position: absolute; transform: translateX(-50%); font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .nr-scale.bits span { bottom: 4px; } .nr-scale.nats span { top: 4px; }
+  .nr-scale span::after { content: ""; position: absolute; left: 50%; width: 1px; height: 5px; background: var(--rule-strong); }
+  .nr-scale.bits span::after { top: calc(100% + 0px); } .nr-scale.nats span::after { bottom: calc(100% + 0px); }
+  .nr-scale.bits span.on { color: var(--accent-ink); font-weight: 700; } .nr-scale.nats span.on { color: var(--o3); font-weight: 700; }
+  .nr-unit { font-size: 11px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+  .nr-guide { position: absolute; top: -32px; bottom: -32px; width: 0; border-left: 1px dashed var(--muted); opacity: 0.55; pointer-events: none; }
+  .nr-mid { position: relative; min-width: 0; }
+  .eq-ln2 { display: grid; justify-items: center; gap: 1px; line-height: 1.15; }
+  .eq-ln2 small { font: 600 10.5px/1.25 var(--sans); color: var(--o3); text-align: center; font-variant-numeric: tabular-nums; }
+  .bits-units { margin: 4px 0 0; font-size: 12.5px; color: var(--ink-2); }
+
+  /* real-text comparison strip */
+  .samp-ctl { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-top: 12px; }
+  .samp-contrast { margin-top: 12px; background: var(--surface-2); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 14px; }
+  .samp-contrast h4 { margin: 0; font-size: 14px; font-weight: 650; }
+  .samp-contrast .sx-key { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0 8px; font-size: 12.5px; color: var(--ink-2); }
+  .samp-contrast .sx-key i { display: inline-block; width: 12px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .sx-row { display: grid; grid-template-columns: 9.5em minmax(0, 1fr); gap: 4px 12px; align-items: center; padding: 6px 0; border-top: 1px solid var(--rule); }
+  .sx-row .sx-k { font-size: 13px; font-weight: 650; color: var(--ink); }
+  .sx-row .sx-k small { display: block; font-size: 11.5px; font-weight: 500; color: var(--muted); }
+  .sx-bars { display: grid; gap: 4px; min-width: 0; }
+  .sx-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .sx-bar i { display: block; height: 12px; border-radius: 3px; flex: none; min-width: 2px; transition: width 380ms cubic-bezier(.2, .8, .2, 1); }
+  .sx-bar span { font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .sx-bar span b { color: var(--ink); }
+  .sx-a { background: var(--o3); } .sx-b { background: var(--accent); }
+  .samp-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  .samp-card { display: grid; gap: 7px; align-content: start; text-align: left; background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 11px 12px 12px; cursor: pointer; color: var(--ink-2); min-width: 0; transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms cubic-bezier(.2, .8, .2, 1); }
+  .samp-card:hover { border-color: var(--muted); }
+  .samp-card[aria-expanded="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .samp-card .sc-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .samp-card .sc-id { font: 700 15px/1.2 var(--mono); color: var(--ink); }
+  .samp-card .sc-lab { font-size: 11.5px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .samp-card .sc-dot { flex: none; align-self: center; width: 10px; height: 10px; border-radius: 3px; }
+  .samp-card .sc-sp { font-size: 13px; color: var(--ink); line-height: 1.35; }
+  .samp-card .sc-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; padding-top: 7px; border-top: 1px solid var(--rule); }
+  .samp-card .sc-m { display: grid; min-width: 0; }
+  .samp-card .sc-m small { font-size: 10.5px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .samp-card .sc-m b { font-size: 14.5px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .samp-card .sc-m.r b { color: var(--accent-ink); }
+  .samp-card .sc-bar { display: block; height: 8px; border-radius: 4px; background: var(--rule); overflow: hidden; }
+  .samp-card .sc-bar i { display: block; height: 100%; border-radius: 4px; background: var(--accent); transition: width 380ms cubic-bezier(.2, .8, .2, 1); }
+  .samp-card .sc-barl { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .samp-card .sc-note { font-size: 12px; color: var(--muted); }
+  .samp-card .sc-open { font-size: 12px; font-weight: 600; color: var(--o3); }
+  .samp-preview { margin-top: 12px; background: var(--surface-2); border: 1px solid var(--accent); border-radius: 12px; padding: 14px; animation: fadeIn 260ms ease-out both; }
+  .sp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+  .sp-head h4 { margin: 0; font-size: 15px; font-weight: 650; }
+  .sp-head .sp-note { font-size: 13px; color: var(--muted); }
+  .sp-head .tbtn { margin-left: auto; height: 30px; font-size: 12.5px; }
+  .sp-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 14px; margin-top: 12px; }
+  .sp-body .paste { column-width: 210px; }
+  .sp-cap { margin: 0 0 6px; font-size: 11.5px; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+  .sp-chips { display: flex; flex-wrap: wrap; gap: 5px 3px; align-items: flex-start; background: var(--paper); border: 1px solid var(--rule); border-radius: 10px; padding: 10px; }
+  .sp-chips .br { flex-basis: 100%; height: 0; }
+  .hxt { display: grid; border: 1px solid var(--rule); border-radius: 5px; overflow: hidden; background: var(--ctx-bg); }
+  .hxt .t { font: 600 12.5px/1.2 var(--mono); padding: 3px 5px 2px; color: var(--ink); white-space: pre; text-align: center; }
+  .hxt .t .ws { color: var(--muted); }
+  .hxt .h { font: 500 10px/1.2 var(--mono); padding: 2px 5px 3px; color: var(--o3); background: var(--paper); text-align: center; white-space: nowrap; letter-spacing: 0.02em; }
+  .sp-break { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; margin-top: 12px; }
+  .sp-break .tm .tm-v { display: block; font-size: 17px; }
+
+  @media (max-width: 960px) { .how-two { grid-template-columns: minmax(0, 1fr); } .insp-body { grid-template-columns: minmax(0, 1fr); } .samp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sp-body { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 860px) { .tm-row { grid-template-columns: repeat(3, minmax(0, 1fr)); } .tm-sep { display: none; } }
   @media (max-width: 760px) { .corpus-list { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 600px) {
     .insp, .eq-card { padding: 10px; }
@@ -278,12 +385,21 @@
     .how-steps li { padding-left: 46px; font-size: 14px; }
     .how-steps li::before { left: 11px; }
     .eq-tile .eq-v b { font-size: 17px; }
-    .chart-bits { height: 446px; }
+    .chart-bits { height: 476px; }
     .paste { max-height: 460px; overflow-y: auto; }
+    .tm-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tm .tm-v { display: block; font-size: 17px; }
+    .samp-grid { grid-template-columns: minmax(0, 1fr); }
+    .sx-row { grid-template-columns: minmax(0, 1fr); }
+    .nat-ruler { grid-template-columns: 4.6em minmax(0, 1fr) 5.6em; gap: 6px 8px; }
+    .samp-preview { padding: 10px; }
+    .sp-body .paste { max-height: none; overflow-y: visible; column-width: auto; columns: 1; }
   }
   @media (prefers-reduced-motion: reduce) {
     .chip, .corpus-list li, .eq-tile, .ctx-meter i, .how-steps li, .corpus-list li .cl-bar i { transition: none; }
     .eq-tile.flash { animation: none; }
+    .samp-card, .sx-bar i, .samp-card .sc-bar i { transition: none; }
+    .samp-preview { animation: none; }
   }
 </style>
 </head>
@@ -331,6 +447,19 @@
           <div class="ctl"><span>View</span><div class="seg" data-how="view" role="group" aria-label="Paste view">
             <button type="button" id="how-view-tokens" data-v="tokens">Tokenized first Pokémon</button><button type="button" id="how-view-paste" data-v="paste">Full 6-Pokémon paste</button></div></div>
         </div>
+        <div class="txt-metrics" id="how-text-metrics" aria-live="polite">
+          <div class="tm-cap" id="how-txt-cap">–</div>
+          <div class="tm-row">
+            <div class="tm size"><span class="tm-k">Bytes</span><b class="tm-v" id="how-txt-bytes">–</b><span class="tm-u">UTF-8 text length</span></div>
+            <div class="tm size"><span class="tm-k">Tokens</span><b class="tm-v" id="how-txt-tokens">–</b><span class="tm-u">dolma2 BPE pieces</span></div>
+            <span class="tm-sep" aria-hidden="true"></span>
+            <div class="tm surprise"><span class="tm-k">Nats</span><b class="tm-v" id="how-txt-nats">–</b><span class="tm-u">sum of −ln p</span></div>
+            <div class="tm surprise"><span class="tm-k">Bits</span><b class="tm-v" id="how-txt-bits">–</b><span class="tm-u">nats × 1.4427</span></div>
+            <span class="tm-sep" aria-hidden="true"></span>
+            <div class="tm ratio"><span class="tm-k">Bits per byte</span><b class="tm-v" id="how-txt-bpb">–</b><span class="tm-u">bits ÷ bytes</span></div>
+            <div class="tm ratio"><span class="tm-k">Token perplexity</span><b class="tm-v" id="how-txt-ppl">–</b><span class="tm-u">2 to bits per token</span></div>
+          </div>
+        </div>
         <div class="insp-body" id="how-insp-body">
           <div id="how-tok-view">
             <div class="tok-legend" aria-hidden="true"><span><i class="lg-ctx"></i>Context seen so far</span><span><i class="lg-tgt"></i>Target token predicted now</span><span><i class="lg-fut"></i>Not yet seen</span><span id="how-lg-hl"><i class="lg-hl"></i><span id="how-lg-hl-text">Tera Type line</span></span></div>
@@ -351,6 +480,9 @@
                 <dt>UTF-8 bytes</dt><dd id="how-tok-bytes">–</dd>
                 <dt>Context</dt><dd id="how-tok-ctx">–</dd>
               </dl>
+              <div class="tr-hex-h">Raw UTF-8 bytes of this token</div>
+              <div class="tr-hex" id="how-tok-hex"></div>
+              <p class="tr-hex-note" id="how-tok-hex-note"></p>
               <div class="ctx-meter" aria-hidden="true"><i id="how-ctx-meter"></i></div>
               <p class="tr-ask" id="how-tok-ask"></p>
             </div>
@@ -367,12 +499,24 @@
     <div class="how-block" id="how-math">
       <h3><span class="tag">B</span>From next-token probabilities to bits per byte</h3>
       <div class="how-two">
+        <div class="how-left">
         <ol class="how-steps" id="how-steps">
           <li data-step="1"><b class="lead">Start with a document boundary and slice into tokens.</b> <code>eval_olmo_checkpoint_521.py</code> prepends one <code>&lt;|endoftext|&gt;</code> token, ID <span data-f="eos_id">100257</span>, to the raw paste text. The dolma2 tokenizer splits paste <span class="live" data-f="id"></span> into <span class="live" data-f="n_tokens"></span> tokens across <span class="live" data-f="utf8_bytes"></span> UTF-8 bytes, an average of <span class="live" data-f="bytes_per_token"></span> bytes per token.</li>
           <li data-step="2"><b class="lead">Predict every next token from the text before it.</b> In one forward pass, the model reads all prior tokens and outputs a probability <var>p</var><sub>t</sub> for the true next token at each position <var>t</var> from 1 to <span class="live" data-f="n_tokens"></span>. Because every true prefix token stays fixed, the model never drifts off format.</li>
           <li data-step="3"><b class="lead">Turn each probability into bits of surprise.</b> The scorer converts every probability <var>p</var><sub>t</sub> into bits with −log₂(<var>p</var><sub>t</sub>). A confident 50% guess costs 1.00 bit, a 90% guess costs 0.15 bits, and a 1% guess costs 6.64 bits. PyTorch computes negative log-likelihood in nats, so the scorer divides by ln(2) to get bits.</li>
           <li data-step="4"><b class="lead">Divide total bits by UTF-8 bytes.</b> Summing across all <span class="live" data-f="n_tokens"></span> tokens of paste <span class="live" data-f="id"></span> gives <span class="live" data-f="bits"></span> total bits for <span class="live" data-f="model_name"></span> at <span class="live" data-f="snapshot_label"></span>. Dividing <span class="live" data-f="bits"></span> bits by <span class="live" data-f="utf8_bytes"></span> UTF-8 bytes yields <span class="live" data-f="bpb"></span> bits per byte. Dividing by <span class="live" data-f="n_tokens"></span> tokens instead and taking 2 to that power gives token perplexity <span class="live" data-f="ppl"></span>, which corresponds to a geometric-mean probability of <span class="live"><span data-f="avg_p"></span>%</span> on each true next token.</li>
         </ol>
+        <aside class="nat-card" id="how-nat" aria-labelledby="h-nat">
+          <h4 id="h-nat">What a nat is</h4>
+          <p>A nat is one natural unit of information. A bit measures surprise using base 2, so a 50% guess costs 1.00 bit. A nat measures the exact same surprise using Euler's number e, roughly 2.718, so a 1/e guess of 36.8% costs 1.00 nat. PyTorch returns negative log-likelihood in nats because base e keeps gradient math simple, and the scorer divides nats by ln 2, roughly 0.6931, to convert them into bits at 1.4427 bits per nat.</p>
+          <div class="nat-ruler" id="how-nat-ruler" role="img" aria-label="Unit ruler. One nat, the surprise of a 36.8% guess, spans 1.443 bits. One bit, the surprise of a 50% guess, spans 0.693 nat.">
+            <span class="nr-unit">Bits</span><div class="nr-scale bits" id="how-nr-bits"></div><span></span>
+            <span class="nr-lab">1 nat<small>p = 36.8% = 1/e</small></span><div class="nr-mid"><div class="nr-track nat" id="how-nr-nat"><i></i></div></div><span class="nr-val" id="how-nr-nat-val">1.443 bits<small>−log₂ 0.368</small></span>
+            <span class="nr-lab">1 bit<small>p = 50%</small></span><div class="nr-mid"><div class="nr-track bit" id="how-nr-bit"><i></i></div></div><span class="nr-val" id="how-nr-bit-val">0.693 nat<small>−ln 0.5</small></span>
+            <span class="nr-unit">Nats</span><div class="nr-scale nats" id="how-nr-nats"></div><span></span>
+          </div>
+        </aside>
+        </div>
         <div class="eq-card" id="how-eq-card">
           <div class="ctl"><span>Snapshot scored on this paste</span><div class="snap-pills" id="how-snaps" role="group" aria-label="Snapshot for the worked example"></div></div>
           <div class="eqn" id="how-eqn">
@@ -380,7 +524,7 @@
               <div class="eq-cap">Bits per byte · compares across tokenizers</div>
               <div class="eq-line">
                 <div class="eq-tile" data-step="2"><span class="sb">2</span><span class="eq-k">Summed surprise</span><span class="eq-v"><b id="how-eq-nats">–</b> nats</span></div>
-                <span class="eq-op">÷ ln 2 =</span>
+                <span class="eq-op eq-ln2" id="how-eq-ln2"><span>÷ ln 2 =</span><small>÷ 0.6931<br>× 1.443 bits per nat</small></span>
                 <div class="eq-tile" data-step="3"><span class="sb">3</span><span class="eq-k">Summed surprise</span><span class="eq-v"><b id="how-eq-bits">–</b> bits</span></div>
                 <span class="eq-op">÷</span>
                 <div class="eq-tile" data-step="1"><span class="sb">1</span><span class="eq-k">Paste length</span><span class="eq-v"><b id="how-eq-bytes">–</b> bytes</span></div>
@@ -404,16 +548,26 @@
               </div>
             </div>
           </div>
-          <h4 class="bits-head">Bits of surprise for one token</h4>
+          <h4 class="bits-head">Bits and nats of surprise for one token</h4>
+          <p class="bits-units" id="how-bits-units">The left axis reads bits from −log₂ p and the right axis reads nats from −ln p on the exact same curve. One nat always equals 1.4427 bits.</p>
           <p class="bits-sub" id="how-bits-sub"></p>
-          <div id="chart-bits" class="chart chart-bits" role="img" aria-label="Curve of bits of surprise against the probability of the true next token, with one dot per snapshot"></div>
+          <div id="chart-bits" class="chart chart-bits" role="img" aria-label="Curve of surprise against the probability of the true next token, read in bits on the left axis and nats on the right axis, with one dot per snapshot and the 1 bit and 1 nat anchors marked"></div>
         </div>
       </div>
+    </div>
+
+    <div class="how-block" id="how-samples">
+      <h3><span class="tag">C</span>How bytes, nats, bits, and token perplexity vary across real texts</h3>
+      <p>Almost identical byte lengths can cost very different totals of bits and token perplexity depending on how familiar the species, items, and spreads are to the model. Select any real paste below to inspect its exact text, raw UTF-8 bytes, token count, nats, bits, bits per byte, and token perplexity at the chosen snapshot.</p>
+      <div class="samp-ctl"><div class="ctl"><span>Snapshot scored on every paste</span><div class="snap-pills" id="how-samp-snaps" role="group" aria-label="Snapshot for the real-text comparison"></div></div></div>
+      <div class="samp-contrast" id="how-sample-contrast" aria-live="polite"></div>
+      <div class="samp-grid" id="how-sample-grid"></div>
+      <div class="samp-preview" id="how-sample-preview" hidden></div>
+    </div>
       <aside class="why" id="how-why">
         <h3>Why divide by bytes instead of tokens</h3>
         <p>Two models with different tokenizers split the same Showdown paste into different numbers of tokens, so per-token perplexity cannot compare them fairly. Dividing total bits by raw UTF-8 bytes puts every model and every paste length on the same compression scale, following Gao et al., 2024.</p>
       </aside>
-    </div>
   </section>
 
   <section class="panel" id="panel-trajectory" aria-labelledby="h-traj">
@@ -790,6 +944,7 @@
   const how = {
     corpus: pick("howc", D.corpora.map(c => c.id), "regf_ev"), view: pick("howv", ["tokens", "paste"], "tokens"),
     snap: pick("hows", HS.map((_, i) => String(i)), String(H.default)), t: 1, playing: false,
+    sample: +pick("howx", ["-1", ...H.samples.map((_, i) => String(i))], "-1"),
   };
   how.snap = +how.snap;
   charts.bits = echarts.init($("chart-bits"), null, {renderer: "canvas"});
@@ -803,6 +958,32 @@
   document.querySelectorAll("[data-total]").forEach(el => { el.textContent = int(H.corpus_bytes[el.dataset.total]); });
   document.querySelectorAll("[data-bar]").forEach(el => { el.style.width = `${(100 * H.corpus_bytes[el.dataset.bar] / maxTotal).toFixed(1)}%`; });
   $("how-snaps").innerHTML = HS.map((sn, i) => `<button type="button" class="snap-pill" id="how-snap-${i}" data-i="${i}" data-model="${sn.model}"><i></i>${sn.pill}</button>`).join("");
+  $("how-samp-snaps").innerHTML = HS.map((sn, i) => `<button type="button" class="snap-pill" id="how-samp-snap-${i}" data-i="${i}" data-model="${sn.model}"><i></i>${sn.pill}</button>`).join("");
+  const LN2 = Math.LN2, BPN = 1 / LN2;  // 1 nat = 1/ln 2 = 1.4427 bits
+  const f2 = x => x.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const bin8 = h => parseInt(h, 16).toString(2).padStart(8, "0");
+  // one group per character: the glyph over the UTF-8 bytes that encode it
+  const hexGroups = (text, hex, cls) => {
+    const enc = new TextEncoder(); let j = 0;
+    return Array.from(text).map(ch => {
+      const n = enc.encode(ch).length, hs = hex.slice(j, j + n); j += n;
+      const glyph = ch === " " ? "·" : ch === "\n" ? "↵" : ch === "\t" ? "⇥" : ch;
+      return cls(ch, glyph, hs);
+    }).join("");
+  };
+  (function buildRuler() {
+    const MAX = 1.6, at = b => `${(100 * b / MAX).toFixed(2)}%`;
+    $("how-nr-bits").innerHTML = [0, 0.5, 1].map(b => `<span style="left:${at(b)}"${b === 1 ? ' class="on"' : ""}>${b}</span>`).join("") +
+      `<span style="left:${at(BPN)}" class="on">${BPN.toFixed(3)}</span>`;
+    $("how-nr-nats").innerHTML = [0, 0.5, 1].map(n => `<span style="left:${at(n * BPN)}"${n === 1 ? ' class="on"' : ""}>${n}</span>`).join("") +
+      `<span style="left:${at(LN2 * BPN)}" class="on">${LN2.toFixed(3)}</span>`;
+    $("how-nr-nat").querySelector("i").style.width = at(BPN);
+    $("how-nr-bit").querySelector("i").style.width = at(1);
+    $("how-nr-nat").insertAdjacentHTML("beforeend", `<b style="right:${(100 - 100 * BPN / MAX + 0.5).toFixed(2)}%">1 nat</b>`);
+    $("how-nr-bit").insertAdjacentHTML("beforeend", `<b style="right:${(100 - 100 / MAX + 0.5).toFixed(2)}%">1 bit</b>`);
+    $("how-nr-nat-val").innerHTML = `${BPN.toFixed(3)} bits<small>−log₂ ${(1 / Math.E).toFixed(3)}</small>`;
+    $("how-nr-bit-val").innerHTML = `${LN2.toFixed(3)} nat<small>−ln 0.5</small>`;
+  })();
 
   function pieces() {
     const P2 = H.pastes[how.corpus];
@@ -859,6 +1040,14 @@
     $("how-tok-bytes").textContent = `${p.bytes}`;
     $("how-tok-ctx").textContent = how.t === 1 ? `${H.eos} only, 0 paste bytes` : `${H.eos} + ${how.t - 1} tokens, ${ctxBytes} bytes`;
     $("how-ctx-meter").style.width = `${(100 * (ctxBytes + p.bytes) / P2.utf8_bytes).toFixed(2)}%`;
+    if (p.eos) {
+      $("how-tok-hex").innerHTML = '<span class="hx-none">Boundary token, 0 paste bytes</span>';
+      $("how-tok-hex-note").textContent = "The document boundary is a special token with no text of its own.";
+    } else {
+      $("how-tok-hex").innerHTML = hexGroups(p.text, p.hex, (ch, glyph, hs) =>
+        `<span class="hxg" title="${hs.map(bin8).join(" ")}"><span class="hxc${ch.trim() ? "" : " ws"}">${esc(glyph)}</span><span class="hxb">${hs.map(h => `<i>${h}</i>`).join("")}</span></span>`);
+      $("how-tok-hex-note").innerHTML = `${p.bytes} ${p.bytes === 1 ? "byte" : "bytes"} = ${8 * p.bytes} stored bits. <code>${p.hex[0]}</code> is <code>${bin8(p.hex[0])}</code>.`;
+    }
     $("how-tok-ask").innerHTML = `The model outputs <var>p</var><sub>${how.t}</sub>, its probability that the next token is “${showWs(p.text)}”, given everything to its left.`;
   }
   let howTimer = null;
@@ -875,6 +1064,7 @@
   function howWriteURL() {
     const q = new URLSearchParams(location.search);
     q.set("howc", how.corpus); q.set("howv", how.view); q.set("hows", how.snap);
+    if (how.sample >= 0) q.set("howx", how.sample); else q.delete("howx");
     history.replaceState(null, "", `${location.href.split(/[?#]/)[0]}?${q}`);
   }
   function howNumbers() {
@@ -895,16 +1085,115 @@
     $("how-eq-ppl").textContent = pplFmt(r.ppl); tweens["how-eq-ppl"] = undefined;
     $("how-eq-prob").textContent = `${pct(r.geo_mean_prob)}%`;
     if (!reduced) document.querySelectorAll("#how-eqn .eq-tile.result").forEach(el => { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
+    $("how-txt-cap").innerHTML = `Paste <b>${P2.id}</b> scored by <b>${sn.pill}</b>`;
+    $("how-txt-bytes").textContent = int(P2.utf8_bytes);
+    $("how-txt-tokens").textContent = int(P2.n_tokens);
+    tween($("how-txt-nats"), r.nll_nats, f2);
+    tween($("how-txt-bits"), r.bits, f2);
+    tween($("how-txt-bpb"), r.bpb, x => x.toFixed(3));
+    $("how-txt-ppl").textContent = pplFmt(r.ppl);
+    renderSamples();
     $("how-bits-sub").textContent = `−log₂ p for one token whose true next token gets probability p. Each dot is a snapshot's geometric-mean probability per token on paste ${P2.id}, so its height is that snapshot's bits per token.`;
   }
   function syncHow() {
     document.querySelectorAll(".seg[data-how]").forEach(seg => seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(how[seg.dataset.how] === b.dataset.v))));
-    HS.forEach((_, i) => $(`how-snap-${i}`).setAttribute("aria-pressed", String(i === how.snap)));
+    HS.forEach((_, i) => { $(`how-snap-${i}`).setAttribute("aria-pressed", String(i === how.snap)); $(`how-samp-snap-${i}`).setAttribute("aria-pressed", String(i === how.snap)); });
     document.querySelectorAll("#how-corpus-list li").forEach(li => li.classList.toggle("on", li.dataset.corpus === how.corpus));
     const paste = how.view === "paste";
     $("how-tok-view").hidden = paste; $("how-tok-side").hidden = paste; $("how-paste-view").hidden = !paste;
     $("how-insp-body").classList.toggle("paste-mode", paste);
   }
+
+  /* ---------- section 1, part C: real texts side by side ---------- */
+  const SX = H.samples, SA = SX.findIndex(x => x.slug === "regf_easy"), SB = SX.findIndex(x => x.slug === "regf_hard");
+  const sampleName = x => x.label.replace("Reg F", "Regulation F").replace("Reg M-B", "Regulation M-B").toLowerCase();
+  $("how-sample-grid").innerHTML = SX.map((x, i) => `<button type="button" class="samp-card" id="how-sample-${i}" data-i="${i}" aria-expanded="false" aria-controls="how-sample-preview" aria-label="Inspect paste ${x.id}, ${sampleName(x)}">
+      <span class="sc-top">${i === SA ? '<i class="sc-dot sx-a"></i>' : i === SB ? '<i class="sc-dot sx-b"></i>' : ""}<b class="sc-id">${x.id}</b><span class="sc-lab">${esc(x.label)}</span></span>
+      <span class="sc-sp">${x.species.slice(0, 3).map(esc).join(" · ")}</span>
+      <span class="sc-grid">
+        <span class="sc-m"><small>Bytes</small><b id="how-sample-${i}-bytes">${int(x.utf8_bytes)}</b></span>
+        <span class="sc-m"><small>Tokens</small><b id="how-sample-${i}-tokens">${int(x.n_tokens)}</b></span>
+        <span class="sc-m"><small>Nats</small><b id="how-sample-${i}-nats">–</b></span>
+        <span class="sc-m"><small>Bits</small><b id="how-sample-${i}-bits">–</b></span>
+        <span class="sc-m r"><small>BPB</small><b id="how-sample-${i}-bpb">–</b></span>
+        <span class="sc-m r"><small>Token PPL</small><b id="how-sample-${i}-ppl">–</b></span>
+      </span>
+      <span class="sc-bar" aria-hidden="true"><i id="how-sample-${i}-bar"></i></span>
+      <span class="sc-barl"><span>Bits per byte</span><span id="how-sample-${i}-barl">–</span></span>
+      <span class="sc-note">${esc(x.note)}</span>
+      <span class="sc-open" id="how-sample-${i}-open">Show text and bytes</span>
+    </button>`).join("");
+  function renderSamples() {
+    const si = how.snap, sn = HS[si];
+    const maxBpb = Math.max(...SX.map(x => x.scores[si].bpb));
+    SX.forEach((x, i) => {
+      const r = x.scores[si];
+      $(`how-sample-${i}-nats`).textContent = f2(r.nll_nats);
+      $(`how-sample-${i}-bits`).textContent = f2(r.bits);
+      $(`how-sample-${i}-bpb`).textContent = r.bpb.toFixed(3);
+      $(`how-sample-${i}-ppl`).textContent = pplFmt(r.ppl);
+      $(`how-sample-${i}-bar`).style.width = `${(100 * r.bpb / maxBpb).toFixed(1)}%`;
+      $(`how-sample-${i}-barl`).textContent = `${r.bpb.toFixed(3)} of ${maxBpb.toFixed(3)} max`;
+      $(`how-sample-${i}`).setAttribute("aria-expanded", String(i === how.sample));
+      $(`how-sample-${i}-open`).textContent = i === how.sample ? "Hide text and bytes" : "Show text and bytes";
+    });
+    // contrast: almost the same bytes, very different bits
+    const a = SX[SA], b = SX[SB], ra = a.scores[si], rb = b.scores[si];
+    const rows = [
+      ["Bytes", "UTF-8 text length", a.utf8_bytes, b.utf8_bytes, int],
+      ["Bits", "summed surprise", ra.bits, rb.bits, f2],
+      ["Token perplexity", "2 to bits per token", ra.ppl, rb.ppl, pplFmt],
+    ];
+    $("how-sample-contrast").innerHTML = `<h4>${a.id} against ${b.id} at ${sn.pill}</h4>
+      <div class="sx-key"><span><i class="sx-a"></i>${a.id} · ${esc(a.label)}</span><span><i class="sx-b"></i>${b.id} · ${esc(b.label)}</span></div>` +
+      rows.map(([k, sub, va, vb, fmt]) => {
+        const m = Math.max(va, vb);
+        return `<div class="sx-row"><span class="sx-k">${k}<small>${sub}</small></span><span class="sx-bars">
+          <span class="sx-bar"><i class="sx-a" style="width:calc(${(100 * va / m).toFixed(1)}% - 9em)"></i><span><b>${fmt(va)}</b> ${a.id}</span></span>
+          <span class="sx-bar"><i class="sx-b" style="width:calc(${(100 * vb / m).toFixed(1)}% - 9em)"></i><span><b>${fmt(vb)}</b> ${b.id}</span></span></span></div>`;
+      }).join("");
+    renderSamplePreview();
+  }
+  function renderSamplePreview() {
+    const box = $("how-sample-preview");
+    if (how.sample < 0) { box.hidden = true; box.innerHTML = ""; return; }
+    const x = SX[how.sample], r = x.scores[how.snap], sn = HS[how.snap];
+    let chips = "";
+    x.first_block_pieces.forEach(pc => {
+      chips += `<span class="hxt" title="Token ID ${pc.id} · ${pc.bytes} ${pc.bytes === 1 ? "byte" : "bytes"}"><span class="t">${showWs(pc.text)}</span><span class="h">${pc.hex.join(" ")}</span></span>`;
+      if (pc.text.includes("\n")) chips += '<span class="br"></span>';
+    });
+    const cell = (cls, k, v, u) => `<div class="tm ${cls}"><span class="tm-k">${k}</span><b class="tm-v">${v}</b><span class="tm-u">${u}</span></div>`;
+    box.hidden = false;
+    box.innerHTML = `<div class="sp-head"><h4>Paste ${x.id} · ${esc(x.label)}</h4><span class="sp-note">${esc(x.note)} · scored by ${sn.pill}</span>
+        <button type="button" class="tbtn" id="how-sample-close">Close</button></div>
+      <div class="sp-body">
+        <div><p class="sp-cap">Full text · ${x.species.length} Pokémon · ${int(x.utf8_bytes)} bytes</p>
+          <div class="paste" id="how-sample-text">${x.text.split("\n\n").map(bk => `<div class="blk">${bk.split("\n").map(l => `<span class="ln">${esc(l)}</span>`).join("")}</div>`).join("")}</div></div>
+        <div><p class="sp-cap">First Pokémon · ${x.first_block_tokens} tokens over ${x.first_block_bytes} UTF-8 bytes, hex under each token</p>
+          <div class="sp-chips" id="how-sample-chips">${chips}</div>
+          <div class="sp-break" id="how-sample-breakdown">
+            ${cell("size", "Bytes", int(x.utf8_bytes), `${(x.utf8_bytes / x.n_tokens).toFixed(2)} per token`)}
+            ${cell("size", "Tokens", int(x.n_tokens), "dolma2 BPE pieces")}
+            ${cell("surprise", "Nats", f2(r.nll_nats), "sum of −ln p")}
+            ${cell("surprise", "Bits", f2(r.bits), "nats × 1.4427")}
+            ${cell("ratio", "Bits per byte", r.bpb.toFixed(3), "bits ÷ bytes")}
+            ${cell("ratio", "Bits per token", r.bpt.toFixed(3), "bits ÷ tokens")}
+            ${cell("ratio", "Token perplexity", pplFmt(r.ppl), "2 to bits per token")}
+            ${cell("size", "Mean p per token", `${pct(r.geo_mean_prob)}%`, "1 ÷ perplexity")}
+          </div></div>
+      </div>`;
+  }
+  $("how-sample-grid").addEventListener("click", e => {
+    const b = e.target.closest(".samp-card"); if (!b) return;
+    const i = +b.dataset.i; how.sample = how.sample === i ? -1 : i;
+    renderSamples(); howWriteURL();
+    if (how.sample >= 0 && !reduced) $("how-sample-preview").scrollIntoView({block: "nearest", behavior: "smooth"});
+  });
+  $("how-sample-preview").addEventListener("click", e => {
+    if (!e.target.closest("#how-sample-close")) return;
+    const back = how.sample; how.sample = -1; renderSamples(); howWriteURL(); $(`how-sample-${back}`).focus();
+  });
 
   // the zoom window of the lower grid spans every trained snapshot on every paste set, so switching sets keeps the axes still
   const trained = HS.filter(sn => CK[sn.i].tokens > 0);
@@ -932,21 +1221,29 @@
     };
     const guide = (gi, xlo, ylo) => (gi === 1 ? selTrained : true) ? {silent: true, symbol: "none", animation: anim, lineStyle: {color: k.accent, type: "dashed", width: 1.2},
       label: {show: false}, data: [[{coord: [selR.geo_mean_prob, ylo]}, {coord: [selR.geo_mean_prob, selR.bpt]}], [{coord: [xlo, selR.bpt]}, {coord: [selR.geo_mean_prob, selR.bpt]}]]} : undefined;
-    const refs = [[0.01, 20], [0.1, 20], [0.25, 16.5], [0.5, 20], [0.9, cmp ? 13 : 16.5]];
-    const g0top = 46, g0h = cmp ? 150 : 140, g1top = g0top + g0h + 62, g1h = cmp ? 150 : 140;
+    const refs = [[0.01, 20], [0.1, 20], [0.25, 16.5], [0.5, 20], ...(cmp ? [] : [[0.9, 16.5]])];
+    const g0top = 46, g0h = cmp ? 150 : 140, g1top = g0top + g0h + 66, g1h = cmp ? 150 : 140;
+    const gl = cmp ? 50 : 56, gr = cmp ? 50 : 56;
+    // the two unit anchors on the full-range curve, labelled in the empty space under the curve at the left
+    const W = charts.bits.getWidth(), gw = W - gl - gr;
+    const px = p => gl + gw * (Math.log10(p) + 6) / 6, py = b => g0top + g0h * (1 - b / 20);
+    const anchorLab = [
+      {p: 1 / Math.E, b: BPN, text: cmp ? "36.8% → 1 nat" : `36.8% = 1/e → 1 nat = ${BPN.toFixed(3)} bits`, at: [1e-3, 7.2], c: k.o3},
+      {p: 0.5, b: 1, text: cmp ? "50% → 1 bit" : `50% → 1 bit = ${LN2.toFixed(3)} nat`, at: [1e-3, 4.4], c: k.accent},
+    ];
     const axisBase = {axisLine: {lineStyle: {color: k.ruleStrong}}, splitLine: {lineStyle: {color: k.rule, opacity: 0.8}}, nameTextStyle: {color: k.muted, fontSize: 11.5, fontFamily: k.font}};
     return {
       backgroundColor: "transparent", animation: anim, animationDurationUpdate: 500, textStyle: {fontFamily: k.font},
       title: [{text: "Bits, whole probability range on a log scale", left: 0, top: 0, textStyle: {color: k.ink2, fontSize: 12, fontWeight: 600, fontFamily: k.font}},
               {text: "Bits, trained snapshots zoomed to the shaded band", left: 0, top: g0top + g0h + 34, textStyle: {color: k.ink2, fontSize: 12, fontWeight: 600, fontFamily: k.font}}],
-      grid: [{left: 46, right: 14, top: g0top, height: g0h}, {left: 46, right: 14, top: g1top, height: g1h}],
+      grid: [{left: gl, right: gr, top: g0top, height: g0h}, {left: gl, right: gr, top: g1top, height: g1h}],
       tooltip: {trigger: "axis", confine: true, backgroundColor: k.surface, borderColor: k.ruleStrong, textStyle: {color: k.ink, fontSize: 12, fontFamily: k.font},
                 axisPointer: {type: "line", lineStyle: {color: k.muted, type: "dotted"}},
                 formatter: ps => {
                   const cur = ps.find(p => p.seriesId.startsWith("curve"));
                   const p = cur ? cur.value[0] : ps[0].value[0];
                   const near = ps.filter(q => q.seriesId.startsWith("dots")).map(q => HS[q.value[2]]).filter(sn => Math.abs(Math.log10(sn.s[how.corpus].geo_mean_prob) - Math.log10(p)) < 0.04);
-                  return `p = <b>${pct(p)}%</b> → <b>${(-Math.log2(p)).toFixed(2)}</b> bits` + near.map(sn => `<br><span style="color:${k.model[sn.model]}">●</span> ${sn.pill}: ${pct(sn.s[how.corpus].geo_mean_prob)}%, ${sn.s[how.corpus].bpt.toFixed(3)} bits per token`).join("");
+                  return `p = <b>${pct(p)}%</b> → <b>${(-Math.log2(p)).toFixed(2)}</b> bits = <b>${(-Math.log(p)).toFixed(2)}</b> nats` + near.map(sn => `<br><span style="color:${k.model[sn.model]}">●</span> ${sn.pill}: ${pct(sn.s[how.corpus].geo_mean_prob)}%, ${sn.s[how.corpus].bpt.toFixed(3)} bits = ${(sn.s[how.corpus].bpt * LN2).toFixed(3)} nats per token`).join("");
                 }},
       xAxis: [
         {...axisBase, gridIndex: 0, type: "log", logBase: 10, min: 1e-6, max: 1, axisLabel: {color: k.muted, fontSize: fs, formatter: pctTick, hideOverlap: true}, name: "", splitLine: {lineStyle: {color: k.rule, opacity: 0.6}}},
@@ -954,8 +1251,16 @@
          name: "probability of the true next token", nameLocation: "middle", nameGap: 26},
       ],
       yAxis: [
-        {...axisBase, gridIndex: 0, type: "value", min: 0, max: 20, interval: 5, axisLabel: {color: k.muted, fontSize: fs}},
-        {...axisBase, gridIndex: 1, type: "value", min: ZOOM.ylo, max: ZOOM.yhi, axisLabel: {color: k.muted, fontSize: fs, formatter: v => v.toFixed(1)}},
+        {...axisBase, gridIndex: 0, type: "value", min: 0, max: 20, interval: 5, axisLabel: {color: k.muted, fontSize: fs},
+         name: cmp ? "Bits" : "Bits · −log₂ p", nameLocation: "middle", nameGap: cmp ? 30 : 32, nameTextStyle: {color: k.accent, fontSize: 11.5, fontWeight: 650, fontFamily: k.font}},
+        {...axisBase, gridIndex: 1, type: "value", min: ZOOM.ylo, max: ZOOM.yhi, axisLabel: {color: k.muted, fontSize: fs, formatter: v => v.toFixed(1)},
+         name: cmp ? "Bits" : "Bits · −log₂ p", nameLocation: "middle", nameGap: cmp ? 30 : 32, nameTextStyle: {color: k.accent, fontSize: 11.5, fontWeight: 650, fontFamily: k.font}},
+        {...axisBase, gridIndex: 0, type: "value", position: "right", min: 0, max: 20 * LN2, interval: 2, splitLine: {show: false}, axisTick: {show: true, lineStyle: {color: k.ruleStrong}},
+         axisLabel: {color: k.muted, fontSize: fs, showMaxLabel: false}, name: cmp ? "Nats" : "Nats · −ln p", nameLocation: "middle", nameGap: cmp ? 26 : 30, nameRotate: -90,
+         nameTextStyle: {color: k.o3, fontSize: 11.5, fontWeight: 650, fontFamily: k.font}},
+        {...axisBase, gridIndex: 1, type: "value", position: "right", min: ZOOM.ylo * LN2, max: ZOOM.yhi * LN2, interval: 0.2, splitLine: {show: false}, axisTick: {show: true, lineStyle: {color: k.ruleStrong}},
+         axisLabel: {color: k.muted, fontSize: fs, formatter: v => v.toFixed(1), showMinLabel: false, showMaxLabel: false}, name: cmp ? "Nats" : "Nats · −ln p", nameLocation: "middle", nameGap: cmp ? 26 : 30, nameRotate: -90,
+         nameTextStyle: {color: k.o3, fontSize: 11.5, fontWeight: 650, fontFamily: k.font}},
       ],
       series: [
         {id: "curve0", type: "line", xAxisIndex: 0, yAxisIndex: 0, data: curve(1e-6, 1, 160, true), showSymbol: false, smooth: false, lineStyle: {color: k.ink2, width: 2}, emphasis: {focus: "series"}, z: 2,
@@ -966,6 +1271,11 @@
         {id: "curve1", type: "line", xAxisIndex: 1, yAxisIndex: 1, data: curve(ZOOM.lo, ZOOM.hi, 60, false), showSymbol: false, lineStyle: {color: k.ink2, width: 2}, emphasis: {focus: "series"}, z: 2},
         {id: "dots0", type: "scatter", xAxisIndex: 0, yAxisIndex: 0, data: HS.map(sn => dot(sn, 0)), markLine: guide(0, 1e-6, 0), z: 5},
         {id: "dots1", type: "scatter", xAxisIndex: 1, yAxisIndex: 1, data: trained.map(sn => dot(sn, 1)), markLine: guide(1, ZOOM.lo, ZOOM.ylo), labelLayout: {hideOverlap: false}, z: 5},
+        {id: "units", type: "scatter", xAxisIndex: 0, yAxisIndex: 0, silent: true, z: 8, animation: anim,
+         data: anchorLab.map(a => ({value: [a.p, a.b], symbol: "diamond", symbolSize: 11, itemStyle: {color: a.c, borderColor: k.paper, borderWidth: 1.5},
+                                    label: {show: true, formatter: a.text, color: a.c, fontSize: fs, fontWeight: 700, fontFamily: k.font, backgroundColor: k.paper, padding: [2, 5], borderRadius: 3},
+                                    labelLine: {show: true, lineStyle: {color: a.c, width: 1, opacity: 0.8}}})),
+         labelLayout: q => { const a = anchorLab[q.dataIndex]; return {x: px(a.at[0]), y: py(a.at[1]), align: "right", verticalAlign: "middle", hideOverlap: false}; }},
       ],
     };
   }
@@ -984,6 +1294,7 @@
     howRender({rebuild: key === "corpus"}); howWriteURL();
   }));
   $("how-snaps").addEventListener("click", e => { const b = e.target.closest(".snap-pill"); if (!b) return; how.snap = +b.dataset.i; howRender(); howWriteURL(); });
+  $("how-samp-snaps").addEventListener("click", e => { const b = e.target.closest(".snap-pill"); if (!b) return; how.snap = +b.dataset.i; howRender(); howWriteURL(); });
   $("how-chips").addEventListener("click", e => { const b = e.target.closest(".chip"); if (!b || +b.dataset.i === 0) return; howPlay(false); setT(+b.dataset.i); });
   $("how-tok-prev").addEventListener("click", () => { howPlay(false); setT(how.t - 1); });
   $("how-tok-next").addEventListener("click", () => { howPlay(false); setT(how.t + 1); });

@@ -8,6 +8,7 @@
   "pastes": {
     "regf_ev": {
       "id": "F385",
+      "corpus": "regf_ev",
       "text": "Metagross @ Assault Vest\nAbility: Clear Body\nLevel: 50\nTera Type: Water\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Heavy Slam\n- Psychic Fangs\n- Bullet Punch\n- Earthquake\n\nChien-Pao @ Focus Sash\nAbility: Sword of Ruin\nLevel: 50\nTera Type: Ghost\nEVs: 252 Atk / 4 Def / 252 Spe\nAdamant Nature\n- Ice Spinner\n- Sucker Punch\n- Sacred Sword\n- Protect\n\nDragonite @ Choice Band\nAbility: Inner Focus\nLevel: 50\nTera Type: Normal\nEVs: 172 HP / 252 Atk / 84 Spe\nAdamant Nature\n- Extreme Speed\n- Aerial Ace\n- Stomping Tantrum\n- Outrage\n\nFlutter Mane @ Fairy Feather\nAbility: Protosynthesis\nLevel: 50\nTera Type: Fairy\nEVs: 76 HP / 100 Def / 164 SpA / 4 SpD / 164 Spe\nTimid Nature\nIVs: 0 Atk\n- Moonblast\n- Dazzling Gleam\n- Trick Room\n- Protect\n\nAmoonguss @ Rocky Helmet\nAbility: Regenerator\nLevel: 50\nTera Type: Water\nEVs: 244 HP / 156 Def / 108 SpD\nRelaxed Nature\nIVs: 0 Atk / 0 Spe\n- Spore\n- Rage Powder\n- Pollen Puff\n- Protect\n\nOgerpon-Wellspring @ Wellspring Mask\nAbility: Water Absorb\nLevel: 50\nTera Type: Water\nEVs: 252 HP / 76 Atk / 180 Spe\nAdamant Nature\n- Ivy Cudgel\n- Horn Leech\n- Follow Me\n- Spiky Shield\n",
       "first_block_text": "Metagross @ Assault Vest\nAbility: Clear Body\nLevel: 50\nTera Type: Water\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Heavy Slam\n- Psychic Fangs\n- Bullet Punch\n- Earthquake",
       "utf8_bytes": 1104,
@@ -18,302 +19,594 @@
         {
           "id": 35773,
           "text": "Met",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "4D",
+            "65",
+            "74"
+          ]
         },
         {
           "id": 351,
           "text": "ag",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "61",
+            "67"
+          ]
         },
         {
           "id": 2177,
           "text": "ross",
-          "bytes": 4
+          "bytes": 4,
+          "hex": [
+            "72",
+            "6F",
+            "73",
+            "73"
+          ]
         },
         {
           "id": 571,
           "text": " @",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "40"
+          ]
         },
         {
           "id": 50071,
           "text": " Assault",
-          "bytes": 8
+          "bytes": 8,
+          "hex": [
+            "20",
+            "41",
+            "73",
+            "73",
+            "61",
+            "75",
+            "6C",
+            "74"
+          ]
         },
         {
           "id": 56988,
           "text": " Vest",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "20",
+            "56",
+            "65",
+            "73",
+            "74"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 35003,
           "text": "Ability",
-          "bytes": 7
+          "bytes": 7,
+          "hex": [
+            "41",
+            "62",
+            "69",
+            "6C",
+            "69",
+            "74",
+            "79"
+          ]
         },
         {
           "id": 25,
           "text": ":",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
         },
         {
           "id": 12292,
           "text": " Clear",
-          "bytes": 6
+          "bytes": 6,
+          "hex": [
+            "20",
+            "43",
+            "6C",
+            "65",
+            "61",
+            "72"
+          ]
         },
         {
           "id": 14285,
           "text": " Body",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "20",
+            "42",
+            "6F",
+            "64",
+            "79"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 4549,
           "text": "Level",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "4C",
+            "65",
+            "76",
+            "65",
+            "6C"
+          ]
         },
         {
           "id": 25,
           "text": ":",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 1135,
           "text": "50",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "35",
+            "30"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 51,
           "text": "T",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "54"
+          ]
         },
         {
           "id": 2473,
           "text": "era",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "65",
+            "72",
+            "61"
+          ]
         },
         {
           "id": 4078,
           "text": " Type",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "20",
+            "54",
+            "79",
+            "70",
+            "65"
+          ]
         },
         {
           "id": 25,
           "text": ":",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
         },
         {
           "id": 10164,
           "text": " Water",
-          "bytes": 6
+          "bytes": 6,
+          "hex": [
+            "20",
+            "57",
+            "61",
+            "74",
+            "65",
+            "72"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 47110,
           "text": "EV",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "45",
+            "56"
+          ]
         },
         {
           "id": 82,
           "text": "s",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "73"
+          ]
         },
         {
           "id": 25,
           "text": ":",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 12326,
           "text": "252",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "32",
+            "35",
+            "32"
+          ]
         },
         {
           "id": 12478,
           "text": " HP",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "20",
+            "48",
+            "50"
+          ]
         },
         {
           "id": 611,
           "text": " /",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 12326,
           "text": "252",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "32",
+            "35",
+            "32"
+          ]
         },
         {
           "id": 2468,
           "text": " At",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "20",
+            "41",
+            "74"
+          ]
         },
         {
           "id": 74,
           "text": "k",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "6B"
+          ]
         },
         {
           "id": 611,
           "text": " /",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 19,
           "text": "4",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "34"
+          ]
         },
         {
           "id": 12587,
           "text": " Spe",
-          "bytes": 4
+          "bytes": 4,
+          "hex": [
+            "20",
+            "53",
+            "70",
+            "65"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 38675,
           "text": "Adam",
-          "bytes": 4
+          "bytes": 4,
+          "hex": [
+            "41",
+            "64",
+            "61",
+            "6D"
+          ]
         },
         {
           "id": 519,
           "text": "ant",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "61",
+            "6E",
+            "74"
+          ]
         },
         {
           "id": 22037,
           "text": " Nature",
-          "bytes": 7
+          "bytes": 7,
+          "hex": [
+            "20",
+            "4E",
+            "61",
+            "74",
+            "75",
+            "72",
+            "65"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 29201,
           "text": " Heavy",
-          "bytes": 6
+          "bytes": 6,
+          "hex": [
+            "20",
+            "48",
+            "65",
+            "61",
+            "76",
+            "79"
+          ]
         },
         {
           "id": 74723,
           "text": " Slam",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "20",
+            "53",
+            "6C",
+            "61",
+            "6D"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 93975,
           "text": " Psychic",
-          "bytes": 8
+          "bytes": 8,
+          "hex": [
+            "20",
+            "50",
+            "73",
+            "79",
+            "63",
+            "68",
+            "69",
+            "63"
+          ]
         },
         {
           "id": 59027,
           "text": " Fang",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "20",
+            "46",
+            "61",
+            "6E",
+            "67"
+          ]
         },
         {
           "id": 82,
           "text": "s",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "73"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 32912,
           "text": " Bullet",
-          "bytes": 7
+          "bytes": 7,
+          "hex": [
+            "20",
+            "42",
+            "75",
+            "6C",
+            "6C",
+            "65",
+            "74"
+          ]
         },
         {
           "id": 54275,
           "text": " Punch",
-          "bytes": 6
+          "bytes": 6,
+          "hex": [
+            "20",
+            "50",
+            "75",
+            "6E",
+            "63",
+            "68"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 9420,
           "text": " Earth",
-          "bytes": 6
+          "bytes": 6,
+          "hex": [
+            "20",
+            "45",
+            "61",
+            "72",
+            "74",
+            "68"
+          ]
         },
         {
           "id": 67818,
           "text": "quake",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "71",
+            "75",
+            "61",
+            "6B",
+            "65"
+          ]
         }
       ]
     },
     "regf_notera": {
       "id": "F385",
+      "corpus": "regf_notera",
       "text": "Metagross @ Assault Vest\nAbility: Clear Body\nLevel: 50\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Heavy Slam\n- Psychic Fangs\n- Bullet Punch\n- Earthquake\n\nChien-Pao @ Focus Sash\nAbility: Sword of Ruin\nLevel: 50\nEVs: 252 Atk / 4 Def / 252 Spe\nAdamant Nature\n- Ice Spinner\n- Sucker Punch\n- Sacred Sword\n- Protect\n\nDragonite @ Choice Band\nAbility: Inner Focus\nLevel: 50\nEVs: 172 HP / 252 Atk / 84 Spe\nAdamant Nature\n- Extreme Speed\n- Aerial Ace\n- Stomping Tantrum\n- Outrage\n\nFlutter Mane @ Fairy Feather\nAbility: Protosynthesis\nLevel: 50\nEVs: 76 HP / 100 Def / 164 SpA / 4 SpD / 164 Spe\nTimid Nature\nIVs: 0 Atk\n- Moonblast\n- Dazzling Gleam\n- Trick Room\n- Protect\n\nAmoonguss @ Rocky Helmet\nAbility: Regenerator\nLevel: 50\nEVs: 244 HP / 156 Def / 108 SpD\nRelaxed Nature\nIVs: 0 Atk / 0 Spe\n- Spore\n- Rage Powder\n- Pollen Puff\n- Protect\n\nOgerpon-Wellspring @ Wellspring Mask\nAbility: Water Absorb\nLevel: 50\nEVs: 252 HP / 76 Atk / 180 Spe\nAdamant Nature\n- Ivy Cudgel\n- Horn Leech\n- Follow Me\n- Spiky Shield\n",
       "first_block_text": "Metagross @ Assault Vest\nAbility: Clear Body\nLevel: 50\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Heavy Slam\n- Psychic Fangs\n- Bullet Punch\n- Earthquake",
       "utf8_bytes": 1001,
@@ -324,272 +617,535 @@
         {
           "id": 35773,
           "text": "Met",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "4D",
+            "65",
+            "74"
+          ]
         },
         {
           "id": 351,
           "text": "ag",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "61",
+            "67"
+          ]
         },
         {
           "id": 2177,
           "text": "ross",
-          "bytes": 4
+          "bytes": 4,
+          "hex": [
+            "72",
+            "6F",
+            "73",
+            "73"
+          ]
         },
         {
           "id": 571,
           "text": " @",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "40"
+          ]
         },
         {
           "id": 50071,
           "text": " Assault",
-          "bytes": 8
+          "bytes": 8,
+          "hex": [
+            "20",
+            "41",
+            "73",
+            "73",
+            "61",
+            "75",
+            "6C",
+            "74"
+          ]
         },
         {
           "id": 56988,
           "text": " Vest",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "20",
+            "56",
+            "65",
+            "73",
+            "74"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 35003,
           "text": "Ability",
-          "bytes": 7
+          "bytes": 7,
+          "hex": [
+            "41",
+            "62",
+            "69",
+            "6C",
+            "69",
+            "74",
+            "79"
+          ]
         },
         {
           "id": 25,
           "text": ":",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
         },
         {
           "id": 12292,
           "text": " Clear",
-          "bytes": 6
+          "bytes": 6,
+          "hex": [
+            "20",
+            "43",
+            "6C",
+            "65",
+            "61",
+            "72"
+          ]
         },
         {
           "id": 14285,
           "text": " Body",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "20",
+            "42",
+            "6F",
+            "64",
+            "79"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 4549,
           "text": "Level",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "4C",
+            "65",
+            "76",
+            "65",
+            "6C"
+          ]
         },
         {
           "id": 25,
           "text": ":",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 1135,
           "text": "50",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "35",
+            "30"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 47110,
           "text": "EV",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "45",
+            "56"
+          ]
         },
         {
           "id": 82,
           "text": "s",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "73"
+          ]
         },
         {
           "id": 25,
           "text": ":",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 12326,
           "text": "252",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "32",
+            "35",
+            "32"
+          ]
         },
         {
           "id": 12478,
           "text": " HP",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "20",
+            "48",
+            "50"
+          ]
         },
         {
           "id": 611,
           "text": " /",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 12326,
           "text": "252",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "32",
+            "35",
+            "32"
+          ]
         },
         {
           "id": 2468,
           "text": " At",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "20",
+            "41",
+            "74"
+          ]
         },
         {
           "id": 74,
           "text": "k",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "6B"
+          ]
         },
         {
           "id": 611,
           "text": " /",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 19,
           "text": "4",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "34"
+          ]
         },
         {
           "id": 12587,
           "text": " Spe",
-          "bytes": 4
+          "bytes": 4,
+          "hex": [
+            "20",
+            "53",
+            "70",
+            "65"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 38675,
           "text": "Adam",
-          "bytes": 4
+          "bytes": 4,
+          "hex": [
+            "41",
+            "64",
+            "61",
+            "6D"
+          ]
         },
         {
           "id": 519,
           "text": "ant",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "61",
+            "6E",
+            "74"
+          ]
         },
         {
           "id": 22037,
           "text": " Nature",
-          "bytes": 7
+          "bytes": 7,
+          "hex": [
+            "20",
+            "4E",
+            "61",
+            "74",
+            "75",
+            "72",
+            "65"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 29201,
           "text": " Heavy",
-          "bytes": 6
+          "bytes": 6,
+          "hex": [
+            "20",
+            "48",
+            "65",
+            "61",
+            "76",
+            "79"
+          ]
         },
         {
           "id": 74723,
           "text": " Slam",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "20",
+            "53",
+            "6C",
+            "61",
+            "6D"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 93975,
           "text": " Psychic",
-          "bytes": 8
+          "bytes": 8,
+          "hex": [
+            "20",
+            "50",
+            "73",
+            "79",
+            "63",
+            "68",
+            "69",
+            "63"
+          ]
         },
         {
           "id": 59027,
           "text": " Fang",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "20",
+            "46",
+            "61",
+            "6E",
+            "67"
+          ]
         },
         {
           "id": 82,
           "text": "s",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "73"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 32912,
           "text": " Bullet",
-          "bytes": 7
+          "bytes": 7,
+          "hex": [
+            "20",
+            "42",
+            "75",
+            "6C",
+            "6C",
+            "65",
+            "74"
+          ]
         },
         {
           "id": 54275,
           "text": " Punch",
-          "bytes": 6
+          "bytes": 6,
+          "hex": [
+            "20",
+            "50",
+            "75",
+            "6E",
+            "63",
+            "68"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 9420,
           "text": " Earth",
-          "bytes": 6
+          "bytes": 6,
+          "hex": [
+            "20",
+            "45",
+            "61",
+            "72",
+            "74",
+            "68"
+          ]
         },
         {
           "id": 67818,
           "text": "quake",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "71",
+            "75",
+            "61",
+            "6B",
+            "65"
+          ]
         }
       ]
     },
     "regmb_control": {
       "id": "MB544",
+      "corpus": "regmb_control",
       "text": "Froslass @ Froslassite\nAbility: Cursed Body\nLevel: 50\nEVs: 24 HP / 12 Def / 5 SpA / 25 Spe\nTimid Nature\n- Blizzard\n- Shadow Ball\n- Aurora Veil\n- Protect\n\nDragonite @ Life Orb\nAbility: Inner Focus\nLevel: 50\nEVs: 31 HP / 32 Atk / 3 Spe\nAdamant Nature\n- Dragon Claw\n- Extreme Speed\n- Low Kick\n- Protect\n\nToxapex @ Leftovers\nAbility: Regenerator\nLevel: 50\nEVs: 32 HP / 18 Def / 16 SpD\nBold Nature\n- Infestation\n- Toxic\n- Wide Guard\n- Baneful Bunker\n\nSneasler @ Focus Sash\nAbility: Poison Touch\nLevel: 50\nEVs: 32 Atk / 2 Def / 32 Spe\nJolly Nature\n- Close Combat\n- Poison Jab\n- Fake Out\n- Protect\n\nKingambit @ Black Glasses\nAbility: Defiant\nLevel: 50\nEVs: 32 HP / 31 Atk / 2 SpD / 1 Spe\nAdamant Nature\n- Kowtow Cleave\n- Iron Head\n- Sucker Punch\n- Protect\n\nBlaziken @ Blazikenite\nAbility: Speed Boost\nLevel: 50\nEVs: 12 HP / 30 Atk / 24 Spe\nAdamant Nature\n- Close Combat\n- Flare Blitz\n- Rock Slide\n- Protect\n",
       "first_block_text": "Froslass @ Froslassite\nAbility: Cursed Body\nLevel: 50\nEVs: 24 HP / 12 Def / 5 SpA / 25 Spe\nTimid Nature\n- Blizzard\n- Shadow Ball\n- Aurora Veil\n- Protect",
       "utf8_bytes": 900,
@@ -600,296 +1156,3288 @@
         {
           "id": 37,
           "text": "F",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "46"
+          ]
         },
         {
           "id": 3714,
           "text": "ros",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "72",
+            "6F",
+            "73"
+          ]
         },
         {
           "id": 448,
           "text": "lass",
-          "bytes": 4
+          "bytes": 4,
+          "hex": [
+            "6C",
+            "61",
+            "73",
+            "73"
+          ]
         },
         {
           "id": 571,
           "text": " @",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "40"
+          ]
         },
         {
           "id": 435,
           "text": " F",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "46"
+          ]
         },
         {
           "id": 3714,
           "text": "ros",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "72",
+            "6F",
+            "73"
+          ]
         },
         {
           "id": 448,
           "text": "lass",
-          "bytes": 4
+          "bytes": 4,
+          "hex": [
+            "6C",
+            "61",
+            "73",
+            "73"
+          ]
         },
         {
           "id": 635,
           "text": "ite",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "69",
+            "74",
+            "65"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 35003,
           "text": "Ability",
-          "bytes": 7
+          "bytes": 7,
+          "hex": [
+            "41",
+            "62",
+            "69",
+            "6C",
+            "69",
+            "74",
+            "79"
+          ]
         },
         {
           "id": 25,
           "text": ":",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
         },
         {
           "id": 356,
           "text": " C",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "43"
+          ]
         },
         {
           "id": 52832,
           "text": "ursed",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "75",
+            "72",
+            "73",
+            "65",
+            "64"
+          ]
         },
         {
           "id": 14285,
           "text": " Body",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "20",
+            "42",
+            "6F",
+            "64",
+            "79"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 4549,
           "text": "Level",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "4C",
+            "65",
+            "76",
+            "65",
+            "6C"
+          ]
         },
         {
           "id": 25,
           "text": ":",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 1135,
           "text": "50",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "35",
+            "30"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 47110,
           "text": "EV",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "45",
+            "56"
+          ]
         },
         {
           "id": 82,
           "text": "s",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "73"
+          ]
         },
         {
           "id": 25,
           "text": ":",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 1187,
           "text": "24",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "32",
+            "34"
+          ]
         },
         {
           "id": 12478,
           "text": " HP",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "20",
+            "48",
+            "50"
+          ]
         },
         {
           "id": 611,
           "text": " /",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 717,
           "text": "12",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "31",
+            "32"
+          ]
         },
         {
           "id": 3979,
           "text": " Def",
-          "bytes": 4
+          "bytes": 4,
+          "hex": [
+            "20",
+            "44",
+            "65",
+            "66"
+          ]
         },
         {
           "id": 611,
           "text": " /",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 20,
           "text": "5",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "35"
+          ]
         },
         {
           "id": 3165,
           "text": " Sp",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "20",
+            "53",
+            "70"
+          ]
         },
         {
           "id": 32,
           "text": "A",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "41"
+          ]
         },
         {
           "id": 611,
           "text": " /",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
         },
         {
           "id": 220,
           "text": " ",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
         },
         {
           "id": 914,
           "text": "25",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "32",
+            "35"
+          ]
         },
         {
           "id": 12587,
           "text": " Spe",
-          "bytes": 4
+          "bytes": 4,
+          "hex": [
+            "20",
+            "53",
+            "70",
+            "65"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 20830,
           "text": "Tim",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "54",
+            "69",
+            "6D"
+          ]
         },
         {
           "id": 307,
           "text": "id",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "69",
+            "64"
+          ]
         },
         {
           "id": 22037,
           "text": " Nature",
-          "bytes": 7
+          "bytes": 7,
+          "hex": [
+            "20",
+            "4E",
+            "61",
+            "74",
+            "75",
+            "72",
+            "65"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 53133,
           "text": " Blizzard",
-          "bytes": 9
+          "bytes": 9,
+          "hex": [
+            "20",
+            "42",
+            "6C",
+            "69",
+            "7A",
+            "7A",
+            "61",
+            "72",
+            "64"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 25284,
           "text": " Shadow",
-          "bytes": 7
+          "bytes": 7,
+          "hex": [
+            "20",
+            "53",
+            "68",
+            "61",
+            "64",
+            "6F",
+            "77"
+          ]
         },
         {
           "id": 13131,
           "text": " Ball",
-          "bytes": 5
+          "bytes": 5,
+          "hex": [
+            "20",
+            "42",
+            "61",
+            "6C",
+            "6C"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 47892,
           "text": " Aurora",
-          "bytes": 7
+          "bytes": 7,
+          "hex": [
+            "20",
+            "41",
+            "75",
+            "72",
+            "6F",
+            "72",
+            "61"
+          ]
         },
         {
           "id": 23404,
           "text": " Ve",
-          "bytes": 3
+          "bytes": 3,
+          "hex": [
+            "20",
+            "56",
+            "65"
+          ]
         },
         {
           "id": 321,
           "text": "il",
-          "bytes": 2
+          "bytes": 2,
+          "hex": [
+            "69",
+            "6C"
+          ]
         },
         {
           "id": 198,
           "text": "\n",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
         },
         {
           "id": 12,
           "text": "-",
-          "bytes": 1
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
         },
         {
           "id": 34763,
           "text": " Protect",
-          "bytes": 8
+          "bytes": 8,
+          "hex": [
+            "20",
+            "50",
+            "72",
+            "6F",
+            "74",
+            "65",
+            "63",
+            "74"
+          ]
         }
       ]
     }
   },
+  "sample_texts": [
+    {
+      "id": "F163",
+      "corpus": "regf_ev",
+      "text": "Indeedee-F @ Rocky Helmet\nAbility: Psychic Surge\nLevel: 50\nTera Type: Fairy\nEVs: 252 HP / 252 Def / 4 SpD\nRelaxed Nature\nIVs: 0 Atk / 0 Spe\n- Dazzling Gleam\n- Helping Hand\n- Follow Me\n- Trick Room\n\nArmarouge @ Power Herb\nAbility: Flash Fire\nLevel: 50\nTera Type: Grass\nEVs: 156 HP / 252 SpA / 100 SpD\nQuiet Nature\nIVs: 0 Atk / 0 Spe\n- Expanding Force\n- Heat Wave\n- Meteor Beam\n- Trick Room\n\nHatterene @ Life Orb\nAbility: Magic Bounce\nLevel: 50\nTera Type: Psychic\nEVs: 252 HP / 4 Def / 252 SpA\nQuiet Nature\nIVs: 0 Atk / 0 Spe\n- Expanding Force\n- Dazzling Gleam\n- Trick Room\n- Protect\n\nTorkoal @ Charcoal\nAbility: Drought\nLevel: 50\nTera Type: Fire\nEVs: 252 HP / 4 Def / 252 SpA\nQuiet Nature\nIVs: 0 Atk / 0 Spe\n- Eruption\n- Flamethrower\n- Earth Power\n- Protect\n\nUrsaluna @ Flame Orb\nAbility: Guts\nLevel: 50\nTera Type: Ghost\nEVs: 252 HP / 252 Atk / 4 SpD\nBrave Nature\nIVs: 0 Spe\n- Facade\n- Headlong Rush\n- Earthquake\n- Protect\n\nUrshifu @ Choice Scarf\nAbility: Unseen Fist\nLevel: 50\nTera Type: Dark\nEVs: 4 HP / 252 Atk / 252 Spe\nJolly Nature\n- Wicked Blow\n- Close Combat\n- Iron Head\n- U-turn\n",
+      "first_block_text": "Indeedee-F @ Rocky Helmet\nAbility: Psychic Surge\nLevel: 50\nTera Type: Fairy\nEVs: 252 HP / 252 Def / 4 SpD\nRelaxed Nature\nIVs: 0 Atk / 0 Spe\n- Dazzling Gleam\n- Helping Hand\n- Follow Me\n- Trick Room",
+      "utf8_bytes": 1086,
+      "n_tokens": 423,
+      "first_block_bytes": 196,
+      "first_block_tokens": 73,
+      "first_block_pieces": [
+        {
+          "id": 44623,
+          "text": "Indeed",
+          "bytes": 6,
+          "hex": [
+            "49",
+            "6E",
+            "64",
+            "65",
+            "65",
+            "64"
+          ]
+        },
+        {
+          "id": 2176,
+          "text": "ee",
+          "bytes": 2,
+          "hex": [
+            "65",
+            "65"
+          ]
+        },
+        {
+          "id": 7424,
+          "text": "-F",
+          "bytes": 2,
+          "hex": [
+            "2D",
+            "46"
+          ]
+        },
+        {
+          "id": 571,
+          "text": " @",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "40"
+          ]
+        },
+        {
+          "id": 48641,
+          "text": " Rocky",
+          "bytes": 6,
+          "hex": [
+            "20",
+            "52",
+            "6F",
+            "63",
+            "6B",
+            "79"
+          ]
+        },
+        {
+          "id": 67629,
+          "text": " Helmet",
+          "bytes": 7,
+          "hex": [
+            "20",
+            "48",
+            "65",
+            "6C",
+            "6D",
+            "65",
+            "74"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 35003,
+          "text": "Ability",
+          "bytes": 7,
+          "hex": [
+            "41",
+            "62",
+            "69",
+            "6C",
+            "69",
+            "74",
+            "79"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 93975,
+          "text": " Psychic",
+          "bytes": 8,
+          "hex": [
+            "20",
+            "50",
+            "73",
+            "79",
+            "63",
+            "68",
+            "69",
+            "63"
+          ]
+        },
+        {
+          "id": 57257,
+          "text": " Surge",
+          "bytes": 6,
+          "hex": [
+            "20",
+            "53",
+            "75",
+            "72",
+            "67",
+            "65"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 4549,
+          "text": "Level",
+          "bytes": 5,
+          "hex": [
+            "4C",
+            "65",
+            "76",
+            "65",
+            "6C"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 1135,
+          "text": "50",
+          "bytes": 2,
+          "hex": [
+            "35",
+            "30"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 51,
+          "text": "T",
+          "bytes": 1,
+          "hex": [
+            "54"
+          ]
+        },
+        {
+          "id": 2473,
+          "text": "era",
+          "bytes": 3,
+          "hex": [
+            "65",
+            "72",
+            "61"
+          ]
+        },
+        {
+          "id": 4078,
+          "text": " Type",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "54",
+            "79",
+            "70",
+            "65"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 56176,
+          "text": " Fairy",
+          "bytes": 6,
+          "hex": [
+            "20",
+            "46",
+            "61",
+            "69",
+            "72",
+            "79"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 47110,
+          "text": "EV",
+          "bytes": 2,
+          "hex": [
+            "45",
+            "56"
+          ]
+        },
+        {
+          "id": 82,
+          "text": "s",
+          "bytes": 1,
+          "hex": [
+            "73"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 12326,
+          "text": "252",
+          "bytes": 3,
+          "hex": [
+            "32",
+            "35",
+            "32"
+          ]
+        },
+        {
+          "id": 12478,
+          "text": " HP",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "48",
+            "50"
+          ]
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 12326,
+          "text": "252",
+          "bytes": 3,
+          "hex": [
+            "32",
+            "35",
+            "32"
+          ]
+        },
+        {
+          "id": 3979,
+          "text": " Def",
+          "bytes": 4,
+          "hex": [
+            "20",
+            "44",
+            "65",
+            "66"
+          ]
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 19,
+          "text": "4",
+          "bytes": 1,
+          "hex": [
+            "34"
+          ]
+        },
+        {
+          "id": 3165,
+          "text": " Sp",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "53",
+            "70"
+          ]
+        },
+        {
+          "id": 35,
+          "text": "D",
+          "bytes": 1,
+          "hex": [
+            "44"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 6882,
+          "text": "Rel",
+          "bytes": 3,
+          "hex": [
+            "52",
+            "65",
+            "6C"
+          ]
+        },
+        {
+          "id": 52551,
+          "text": "axed",
+          "bytes": 4,
+          "hex": [
+            "61",
+            "78",
+            "65",
+            "64"
+          ]
+        },
+        {
+          "id": 22037,
+          "text": " Nature",
+          "bytes": 7,
+          "hex": [
+            "20",
+            "4E",
+            "61",
+            "74",
+            "75",
+            "72",
+            "65"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 3166,
+          "text": "IV",
+          "bytes": 2,
+          "hex": [
+            "49",
+            "56"
+          ]
+        },
+        {
+          "id": 82,
+          "text": "s",
+          "bytes": 1,
+          "hex": [
+            "73"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 15,
+          "text": "0",
+          "bytes": 1,
+          "hex": [
+            "30"
+          ]
+        },
+        {
+          "id": 2468,
+          "text": " At",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "41",
+            "74"
+          ]
+        },
+        {
+          "id": 74,
+          "text": "k",
+          "bytes": 1,
+          "hex": [
+            "6B"
+          ]
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 15,
+          "text": "0",
+          "bytes": 1,
+          "hex": [
+            "30"
+          ]
+        },
+        {
+          "id": 12587,
+          "text": " Spe",
+          "bytes": 4,
+          "hex": [
+            "20",
+            "53",
+            "70",
+            "65"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 423,
+          "text": " D",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "44"
+          ]
+        },
+        {
+          "id": 10002,
+          "text": "azz",
+          "bytes": 3,
+          "hex": [
+            "61",
+            "7A",
+            "7A"
+          ]
+        },
+        {
+          "id": 2785,
+          "text": "ling",
+          "bytes": 4,
+          "hex": [
+            "6C",
+            "69",
+            "6E",
+            "67"
+          ]
+        },
+        {
+          "id": 72497,
+          "text": " Gle",
+          "bytes": 4,
+          "hex": [
+            "20",
+            "47",
+            "6C",
+            "65"
+          ]
+        },
+        {
+          "id": 309,
+          "text": "am",
+          "bytes": 2,
+          "hex": [
+            "61",
+            "6D"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 91801,
+          "text": " Helping",
+          "bytes": 8,
+          "hex": [
+            "20",
+            "48",
+            "65",
+            "6C",
+            "70",
+            "69",
+            "6E",
+            "67"
+          ]
+        },
+        {
+          "id": 8704,
+          "text": " Hand",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "48",
+            "61",
+            "6E",
+            "64"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 11359,
+          "text": " Follow",
+          "bytes": 7,
+          "hex": [
+            "20",
+            "46",
+            "6F",
+            "6C",
+            "6C",
+            "6F",
+            "77"
+          ]
+        },
+        {
+          "id": 2206,
+          "text": " Me",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "4D",
+            "65"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 70325,
+          "text": " Trick",
+          "bytes": 6,
+          "hex": [
+            "20",
+            "54",
+            "72",
+            "69",
+            "63",
+            "6B"
+          ]
+        },
+        {
+          "id": 10637,
+          "text": " Room",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "52",
+            "6F",
+            "6F",
+            "6D"
+          ]
+        }
+      ],
+      "slug": "regf_easy",
+      "label": "Easiest Reg F paste",
+      "note": "Standard Trick Room core",
+      "scores": {
+        "olmo3_7b__stage1-step0": {
+          "nll_nats": 5340.8837890625,
+          "bits": 7705.266556444725,
+          "bpb": 7.095088910170097,
+          "bpt": 18.21576018072039,
+          "ppl": 304431.9350775318,
+          "geo_mean_prob": 3.28480650279125e-06
+        },
+        "olmo3_7b__stage1-step12000": {
+          "nll_nats": 573.8631591796875,
+          "bits": 827.909533897409,
+          "bpb": 0.7623476371062698,
+          "bpt": 1.9572329406558133,
+          "ppl": 3.8831648126374834,
+          "geo_mean_prob": 0.25752190500531197
+        },
+        "olmo3_7b__stage1-step1413814": {
+          "nll_nats": 382.23443603515625,
+          "bits": 551.4477253249096,
+          "bpb": 0.5077787526012059,
+          "bpt": 1.3036589251179895,
+          "ppl": 2.468541544317316,
+          "geo_mean_prob": 0.40509749665831674
+        },
+        "olmo3_7b__main": {
+          "nll_nats": 475.88470458984375,
+          "bits": 686.5565033466769,
+          "bpb": 0.6321883087906786,
+          "bpt": 1.6230650197320966,
+          "ppl": 3.0802875169654294,
+          "geo_mean_prob": 0.3246450191718331
+        },
+        "olmo2_7b__main": {
+          "nll_nats": 508.2026672363281,
+          "bits": 733.1814677883947,
+          "bpb": 0.675121056895391,
+          "bpt": 1.73328952195838,
+          "ppl": 3.3248506148688763,
+          "geo_mean_prob": 0.30076539244438727
+        },
+        "olmo2_32b__main": {
+          "nll_nats": 433.6998291015625,
+          "bits": 625.6965926792152,
+          "bpb": 0.5761478753952258,
+          "bpt": 1.479188162362211,
+          "ppl": 2.7879180656777063,
+          "geo_mean_prob": 0.3586905986625232
+        }
+      }
+    },
+    {
+      "id": "F385",
+      "corpus": "regf_ev",
+      "text": "Metagross @ Assault Vest\nAbility: Clear Body\nLevel: 50\nTera Type: Water\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Heavy Slam\n- Psychic Fangs\n- Bullet Punch\n- Earthquake\n\nChien-Pao @ Focus Sash\nAbility: Sword of Ruin\nLevel: 50\nTera Type: Ghost\nEVs: 252 Atk / 4 Def / 252 Spe\nAdamant Nature\n- Ice Spinner\n- Sucker Punch\n- Sacred Sword\n- Protect\n\nDragonite @ Choice Band\nAbility: Inner Focus\nLevel: 50\nTera Type: Normal\nEVs: 172 HP / 252 Atk / 84 Spe\nAdamant Nature\n- Extreme Speed\n- Aerial Ace\n- Stomping Tantrum\n- Outrage\n\nFlutter Mane @ Fairy Feather\nAbility: Protosynthesis\nLevel: 50\nTera Type: Fairy\nEVs: 76 HP / 100 Def / 164 SpA / 4 SpD / 164 Spe\nTimid Nature\nIVs: 0 Atk\n- Moonblast\n- Dazzling Gleam\n- Trick Room\n- Protect\n\nAmoonguss @ Rocky Helmet\nAbility: Regenerator\nLevel: 50\nTera Type: Water\nEVs: 244 HP / 156 Def / 108 SpD\nRelaxed Nature\nIVs: 0 Atk / 0 Spe\n- Spore\n- Rage Powder\n- Pollen Puff\n- Protect\n\nOgerpon-Wellspring @ Wellspring Mask\nAbility: Water Absorb\nLevel: 50\nTera Type: Water\nEVs: 252 HP / 76 Atk / 180 Spe\nAdamant Nature\n- Ivy Cudgel\n- Horn Leech\n- Follow Me\n- Spiky Shield\n",
+      "first_block_text": "Metagross @ Assault Vest\nAbility: Clear Body\nLevel: 50\nTera Type: Water\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Heavy Slam\n- Psychic Fangs\n- Bullet Punch\n- Earthquake",
+      "utf8_bytes": 1104,
+      "n_tokens": 406,
+      "first_block_bytes": 173,
+      "first_block_tokens": 59,
+      "first_block_pieces": [
+        {
+          "id": 35773,
+          "text": "Met",
+          "bytes": 3,
+          "hex": [
+            "4D",
+            "65",
+            "74"
+          ]
+        },
+        {
+          "id": 351,
+          "text": "ag",
+          "bytes": 2,
+          "hex": [
+            "61",
+            "67"
+          ]
+        },
+        {
+          "id": 2177,
+          "text": "ross",
+          "bytes": 4,
+          "hex": [
+            "72",
+            "6F",
+            "73",
+            "73"
+          ]
+        },
+        {
+          "id": 571,
+          "text": " @",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "40"
+          ]
+        },
+        {
+          "id": 50071,
+          "text": " Assault",
+          "bytes": 8,
+          "hex": [
+            "20",
+            "41",
+            "73",
+            "73",
+            "61",
+            "75",
+            "6C",
+            "74"
+          ]
+        },
+        {
+          "id": 56988,
+          "text": " Vest",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "56",
+            "65",
+            "73",
+            "74"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 35003,
+          "text": "Ability",
+          "bytes": 7,
+          "hex": [
+            "41",
+            "62",
+            "69",
+            "6C",
+            "69",
+            "74",
+            "79"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 12292,
+          "text": " Clear",
+          "bytes": 6,
+          "hex": [
+            "20",
+            "43",
+            "6C",
+            "65",
+            "61",
+            "72"
+          ]
+        },
+        {
+          "id": 14285,
+          "text": " Body",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "42",
+            "6F",
+            "64",
+            "79"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 4549,
+          "text": "Level",
+          "bytes": 5,
+          "hex": [
+            "4C",
+            "65",
+            "76",
+            "65",
+            "6C"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 1135,
+          "text": "50",
+          "bytes": 2,
+          "hex": [
+            "35",
+            "30"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 51,
+          "text": "T",
+          "bytes": 1,
+          "hex": [
+            "54"
+          ]
+        },
+        {
+          "id": 2473,
+          "text": "era",
+          "bytes": 3,
+          "hex": [
+            "65",
+            "72",
+            "61"
+          ]
+        },
+        {
+          "id": 4078,
+          "text": " Type",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "54",
+            "79",
+            "70",
+            "65"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 10164,
+          "text": " Water",
+          "bytes": 6,
+          "hex": [
+            "20",
+            "57",
+            "61",
+            "74",
+            "65",
+            "72"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 47110,
+          "text": "EV",
+          "bytes": 2,
+          "hex": [
+            "45",
+            "56"
+          ]
+        },
+        {
+          "id": 82,
+          "text": "s",
+          "bytes": 1,
+          "hex": [
+            "73"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 12326,
+          "text": "252",
+          "bytes": 3,
+          "hex": [
+            "32",
+            "35",
+            "32"
+          ]
+        },
+        {
+          "id": 12478,
+          "text": " HP",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "48",
+            "50"
+          ]
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 12326,
+          "text": "252",
+          "bytes": 3,
+          "hex": [
+            "32",
+            "35",
+            "32"
+          ]
+        },
+        {
+          "id": 2468,
+          "text": " At",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "41",
+            "74"
+          ]
+        },
+        {
+          "id": 74,
+          "text": "k",
+          "bytes": 1,
+          "hex": [
+            "6B"
+          ]
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 19,
+          "text": "4",
+          "bytes": 1,
+          "hex": [
+            "34"
+          ]
+        },
+        {
+          "id": 12587,
+          "text": " Spe",
+          "bytes": 4,
+          "hex": [
+            "20",
+            "53",
+            "70",
+            "65"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 38675,
+          "text": "Adam",
+          "bytes": 4,
+          "hex": [
+            "41",
+            "64",
+            "61",
+            "6D"
+          ]
+        },
+        {
+          "id": 519,
+          "text": "ant",
+          "bytes": 3,
+          "hex": [
+            "61",
+            "6E",
+            "74"
+          ]
+        },
+        {
+          "id": 22037,
+          "text": " Nature",
+          "bytes": 7,
+          "hex": [
+            "20",
+            "4E",
+            "61",
+            "74",
+            "75",
+            "72",
+            "65"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 29201,
+          "text": " Heavy",
+          "bytes": 6,
+          "hex": [
+            "20",
+            "48",
+            "65",
+            "61",
+            "76",
+            "79"
+          ]
+        },
+        {
+          "id": 74723,
+          "text": " Slam",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "53",
+            "6C",
+            "61",
+            "6D"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 93975,
+          "text": " Psychic",
+          "bytes": 8,
+          "hex": [
+            "20",
+            "50",
+            "73",
+            "79",
+            "63",
+            "68",
+            "69",
+            "63"
+          ]
+        },
+        {
+          "id": 59027,
+          "text": " Fang",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "46",
+            "61",
+            "6E",
+            "67"
+          ]
+        },
+        {
+          "id": 82,
+          "text": "s",
+          "bytes": 1,
+          "hex": [
+            "73"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 32912,
+          "text": " Bullet",
+          "bytes": 7,
+          "hex": [
+            "20",
+            "42",
+            "75",
+            "6C",
+            "6C",
+            "65",
+            "74"
+          ]
+        },
+        {
+          "id": 54275,
+          "text": " Punch",
+          "bytes": 6,
+          "hex": [
+            "20",
+            "50",
+            "75",
+            "6E",
+            "63",
+            "68"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 9420,
+          "text": " Earth",
+          "bytes": 6,
+          "hex": [
+            "20",
+            "45",
+            "61",
+            "72",
+            "74",
+            "68"
+          ]
+        },
+        {
+          "id": 67818,
+          "text": "quake",
+          "bytes": 5,
+          "hex": [
+            "71",
+            "75",
+            "61",
+            "6B",
+            "65"
+          ]
+        }
+      ],
+      "slug": "regf_mid",
+      "label": "Featured Reg F paste",
+      "note": "Mixed classic and Gen 9 team",
+      "scores": {
+        "olmo3_7b__stage1-step0": {
+          "nll_nats": 5053.83740234375,
+          "bits": 7291.146157820489,
+          "bpb": 6.60429905599682,
+          "bpt": 17.95848807344948,
+          "ppl": 254708.58716763274,
+          "geo_mean_prob": 3.926055305476861e-06
+        },
+        "olmo3_7b__stage1-step12000": {
+          "nll_nats": 621.78271484375,
+          "bits": 897.0428392155546,
+          "bpb": 0.8125388036372777,
+          "bpt": 2.209465121220578,
+          "ppl": 4.625037686296307,
+          "geo_mean_prob": 0.21621445441686596
+        },
+        "olmo3_7b__stage1-step1413814": {
+          "nll_nats": 413.67767333984375,
+          "bits": 596.8107278538771,
+          "bpb": 0.5405894274038742,
+          "bpt": 1.4699771622016677,
+          "ppl": 2.770175084126386,
+          "geo_mean_prob": 0.3609880132595894
+        },
+        "olmo3_7b__main": {
+          "nll_nats": 551.6671752929688,
+          "bits": 795.8874980163886,
+          "bpb": 0.7209125887829607,
+          "bpt": 1.9603140345231245,
+          "ppl": 3.8914667613791516,
+          "geo_mean_prob": 0.2569725148174196
+        },
+        "olmo2_7b__main": {
+          "nll_nats": 595.1942138671875,
+          "bits": 858.6837407119965,
+          "bpb": 0.7777932433985476,
+          "bpt": 2.1149845830344742,
+          "ppl": 4.331853890685874,
+          "geo_mean_prob": 0.2308480445635869
+        },
+        "olmo2_32b__main": {
+          "nll_nats": 531.4170532226562,
+          "bits": 766.6727473281526,
+          "bpb": 0.6944499522899933,
+          "bpt": 1.888356520512691,
+          "ppl": 3.702132474494085,
+          "geo_mean_prob": 0.27011459122263176
+        }
+      }
+    },
+    {
+      "id": "F594",
+      "corpus": "regf_ev",
+      "text": "Ting-Lu @ Assault Vest\nAbility: Vessel of Ruin\nLevel: 50\nTera Type: Poison\nEVs: 140 HP / 116 Def / 252 SpD\nRelaxed Nature\n- Stomping Tantrum\n- Fissure\n- Heavy Slam\n- Snarl\n\nDondozo @ Leftovers\nAbility: Oblivious\nLevel: 50\nTera Type: Grass\nEVs: 244 HP / 12 Def / 252 SpD\nImpish Nature\n- Wave Crash\n- Fissure\n- Yawn\n- Protect\n\nGouging Fire @ Booster Energy\nAbility: Protosynthesis\nLevel: 50\nTera Type: Grass\nEVs: 204 HP / 100 Atk / 148 Def / 52 SpD / 4 Spe\nImpish Nature\n- Breaking Swipe\n- Heat Crash\n- Howl\n- Burning Bulwark\n\nSinistcha @ Rocky Helmet\nAbility: Hospitality\nLevel: 50\nTera Type: Poison\nEVs: 236 HP / 180 Def / 4 SpA / 84 SpD / 4 Spe\nBold Nature\nIVs: 0 Atk\n- Matcha Gotcha\n- Rage Powder\n- Life Dew\n- Trick Room\n\nNaclstack @ Eviolite\nAbility: Purifying Salt\nLevel: 50\nTera Type: Ghost\nEVs: 252 HP / 12 Def / 244 SpD\nImpish Nature\nIVs: 28 Spe\n- Salt Cure\n- Fissure\n- Recover\n- Protect\n\nPyroar @ Choice Specs\nAbility: Rivalry\nLevel: 50\nTera Type: Normal\nEVs: 4 HP / 252 SpA / 252 Spe\nTimid Nature\nIVs: 0 Atk\n- Hyper Beam\n- Overheat\n- Hyper Voice\n- Heat Wave\n",
+      "first_block_text": "Ting-Lu @ Assault Vest\nAbility: Vessel of Ruin\nLevel: 50\nTera Type: Poison\nEVs: 140 HP / 116 Def / 252 SpD\nRelaxed Nature\n- Stomping Tantrum\n- Fissure\n- Heavy Slam\n- Snarl",
+      "utf8_bytes": 1067,
+      "n_tokens": 411,
+      "first_block_bytes": 171,
+      "first_block_tokens": 67,
+      "first_block_pieces": [
+        {
+          "id": 51,
+          "text": "T",
+          "bytes": 1,
+          "hex": [
+            "54"
+          ]
+        },
+        {
+          "id": 287,
+          "text": "ing",
+          "bytes": 3,
+          "hex": [
+            "69",
+            "6E",
+            "67"
+          ]
+        },
+        {
+          "id": 8288,
+          "text": "-L",
+          "bytes": 2,
+          "hex": [
+            "2D",
+            "4C"
+          ]
+        },
+        {
+          "id": 84,
+          "text": "u",
+          "bytes": 1,
+          "hex": [
+            "75"
+          ]
+        },
+        {
+          "id": 571,
+          "text": " @",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "40"
+          ]
+        },
+        {
+          "id": 50071,
+          "text": " Assault",
+          "bytes": 8,
+          "hex": [
+            "20",
+            "41",
+            "73",
+            "73",
+            "61",
+            "75",
+            "6C",
+            "74"
+          ]
+        },
+        {
+          "id": 56988,
+          "text": " Vest",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "56",
+            "65",
+            "73",
+            "74"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 35003,
+          "text": "Ability",
+          "bytes": 7,
+          "hex": [
+            "41",
+            "62",
+            "69",
+            "6C",
+            "69",
+            "74",
+            "79"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 650,
+          "text": " V",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "56"
+          ]
+        },
+        {
+          "id": 36648,
+          "text": "essel",
+          "bytes": 5,
+          "hex": [
+            "65",
+            "73",
+            "73",
+            "65",
+            "6C"
+          ]
+        },
+        {
+          "id": 315,
+          "text": " of",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "6F",
+            "66"
+          ]
+        },
+        {
+          "id": 29014,
+          "text": " Ru",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "52",
+            "75"
+          ]
+        },
+        {
+          "id": 258,
+          "text": "in",
+          "bytes": 2,
+          "hex": [
+            "69",
+            "6E"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 4549,
+          "text": "Level",
+          "bytes": 5,
+          "hex": [
+            "4C",
+            "65",
+            "76",
+            "65",
+            "6C"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 1135,
+          "text": "50",
+          "bytes": 2,
+          "hex": [
+            "35",
+            "30"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 51,
+          "text": "T",
+          "bytes": 1,
+          "hex": [
+            "54"
+          ]
+        },
+        {
+          "id": 2473,
+          "text": "era",
+          "bytes": 3,
+          "hex": [
+            "65",
+            "72",
+            "61"
+          ]
+        },
+        {
+          "id": 4078,
+          "text": " Type",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "54",
+            "79",
+            "70",
+            "65"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 52212,
+          "text": " Poison",
+          "bytes": 7,
+          "hex": [
+            "20",
+            "50",
+            "6F",
+            "69",
+            "73",
+            "6F",
+            "6E"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 47110,
+          "text": "EV",
+          "bytes": 2,
+          "hex": [
+            "45",
+            "56"
+          ]
+        },
+        {
+          "id": 82,
+          "text": "s",
+          "bytes": 1,
+          "hex": [
+            "73"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 6860,
+          "text": "140",
+          "bytes": 3,
+          "hex": [
+            "31",
+            "34",
+            "30"
+          ]
+        },
+        {
+          "id": 12478,
+          "text": " HP",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "48",
+            "50"
+          ]
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 8027,
+          "text": "116",
+          "bytes": 3,
+          "hex": [
+            "31",
+            "31",
+            "36"
+          ]
+        },
+        {
+          "id": 3979,
+          "text": " Def",
+          "bytes": 4,
+          "hex": [
+            "20",
+            "44",
+            "65",
+            "66"
+          ]
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 12326,
+          "text": "252",
+          "bytes": 3,
+          "hex": [
+            "32",
+            "35",
+            "32"
+          ]
+        },
+        {
+          "id": 3165,
+          "text": " Sp",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "53",
+            "70"
+          ]
+        },
+        {
+          "id": 35,
+          "text": "D",
+          "bytes": 1,
+          "hex": [
+            "44"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 6882,
+          "text": "Rel",
+          "bytes": 3,
+          "hex": [
+            "52",
+            "65",
+            "6C"
+          ]
+        },
+        {
+          "id": 52551,
+          "text": "axed",
+          "bytes": 4,
+          "hex": [
+            "61",
+            "78",
+            "65",
+            "64"
+          ]
+        },
+        {
+          "id": 22037,
+          "text": " Nature",
+          "bytes": 7,
+          "hex": [
+            "20",
+            "4E",
+            "61",
+            "74",
+            "75",
+            "72",
+            "65"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 800,
+          "text": " St",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "53",
+            "74"
+          ]
+        },
+        {
+          "id": 316,
+          "text": "om",
+          "bytes": 2,
+          "hex": [
+            "6F",
+            "6D"
+          ]
+        },
+        {
+          "id": 10194,
+          "text": "ping",
+          "bytes": 4,
+          "hex": [
+            "70",
+            "69",
+            "6E",
+            "67"
+          ]
+        },
+        {
+          "id": 25566,
+          "text": " Tan",
+          "bytes": 4,
+          "hex": [
+            "20",
+            "54",
+            "61",
+            "6E"
+          ]
+        },
+        {
+          "id": 376,
+          "text": "tr",
+          "bytes": 2,
+          "hex": [
+            "74",
+            "72"
+          ]
+        },
+        {
+          "id": 372,
+          "text": "um",
+          "bytes": 2,
+          "hex": [
+            "75",
+            "6D"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 435,
+          "text": " F",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "46"
+          ]
+        },
+        {
+          "id": 1056,
+          "text": "iss",
+          "bytes": 3,
+          "hex": [
+            "69",
+            "73",
+            "73"
+          ]
+        },
+        {
+          "id": 554,
+          "text": "ure",
+          "bytes": 3,
+          "hex": [
+            "75",
+            "72",
+            "65"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 29201,
+          "text": " Heavy",
+          "bytes": 6,
+          "hex": [
+            "20",
+            "48",
+            "65",
+            "61",
+            "76",
+            "79"
+          ]
+        },
+        {
+          "id": 74723,
+          "text": " Slam",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "53",
+            "6C",
+            "61",
+            "6D"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 13358,
+          "text": " Sn",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "53",
+            "6E"
+          ]
+        },
+        {
+          "id": 49358,
+          "text": "arl",
+          "bytes": 3,
+          "hex": [
+            "61",
+            "72",
+            "6C"
+          ]
+        }
+      ],
+      "slug": "regf_hard",
+      "label": "Hardest Reg F paste",
+      "note": "Rarer Gen 9 species and spreads",
+      "scores": {
+        "olmo3_7b__stage1-step0": {
+          "nll_nats": 5173.6962890625,
+          "bits": 7464.065979296102,
+          "bpb": 6.9953758006523925,
+          "bpt": 18.160744475172997,
+          "ppl": 293041.29886841355,
+          "geo_mean_prob": 3.4124882870145795e-06
+        },
+        "olmo3_7b__stage1-step12000": {
+          "nll_nats": 786.2493896484375,
+          "bits": 1134.3180953477752,
+          "bpb": 1.063090998451523,
+          "bpt": 2.7598980422086985,
+          "ppl": 6.773483787994079,
+          "geo_mean_prob": 0.1476345159004423
+        },
+        "olmo3_7b__stage1-step1413814": {
+          "nll_nats": 603.726806640625,
+          "bits": 870.9936699921598,
+          "bpb": 0.8163014714078348,
+          "bpt": 2.119206009713284,
+          "ppl": 4.34454776092083,
+          "geo_mean_prob": 0.230173554309839
+        },
+        "olmo3_7b__main": {
+          "nll_nats": 751.2471923828125,
+          "bits": 1083.8205989324406,
+          "bpb": 1.0157643851288103,
+          "bpt": 2.637033087426863,
+          "ppl": 6.22051094946318,
+          "geo_mean_prob": 0.1607584984777333
+        },
+        "olmo2_7b__main": {
+          "nll_nats": 736.6490478515625,
+          "bits": 1062.759928211026,
+          "bpb": 0.9960261745182998,
+          "bpt": 2.585790579588871,
+          "ppl": 6.003444871744708,
+          "geo_mean_prob": 0.16657103069381266
+        },
+        "olmo2_32b__main": {
+          "nll_nats": 703.1859130859375,
+          "bits": 1014.4828296320597,
+          "bpb": 0.9507805338632238,
+          "bpt": 2.468328052632749,
+          "ppl": 5.534020747086108,
+          "geo_mean_prob": 0.18070044289706388
+        }
+      }
+    },
+    {
+      "id": "MB556",
+      "corpus": "regmb_control",
+      "text": "Mr. Rime @ Focus Sash\nAbility: Screen Cleaner\nLevel: 50\nEVs: 2 HP / 32 SpA / 32 Spe\nTimid Nature\n- Freeze-Dry\n- Protect\n- Sheer Cold\n- Role Play\n\nRaichu @ Raichunite Y\nAbility: Lightning Rod\nLevel: 50\nEVs: 28 HP / 15 Def / 23 Spe\nTimid Nature\n- Fake Out\n- Zap Cannon\n- Focus Blast\n- Protect\n\nFloette-Eternal @ Floettite\nAbility: Flower Veil\nLevel: 50\nEVs: 6 HP / 27 Def / 1 SpA / 32 Spe\nTimid Nature\n- Moonblast\n- Dazzling Gleam\n- Calm Mind\n- Protect\n\nIncineroar @ Sitrus Berry\nAbility: Intimidate\nLevel: 50\nEVs: 32 HP / 21 Def / 11 SpD / 2 Spe\nImpish Nature\n- Fake Out\n- Throat Chop\n- Flare Blitz\n- Parting Shot\n\nCeruledge @ Colbur Berry\nAbility: Flash Fire\nLevel: 50\nEVs: 27 HP / 20 Atk / 18 Def / 1 SpD\nAdamant Nature\n- Bitter Blade\n- Shadow Sneak\n- Protect\n- Bulk Up\n\nSinistcha @ Kasib Berry\nAbility: Hospitality\nLevel: 50\nEVs: 32 HP / 19 Def / 15 SpD\nBold Nature\n- Matcha Gotcha\n- Protect\n- Life Dew\n- Rage Powder\n",
+      "first_block_text": "Mr. Rime @ Focus Sash\nAbility: Screen Cleaner\nLevel: 50\nEVs: 2 HP / 32 SpA / 32 Spe\nTimid Nature\n- Freeze-Dry\n- Protect\n- Sheer Cold\n- Role Play",
+      "utf8_bytes": 919,
+      "n_tokens": 350,
+      "first_block_bytes": 144,
+      "first_block_tokens": 55,
+      "first_block_pieces": [
+        {
+          "id": 12555,
+          "text": "Mr",
+          "bytes": 2,
+          "hex": [
+            "4D",
+            "72"
+          ]
+        },
+        {
+          "id": 13,
+          "text": ".",
+          "bytes": 1,
+          "hex": [
+            "2E"
+          ]
+        },
+        {
+          "id": 432,
+          "text": " R",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "52"
+          ]
+        },
+        {
+          "id": 547,
+          "text": "ime",
+          "bytes": 3,
+          "hex": [
+            "69",
+            "6D",
+            "65"
+          ]
+        },
+        {
+          "id": 571,
+          "text": " @",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "40"
+          ]
+        },
+        {
+          "id": 26891,
+          "text": " Focus",
+          "bytes": 6,
+          "hex": [
+            "20",
+            "46",
+            "6F",
+            "63",
+            "75",
+            "73"
+          ]
+        },
+        {
+          "id": 328,
+          "text": " S",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "53"
+          ]
+        },
+        {
+          "id": 1003,
+          "text": "ash",
+          "bytes": 3,
+          "hex": [
+            "61",
+            "73",
+            "68"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 35003,
+          "text": "Ability",
+          "bytes": 7,
+          "hex": [
+            "41",
+            "62",
+            "69",
+            "6C",
+            "69",
+            "74",
+            "79"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 14275,
+          "text": " Screen",
+          "bytes": 7,
+          "hex": [
+            "20",
+            "53",
+            "63",
+            "72",
+            "65",
+            "65",
+            "6E"
+          ]
+        },
+        {
+          "id": 76319,
+          "text": " Cleaner",
+          "bytes": 8,
+          "hex": [
+            "20",
+            "43",
+            "6C",
+            "65",
+            "61",
+            "6E",
+            "65",
+            "72"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 4549,
+          "text": "Level",
+          "bytes": 5,
+          "hex": [
+            "4C",
+            "65",
+            "76",
+            "65",
+            "6C"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 1135,
+          "text": "50",
+          "bytes": 2,
+          "hex": [
+            "35",
+            "30"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 47110,
+          "text": "EV",
+          "bytes": 2,
+          "hex": [
+            "45",
+            "56"
+          ]
+        },
+        {
+          "id": 82,
+          "text": "s",
+          "bytes": 1,
+          "hex": [
+            "73"
+          ]
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1,
+          "hex": [
+            "3A"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 17,
+          "text": "2",
+          "bytes": 1,
+          "hex": [
+            "32"
+          ]
+        },
+        {
+          "id": 12478,
+          "text": " HP",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "48",
+            "50"
+          ]
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 843,
+          "text": "32",
+          "bytes": 2,
+          "hex": [
+            "33",
+            "32"
+          ]
+        },
+        {
+          "id": 3165,
+          "text": " Sp",
+          "bytes": 3,
+          "hex": [
+            "20",
+            "53",
+            "70"
+          ]
+        },
+        {
+          "id": 32,
+          "text": "A",
+          "bytes": 1,
+          "hex": [
+            "41"
+          ]
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2,
+          "hex": [
+            "20",
+            "2F"
+          ]
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1,
+          "hex": [
+            "20"
+          ]
+        },
+        {
+          "id": 843,
+          "text": "32",
+          "bytes": 2,
+          "hex": [
+            "33",
+            "32"
+          ]
+        },
+        {
+          "id": 12587,
+          "text": " Spe",
+          "bytes": 4,
+          "hex": [
+            "20",
+            "53",
+            "70",
+            "65"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 20830,
+          "text": "Tim",
+          "bytes": 3,
+          "hex": [
+            "54",
+            "69",
+            "6D"
+          ]
+        },
+        {
+          "id": 307,
+          "text": "id",
+          "bytes": 2,
+          "hex": [
+            "69",
+            "64"
+          ]
+        },
+        {
+          "id": 22037,
+          "text": " Nature",
+          "bytes": 7,
+          "hex": [
+            "20",
+            "4E",
+            "61",
+            "74",
+            "75",
+            "72",
+            "65"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 79692,
+          "text": " Freeze",
+          "bytes": 7,
+          "hex": [
+            "20",
+            "46",
+            "72",
+            "65",
+            "65",
+            "7A",
+            "65"
+          ]
+        },
+        {
+          "id": 9607,
+          "text": "-D",
+          "bytes": 2,
+          "hex": [
+            "2D",
+            "44"
+          ]
+        },
+        {
+          "id": 894,
+          "text": "ry",
+          "bytes": 2,
+          "hex": [
+            "72",
+            "79"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 34763,
+          "text": " Protect",
+          "bytes": 8,
+          "hex": [
+            "20",
+            "50",
+            "72",
+            "6F",
+            "74",
+            "65",
+            "63",
+            "74"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 3005,
+          "text": " She",
+          "bytes": 4,
+          "hex": [
+            "20",
+            "53",
+            "68",
+            "65"
+          ]
+        },
+        {
+          "id": 261,
+          "text": "er",
+          "bytes": 2,
+          "hex": [
+            "65",
+            "72"
+          ]
+        },
+        {
+          "id": 24062,
+          "text": " Cold",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "43",
+            "6F",
+            "6C",
+            "64"
+          ]
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1,
+          "hex": [
+            "0A"
+          ]
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1,
+          "hex": [
+            "2D"
+          ]
+        },
+        {
+          "id": 15766,
+          "text": " Role",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "52",
+            "6F",
+            "6C",
+            "65"
+          ]
+        },
+        {
+          "id": 7199,
+          "text": " Play",
+          "bytes": 5,
+          "hex": [
+            "20",
+            "50",
+            "6C",
+            "61",
+            "79"
+          ]
+        }
+      ],
+      "slug": "regmb_hard",
+      "label": "Post-cutoff Reg M-B paste",
+      "note": "New Mega Stones and Stat Points",
+      "scores": {
+        "olmo3_7b__stage1-step0": {
+          "nll_nats": 4383.3232421875,
+          "bits": 6323.798704117239,
+          "bpb": 6.881173780323437,
+          "bpt": 18.067996297477826,
+          "ppl": 274795.01314906,
+          "geo_mean_prob": 3.6390762282776915e-06
+        },
+        "olmo3_7b__stage1-step12000": {
+          "nll_nats": 685.5883178710938,
+          "bits": 989.0948662840333,
+          "bpb": 1.0762729774581428,
+          "bpt": 2.825985332240095,
+          "ppl": 7.090981499776187,
+          "geo_mean_prob": 0.14102420095604015
+        },
+        "olmo3_7b__stage1-step1413814": {
+          "nll_nats": 559.5726318359375,
+          "bits": 807.2926609668928,
+          "bpb": 0.8784468563295895,
+          "bpt": 2.306550459905408,
+          "ppl": 4.946988205659169,
+          "geo_mean_prob": 0.20214319469289163
+        },
+        "olmo3_7b__main": {
+          "nll_nats": 625.880615234375,
+          "bits": 902.9548597871662,
+          "bpb": 0.9825406526519763,
+          "bpt": 2.5798710279633323,
+          "ppl": 5.978862480649161,
+          "geo_mean_prob": 0.16725589578896352
+        },
+        "olmo2_7b__main": {
+          "nll_nats": 632.5694580078125,
+          "bits": 912.6048200856906,
+          "bpb": 0.993041153520882,
+          "bpt": 2.607442343101973,
+          "ppl": 6.094223215304182,
+          "geo_mean_prob": 0.16408982156884894
+        },
+        "olmo2_32b__main": {
+          "nll_nats": 577.9866333007812,
+          "bits": 833.858449563145,
+          "bpb": 0.9073541344539118,
+          "bpt": 2.3824527130375572,
+          "ppl": 5.214224547559887,
+          "geo_mean_prob": 0.19178307164925845
+        }
+      }
+    }
+  ],
   "scores_by_checkpoint": {
     "olmo2_1b__stage1-step0-tokens0B": {
       "regf_ev": {

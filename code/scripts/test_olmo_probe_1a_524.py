@@ -156,6 +156,19 @@ class TestOlmoProbe1A524(unittest.TestCase):
                 self.assertTrue(math.isclose(got_s["ppl"], ref_s["ppl"], rel_tol=1e-12, abs_tol=0))
                 self.assertTrue(math.isclose(got_s["geo_mean_prob"], ref_s["geo_mean_prob"], rel_tol=1e-12, abs_tol=0))
 
+        self.assertEqual(len(how["samples"]), 4)
+        snap_keys = [s["key"] for s in how["snapshots"]]
+        for got_sample, ref_sample in zip(how["samples"], worked["sample_texts"], strict=True):
+            self.assertEqual(got_sample["id"], ref_sample["id"])
+            self.assertEqual(got_sample["utf8_bytes"], ref_sample["utf8_bytes"])
+            self.assertEqual(got_sample["n_tokens"], ref_sample["n_tokens"])
+            for piece in got_sample["first_block_pieces"]:
+                self.assertEqual("".join(piece["hex"]), piece["text"].encode("utf-8").hex().upper())
+            for got_s, key in zip(got_sample["scores"], snap_keys, strict=True):
+                ref_s = ref_sample["scores"][key]
+                self.assertTrue(math.isclose(got_s["bpb"], ref_s["bpb"], rel_tol=0, abs_tol=1e-12))
+                self.assertTrue(math.isclose(got_s["ppl"], ref_s["ppl"], rel_tol=1e-12, abs_tol=0))
+
     def test_echarts_and_no_banned_libraries(self) -> None:
         self.assertIn("echarts@6.1.0", self.index_html)
         self.assertIn("echarts@6.1.0", self.storyboard_html)

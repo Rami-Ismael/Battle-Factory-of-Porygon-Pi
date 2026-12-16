@@ -90,6 +90,7 @@ def worked_example(worked, cks):
         assert "".join(t["text"] for t in pieces) == paste["first_block_text"] == paste["text"][:len(paste["first_block_text"])]
         assert sum(t["bytes"] for t in pieces) == paste["first_block_bytes"] and len(pieces) == paste["first_block_tokens"]
         assert all(len(t["text"].encode("utf-8")) == t["bytes"] for t in pieces)
+        assert all(t["text"].encode("utf-8").hex().upper() == "".join(t["hex"]) for t in pieces)
     snaps = []
     for key, label, phrase in HOW_SNAPSHOTS:
         ck = by_key[key]
@@ -108,7 +109,42 @@ def worked_example(worked, cks):
     pastes = {k: {f: worked["pastes"][k][f] for f in fields} for k in corpus_ids}
     return {"source": WORKED_REL, "tokenizer": worked["tokenizer_repo"], "eos": worked["eos_token"],
             "eos_id": worked["eos_token_id"], "vocab": worked["vocab_size"], "pastes": pastes, "snapshots": snaps,
-            "default": HOW_DEFAULT, "corpus_bytes": {k: cks[0]["c"][k]["bytes"] for k in corpus_ids}}
+            "default": HOW_DEFAULT, "corpus_bytes": {k: cks[0]["c"][k]["bytes"] for k in corpus_ids},
+            "samples": sample_texts(worked, corpus_ids)}
+
+
+def sample_texts(worked, corpus_ids):
+    """The real-text comparison strip: four measured pastes, their exact first-block tokens and bytes, six snapshots' scores."""
+    keys = [key for key, _label, _phrase in HOW_SNAPSHOTS]
+    out = []
+    for s in worked["sample_texts"]:
+        assert s["corpus"] in corpus_ids
+        text, pieces = s["text"], s["first_block_pieces"]
+        assert len(text.encode("utf-8")) == s["utf8_bytes"]
+        assert "".join(t["text"] for t in pieces) == s["first_block_text"] == text.split("\n\n")[0]
+        assert sum(t["bytes"] for t in pieces) == s["first_block_bytes"] == len(s["first_block_text"].encode("utf-8"))
+        assert len(pieces) == s["first_block_tokens"]
+        assert all(len(t["text"].encode("utf-8")) == t["bytes"] == len(t["hex"]) for t in pieces)
+        assert all(t["text"].encode("utf-8").hex().upper() == "".join(t["hex"]) for t in pieces)
+        for key in keys:
+            r = s["scores"][key]
+            assert math.isclose(r["bits"], r["nll_nats"] / math.log(2), rel_tol=1e-9)
+            assert math.isclose(r["bpb"], r["bits"] / s["utf8_bytes"], rel_tol=1e-9)
+            assert math.isclose(r["bpt"], r["bits"] / s["n_tokens"], rel_tol=1e-9)
+            assert math.isclose(r["ppl"], 2 ** r["bpt"], rel_tol=1e-9)
+            assert math.isclose(r["geo_mean_prob"], 1 / r["ppl"], rel_tol=1e-9)
+        featured = worked["pastes"][s["corpus"]]
+        if featured["id"] == s["id"]:  # the same paste the inspector shows must carry the same text and the same scores
+            assert featured["text"] == text and featured["n_tokens"] == s["n_tokens"]
+            for key in keys:
+                assert worked["scores_by_checkpoint"][key][s["corpus"]] == s["scores"][key]
+        species = [block.split("\n")[0].split(" @ ")[0] for block in text.split("\n\n")]
+        out.append({"id": s["id"], "corpus": s["corpus"], "slug": s["slug"], "label": s["label"], "note": s["note"],
+                    "text": text, "utf8_bytes": s["utf8_bytes"], "n_tokens": s["n_tokens"],
+                    "first_block_bytes": s["first_block_bytes"], "first_block_tokens": s["first_block_tokens"],
+                    "first_block_pieces": pieces, "species": species, "scores": [s["scores"][key] for key in keys]})
+    assert len(out) == 4 and len({x["id"] for x in out}) == 4
+    return out
 
 
 def main():
