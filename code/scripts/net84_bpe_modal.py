@@ -76,6 +76,8 @@ PACKAGES = (
     'transformers==4.57.3',
     'tokenizers>=0.21,<0.23',
     'pydantic>=2.0',
+    'jaxtyping>=0.3.11',
+    'beartype>=0.23',
     'wandb==0.19.11',
 )
 

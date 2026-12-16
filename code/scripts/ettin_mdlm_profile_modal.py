@@ -92,6 +92,8 @@ PACKAGES: tuple[str, ...] = (
     'transformers==5.27.0',
     'tokenizers>=0.23.1,<0.24.0',
     'pydantic>=2.0',
+    'jaxtyping>=0.3.11',
+    'beartype>=0.23',
     'wandb==0.19.11',
 )
 

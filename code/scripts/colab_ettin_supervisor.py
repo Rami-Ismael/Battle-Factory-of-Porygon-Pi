@@ -395,14 +395,18 @@ def _ensure_remote_setup(
     log(f'Uploading bundle {bundle_local.name} and setting up Colab VM ({gpu_name})...')
     vm.upload(bundle_local, f'/content/{bundle_local.name}')
     setup_py = f"""
-import importlib.metadata, shutil, subprocess, sys, tarfile, torch
+import importlib.metadata, importlib.util, shutil, subprocess, sys, tarfile, torch
 from pathlib import Path
 assert torch.cuda.is_available() and torch.cuda.is_bf16_supported()
 if shutil.which('node') is None:
     subprocess.check_call(['apt-get', '-qq', 'update'])
     subprocess.check_call(['apt-get', '-qq', 'install', '-y', 'nodejs'])
-if importlib.metadata.version('transformers') != '5.27.0':
-    subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'transformers==5.27.0', 'wandb'])
+if (
+    importlib.metadata.version('transformers') != '5.27.0'
+    or importlib.util.find_spec('jaxtyping') is None
+    or importlib.util.find_spec('beartype') is None
+):
+    subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'transformers==5.27.0', 'jaxtyping>=0.3.11', 'beartype>=0.23', 'wandb'])
 WORK = Path('/content/ettin_work')
 if WORK.exists():
     shutil.rmtree(WORK)

@@ -15,8 +15,6 @@ Sampling invariants (`code/docs/ettin-encoder-diffusion.md`):
   - Logs `[PAD]` commit rank vs. slot offset, mid-slot `[PAD]` rate (`[content][PAD][content]`),
     generated species/move name lengths vs. training data, and all 17 `inplace_prompt_grid.RULES`.
 """
-from __future__ import annotations
-
 import contextlib
 import hashlib
 import math

@@ -4,8 +4,6 @@ Owns global-step noise drawing inside `EttinMdlmObjective.accumulate_step`, maki
 structurally impossible to bypass mixed-granularity semantic-field / whole-Pokémon masking
 (`mask_mix`) while preserving exact gradient invariance across `micro_batch` divisors.
 """
-from __future__ import annotations
-
 import contextlib
 import hashlib
 import math
@@ -15,7 +13,7 @@ from collections import OrderedDict
 from collections.abc import Sequence
 from pydantic import BaseModel, ConfigDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
 import torch
@@ -240,8 +238,8 @@ class _StepNoiseDraw(BaseModel):
     t: torch.Tensor
     u: torch.Tensor
 
-    def slice(self, start: int, end: int) -> _StepNoiseDraw:
-        return _StepNoiseDraw(t=self.t[start:end], u=self.u[start:end])
+    def slice(self, start: int, end: int) -> Self:
+        return type(self)(t=self.t[start:end], u=self.u[start:end])
 
 
 def validate_mask_mix(mask_mix: Sequence[float]) -> tuple[float, float, float]:
@@ -1043,7 +1041,7 @@ class LossAccumulator:
             self._dev_tbf_ce = self._accum_tensor(self._dev_tbf_ce, out.t_band_field_ce)
             self._dev_tbf_counts = self._accum_tensor(self._dev_tbf_counts, out.t_band_field_counts)
 
-    def add_accumulator(self, other: LossAccumulator) -> None:
+    def add_accumulator(self, other: Self) -> None:
         """Merge `other` into `self` without triggering host-device syncs on device buffers."""
         self.weighted_nll_sum += other.weighted_nll_sum
         self._eligible_count += other._eligible_count
