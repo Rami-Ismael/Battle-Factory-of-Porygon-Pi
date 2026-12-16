@@ -175,6 +175,7 @@ impl Mon {
         !self.has_type(TYPE_FLYING) && self.ability != Ability::Levitate
     }
 
+    #[inline]
     pub fn clear_on_switch_out(&mut self) {
         self.boosts = [0; 6];
         self.volatiles = 0;
@@ -248,16 +249,29 @@ impl Side {
         self.active[0] == idx as i8 || self.active[1] == idx as i8
     }
 
+    #[inline]
     pub fn bench_alive(&self) -> ([u8; 4], usize) {
         let mut out = [0u8; 4];
         let mut n = 0;
-        for i in 0..self.mon_count as usize {
+        let len = (self.mon_count as usize).min(4);
+        for i in 0..len {
             if !self.is_active_idx(i) && self.mons[i].alive() {
                 out[n] = i as u8;
                 n += 1;
             }
         }
         (out, n)
+    }
+
+    #[inline]
+    pub fn has_bench_alive(&self) -> bool {
+        let len = (self.mon_count as usize).min(4);
+        for i in 0..len {
+            if !self.is_active_idx(i) && self.mons[i].alive() {
+                return true;
+            }
+        }
+        false
     }
 }
 

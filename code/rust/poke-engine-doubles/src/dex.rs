@@ -695,6 +695,12 @@ pub struct MoveData {
     /// targeting (redirection, Helping Hand, field and side setters, Substitute, self-heal, charge
     /// moves) can apply, so that whole block is skipped. Set once at dex load.
     pub has_pre_effect: bool,
+    /// True if `effective_move_type` can return a type other than `move_type`. Set once at dex load.
+    pub has_dynamic_type: bool,
+    /// True for Protect / Endure / Wide Guard / Quick Guard (stall-counter moves). Set once at dex load.
+    pub is_stall_move: bool,
+    /// True if the move itself has post-hit effects (Tera Blast, drain, recoil, self-boost, pivot).
+    pub has_post_effect: bool,
 }
 
 pub const STATUS_NONE: u8 = 0;
@@ -1104,6 +1110,9 @@ impl Dex {
             is_ivy_cudgel: false,
             is_grassy_glide: false,
             has_pre_effect: false,
+            has_dynamic_type: false,
+            is_stall_move: false,
+            has_post_effect: false,
         });
 
         let mut mv_keys: Vec<String> = raw.moves.keys().cloned().collect();
@@ -1316,6 +1325,9 @@ impl Dex {
                 is_ivy_cudgel: k == "ivycudgel",
                 is_grassy_glide: k == "grassyglide",
                 has_pre_effect: false,
+                has_dynamic_type: false,
+                is_stall_move: false,
+                has_post_effect: false,
             });
             move_by_id.insert(k, idx);
         }
@@ -1331,6 +1343,19 @@ impl Dex {
                 || (m.volatile == VOL_SUBSTITUTE && m.category == Category::Status)
                 || (m.heal_num > 0 && m.target == TargetKind::SelfTarget)
                 || matches!(m.id.as_str(), "solarbeam" | "solarblade" | "electroshot" | "meteorbeam");
+            m.has_dynamic_type = m.is_tera_blast
+                || m.is_ivy_cudgel
+                || m.tag == MoveTag::WeatherBall
+                || m.move_type == TYPE_NORMAL;
+            m.is_stall_move = m.is_protect
+                || m.volatile == VOL_ENDURE
+                || m.is_wide_guard
+                || m.is_quick_guard;
+            m.has_post_effect = m.is_tera_blast
+                || m.drain_num > 0
+                || m.recoil_num > 0
+                || m.has_self_boost
+                || m.self_switch;
         }
 
         let mut mega_stones = HashMap::default();

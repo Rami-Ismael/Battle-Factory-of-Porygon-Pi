@@ -1534,4 +1534,75 @@ mod tests {
             assert_eq!(total, 2_000, "{mode:?}: every iteration visits root slot 0 once");
         }
     }
+
+    #[test]
+    fn scratch_reuse_is_deterministic_across_slot_and_joint_searches() {
+        let (st, mb, req) = recorded_search();
+        let opts = recorded_options(&req);
+        // Run a large search first, then repeat a smaller search to verify scratch reset leaves no stale state.
+        let _warm = run_search(&st, &mb, SearchMode::FoulPlayDet, 1000, 10_000, req.seed + 1, Some(opts.clone()), false, false);
+        let s1 = run_search(&st, &mb, SearchMode::FoulPlayDet, 1000, 3_000, req.seed, Some(opts.clone()), false, false);
+        let s2 = run_search(&st, &mb, SearchMode::FoulPlayDet, 1000, 3_000, req.seed, Some(opts.clone()), false, false);
+        assert_eq!((&s1.choice, visit_counts(&s1)), (&s2.choice, visit_counts(&s2)));
+
+        let _jwarm = run_search(&st, &mb, SearchMode::FoulPlayJoint, 1000, 2_000, req.seed + 1, Some(opts.clone()), false, false);
+        let j1 = run_search(&st, &mb, SearchMode::FoulPlayJoint, 1000, 1_000, req.seed, Some(opts.clone()), false, false);
+        let j2 = run_search(&st, &mb, SearchMode::FoulPlayJoint, 1000, 1_000, req.seed, Some(opts.clone()), false, false);
+        assert_eq!(j1.choice, j2.choice);
+        assert_eq!(j1.iterations, 1_000);
+        assert_eq!(j1.joint_shares.len(), j2.joint_shares.len());
+        for (a, b) in j1.joint_shares.iter().zip(j2.joint_shares.iter()) {
+            assert_eq!((&a.0, a.2, a.3.to_bits()), (&b.0, b.2, b.3.to_bits()));
+        }
+    }
+
+    #[test]
+    fn end_of_turn_orders_yawn_orbs_and_perish_song_consistently() {
+        let rf = load_regf_dex();
+
+        // Slot (0, 0): Yawn expiring + Flame Orb -> Yawn must put it to sleep before Flame Orb triggers.
+        let mut yawn_orb = make_mon(&rf, "snorlax", &["protect"], "Normal", "other", "flameorb");
+        yawn_orb.volatiles = V_YAWN;
+        yawn_orb.yawn_turns = 1;
+
+        // Slot (0, 1): Perish Song expiring + Flame Orb + Speed Boost -> Flame Orb must trigger before
+        // Perish Song faints the Pokémon, and Perish Song must skip Speed Boost.
+        let mut perish_orb = make_mon(&rf, "snorlax", &["protect"], "Normal", "speedboost", "flameorb");
+        perish_orb.volatiles = V_PERISH;
+        perish_orb.perish_turns = 1;
+
+        // Slot (1, 0): Surviving Pokémon with Taunt expiring and Encore ticking down.
+        let mut taunt_encore = make_mon(&rf, "snorlax", &["protect"], "Normal", "other", "");
+        taunt_encore.volatiles = V_TAUNT | V_ENCORE;
+        taunt_encore.taunt_turns = 1;
+        taunt_encore.encore_turns = 2;
+
+        // Slot (1, 1): Surviving Speed Boost Pokémon with Perish Song ticking down.
+        let mut perish_survive = make_mon(&rf, "snorlax", &["protect"], "Normal", "speedboost", "");
+        perish_survive.volatiles = V_PERISH;
+        perish_survive.perish_turns = 2;
+
+        let mut st = two_mon_state(yawn_orb, perish_orb, taunt_encore, perish_survive);
+        let mut rng = Rng::new(7);
+        step(&mut st, &rf, [[SlotAction::Pass; 2]; 2], &mut rng);
+
+        let m00 = &st.sides[0].mons[0];
+        assert_eq!(m00.status, STATUS_SLP, "Yawn must resolve before Flame Orb");
+        assert_eq!(m00.volatiles & V_YAWN, 0);
+
+        let m01 = &st.sides[0].mons[1];
+        assert!(m01.fainted && m01.hp == 0, "Perish Song at 1 turn left must faint the Pokémon");
+        assert_eq!(m01.status, STATUS_BRN, "Flame Orb must activate before Perish Song faints the Pokémon");
+        assert_eq!(m01.boosts[4], 0, "Perish Song faint must skip Speed Boost");
+
+        let m10 = &st.sides[1].mons[0];
+        assert_eq!(m10.volatiles & V_TAUNT, 0, "Taunt at 1 turn left must clear");
+        assert_ne!(m10.volatiles & V_ENCORE, 0, "Encore at 2 turns left must remain active");
+        assert_eq!(m10.encore_turns, 1);
+
+        let m11 = &st.sides[1].mons[1];
+        assert!(m11.alive());
+        assert_eq!(m11.perish_turns, 1);
+        assert_eq!(m11.boosts[4], 1, "surviving Speed Boost Pokémon must still gain +1 Speed");
+    }
 }

@@ -111,9 +111,27 @@ pub fn parse_slot_action(s: &str) -> SlotAction {
     SlotAction::Pass
 }
 
+const BOOST_MULT: [f32; 13] = [
+    2.0 / 8.0,
+    2.0 / 7.0,
+    2.0 / 6.0,
+    2.0 / 5.0,
+    2.0 / 4.0,
+    2.0 / 3.0,
+    1.0,
+    3.0 / 2.0,
+    4.0 / 2.0,
+    5.0 / 2.0,
+    6.0 / 2.0,
+    7.0 / 2.0,
+    8.0 / 2.0,
+];
+
 #[inline]
 pub fn boost_mult(b: i8) -> f32 {
-    if b >= 0 {
+    if (-6..=6).contains(&b) {
+        BOOST_MULT[(b + 6) as usize]
+    } else if b >= 0 {
         (2 + b as i32) as f32 / 2.0
     } else {
         2.0 / (2 - b as i32) as f32
@@ -122,8 +140,20 @@ pub fn boost_mult(b: i8) -> f32 {
 
 #[inline]
 pub fn effective_speed(state: &BattleState, side_idx: usize, mon: &Mon) -> u32 {
+    if mon.boosts[4] == 0
+        && state.sides[side_idx].tailwind == 0
+        && mon.status == STATUS_NONE
+        && !matches!(mon.item, Item::ChoiceScarf | Item::IronBall)
+        && (mon.volatiles & V_PROTO_SPE) == 0
+        && state.weather == WEATHER_NONE
+        && state.terrain != TERRAIN_ELECTRIC
+    {
+        return (mon.stats[5] as u32).max(1);
+    }
     let mut spe = mon.stats[5] as f32;
-    spe *= boost_mult(mon.boosts[4]);
+    if mon.boosts[4] != 0 {
+        spe *= boost_mult(mon.boosts[4]);
+    }
     if state.sides[side_idx].tailwind > 0 {
         spe *= 2.0;
     }
@@ -138,14 +168,16 @@ pub fn effective_speed(state: &BattleState, side_idx: usize, mon: &Mon) -> u32 {
     if (mon.volatiles & V_PROTO_SPE) != 0 {
         spe *= 1.5;
     }
-    match mon.ability {
-        Ability::SwiftSwim if state.weather == WEATHER_RAIN => spe *= 2.0,
-        Ability::Chlorophyll if state.weather == WEATHER_SUN => spe *= 2.0,
-        Ability::SandRush if state.weather == WEATHER_SAND => spe *= 2.0,
-        Ability::SlushRush if state.weather == WEATHER_SNOW => spe *= 2.0,
-        Ability::SurgeSurfer if state.terrain == TERRAIN_ELECTRIC => spe *= 2.0,
-        Ability::QuickFeet if mon.status != STATUS_NONE => spe *= 1.5,
-        _ => {}
+    if state.weather != WEATHER_NONE || state.terrain == TERRAIN_ELECTRIC || mon.status != STATUS_NONE {
+        match mon.ability {
+            Ability::SwiftSwim if state.weather == WEATHER_RAIN => spe *= 2.0,
+            Ability::Chlorophyll if state.weather == WEATHER_SUN => spe *= 2.0,
+            Ability::SandRush if state.weather == WEATHER_SAND => spe *= 2.0,
+            Ability::SlushRush if state.weather == WEATHER_SNOW => spe *= 2.0,
+            Ability::SurgeSurfer if state.terrain == TERRAIN_ELECTRIC => spe *= 2.0,
+            Ability::QuickFeet if mon.status != STATUS_NONE => spe *= 1.5,
+            _ => {}
+        }
     }
     spe.max(1.0) as u32
 }
@@ -271,7 +303,7 @@ pub fn slot_options_emit<S: OptSink>(state: &BattleState, dex: &Dex, side_idx: u
             && me.tera_type != TYPE_NONE;
         let has_locked = (me.volatiles & (V_CHOICELOCK | V_ENCORE)) != 0 && me.locked_move_idx >= 0;
 
-        for i in 0..me.move_count as usize {
+        for i in 0..(me.move_count as usize).min(4) {
             if me.disabled[i] || me.pp[i] == 0 {
                 continue;
             }
@@ -323,28 +355,39 @@ pub fn slot_options_emit<S: OptSink>(state: &BattleState, dex: &Dex, side_idx: u
                     tn = 1;
                 }
             }
-            for k in 0..tn {
-                out.push(slot, SlotAction::Move {
-                    move_idx: i as u8,
-                    target: targets[k],
-                    mega: false,
-                    terastallize: false,
-                });
-                if can_mega {
-                    out.push(slot, SlotAction::Move {
-                        move_idx: i as u8,
-                        target: targets[k],
-                        mega: true,
-                        terastallize: false,
-                    });
-                }
-                if can_tera {
+            if !can_mega && !can_tera {
+                for k in 0..tn {
                     out.push(slot, SlotAction::Move {
                         move_idx: i as u8,
                         target: targets[k],
                         mega: false,
-                        terastallize: true,
+                        terastallize: false,
                     });
+                }
+            } else {
+                for k in 0..tn {
+                    out.push(slot, SlotAction::Move {
+                        move_idx: i as u8,
+                        target: targets[k],
+                        mega: false,
+                        terastallize: false,
+                    });
+                    if can_mega {
+                        out.push(slot, SlotAction::Move {
+                            move_idx: i as u8,
+                            target: targets[k],
+                            mega: true,
+                            terastallize: false,
+                        });
+                    }
+                    if can_tera {
+                        out.push(slot, SlotAction::Move {
+                            move_idx: i as u8,
+                            target: targets[k],
+                            mega: false,
+                            terastallize: true,
+                        });
+                    }
                 }
             }
         }
@@ -492,16 +535,16 @@ pub fn check_field_triggers(state: &mut BattleState) {
 
 pub fn run_switch_in(state: &mut BattleState, dex: &Dex, side_idx: usize, mon_idx: usize) {
     // Entry hazards
-    let gravity = state.gravity > 0;
     let sr = state.sides[side_idx].stealth_rock;
     let spikes = state.sides[side_idx].spikes;
     let tspikes = state.sides[side_idx].toxic_spikes;
     let web = state.sides[side_idx].sticky_web;
-    {
+    if !state.sides[side_idx].mons[mon_idx].alive() {
+        return;
+    }
+    if sr || spikes != 0 || tspikes != 0 || web {
+        let gravity = state.gravity > 0;
         let mon = &mut state.sides[side_idx].mons[mon_idx];
-        if !mon.alive() {
-            return;
-        }
         if mon.item != Item::HeavyDutyBoots && mon.ability != Ability::MagicGuard {
             if sr {
                 let eff = TYPE_CHART[TYPE_ROCK as usize][mon.types[0] as usize]
@@ -618,7 +661,9 @@ pub fn run_switch_in(state: &mut BattleState, dex: &Dex, side_idx: usize, mon_id
         _ => {}
     }
     if dex.format.is_champions {
-        check_proto_quark(state, side_idx, mon_idx);
+        if matches!(ab, Ability::Protosynthesis | Ability::QuarkDrive) {
+            check_proto_quark(state, side_idx, mon_idx);
+        }
     } else {
         check_field_triggers(state);
     }
@@ -761,11 +806,13 @@ fn ruin_mask(state: &BattleState) -> u8 {
     mask
 }
 
+#[inline]
 fn ally_has_ability(state: &BattleState, side_idx: usize, slot: usize, ab: Ability) -> bool {
     let idx = state.sides[side_idx].active[1 - slot];
     idx >= 0 && state.sides[side_idx].mons[idx as usize].alive() && state.sides[side_idx].mons[idx as usize].ability == ab
 }
 
+#[inline]
 fn check_berries(mon: &mut Mon) {
     if !mon.alive() {
         return;
@@ -837,7 +884,11 @@ fn try_inflict_status(
     true
 }
 
+#[inline]
 fn effective_move_type(dex: &Dex, state: &BattleState, atk: &Mon, mv: &MoveData) -> u8 {
+    if !mv.has_dynamic_type {
+        return mv.move_type;
+    }
     if mv.is_tera_blast && atk.terastallized && atk.tera_type != TYPE_NONE {
         return atk.tera_type;
     }
@@ -873,6 +924,25 @@ fn effective_move_type(dex: &Dex, state: &BattleState, atk: &Mon, mv: &MoveData)
     }
     mv.move_type
 }
+
+const DAMAGE_ROLLS: [f32; 16] = [
+    85.0 / 100.0,
+    86.0 / 100.0,
+    87.0 / 100.0,
+    88.0 / 100.0,
+    89.0 / 100.0,
+    90.0 / 100.0,
+    91.0 / 100.0,
+    92.0 / 100.0,
+    93.0 / 100.0,
+    94.0 / 100.0,
+    95.0 / 100.0,
+    96.0 / 100.0,
+    97.0 / 100.0,
+    98.0 / 100.0,
+    99.0 / 100.0,
+    1.0,
+];
 
 pub fn compute_damage(
     state: &BattleState,
@@ -982,45 +1052,50 @@ pub fn compute_damage(
         };
 
     // Base power modifiers
-    if atk.ability == Ability::Technician && bp <= 60.0 { bp *= 1.5; }
-    if atk.ability == Ability::ToughClaws && (mv.flags & FLAG_CONTACT) != 0 { bp *= 1.3; }
-    if atk.ability == Ability::StrongJaw && (mv.flags & FLAG_BITE) != 0 { bp *= 1.5; }
-    if atk.ability == Ability::MegaLauncher && (mv.flags & FLAG_PULSE) != 0 { bp *= 1.5; }
-    if atk.ability == Ability::Sharpness && (mv.flags & FLAG_SLICING) != 0 { bp *= 1.5; }
-    if atk.ability == Ability::SheerForce && mv.secondary.is_some() { bp *= 1.3; }
-    if dex.format.is_champions {
-        if atk.ability == Ability::Overgrow && mtype == TYPE_GRASS && atk.hp * 3 <= atk.max_hp { bp *= 1.5; }
-        if atk.ability == Ability::Blaze && mtype == TYPE_FIRE && atk.hp * 3 <= atk.max_hp { bp *= 1.5; }
-        if atk.ability == Ability::Torrent && mtype == TYPE_WATER && atk.hp * 3 <= atk.max_hp { bp *= 1.5; }
-        if atk.ability == Ability::Swarm && mtype == TYPE_BUG && atk.hp * 3 <= atk.max_hp { bp *= 1.5; }
-    }
-    if atk.ability == Ability::SupremeOverlord {
-        let fainted = (0..state.sides[atk_side].mon_count as usize)
-            .filter(|&i| !state.sides[atk_side].mons[i].alive())
-            .count()
-            .min(5);
-        bp *= 1.0 + 0.1 * (fainted as f32);
+    match atk.ability {
+        Ability::Technician if bp <= 60.0 => bp *= 1.5,
+        Ability::ToughClaws if (mv.flags & FLAG_CONTACT) != 0 => bp *= 1.3,
+        Ability::StrongJaw if (mv.flags & FLAG_BITE) != 0 => bp *= 1.5,
+        Ability::MegaLauncher if (mv.flags & FLAG_PULSE) != 0 => bp *= 1.5,
+        Ability::Sharpness if (mv.flags & FLAG_SLICING) != 0 => bp *= 1.5,
+        Ability::SheerForce if mv.secondary.is_some() => bp *= 1.3,
+        Ability::Overgrow if dex.format.is_champions && mtype == TYPE_GRASS && atk.hp * 3 <= atk.max_hp => bp *= 1.5,
+        Ability::Blaze if dex.format.is_champions && mtype == TYPE_FIRE && atk.hp * 3 <= atk.max_hp => bp *= 1.5,
+        Ability::Torrent if dex.format.is_champions && mtype == TYPE_WATER && atk.hp * 3 <= atk.max_hp => bp *= 1.5,
+        Ability::Swarm if dex.format.is_champions && mtype == TYPE_BUG && atk.hp * 3 <= atk.max_hp => bp *= 1.5,
+        Ability::SupremeOverlord => {
+            let fainted = (0..state.sides[atk_side].mon_count as usize)
+                .filter(|&i| !state.sides[atk_side].mons[i].alive())
+                .count()
+                .min(5);
+            bp *= 1.0 + 0.1 * (fainted as f32);
+        }
+        _ => {}
     }
     if (atk.volatiles & V_HELPING_HAND) != 0 { bp *= 1.5; }
-    if atk.item == Item::OgerponMask { bp *= 1.2; }
-    if let Item::TypeBoost(t) = atk.item {
-        if t == mtype { bp *= 1.2; }
+    match atk.item {
+        Item::OgerponMask => bp *= 1.2,
+        Item::TypeBoost(t) if t == mtype => bp *= 1.2,
+        Item::MuscleBand if is_phys => bp *= 1.1,
+        Item::WiseGlasses if !is_phys => bp *= 1.1,
+        _ => {}
     }
-    if atk.item == Item::MuscleBand && is_phys { bp *= 1.1; }
-    if atk.item == Item::WiseGlasses && !is_phys { bp *= 1.1; }
 
     // Terrain BP boost
-    if atk.is_grounded(state.gravity > 0) {
-        match state.terrain {
-            TERRAIN_ELECTRIC if mtype == TYPE_ELECTRIC => bp *= 1.3,
-            TERRAIN_GRASSY if mtype == TYPE_GRASS => bp *= 1.3,
-            TERRAIN_PSYCHIC if mtype == TYPE_PSYCHIC => bp *= 1.3,
-            _ => {}
+    if state.terrain != TERRAIN_NONE {
+        let gravity = state.gravity > 0;
+        if atk.is_grounded(gravity) {
+            match state.terrain {
+                TERRAIN_ELECTRIC if mtype == TYPE_ELECTRIC => bp *= 1.3,
+                TERRAIN_GRASSY if mtype == TYPE_GRASS => bp *= 1.3,
+                TERRAIN_PSYCHIC if mtype == TYPE_PSYCHIC => bp *= 1.3,
+                _ => {}
+            }
         }
-    }
-    if def.is_grounded(state.gravity > 0) {
-        if state.terrain == TERRAIN_MISTY && mtype == TYPE_DRAGON { bp *= 0.5; }
-        if state.terrain == TERRAIN_GRASSY && matches!(mv.tag, MoveTag::Earthquake | MoveTag::Bulldoze) { bp *= 0.5; }
+        if def.is_grounded(gravity) {
+            if state.terrain == TERRAIN_MISTY && mtype == TYPE_DRAGON { bp *= 0.5; }
+            if state.terrain == TERRAIN_GRASSY && matches!(mv.tag, MoveTag::Earthquake | MoveTag::Bulldoze) { bp *= 0.5; }
+        }
     }
 
     // Gen 9 Terastallization 60 BP floor for matching Tera-type single-hit non-priority moves
@@ -1048,26 +1123,35 @@ pub fn compute_damage(
 
     let a_boost = atk.boosts[off_idx - 1];
     let d_boost = def.boosts[def_idx - 1];
-    if def.ability != Ability::Unaware || ignore_ab {
+    if a_boost != 0 && (def.ability != Ability::Unaware || ignore_ab) {
         let ab = if crit && a_boost < 0 { 0 } else { a_boost };
-        a_stat *= boost_mult(ab);
+        if ab != 0 {
+            a_stat *= boost_mult(ab);
+        }
     }
-    if atk.ability != Ability::Unaware && !mv.ignore_defensive {
+    if d_boost != 0 && atk.ability != Ability::Unaware && !mv.ignore_defensive {
         let db = if crit && d_boost > 0 { 0 } else { d_boost };
-        d_stat *= boost_mult(db);
+        if db != 0 {
+            d_stat *= boost_mult(db);
+        }
     }
 
     let ruin = ruin_mask(state);
     if is_phys {
-        if matches!(atk.ability, Ability::HugePower | Ability::PurePower) { a_stat *= 2.0; }
-        if atk.ability == Ability::Hustle { a_stat *= 1.5; }
-        if atk.ability == Ability::Guts && atk.status != STATUS_NONE { a_stat *= 1.5; }
-        if atk.ability == Ability::ToxicBoost && matches!(atk.status, STATUS_PSN | STATUS_TOX) { a_stat *= 1.5; }
-        if atk.ability == Ability::OrichalcumPulse && state.weather == WEATHER_SUN { a_stat *= 1.3333; }
+        match atk.ability {
+            Ability::HugePower | Ability::PurePower => a_stat *= 2.0,
+            Ability::Hustle => a_stat *= 1.5,
+            Ability::Guts if atk.status != STATUS_NONE => a_stat *= 1.5,
+            Ability::ToxicBoost if matches!(atk.status, STATUS_PSN | STATUS_TOX) => a_stat *= 1.5,
+            Ability::OrichalcumPulse if state.weather == WEATHER_SUN => a_stat *= 1.3333,
+            _ => {}
+        }
         if atk.item == Item::ChoiceBand { a_stat *= 1.5; }
         if (atk.volatiles & V_PROTO_ATK) != 0 { a_stat *= 1.3; }
-        if (ruin & RUIN_TABLETS) != 0 && atk.ability != Ability::TabletsOfRuin { a_stat *= 0.75; }
-        if (ruin & RUIN_SWORD) != 0 && def.ability != Ability::SwordOfRuin { d_stat *= 0.75; }
+        if ruin != 0 {
+            if (ruin & RUIN_TABLETS) != 0 && atk.ability != Ability::TabletsOfRuin { a_stat *= 0.75; }
+            if (ruin & RUIN_SWORD) != 0 && def.ability != Ability::SwordOfRuin { d_stat *= 0.75; }
+        }
         if def.ability == Ability::MarvelScale && def.status != STATUS_NONE && !ignore_ab { d_stat *= 1.5; }
         if state.weather == WEATHER_SNOW && def.has_type(TYPE_ICE) { d_stat *= 1.5; }
         if (def.volatiles & V_PROTO_DEF) != 0 { d_stat *= 1.3; }
@@ -1075,45 +1159,57 @@ pub fn compute_damage(
         if atk.ability == Ability::HadronEngine && state.terrain == TERRAIN_ELECTRIC { a_stat *= 1.3333; }
         if atk.item == Item::ChoiceSpecs { a_stat *= 1.5; }
         if (atk.volatiles & V_PROTO_SPA) != 0 { a_stat *= 1.3; }
-        if (ruin & RUIN_VESSEL) != 0 && atk.ability != Ability::VesselOfRuin { a_stat *= 0.75; }
-        if (ruin & RUIN_BEADS) != 0 && def.ability != Ability::BeadsOfRuin { d_stat *= 0.75; }
+        if ruin != 0 {
+            if (ruin & RUIN_VESSEL) != 0 && atk.ability != Ability::VesselOfRuin { a_stat *= 0.75; }
+            if (ruin & RUIN_BEADS) != 0 && def.ability != Ability::BeadsOfRuin { d_stat *= 0.75; }
+        }
         if def.item == Item::AssaultVest { d_stat *= 1.5; }
         if state.weather == WEATHER_SAND && def.has_type(TYPE_ROCK) { d_stat *= 1.5; }
         if (def.volatiles & V_PROTO_SPD) != 0 { d_stat *= 1.3; }
     }
     if !dex.format.is_champions {
         // Showdown onModifyAtk / onModifySpA abilities (applied to attacking stat after Tera 60 BP floor)
-        if atk.ability == Ability::Overgrow && mtype == TYPE_GRASS && atk.hp * 3 <= atk.max_hp { a_stat *= 1.5; }
-        if atk.ability == Ability::Blaze && mtype == TYPE_FIRE && atk.hp * 3 <= atk.max_hp { a_stat *= 1.5; }
-        if atk.ability == Ability::Torrent && mtype == TYPE_WATER && atk.hp * 3 <= atk.max_hp { a_stat *= 1.5; }
-        if atk.ability == Ability::Swarm && mtype == TYPE_BUG && atk.hp * 3 <= atk.max_hp { a_stat *= 1.5; }
-        if atk.ability == Ability::DragonsMaw && mtype == TYPE_DRAGON { a_stat *= 1.5; }
-        if atk.ability == Ability::Transistor && mtype == TYPE_ELECTRIC { a_stat *= 1.3; }
-        if atk.ability == Ability::RockyPayload && mtype == TYPE_ROCK { a_stat *= 1.5; }
-        if atk.ability == Ability::Steelworker && mtype == TYPE_STEEL { a_stat *= 1.5; }
-        if atk.ability == Ability::WaterBubble && mtype == TYPE_WATER { a_stat *= 2.0; }
+        match atk.ability {
+            Ability::Overgrow if mtype == TYPE_GRASS && atk.hp * 3 <= atk.max_hp => a_stat *= 1.5,
+            Ability::Blaze if mtype == TYPE_FIRE && atk.hp * 3 <= atk.max_hp => a_stat *= 1.5,
+            Ability::Torrent if mtype == TYPE_WATER && atk.hp * 3 <= atk.max_hp => a_stat *= 1.5,
+            Ability::Swarm if mtype == TYPE_BUG && atk.hp * 3 <= atk.max_hp => a_stat *= 1.5,
+            Ability::DragonsMaw if mtype == TYPE_DRAGON => a_stat *= 1.5,
+            Ability::Transistor if mtype == TYPE_ELECTRIC => a_stat *= 1.3,
+            Ability::RockyPayload if mtype == TYPE_ROCK => a_stat *= 1.5,
+            Ability::Steelworker if mtype == TYPE_STEEL => a_stat *= 1.5,
+            Ability::WaterBubble if mtype == TYPE_WATER => a_stat *= 2.0,
+            _ => {}
+        }
     }
     if def.item == Item::Eviolite { d_stat *= 1.5; }
-    if !ignore_ab && def.ability == Ability::ThickFat && (mtype == TYPE_FIRE || mtype == TYPE_ICE) { a_stat *= 0.5; }
-    if !ignore_ab && def.ability == Ability::WaterBubble && mtype == TYPE_FIRE { a_stat *= 0.5; }
-    if !ignore_ab && def.ability == Ability::PurifyingSalt && mtype == TYPE_GHOST { a_stat *= 0.5; }
+    if !ignore_ab {
+        match def.ability {
+            Ability::ThickFat if mtype == TYPE_FIRE || mtype == TYPE_ICE => a_stat *= 0.5,
+            Ability::WaterBubble if mtype == TYPE_FIRE => a_stat *= 0.5,
+            Ability::PurifyingSalt if mtype == TYPE_GHOST => a_stat *= 0.5,
+            _ => {}
+        }
+    }
 
     let mut dmg = ((22.0 * bp * a_stat / d_stat.max(1.0)) / 50.0).floor() + 2.0;
     if spread { dmg *= 0.75; }
     // Weather
-    match state.weather {
-        WEATHER_SUN => {
-            if mtype == TYPE_FIRE { dmg *= 1.5; }
-            else if mtype == TYPE_WATER { dmg *= 0.5; }
+    if state.weather != WEATHER_NONE {
+        match state.weather {
+            WEATHER_SUN => {
+                if mtype == TYPE_FIRE { dmg *= 1.5; }
+                else if mtype == TYPE_WATER { dmg *= 0.5; }
+            }
+            WEATHER_RAIN => {
+                if mtype == TYPE_WATER { dmg *= 1.5; }
+                else if mtype == TYPE_FIRE { dmg *= 0.5; }
+            }
+            _ => {}
         }
-        WEATHER_RAIN => {
-            if mtype == TYPE_WATER { dmg *= 1.5; }
-            else if mtype == TYPE_FIRE { dmg *= 0.5; }
-        }
-        _ => {}
     }
     if crit { dmg *= 1.5; }
-    let roll = (85 + rng.gen_range(16)) as f32 / 100.0;
+    let roll = DAMAGE_ROLLS[rng.gen_range(16)];
     dmg *= roll;
     // STAB (including Gen 9 Terastallization 2.0x / 1.5x and Stellar 2.0x / 1.2x once per type)
     if !atk.terastallized {
@@ -1153,13 +1249,17 @@ pub fn compute_damage(
             dmg *= 2.0 / 3.0;
         }
     }
-    if atk.item == Item::LifeOrb { dmg *= 1.3; }
-    if atk.item == Item::ExpertBelt && eff > 1.0 { dmg *= 1.2; }
-    if !ignore_ab && matches!(def.ability, Ability::Multiscale | Ability::ShadowShield) && def.hp == def.max_hp {
-        dmg *= 0.5;
+    match atk.item {
+        Item::LifeOrb => dmg *= 1.3,
+        Item::ExpertBelt if eff > 1.0 => dmg *= 1.2,
+        _ => {}
     }
-    if !ignore_ab && matches!(def.ability, Ability::Filter | Ability::SolidRock) && eff > 1.0 {
-        dmg *= 0.75;
+    if !ignore_ab {
+        match def.ability {
+            Ability::Multiscale | Ability::ShadowShield if def.hp == def.max_hp => dmg *= 0.5,
+            Ability::Filter | Ability::SolidRock if eff > 1.0 => dmg *= 0.75,
+            _ => {}
+        }
     }
     if ally_has_ability(state, def_side, def_slot, Ability::FriendGuard) {
         dmg *= 0.75;
@@ -1250,19 +1350,21 @@ fn resolve_targets(
                 // Check Follow Me / Rage Powder / Lightning Rod / Storm Drain redirection on foe side
                 let mut redirected = None;
                 let atk_mon = &state.sides[atk_side].mons[state.sides[atk_side].active[atk_slot] as usize];
-                let eff_mtype = effective_move_type(dex, state, atk_mon, mv);
-                let immune_powder = atk_mon.has_type(TYPE_GRASS) || atk_mon.item == Item::SafetyGoggles;
                 for fsl in 0..2 {
                     let fi = state.sides[foe].active[fsl];
                     if fi < 0 || !state.sides[foe].mons[fi as usize].alive() {
                         continue;
                     }
                     let fm = &state.sides[foe].mons[fi as usize];
-                    if (fm.volatiles & V_FOLLOW_ME) != 0
-                        || ((fm.volatiles & V_RAGE_POWDER) != 0 && !immune_powder)
-                        || (eff_mtype == TYPE_ELECTRIC && fm.ability == Ability::LightningRod)
-                        || (eff_mtype == TYPE_WATER && fm.ability == Ability::StormDrain)
-                    {
+                    let hit_redir = (fm.volatiles & V_FOLLOW_ME) != 0
+                        || ((fm.volatiles & V_RAGE_POWDER) != 0
+                            && !atk_mon.has_type(TYPE_GRASS)
+                            && atk_mon.item != Item::SafetyGoggles)
+                        || (fm.ability == Ability::LightningRod
+                            && effective_move_type(dex, state, atk_mon, mv) == TYPE_ELECTRIC)
+                        || (fm.ability == Ability::StormDrain
+                            && effective_move_type(dex, state, atk_mon, mv) == TYPE_WATER);
+                    if hit_redir {
                         redirected = Some(fsl);
                         break;
                     }
@@ -1306,49 +1408,51 @@ fn execute_move(
     // Status / flinch / confusion checks before moving
     {
         let m = &mut state.sides[side_idx].mons[a_idx];
-        if (m.volatiles & V_FLINCH) != 0 {
-            m.volatiles &= !V_FLINCH;
-            m.active_move_actions = m.active_move_actions.saturating_add(1);
-            return;
-        }
-        if m.status == STATUS_SLP {
-            if m.sleep_turns > 0 {
-                m.sleep_turns -= 1;
-            }
-            if m.sleep_turns > 0 {
-                m.active_move_actions = m.active_move_actions.saturating_add(1);
-                return;
-            } else {
-                m.status = STATUS_NONE;
-            }
-        } else if m.status == STATUS_FRZ {
-            if rng.roll_100(dex.format.freeze_thaw_pct) {
-                m.status = STATUS_NONE;
-            } else {
+        if (m.volatiles & (V_FLINCH | V_CONFUSION)) != 0 || m.status != STATUS_NONE {
+            if (m.volatiles & V_FLINCH) != 0 {
+                m.volatiles &= !V_FLINCH;
                 m.active_move_actions = m.active_move_actions.saturating_add(1);
                 return;
             }
-        } else if m.status == STATUS_PAR {
-            if rng.gen_range(dex.format.full_para_denom) == 0 {
-                m.active_move_actions = m.active_move_actions.saturating_add(1);
-                return;
-            }
-        }
-        if (m.volatiles & V_CONFUSION) != 0 {
-            if m.confuse_turns <= 1 {
-                m.volatiles &= !V_CONFUSION;
-                m.confuse_turns = 0;
-            } else {
-                m.confuse_turns -= 1;
-                if rng.gen_range(3) == 0 {
-                    // Self-hit
-                    let dmg = ((22.0 * 40.0 * (m.stats[1] as f32) / (m.stats[2].max(1) as f32)) / 50.0 + 2.0) as u16;
-                    m.hp = m.hp.saturating_sub(dmg);
-                    if m.hp == 0 {
-                        m.fainted = true;
-                    }
+            if m.status == STATUS_SLP {
+                if m.sleep_turns > 0 {
+                    m.sleep_turns -= 1;
+                }
+                if m.sleep_turns > 0 {
                     m.active_move_actions = m.active_move_actions.saturating_add(1);
                     return;
+                } else {
+                    m.status = STATUS_NONE;
+                }
+            } else if m.status == STATUS_FRZ {
+                if rng.roll_100(dex.format.freeze_thaw_pct) {
+                    m.status = STATUS_NONE;
+                } else {
+                    m.active_move_actions = m.active_move_actions.saturating_add(1);
+                    return;
+                }
+            } else if m.status == STATUS_PAR {
+                if rng.gen_range(dex.format.full_para_denom) == 0 {
+                    m.active_move_actions = m.active_move_actions.saturating_add(1);
+                    return;
+                }
+            }
+            if (m.volatiles & V_CONFUSION) != 0 {
+                if m.confuse_turns <= 1 {
+                    m.volatiles &= !V_CONFUSION;
+                    m.confuse_turns = 0;
+                } else {
+                    m.confuse_turns -= 1;
+                    if rng.gen_range(3) == 0 {
+                        // Self-hit
+                        let dmg = ((22.0 * 40.0 * (m.stats[1] as f32) / (m.stats[2].max(1) as f32)) / 50.0 + 2.0) as u16;
+                        m.hp = m.hp.saturating_sub(dmg);
+                        if m.hp == 0 {
+                            m.fainted = true;
+                        }
+                        m.active_move_actions = m.active_move_actions.saturating_add(1);
+                        return;
+                    }
                 }
             }
         }
@@ -1377,7 +1481,7 @@ fn execute_move(
             return;
         }
         // Protect / Endure / Wide Guard / Quick Guard stall check
-        if mv.is_protect || mv.volatile == VOL_ENDURE || mv.is_wide_guard || mv.is_quick_guard {
+        if mv.is_stall_move {
             let denom = 3u32.pow(m.stall_counter.min(4) as u32) as usize;
             if m.stall_counter > 0 && rng.gen_range(denom) != 0 {
                 m.stall_counter = 0;
@@ -1528,11 +1632,25 @@ fn execute_move(
     }
     let spread = matches!(mv.target, TargetKind::AllAdjacentFoes | TargetKind::AllAdjacent) && t_count > 1;
     let atk_ab = state.sides[side_idx].mons[a_idx].ability;
-    let atk_grounded = state.sides[side_idx].mons[a_idx].is_grounded(state.gravity > 0);
-    let eff_priority = mv.priority
-        + if atk_ab == Ability::Prankster && mv.category == Category::Status { 1 } else { 0 }
-        + if atk_ab == Ability::Triage && (mv.flags & FLAG_HEAL) != 0 { 3 } else { 0 }
-        + if !dex.format.is_champions && mv.is_grassy_glide && state.terrain == TERRAIN_GRASSY && atk_grounded { 1 } else { 0 };
+    let eff_priority = if mv.priority > 0
+        || matches!(atk_ab, Ability::Prankster | Ability::Triage)
+        || (!dex.format.is_champions && mv.is_grassy_glide)
+    {
+        mv.priority
+            + if atk_ab == Ability::Prankster && mv.category == Category::Status { 1 } else { 0 }
+            + if atk_ab == Ability::Triage && (mv.flags & FLAG_HEAL) != 0 { 3 } else { 0 }
+            + if !dex.format.is_champions
+                && mv.is_grassy_glide
+                && state.terrain == TERRAIN_GRASSY
+                && state.sides[side_idx].mons[a_idx].is_grounded(state.gravity > 0)
+            {
+                1
+            } else {
+                0
+            }
+    } else {
+        mv.priority
+    };
 
     let mut did_hit_any = false;
     let mut total_dealt = 0u32;
@@ -1842,51 +1960,58 @@ fn execute_move(
     // Drain, recoil, Life Orb, Stellar tracking, Throat Spray, self boosts, self switch
     if did_hit_any && state.sides[side_idx].mons[a_idx].alive() {
         let am = &mut state.sides[side_idx].mons[a_idx];
-        if mv.category != Category::Status
-            && total_dealt > 0
-            && am.terastallized
+        if am.terastallized
             && am.tera_type == TYPE_STELLAR
+            && mv.category != Category::Status
+            && total_dealt > 0
             && used_mtype < 18
         {
             am.stellar_boosted_mask |= 1u32 << used_mtype;
-        }
-        if mv.is_tera_blast && am.terastallized && am.tera_type == TYPE_STELLAR {
-            apply_boost(am, 0, -1, true);
-            apply_boost(am, 2, -1, true);
         }
         if am.item == Item::ThroatSpray && (mv.flags & FLAG_SOUND) != 0 {
             am.item = Item::Consumed;
             apply_boost(am, 2, 1, true);
         }
-        if mv.drain_num > 0 && total_dealt > 0 {
-            let heal = ((total_dealt * mv.drain_num as u32) / mv.drain_den as u32).max(1) as u16;
-            am.hp = (am.hp + heal).min(am.max_hp);
+        if mv.has_post_effect {
+            if mv.is_tera_blast && am.terastallized && am.tera_type == TYPE_STELLAR {
+                apply_boost(am, 0, -1, true);
+                apply_boost(am, 2, -1, true);
+            }
+            if mv.drain_num > 0 && total_dealt > 0 {
+                let heal = ((total_dealt * mv.drain_num as u32) / mv.drain_den as u32).max(1) as u16;
+                am.hp = (am.hp + heal).min(am.max_hp);
+            }
+            if mv.recoil_num > 0 && total_dealt > 0 && am.ability != Ability::MagicGuard {
+                let rec = ((total_dealt * mv.recoil_num as u32) / mv.recoil_den as u32).max(1) as u16;
+                am.hp = am.hp.saturating_sub(rec);
+                if am.hp == 0 { am.fainted = true; }
+            }
         }
-        if mv.recoil_num > 0 && total_dealt > 0 && am.ability != Ability::MagicGuard {
-            let rec = ((total_dealt * mv.recoil_num as u32) / mv.recoil_den as u32).max(1) as u16;
-            am.hp = am.hp.saturating_sub(rec);
-            if am.hp == 0 { am.fainted = true; }
-        }
-        if am.alive() && mv.category != Category::Status && total_dealt > 0
-            && am.item == Item::LifeOrb && am.ability != Ability::MagicGuard
+        if am.item == Item::LifeOrb
+            && am.alive()
+            && mv.category != Category::Status
+            && total_dealt > 0
+            && am.ability != Ability::MagicGuard
             && !(am.ability == Ability::SheerForce && mv.secondary.is_some())
         {
             let lo = (am.max_hp / 10).max(1);
             am.hp = am.hp.saturating_sub(lo);
             if am.hp == 0 { am.fainted = true; }
         }
-        if am.alive() && mv.has_self_boost {
-            for s in 0..6 {
-                if mv.self_boost.vals[s] != 0 {
-                    apply_boost(am, s, mv.self_boost.vals[s], true);
+        if mv.has_post_effect && am.alive() {
+            if mv.has_self_boost {
+                for s in 0..6 {
+                    if mv.self_boost.vals[s] != 0 {
+                        apply_boost(am, s, mv.self_boost.vals[s], true);
+                    }
                 }
             }
-        }
-        // Self-switch (U-turn, Volt Switch, Flip Turn, Parting Shot): pivot to first healthy bench mon
-        if am.alive() && mv.self_switch {
-            let (bench, bn) = state.sides[side_idx].bench_alive();
-            if bn > 0 {
-                do_switch(state, dex, side_idx, slot, bench[0]);
+            // Self-switch (U-turn, Volt Switch, Flip Turn, Parting Shot): pivot to first healthy bench mon
+            if mv.self_switch {
+                let (bench, bn) = state.sides[side_idx].bench_alive();
+                if bn > 0 {
+                    do_switch(state, dex, side_idx, slot, bench[0]);
+                }
             }
         }
     }
@@ -1968,12 +2093,12 @@ fn end_of_turn(state: &mut BattleState, dex: &Dex, rng: &mut Rng) {
     // Side conditions countdown
     for s in 0..2 {
         let sd = &mut state.sides[s];
-        if sd.reflect > 0 { sd.reflect -= 1; }
-        if sd.light_screen > 0 { sd.light_screen -= 1; }
-        if sd.aurora_veil > 0 { sd.aurora_veil -= 1; }
-        if sd.tailwind > 0 { sd.tailwind -= 1; }
-        if sd.safeguard > 0 { sd.safeguard -= 1; }
-        if sd.mist > 0 { sd.mist -= 1; }
+        sd.reflect = sd.reflect.saturating_sub(1);
+        sd.light_screen = sd.light_screen.saturating_sub(1);
+        sd.aurora_veil = sd.aurora_veil.saturating_sub(1);
+        sd.tailwind = sd.tailwind.saturating_sub(1);
+        sd.safeguard = sd.safeguard.saturating_sub(1);
+        sd.mist = sd.mist.saturating_sub(1);
     }
 
     // Per-active residual: Leftovers, status damage, Leech Seed, Yawn, Perish, Taunt/Encore, Speed Boost
@@ -1987,7 +2112,7 @@ fn end_of_turn(state: &mut BattleState, dex: &Dex, rng: &mut Rng) {
             if m.item == Item::Leftovers || (m.item == Item::BlackSludge && m.has_type(TYPE_POISON)) {
                 m.hp = (m.hp + (m.max_hp / 16).max(1)).min(m.max_hp);
             }
-            if m.ability != Ability::MagicGuard {
+            if m.status != STATUS_NONE && m.ability != Ability::MagicGuard {
                 match m.status {
                     STATUS_BRN => {
                         let d = (m.max_hp / 16).max(1);
@@ -2040,21 +2165,23 @@ fn end_of_turn(state: &mut BattleState, dex: &Dex, rng: &mut Rng) {
                     try_inflict_status(state.terrain, gravity, &dex.format, m, STATUS_TOX, rng);
                 }
             }
-            if (m.volatiles & V_TAUNT) != 0 {
-                if m.taunt_turns <= 1 { m.volatiles &= !V_TAUNT; m.taunt_turns = 0; }
-                else { m.taunt_turns -= 1; }
-            }
-            if (m.volatiles & V_ENCORE) != 0 {
-                if m.encore_turns <= 1 { m.volatiles &= !V_ENCORE; m.encore_turns = 0; }
-                else { m.encore_turns -= 1; }
-            }
-            if (m.volatiles & V_PERISH) != 0 {
-                if m.perish_turns <= 1 {
-                    m.hp = 0;
-                    m.fainted = true;
-                    continue;
-                } else {
-                    m.perish_turns -= 1;
+            if (m.volatiles & (V_TAUNT | V_ENCORE | V_PERISH)) != 0 {
+                if (m.volatiles & V_TAUNT) != 0 {
+                    if m.taunt_turns <= 1 { m.volatiles &= !V_TAUNT; m.taunt_turns = 0; }
+                    else { m.taunt_turns -= 1; }
+                }
+                if (m.volatiles & V_ENCORE) != 0 {
+                    if m.encore_turns <= 1 { m.volatiles &= !V_ENCORE; m.encore_turns = 0; }
+                    else { m.encore_turns -= 1; }
+                }
+                if (m.volatiles & V_PERISH) != 0 {
+                    if m.perish_turns <= 1 {
+                        m.hp = 0;
+                        m.fainted = true;
+                        continue;
+                    } else {
+                        m.perish_turns -= 1;
+                    }
                 }
             }
             if m.ability == Ability::SpeedBoost {
@@ -2066,16 +2193,26 @@ fn end_of_turn(state: &mut BattleState, dex: &Dex, rng: &mut Rng) {
 
     // Check which active slots need force switches
     for s in 0..2 {
-        let (_, bn) = state.sides[s].bench_alive();
-        for slot in 0..2 {
-            let idx = state.sides[s].active[slot];
-            let dead = idx < 0 || !state.sides[s].mons[idx as usize].alive();
-            if dead {
-                state.sides[s].active[slot] = -1;
-                state.sides[s].force_switch[slot] = bn > 0;
+        let idx0 = state.sides[s].active[0];
+        let idx1 = state.sides[s].active[1];
+        let dead0 = idx0 < 0 || !state.sides[s].mons[idx0 as usize].alive();
+        let dead1 = idx1 < 0 || !state.sides[s].mons[idx1 as usize].alive();
+        if dead0 || dead1 {
+            let has_bench = state.sides[s].has_bench_alive();
+            if dead0 {
+                state.sides[s].active[0] = -1;
+                state.sides[s].force_switch[0] = has_bench;
             } else {
-                state.sides[s].force_switch[slot] = false;
+                state.sides[s].force_switch[0] = false;
             }
+            if dead1 {
+                state.sides[s].active[1] = -1;
+                state.sides[s].force_switch[1] = has_bench;
+            } else {
+                state.sides[s].force_switch[1] = false;
+            }
+        } else {
+            state.sides[s].force_switch = [false, false];
         }
     }
     state.turn += 1;
@@ -2114,40 +2251,88 @@ pub fn step(state: &mut BattleState, dex: &Dex, actions: [[SlotAction; 2]; 2], r
     }
 
     // 1. Switches execute before moves (ordered by speed, irrelevant except for weather/terrain ties)
-    for s in 0..2 {
-        for slot in 0..2 {
-            if let SlotAction::Switch(t) = actions[s][slot] {
-                do_switch(state, dex, s, slot, t);
-            }
-        }
-    }
-
     // 2. Mega Evolutions & Terastallizations execute before moves
+    // 3. Collect all move actions and resolve in dynamic (priority, speed) order
+    const DYN_GALE_WINGS: u8 = 1;
+    const DYN_GRASSY_GLIDE: u8 = 2;
+    let mut pending = [(0usize, 0usize, 0u8, 0i8, 0i8, 0u8); 4];
+    let mut p_len = 0usize;
+    let mut has_form_change = false;
     for s in 0..2 {
         for slot in 0..2 {
-            if actions[s][slot].is_mega() {
-                run_mega(state, dex, s, slot);
-            }
-            if actions[s][slot].is_tera() {
-                run_tera(state, dex, s, slot);
+            match actions[s][slot] {
+                SlotAction::Switch(t) => do_switch(state, dex, s, slot, t),
+                SlotAction::Move { move_idx, target, mega, terastallize } => {
+                    if mega || terastallize {
+                        has_form_change = true;
+                    }
+                    pending[p_len] = (s, slot, move_idx, target, 0, 0);
+                    p_len += 1;
+                }
+                SlotAction::Pass => {}
             }
         }
     }
 
-    // 3. Collect all move actions and resolve in dynamic (priority, speed) order
-    let mut pending = [(0usize, 0usize, 0u8, 0i8); 4];
-    let mut p_len = 0usize;
-    for s in 0..2 {
-        for slot in 0..2 {
-            if let SlotAction::Move { move_idx, target, .. } = actions[s][slot] {
-                pending[p_len] = (s, slot, move_idx, target);
-                p_len += 1;
+    if has_form_change {
+        for s in 0..2 {
+            for slot in 0..2 {
+                if let SlotAction::Move { mega, terastallize, .. } = actions[s][slot] {
+                    if mega {
+                        run_mega(state, dex, s, slot);
+                    }
+                    if terastallize {
+                        run_tera(state, dex, s, slot);
+                    }
+                }
             }
+        }
+    }
+
+    for k in 0..p_len {
+        let (s, slot, m_idx, _, _, _) = pending[k];
+        let idx = state.sides[s].active[slot] as usize;
+        if idx < 4 {
+            let mon = &state.sides[s].mons[idx];
+            let mv = &dex.moves[mon.moves[(m_idx as usize).min(3)] as usize];
+            let mut base_prio = mv.priority;
+            let mut dyn_flags = 0u8;
+            match mon.ability {
+                Ability::Prankster if mv.category == Category::Status => base_prio += 1,
+                Ability::Triage if (mv.flags & FLAG_HEAL) != 0 => base_prio += 3,
+                Ability::GaleWings if mv.move_type == TYPE_FLYING => dyn_flags |= DYN_GALE_WINGS,
+                _ => {}
+            }
+            if !dex.format.is_champions && mv.is_grassy_glide {
+                dyn_flags |= DYN_GRASSY_GLIDE;
+            }
+            pending[k].4 = base_prio;
+            pending[k].5 = dyn_flags;
         }
     }
 
     let mut used = [false; 4];
+    let mut remaining = p_len;
     for _ in 0..p_len {
+        if remaining == 1 {
+            // Only one pending move left: keep the exact RNG draw for the alive mover, skip speed/priority math.
+            for k in 0..p_len {
+                if used[k] {
+                    continue;
+                }
+                let (s, slot, m_idx, target, _, _) = pending[k];
+                let idx = state.sides[s].active[slot] as usize;
+                if idx < 4 && state.sides[s].mons[idx].alive() {
+                    let _ = rng.next_u64();
+                    execute_move(state, dex, s, slot, m_idx, target, rng);
+                    if state.terminal().is_some() {
+                        return;
+                    }
+                }
+                break;
+            }
+            break;
+        }
         let mut best_k = None;
         let mut best_key = (i8::MIN, 0i64, 0u64);
         let tr = state.trick_room > 0;
@@ -2155,19 +2340,26 @@ pub fn step(state: &mut BattleState, dex: &Dex, actions: [[SlotAction; 2]; 2], r
             if used[k] {
                 continue;
             }
-            let (s, slot, m_idx, _) = pending[k];
-            let ai = state.sides[s].active[slot];
-            if ai < 0 || !state.sides[s].mons[ai as usize].alive() {
+            let (s, slot, _, _, base_prio, dyn_flags) = pending[k];
+            let idx = state.sides[s].active[slot] as usize;
+            if idx >= 4 || !state.sides[s].mons[idx].alive() {
                 used[k] = true;
+                remaining -= 1;
                 continue;
             }
-            let mon = &state.sides[s].mons[ai as usize];
-            let mv = &dex.moves[mon.moves[(m_idx as usize).min(3)] as usize];
-            let prio = mv.priority
-                + if mon.ability == Ability::Prankster && mv.category == Category::Status { 1 } else { 0 }
-                + if mon.ability == Ability::Triage && (mv.flags & FLAG_HEAL) != 0 { 3 } else { 0 }
-                + if mon.ability == Ability::GaleWings && mv.move_type == TYPE_FLYING && mon.hp == mon.max_hp { 1 } else { 0 }
-                + if !dex.format.is_champions && mv.is_grassy_glide && state.terrain == TERRAIN_GRASSY && mon.is_grounded(state.gravity > 0) { 1 } else { 0 };
+            let mon = &state.sides[s].mons[idx];
+            let mut prio = base_prio;
+            if dyn_flags != 0 {
+                if (dyn_flags & DYN_GALE_WINGS) != 0 && mon.hp == mon.max_hp {
+                    prio += 1;
+                }
+                if (dyn_flags & DYN_GRASSY_GLIDE) != 0
+                    && state.terrain == TERRAIN_GRASSY
+                    && mon.is_grounded(state.gravity > 0)
+                {
+                    prio += 1;
+                }
+            }
             let spe = effective_speed(state, s, mon) as i64;
             let spe_ord = if tr { -spe } else { spe };
             let tie = rng.next_u64();
@@ -2179,7 +2371,8 @@ pub fn step(state: &mut BattleState, dex: &Dex, actions: [[SlotAction; 2]; 2], r
         }
         let Some(k) = best_k else { break; };
         used[k] = true;
-        let (s, slot, m_idx, target) = pending[k];
+        remaining -= 1;
+        let (s, slot, m_idx, target, _, _) = pending[k];
         execute_move(state, dex, s, slot, m_idx, target, rng);
         if state.terminal().is_some() {
             return;

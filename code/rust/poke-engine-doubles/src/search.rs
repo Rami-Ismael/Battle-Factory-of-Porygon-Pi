@@ -1,18 +1,34 @@
 use crate::dex::*;
 use crate::sim::*;
 use crate::state::*;
+use std::cell::RefCell;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::OnceLock;
 use std::time::Instant;
 
-const BOOST_TABLE: [f32; 13] = [
-    -3.3, -3.15, -3.0, -2.5, -2.0, -1.0, 0.0, 1.0, 2.0, 2.5, 3.0, 3.15, 3.3,
+const BOOST_W_30: [f32; 13] = [
+    -3.3 * 30.0, -3.15 * 30.0, -3.0 * 30.0, -2.5 * 30.0, -2.0 * 30.0, -30.0, 0.0,
+    30.0, 2.0 * 30.0, 2.5 * 30.0, 3.0 * 30.0, 3.15 * 30.0, 3.3 * 30.0,
+];
+const BOOST_W_15: [f32; 13] = [
+    -3.3 * 15.0, -3.15 * 15.0, -3.0 * 15.0, -2.5 * 15.0, -2.0 * 15.0, -15.0, 0.0,
+    15.0, 2.0 * 15.0, 2.5 * 15.0, 3.0 * 15.0, 3.15 * 15.0, 3.3 * 15.0,
+];
+const BOOST_W_28: [f32; 13] = [
+    -3.3 * 28.0, -3.15 * 28.0, -3.0 * 28.0, -2.5 * 28.0, -2.0 * 28.0, -28.0, 0.0,
+    28.0, 2.0 * 28.0, 2.5 * 28.0, 3.0 * 28.0, 3.15 * 28.0, 3.3 * 28.0,
+];
+const BOOST_W_14: [f32; 13] = [
+    -3.3 * 14.0, -3.15 * 14.0, -3.0 * 14.0, -2.5 * 14.0, -2.0 * 14.0, -14.0, 0.0,
+    14.0, 2.0 * 14.0, 2.5 * 14.0, 3.0 * 14.0, 3.15 * 14.0, 3.3 * 14.0,
 ];
 const USED_TERA: f32 = -75.0;
 
 #[inline]
-fn boost_w(b: i8) -> f32 {
-    BOOST_TABLE[(b.clamp(-6, 6) + 6) as usize]
+fn boost_idx(b: i8) -> usize {
+    (b.clamp(-6, 6) + 6) as usize
 }
 
 fn ability_immune_to(ab: Ability, atk_type: u8, gravity: bool, item: Item) -> bool {
@@ -29,6 +45,7 @@ fn ability_immune_to(ab: Ability, atk_type: u8, gravity: bool, item: Item) -> bo
 
 /// Whether `p`'s currently held item is functionally usable (prevents leaf evals from awarding
 /// static item bonuses to dead type-boost items or resist berries that cannot activate).
+#[inline]
 pub fn item_is_functional(p: &Mon, dex: &Dex, gravity: bool) -> bool {
     match p.item {
         Item::None => false,
@@ -88,10 +105,11 @@ fn eval_side_singles(state: &BattleState, dex: &Dex, s: usize, include_item_bonu
     let side = &state.sides[s];
     let gravity = state.gravity > 0;
     let mut score = 0.0f32;
+    let allow_tera = dex.format.allow_tera;
     let mut used_tera = side.tera_used;
-    for i in 0..side.mon_count as usize {
+    for i in 0..(side.mon_count as usize).min(4) {
         let p = &side.mons[i];
-        if p.terastallized {
+        if allow_tera && p.terastallized {
             used_tera = true;
         }
         if !p.alive() {
@@ -139,7 +157,11 @@ fn eval_side_singles(state: &BattleState, dex: &Dex, s: usize, include_item_bonu
             ps += 10.0;
         }
         score += ps.max(0.0) + 30.0;
-        if p.is_grounded(gravity) && p.item != Item::HeavyDutyBoots && p.ability != Ability::MagicGuard {
+        if (side.spikes != 0 || side.toxic_spikes != 0 || side.sticky_web)
+            && p.is_grounded(gravity)
+            && p.item != Item::HeavyDutyBoots
+            && p.ability != Ability::MagicGuard
+        {
             score -= 7.0 * (side.spikes as f32);
             score -= 7.0 * (side.toxic_spikes as f32);
             if side.sticky_web {
@@ -150,24 +172,28 @@ fn eval_side_singles(state: &BattleState, dex: &Dex, s: usize, include_item_bonu
             score -= 10.0;
         }
         if side.is_active_idx(i) {
-            if (p.volatiles & V_LEECHSEED) != 0 { score -= 30.0; }
-            if (p.volatiles & V_SUBSTITUTE) != 0 { score += 75.0; }
-            if (p.volatiles & V_CONFUSION) != 0 { score -= 20.0; }
-            score += boost_w(p.boosts[0]) * 30.0;
-            score += boost_w(p.boosts[1]) * 15.0;
-            score += boost_w(p.boosts[2]) * 30.0;
-            score += boost_w(p.boosts[3]) * 15.0;
-            score += boost_w(p.boosts[4]) * 30.0;
+            if p.volatiles != 0 {
+                if (p.volatiles & V_LEECHSEED) != 0 { score -= 30.0; }
+                if (p.volatiles & V_SUBSTITUTE) != 0 { score += 75.0; }
+                if (p.volatiles & V_CONFUSION) != 0 { score -= 20.0; }
+            }
+            if (p.boosts[0] | p.boosts[1] | p.boosts[2] | p.boosts[3] | p.boosts[4]) != 0 {
+                score += BOOST_W_30[boost_idx(p.boosts[0])];
+                score += BOOST_W_15[boost_idx(p.boosts[1])];
+                score += BOOST_W_30[boost_idx(p.boosts[2])];
+                score += BOOST_W_15[boost_idx(p.boosts[3])];
+                score += BOOST_W_30[boost_idx(p.boosts[4])];
+            }
         }
     }
     if dex.format.allow_tera && used_tera {
         score += USED_TERA;
     }
-    score += 20.0 * (side.reflect as f32);
-    score += 20.0 * (side.light_screen as f32);
-    score += 40.0 * (side.aurora_veil as f32);
-    score += 5.0 * (side.safeguard as f32);
-    score += 7.0 * (side.tailwind as f32);
+    if side.reflect != 0 { score += 20.0 * (side.reflect as f32); }
+    if side.light_screen != 0 { score += 20.0 * (side.light_screen as f32); }
+    if side.aurora_veil != 0 { score += 40.0 * (side.aurora_veil as f32); }
+    if side.safeguard != 0 { score += 5.0 * (side.safeguard as f32); }
+    if side.tailwind != 0 { score += 7.0 * (side.tailwind as f32); }
     score
 }
 
@@ -188,10 +214,11 @@ fn eval_side_doubles(state: &BattleState, dex: &Dex, s: usize, include_item_bonu
     let gravity = state.gravity > 0;
     let psy_t = state.terrain == TERRAIN_PSYCHIC;
     let mut score = 0.0f32;
+    let allow_tera = dex.format.allow_tera;
     let mut used_tera = side.tera_used;
-    for i in 0..side.mon_count as usize {
+    for i in 0..(side.mon_count as usize).min(4) {
         let p = &side.mons[i];
-        if p.terastallized {
+        if allow_tera && p.terastallized {
             used_tera = true;
         }
         if !p.alive() {
@@ -240,7 +267,11 @@ fn eval_side_doubles(state: &BattleState, dex: &Dex, s: usize, include_item_bonu
             ps += 8.0;
         }
         score += ps.max(0.0) + 65.0;
-        if p.is_grounded(gravity) && p.item != Item::HeavyDutyBoots && p.ability != Ability::MagicGuard {
+        if (side.spikes != 0 || side.toxic_spikes != 0 || side.sticky_web)
+            && p.is_grounded(gravity)
+            && p.item != Item::HeavyDutyBoots
+            && p.ability != Ability::MagicGuard
+        {
             score -= 2.0 * (side.spikes as f32 + side.toxic_spikes as f32);
             if side.sticky_web {
                 score -= 12.0;
@@ -250,19 +281,23 @@ fn eval_side_doubles(state: &BattleState, dex: &Dex, s: usize, include_item_bonu
             score -= 3.0;
         }
         if side.is_active_idx(i) {
-            if (p.volatiles & V_LEECHSEED) != 0 { score -= 25.0; }
-            if (p.volatiles & V_SUBSTITUTE) != 0 { score += 65.0; }
-            if (p.volatiles & V_CONFUSION) != 0 { score -= 18.0; }
-            if (p.volatiles & V_ENCORE) != 0 { score -= 35.0; }
-            if (p.volatiles & V_TAUNT) != 0 { score -= 18.0; }
-            if (p.volatiles & V_YAWN) != 0 { score -= 22.0; }
-            if (p.volatiles & V_PERISH) != 0 { score -= 25.0; }
-            if (p.volatiles & V_DISABLE) != 0 { score -= 15.0; }
-            score += boost_w(p.boosts[0]) * 28.0;
-            score += boost_w(p.boosts[1]) * 14.0;
-            score += boost_w(p.boosts[2]) * 28.0;
-            score += boost_w(p.boosts[3]) * 14.0;
-            score += boost_w(p.boosts[4]) * 28.0;
+            if p.volatiles != 0 {
+                if (p.volatiles & V_LEECHSEED) != 0 { score -= 25.0; }
+                if (p.volatiles & V_SUBSTITUTE) != 0 { score += 65.0; }
+                if (p.volatiles & V_CONFUSION) != 0 { score -= 18.0; }
+                if (p.volatiles & V_ENCORE) != 0 { score -= 35.0; }
+                if (p.volatiles & V_TAUNT) != 0 { score -= 18.0; }
+                if (p.volatiles & V_YAWN) != 0 { score -= 22.0; }
+                if (p.volatiles & V_PERISH) != 0 { score -= 25.0; }
+                if (p.volatiles & V_DISABLE) != 0 { score -= 15.0; }
+            }
+            if (p.boosts[0] | p.boosts[1] | p.boosts[2] | p.boosts[3] | p.boosts[4]) != 0 {
+                score += BOOST_W_28[boost_idx(p.boosts[0])];
+                score += BOOST_W_14[boost_idx(p.boosts[1])];
+                score += BOOST_W_28[boost_idx(p.boosts[2])];
+                score += BOOST_W_14[boost_idx(p.boosts[3])];
+                score += BOOST_W_28[boost_idx(p.boosts[4])];
+            }
             if !psy_t && p.active_move_actions == 0 {
                 for k in 0..p.move_count as usize {
                     if dex.moves[p.moves[k] as usize].is_fake_out {
@@ -276,11 +311,11 @@ fn eval_side_doubles(state: &BattleState, dex: &Dex, s: usize, include_item_bonu
     if dex.format.allow_tera && used_tera {
         score += USED_TERA;
     }
-    score += 18.0 * (side.reflect as f32);
-    score += 18.0 * (side.light_screen as f32);
-    score += 36.0 * (side.aurora_veil as f32);
-    score += 6.0 * (side.safeguard as f32);
-    score += 24.0 * (side.tailwind as f32);
+    if side.reflect != 0 { score += 18.0 * (side.reflect as f32); }
+    if side.light_screen != 0 { score += 18.0 * (side.light_screen as f32); }
+    if side.aurora_veil != 0 { score += 36.0 * (side.aurora_veil as f32); }
+    if side.safeguard != 0 { score += 6.0 * (side.safeguard as f32); }
+    if side.tailwind != 0 { score += 24.0 * (side.tailwind as f32); }
 
     // Speed-tier advantage between active slots (flips under Trick Room)
     let tr = state.trick_room > 0;
@@ -338,10 +373,31 @@ impl SlotNode {
     }
 }
 
-/// `ln` of a node's visit count, shared by the four slot picks made at that node.
+const LN_CACHE_LEN: usize = 32_769;
+static LN_CACHE: OnceLock<Box<[f32]>> = OnceLock::new();
+
 #[inline]
-fn ucb_ln(parent_visits: u32) -> f32 {
-    (parent_visits.max(1) as f32).ln()
+fn ln_table() -> &'static [f32] {
+    LN_CACHE.get_or_init(|| {
+        let mut t = vec![0.0f32; LN_CACHE_LEN];
+        for (i, slot) in t.iter_mut().enumerate() {
+            *slot = (i.max(1) as f32).ln();
+        }
+        t.into_boxed_slice()
+    })
+}
+
+/// `ln` of a node's visit count, shared by the four slot picks made at that node.
+/// Uses a table populated with the platform's own `f32::ln` so results are bit-identical
+/// to calling `logf` while avoiding a dynamic libm call and register spills in the hot loop.
+#[inline]
+fn ucb_ln(parent_visits: u32, ln_tbl: &[f32]) -> f32 {
+    let idx = parent_visits as usize;
+    if idx < ln_tbl.len() {
+        ln_tbl[idx]
+    } else {
+        (parent_visits.max(1) as f32).ln()
+    }
 }
 
 /// True when `taken` can rule out a partner option (see `SlotAction::compatible`): only a switch,
@@ -351,38 +407,111 @@ fn can_clash(taken: Option<SlotAction>) -> bool {
     matches!(taken, Some(t) if t.switch_target().is_some() || t.is_mega() || t.is_tera())
 }
 
-fn ucb_pick_slot(list: &[OptStat], ln_n: f32, taken: Option<SlotAction>, rng: &mut Rng) -> usize {
+#[inline]
+fn ucb_pick_slot_all_visited(list: &[OptStat], two_ln: f32, taken: Option<SlotAction>) -> usize {
     let mut best = 0usize;
     let mut best_s = f32::NEG_INFINITY;
-    let mut unvisited = [0usize; MAX_SLOT_OPTIONS];
-    let mut u_len = 0usize;
-    let taken = if can_clash(taken) { taken } else { None };
-    let two_ln = 2.0 * ln_n;
-    for (i, o) in list.iter().enumerate() {
-        if let Some(t) = taken {
+    if let Some(t) = taken {
+        for (i, o) in list.iter().enumerate() {
             if !SlotAction::compatible(o.action, t) {
                 continue;
             }
+            let n = o.n as f32;
+            let s = (o.w / n) + (two_ln / n).sqrt();
+            let better = s > best_s;
+            best_s = if better { s } else { best_s };
+            best = if better { i } else { best };
         }
-        if o.n == 0 {
-            if u_len < MAX_SLOT_OPTIONS {
-                unvisited[u_len] = i;
-                u_len += 1;
-            }
-            continue;
-        }
-        let s = (o.w / o.n as f32) + (two_ln / o.n as f32).sqrt();
-        // Selects instead of a branch: which option leads is close to random, so a branch here
-        // mispredicts often.
-        let better = s > best_s;
-        best_s = if better { s } else { best_s };
-        best = if better { i } else { best };
-    }
-    if u_len > 0 {
-        unvisited[rng.gen_range(u_len)]
     } else {
-        best
+        for (i, o) in list.iter().enumerate() {
+            let n = o.n as f32;
+            let s = (o.w / n) + (two_ln / n).sqrt();
+            // Selects instead of a branch: which option leads is close to random, so a branch here
+            // mispredicts often.
+            let better = s > best_s;
+            best_s = if better { s } else { best_s };
+            best = if better { i } else { best };
+        }
     }
+    best
+}
+
+#[inline]
+fn ucb_pick_slot(
+    list: &[OptStat],
+    two_ln: f32,
+    taken: Option<SlotAction>,
+    fully_visited: bool,
+    rng: &mut Rng,
+) -> (usize, bool) {
+    let taken = if can_clash(taken) { taken } else { None };
+    if fully_visited {
+        return (ucb_pick_slot_all_visited(list, two_ln, taken), true);
+    }
+    let mut best = 0usize;
+    let mut best_s = f32::NEG_INFINITY;
+    let mut unvisited = [0u8; MAX_SLOT_OPTIONS];
+    if let Some(t) = taken {
+        for (i, o) in list.iter().enumerate() {
+            if !SlotAction::compatible(o.action, t) {
+                continue;
+            }
+            if o.n == 0 {
+                unvisited[0] = i as u8;
+                let mut u_len = 1usize;
+                for (j, o2) in list.iter().enumerate().skip(i + 1) {
+                    if o2.n == 0 && SlotAction::compatible(o2.action, t) && u_len < MAX_SLOT_OPTIONS {
+                        unvisited[u_len] = j as u8;
+                        u_len += 1;
+                    }
+                }
+                return (unvisited[rng.gen_range(u_len)] as usize, false);
+            }
+            let n = o.n as f32;
+            let s = (o.w / n) + (two_ln / n).sqrt();
+            let better = s > best_s;
+            best_s = if better { s } else { best_s };
+            best = if better { i } else { best };
+        }
+        (best, false)
+    } else {
+        for (i, o) in list.iter().enumerate() {
+            if o.n == 0 {
+                unvisited[0] = i as u8;
+                let mut u_len = 1usize;
+                for (j, o2) in list.iter().enumerate().skip(i + 1) {
+                    if o2.n == 0 && u_len < MAX_SLOT_OPTIONS {
+                        unvisited[u_len] = j as u8;
+                        u_len += 1;
+                    }
+                }
+                return (unvisited[rng.gen_range(u_len)] as usize, false);
+            }
+            let n = o.n as f32;
+            let s = (o.w / n) + (two_ln / n).sqrt();
+            let better = s > best_s;
+            best_s = if better { s } else { best_s };
+            best = if better { i } else { best };
+        }
+        (best, true)
+    }
+}
+
+#[inline]
+fn pick_unvisited_first_visit(list: &[OptStat], taken: Option<SlotAction>, rng: &mut Rng) -> usize {
+    let taken = if can_clash(taken) { taken } else { None };
+    let Some(t) = taken else {
+        return rng.gen_range(list.len().min(MAX_SLOT_OPTIONS));
+    };
+    let mut unvisited = [0u8; MAX_SLOT_OPTIONS];
+    let mut u_len = 0usize;
+    for (i, o) in list.iter().enumerate() {
+        if SlotAction::compatible(o.action, t) && u_len < MAX_SLOT_OPTIONS {
+            unvisited[u_len] = i as u8;
+            u_len += 1;
+        }
+    }
+    if u_len > 0 { unvisited[rng.gen_range(u_len)] as usize } else { 0 }
 }
 
 fn random_pick_slot(list: &[OptStat], taken: Option<SlotAction>, rng: &mut Rng) -> usize {
@@ -510,66 +639,89 @@ fn root_slot_decided(list: &[OptStat], taken: Option<SlotAction>, remaining: u32
     (count == 1 || best.n > second + remaining).then_some(best.action)
 }
 
-/// A slot-MCTS tree node. Each `(start, len)` pair indexes one option list in the shared
-/// `OptStat` arena of `run_slot_mcts`: `slots[side][slot]`.
+/// A compact 16-byte slot-MCTS tree node. The four option lists (`[s0_0, s0_1, s1_0, s1_1]`)
+/// are stored contiguously in `arena` starting at `base`; `base == UNEXPANDED_BASE` marks a
+/// lazy-expansion node whose option lists have not been generated yet.
+/// `fully_visited` has bit `s * 2 + sl` set once every option in that slot has `n > 0`.
 #[derive(Copy, Clone)]
 struct FlatNode {
     visits: u32,
-    slots: [[(u32, u32); 2]; 2],
+    base: u32,
+    lens: [u8; 4],
+    fully_visited: u8,
 }
 
-/// `slots` of a node whose option lists are not built yet (lazy expansion). A real list would
-/// start at `u32::MAX` only in an arena of 4.3 billion options (~50 GB), which a search never reaches.
-const UNEXPANDED: [[(u32, u32); 2]; 2] = [[(u32::MAX, 0); 2]; 2];
+const UNEXPANDED_BASE: u32 = u32::MAX;
+
+impl FlatNode {
+    #[inline]
+    fn unexpanded() -> Self {
+        Self { visits: 0, base: UNEXPANDED_BASE, lens: [0; 4], fully_visited: 0 }
+    }
+
+    #[inline]
+    fn slot_start(&self, side: usize, slot: usize) -> usize {
+        let b = self.base as usize;
+        match side * 2 + slot {
+            0 => b,
+            1 => b + self.lens[0] as usize,
+            2 => b + self.lens[0] as usize + self.lens[1] as usize,
+            _ => b + self.lens[0] as usize + self.lens[1] as usize + self.lens[2] as usize,
+        }
+    }
+
+    #[inline]
+    fn slot_slice<'a>(&self, arena: &'a [OptStat], side: usize, slot: usize) -> &'a [OptStat] {
+        let start = self.slot_start(side, slot);
+        let len = self.lens[side * 2 + slot] as usize;
+        &arena[start..start + len]
+    }
+}
 
 #[inline]
-fn push_opts(arena: &mut Vec<OptStat>, v: &[SlotAction]) -> (u32, u32) {
-    // A u32 offset would wrap only after ~4.3 billion options (~50 GB); fail loudly, never alias.
-    let start = u32::try_from(arena.len()).expect("search tree option arena overflow");
+fn push_opts(arena: &mut Vec<OptStat>, v: &[SlotAction]) -> u8 {
+    let len = u8::try_from(v.len()).expect("slot option list overflow");
     arena.extend(v.iter().map(|&a| OptStat { action: a, n: 0, w: 0.0 }));
-    (start, v.len() as u32)
+    len
 }
 
 /// Writes one side's options for `state` into the arena as they are generated (slot 0's, then
-/// slot 1's: the same arena order as two `push_opts` calls) and returns the two `(start, len)` pairs.
+/// slot 1's) and counts how many were pushed to each slot.
 struct ArenaSink<'a> {
     arena: &'a mut Vec<OptStat>,
-    spans: [(u32, u32); 2],
+    lens: [u8; 2],
 }
 
 impl OptSink for ArenaSink<'_> {
     #[inline]
     fn push(&mut self, slot: usize, a: SlotAction) {
-        if self.spans[slot].1 == 0 {
-            // A u32 offset would wrap only after ~4.3 billion options; fail loudly, never alias.
-            self.spans[slot].0 = u32::try_from(self.arena.len()).expect("search tree option arena overflow");
-        }
-        assert!((self.spans[slot].1 as usize) < MAX_SLOT_OPTIONS, "slot option list overflow");
+        debug_assert!(slot == 1 || self.lens[1] == 0, "slot 0 emitted after slot 1");
+        assert!((self.lens[slot] as usize) < MAX_SLOT_OPTIONS, "slot option list overflow");
         self.arena.push(OptStat { action: a, n: 0, w: 0.0 });
-        self.spans[slot].1 += 1;
+        self.lens[slot] += 1;
     }
     #[inline]
     fn is_empty(&self, slot: usize) -> bool {
-        self.spans[slot].1 == 0
+        self.lens[slot] == 0
     }
 }
 
 #[inline]
-fn emit_opts(arena: &mut Vec<OptStat>, state: &BattleState, dex: &Dex, side_idx: usize) -> [(u32, u32); 2] {
-    arena.reserve(2 * MAX_SLOT_OPTIONS);
-    let end = arena.len() as u32;
-    let mut sink = ArenaSink { arena, spans: [(end, 0); 2] };
-    slot_options_emit(state, dex, side_idx, &mut sink);
-    sink.spans
-}
-
-#[inline]
-fn opt_list(arena: &[OptStat], (start, len): (u32, u32)) -> &[OptStat] {
-    &arena[start as usize..(start + len) as usize]
+fn emit_node_opts(arena: &mut Vec<OptStat>, state: &BattleState, dex: &Dex) -> (u32, [u8; 4]) {
+    arena.reserve(4 * MAX_SLOT_OPTIONS);
+    // A u32 offset would wrap only after ~4.3 billion options (~64 GB); fail loudly, never alias.
+    let base = u32::try_from(arena.len()).expect("search tree option arena overflow");
+    let mut s0 = ArenaSink { arena, lens: [0; 2] };
+    slot_options_emit(state, dex, 0, &mut s0);
+    let l0 = s0.lens;
+    let mut s1 = ArenaSink { arena, lens: [0; 2] };
+    slot_options_emit(state, dex, 1, &mut s1);
+    let l1 = s1.lens;
+    (base, [l0[0], l0[1], l1[0], l1[1]])
 }
 
 /// FxHash-style hasher for the child table. Keys are already well-mixed integers
-/// (node index, packed picks, state signature), so SipHash's DoS resistance buys nothing here.
+/// (packed parent node + picks, state signature), so SipHash's DoS resistance buys nothing here.
 #[derive(Default)]
 struct FxHasher(u64);
 
@@ -599,8 +751,49 @@ impl Hasher for FxHasher {
     }
 }
 
-/// Child table of the whole tree: (parent node, packed picks, child state signature) -> node.
-type ChildTable = HashMap<(u32, u64, u64), u32, BuildHasherDefault<FxHasher>>;
+/// Child table of the whole tree: ((parent node << 32) | packed picks, child state signature) -> node.
+type ChildTable = HashMap<(u64, u64), u32, BuildHasherDefault<FxHasher>>;
+
+struct SlotScratch {
+    arena: Vec<OptStat>,
+    nodes: Vec<FlatNode>,
+    children: ChildTable,
+    path: Vec<(usize, [[usize; 2]; 2])>,
+}
+
+impl SlotScratch {
+    fn new() -> Self {
+        Self {
+            arena: Vec::with_capacity(1 << 18),
+            nodes: Vec::with_capacity(32_768),
+            children: HashMap::with_capacity_and_hasher(32_768, Default::default()),
+            path: Vec::with_capacity(16),
+        }
+    }
+
+    fn reset(&mut self) {
+        if self.arena.capacity() > (2 << 20) {
+            self.arena = Vec::with_capacity(1 << 18);
+        } else {
+            self.arena.clear();
+        }
+        if self.nodes.capacity() > 131_072 {
+            self.nodes = Vec::with_capacity(32_768);
+        } else {
+            self.nodes.clear();
+        }
+        if self.children.capacity() > 131_072 {
+            self.children = HashMap::with_capacity_and_hasher(32_768, Default::default());
+        } else {
+            self.children.clear();
+        }
+        self.path.clear();
+    }
+}
+
+thread_local! {
+    static SLOT_SCRATCH: RefCell<SlotScratch> = RefCell::new(SlotScratch::new());
+}
 
 /// Slot MCTS. `lazy_expand` (request field `lazyExpand`, off by default) builds a new node's option
 /// lists on its first revisit, from that visit's state, instead of at creation; most nodes are
@@ -627,189 +820,232 @@ fn run_slot_mcts(
     } else {
         evaluate_doubles(root_state, dex)
     };
-    // All option lists live in one arena and all child links in one table, instead of
-    // per-node Vecs and a per-node SipHash HashMap.
-    let mut arena: Vec<OptStat> = Vec::with_capacity(1 << 20);
-    let mut nodes: Vec<FlatNode> = Vec::with_capacity(32768);
-    let mut children: ChildTable = HashMap::with_capacity_and_hasher(65536, Default::default());
-    {
-        let s0 = p1_override.unwrap_or_else(|| slot_options(root_state, dex, 0));
-        let s1 = slot_options_fixed(root_state, dex, 1);
-        let slots = [
-            [push_opts(&mut arena, &s0[0]), push_opts(&mut arena, &s0[1])],
-            [push_opts(&mut arena, s1[0].as_slice()), push_opts(&mut arena, s1[1].as_slice())],
-        ];
-        nodes.push(FlatNode { visits: 0, slots });
-    }
+    let ln_tbl = ln_table();
 
-    let t0 = Instant::now();
-    let mut iterations = 0u32;
-    let mut path: Vec<(usize, [[usize; 2]; 2])> = Vec::with_capacity(16);
-
-    loop {
-        if max_iters > 0 {
-            if iterations >= max_iters {
-                break;
-            }
-        } else if iterations & 63 == 0 && t0.elapsed().as_millis() as u64 >= ms {
-            break;
+    SLOT_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        scratch.reset();
+        let SlotScratch { arena, nodes, children, path } = &mut *scratch;
+        {
+            let s0 = p1_override.unwrap_or_else(|| slot_options(root_state, dex, 0));
+            let s1 = slot_options_fixed(root_state, dex, 1);
+            let base = u32::try_from(arena.len()).expect("search tree option arena overflow");
+            let lens = [
+                push_opts(arena, &s0[0]),
+                push_opts(arena, &s0[1]),
+                push_opts(arena, s1[0].as_slice()),
+                push_opts(arena, s1[1].as_slice()),
+            ];
+            nodes.push(FlatNode { visits: 0, base, lens, fully_visited: 0 });
         }
-        if early_stop && iterations & 255 == 0 && iterations > 0 {
-            let remaining = max_iters - iterations;
-            let root = nodes[0];
-            if let Some(a0) = root_slot_decided(opt_list(&arena, root.slots[0][0]), None, remaining) {
-                if root_slot_decided(opt_list(&arena, root.slots[0][1]), Some(a0), remaining).is_some() {
+
+        let t0 = Instant::now();
+        let mut iterations = 0u32;
+
+        loop {
+            if max_iters > 0 {
+                if iterations >= max_iters {
                     break;
                 }
-            }
-        }
-        let mut st = *root_state;
-        let mut node_idx = 0usize;
-        let mut score = None;
-        path.clear();
-
-        for _depth in 0..12 {
-            let mut picks = [[0usize; 2]; 2];
-            let mut acts = [[SlotAction::Pass; 2]; 2];
-            {
-                if lazy_expand && nodes[node_idx].slots[0][0].0 == u32::MAX {
-                    nodes[node_idx].slots = [emit_opts(&mut arena, &st, dex, 0), emit_opts(&mut arena, &st, dex, 1)];
-                }
-                let nd = nodes[node_idx];
-                let ln_n = ucb_ln(nd.visits);
-                for s in 0..2 {
-                    let l0 = opt_list(&arena, nd.slots[s][0]);
-                    let l1 = opt_list(&arena, nd.slots[s][1]);
-                    let p0 = ucb_pick_slot(l0, ln_n, None, rng);
-                    let a0 = l0[p0].action;
-                    let p1 = ucb_pick_slot(l1, ln_n, Some(a0), rng);
-                    let a1 = l1[p1].action;
-                    picks[s] = [p0, p1];
-                    acts[s] = [a0, a1];
-                }
-            }
-            path.push((node_idx, picks));
-            step(&mut st, dex, acts, rng);
-            if let Some(term) = st.terminal() {
-                score = Some(term);
+            } else if iterations & 63 == 0 && t0.elapsed().as_millis() as u64 >= ms {
                 break;
             }
-            let pk_key = ((picks[0][0] as u64) << 24)
-                | ((picks[0][1] as u64) << 16)
-                | ((picks[1][0] as u64) << 8)
-                | (picks[1][1] as u64);
-            let child_key = (node_idx as u32, pk_key, st.signature());
-            if let Some(&ch) = children.get(&child_key) {
-                node_idx = ch as usize;
-            } else {
-                let new_idx = nodes.len();
-                let slots = if lazy_expand {
-                    UNEXPANDED
-                } else {
-                    [emit_opts(&mut arena, &st, dex, 0), emit_opts(&mut arena, &st, dex, 1)]
-                };
-                nodes.push(FlatNode { visits: 0, slots });
-                children.insert(child_key, u32::try_from(new_idx).expect("search tree node overflow"));
-                score = Some(match mode {
-                    SearchMode::UctRollout => {
-                        random_playout(&mut st, dex, rng, 50);
-                        st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009))
+            if early_stop && iterations & 255 == 0 && iterations > 0 {
+                let remaining = max_iters - iterations;
+                let root = nodes[0];
+                if let Some(a0) = root_slot_decided(root.slot_slice(arena, 0, 0), None, remaining) {
+                    if root_slot_decided(root.slot_slice(arena, 0, 1), Some(a0), remaining).is_some() {
+                        break;
                     }
-                    SearchMode::FoulPlayHybrid => {
-                        random_playout(&mut st, dex, rng, 2);
-                        st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009))
-                    }
-                    SearchMode::FoulPlay | SearchMode::FoulPlayDet => {
-                        sigmoid(evaluate_singles(&st, dex) - root_eval, 0.0125)
-                    }
-                    _ => sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009),
-                });
-                break;
-            }
-        }
-        let sc = score.unwrap_or_else(|| match mode {
-            SearchMode::UctRollout => {
-                random_playout(&mut st, dex, rng, 50);
-                st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009))
-            }
-            SearchMode::FoulPlay | SearchMode::FoulPlayDet => {
-                sigmoid(evaluate_singles(&st, dex) - root_eval, 0.0125)
-            }
-            _ => sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009),
-        });
-
-        for &(ni, picks) in &path {
-            let nd = &mut nodes[ni];
-            nd.visits += 1;
-            for s in 0..2 {
-                let val = if s == 0 { sc } else { 1.0 - sc };
-                for sl in 0..2 {
-                    let o = &mut arena[nd.slots[s][sl].0 as usize + picks[s][sl]];
-                    o.n += 1;
-                    o.w += val;
                 }
             }
-        }
-        iterations += 1;
-    }
+            let mut st = *root_state;
+            let mut node_idx = 0usize;
+            let mut score = None;
+            path.clear();
 
-    let root = nodes[0];
-    let rl = |sl: usize| opt_list(&arena, root.slots[0][sl]);
-    let mut slot_shares: [Vec<(String, f32, u32, f32)>; 2] = [Vec::new(), Vec::new()];
-    let mut chosen = [SlotAction::Pass; 2];
-    let mut taken = None;
-    for sl in 0..2 {
-        let total = rl(sl).iter().map(|o| o.n).sum::<u32>().max(1) as f32;
-        let entries: Vec<&OptStat> = rl(sl).iter().collect();
-        for o in &entries {
-            slot_shares[sl].push((o.action.to_showdown_string(), o.n as f32 / total, o.n, o.w));
+            for _depth in 0..12 {
+                let mut picks = [[0usize; 2]; 2];
+                let mut acts = [[SlotAction::Pass; 2]; 2];
+                {
+                    if lazy_expand && nodes[node_idx].base == UNEXPANDED_BASE {
+                        let (base, lens) = emit_node_opts(arena, &st, dex);
+                        nodes[node_idx].base = base;
+                        nodes[node_idx].lens = lens;
+                    }
+                    let nd = nodes[node_idx];
+                    if nd.visits == 0 {
+                        for s in 0..2 {
+                            let l0 = nd.slot_slice(arena, s, 0);
+                            let l1 = nd.slot_slice(arena, s, 1);
+                            let p0 = pick_unvisited_first_visit(l0, None, rng);
+                            let a0 = l0[p0].action;
+                            let p1 = pick_unvisited_first_visit(l1, Some(a0), rng);
+                            let a1 = l1[p1].action;
+                            picks[s] = [p0, p1];
+                            acts[s] = [a0, a1];
+                        }
+                    } else {
+                        let two_ln = 2.0 * ucb_ln(nd.visits, ln_tbl);
+                        let mut fv = nd.fully_visited;
+                        for s in 0..2 {
+                            let l0 = nd.slot_slice(arena, s, 0);
+                            let l1 = nd.slot_slice(arena, s, 1);
+                            let b0 = 1u8 << (s * 2);
+                            let b1 = 1u8 << (s * 2 + 1);
+                            let (p0, f0) = ucb_pick_slot(l0, two_ln, None, (fv & b0) != 0, rng);
+                            if f0 { fv |= b0; }
+                            let a0 = l0[p0].action;
+                            let (p1, f1) = ucb_pick_slot(l1, two_ln, Some(a0), (fv & b1) != 0, rng);
+                            if f1 { fv |= b1; }
+                            let a1 = l1[p1].action;
+                            picks[s] = [p0, p1];
+                            acts[s] = [a0, a1];
+                        }
+                        if fv != nd.fully_visited {
+                            nodes[node_idx].fully_visited = fv;
+                        }
+                    }
+                }
+                path.push((node_idx, picks));
+                step(&mut st, dex, acts, rng);
+                if let Some(term) = st.terminal() {
+                    score = Some(term);
+                    break;
+                }
+                let pk_key = ((picks[0][0] as u64) << 24)
+                    | ((picks[0][1] as u64) << 16)
+                    | ((picks[1][0] as u64) << 8)
+                    | (picks[1][1] as u64);
+                let child_key = (((node_idx as u64) << 32) | pk_key, st.signature());
+                match children.entry(child_key) {
+                    Entry::Occupied(e) => {
+                        node_idx = *e.get() as usize;
+                    }
+                    Entry::Vacant(e) => {
+                        let new_idx = nodes.len();
+                        let new_node = if lazy_expand {
+                            FlatNode::unexpanded()
+                        } else {
+                            let (base, lens) = emit_node_opts(arena, &st, dex);
+                            FlatNode { visits: 0, base, lens, fully_visited: 0 }
+                        };
+                        nodes.push(new_node);
+                        e.insert(u32::try_from(new_idx).expect("search tree node overflow"));
+                        score = Some(match mode {
+                            SearchMode::UctRollout => {
+                                random_playout(&mut st, dex, rng, 50);
+                                st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009))
+                            }
+                            SearchMode::FoulPlayHybrid => {
+                                random_playout(&mut st, dex, rng, 2);
+                                st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009))
+                            }
+                            SearchMode::FoulPlay | SearchMode::FoulPlayDet => {
+                                sigmoid(evaluate_singles(&st, dex) - root_eval, 0.0125)
+                            }
+                            _ => sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009),
+                        });
+                        break;
+                    }
+                }
+            }
+            let sc = score.unwrap_or_else(|| match mode {
+                SearchMode::UctRollout => {
+                    random_playout(&mut st, dex, rng, 50);
+                    st.terminal().unwrap_or_else(|| sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009))
+                }
+                SearchMode::FoulPlay | SearchMode::FoulPlayDet => {
+                    sigmoid(evaluate_singles(&st, dex) - root_eval, 0.0125)
+                }
+                _ => sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009),
+            });
+
+            for &(ni, picks) in path.iter() {
+                let nd = &mut nodes[ni];
+                nd.visits += 1;
+                let base = nd.base as usize;
+                let l00 = nd.lens[0] as usize;
+                let l01 = nd.lens[1] as usize;
+                let l10 = nd.lens[2] as usize;
+                let s01 = base + l00;
+                let s10 = s01 + l01;
+                let s11 = s10 + l10;
+                let o00 = &mut arena[base + picks[0][0]];
+                o00.n += 1;
+                o00.w += sc;
+                let o01 = &mut arena[s01 + picks[0][1]];
+                o01.n += 1;
+                o01.w += sc;
+                let sc1 = 1.0 - sc;
+                let o10 = &mut arena[s10 + picks[1][0]];
+                o10.n += 1;
+                o10.w += sc1;
+                let o11 = &mut arena[s11 + picks[1][1]];
+                o11.n += 1;
+                o11.w += sc1;
+            }
+            iterations += 1;
         }
-        let mut compat: Vec<&OptStat> = entries
-            .iter()
-            .copied()
-            .filter(|o| taken.map_or(true, |t| SlotAction::compatible(o.action, t)))
-            .collect();
-        if compat.is_empty() {
-            compat = entries;
-        }
-        compat.sort_by(|a, b| {
-            b.n.cmp(&a.n).then_with(|| {
-                let ma = if a.n > 0 { a.w / a.n as f32 } else { 0.0 };
-                let mb = if b.n > 0 { b.w / b.n as f32 } else { 0.0 };
-                mb.total_cmp(&ma)
-            })
-        });
-        let pick = if matches!(mode, SearchMode::FoulPlay) {
-            let top = compat[0].n as f32;
-            let near: Vec<&OptStat> = compat
+
+        let root = nodes[0];
+        let mut slot_shares: [Vec<(String, f32, u32, f32)>; 2] = [Vec::new(), Vec::new()];
+        let mut chosen = [SlotAction::Pass; 2];
+        let mut taken = None;
+        for sl in 0..2 {
+            let list = root.slot_slice(arena, 0, sl);
+            let total = list.iter().map(|o| o.n).sum::<u32>().max(1) as f32;
+            let entries: Vec<&OptStat> = list.iter().collect();
+            for o in &entries {
+                slot_shares[sl].push((o.action.to_showdown_string(), o.n as f32 / total, o.n, o.w));
+            }
+            let mut compat: Vec<&OptStat> = entries
                 .iter()
                 .copied()
-                .filter(|o| (o.n as f32) >= top * 0.75)
+                .filter(|o| taken.map_or(true, |t| SlotAction::compatible(o.action, t)))
                 .collect();
-            let sum: f32 = near.iter().map(|o| o.n as f32).sum();
-            let mut r = rng.next_f32() * sum;
-            let mut sel = near[0];
-            for &o in &near {
-                r -= o.n as f32;
-                if r <= 0.0 {
-                    sel = o;
-                    break;
-                }
+            if compat.is_empty() {
+                compat = entries;
             }
-            sel
-        } else {
-            compat[0]
-        };
-        chosen[sl] = pick.action;
-        taken = Some(pick.action);
-    }
+            compat.sort_by(|a, b| {
+                b.n.cmp(&a.n).then_with(|| {
+                    let ma = if a.n > 0 { a.w / a.n as f32 } else { 0.0 };
+                    let mb = if b.n > 0 { b.w / b.n as f32 } else { 0.0 };
+                    mb.total_cmp(&ma)
+                })
+            });
+            let pick = if matches!(mode, SearchMode::FoulPlay) {
+                let top = compat[0].n as f32;
+                let near: Vec<&OptStat> = compat
+                    .iter()
+                    .copied()
+                    .filter(|o| (o.n as f32) >= top * 0.75)
+                    .collect();
+                let sum: f32 = near.iter().map(|o| o.n as f32).sum();
+                let mut r = rng.next_f32() * sum;
+                let mut sel = near[0];
+                for &o in &near {
+                    r -= o.n as f32;
+                    if r <= 0.0 {
+                        sel = o;
+                        break;
+                    }
+                }
+                sel
+            } else {
+                compat[0]
+            };
+            chosen[sl] = pick.action;
+            taken = Some(pick.action);
+        }
 
-    SearchResult {
-        choice: format!("{}, {}", chosen[0].to_showdown_string(), chosen[1].to_showdown_string()),
-        iterations,
-        slot_shares,
-        joint_shares: Vec::new(),
-    }
+        SearchResult {
+            choice: format!("{}, {}", chosen[0].to_showdown_string(), chosen[1].to_showdown_string()),
+            iterations,
+            slot_shares,
+            joint_shares: Vec::new(),
+        }
+    })
 }
 
 fn run_flat_mc(
@@ -896,10 +1132,70 @@ struct JointOpt {
     w: f32,
 }
 
-struct JointNode {
+#[derive(Copy, Clone)]
+struct FlatJointNode {
     visits: u32,
-    sides: [Vec<JointOpt>; 2],
-    children: HashMap<(u32, u64), usize>,
+    base: u32,
+    len0: u16,
+    len1: u16,
+}
+
+impl FlatJointNode {
+    #[inline]
+    fn side0<'a>(&self, arena: &'a [JointOpt]) -> &'a [JointOpt] {
+        let s = self.base as usize;
+        &arena[s..s + self.len0 as usize]
+    }
+
+    #[inline]
+    fn side1<'a>(&self, arena: &'a [JointOpt]) -> &'a [JointOpt] {
+        let s = self.base as usize + self.len0 as usize;
+        &arena[s..s + self.len1 as usize]
+    }
+}
+
+struct JointScratch {
+    arena: Vec<JointOpt>,
+    nodes: Vec<FlatJointNode>,
+    children: ChildTable,
+    path: Vec<(usize, [usize; 2])>,
+    raw: Vec<([SlotAction; 2], f32)>,
+}
+
+impl JointScratch {
+    fn new() -> Self {
+        Self {
+            arena: Vec::with_capacity(1 << 19),
+            nodes: Vec::with_capacity(16_384),
+            children: HashMap::with_capacity_and_hasher(32_768, Default::default()),
+            path: Vec::with_capacity(16),
+            raw: Vec::with_capacity(256),
+        }
+    }
+
+    fn reset(&mut self) {
+        if self.arena.capacity() > (4 << 20) {
+            self.arena = Vec::with_capacity(1 << 19);
+        } else {
+            self.arena.clear();
+        }
+        if self.nodes.capacity() > 65_536 {
+            self.nodes = Vec::with_capacity(16_384);
+        } else {
+            self.nodes.clear();
+        }
+        if self.children.capacity() > 131_072 {
+            self.children = HashMap::with_capacity_and_hasher(32_768, Default::default());
+        } else {
+            self.children.clear();
+        }
+        self.path.clear();
+        self.raw.clear();
+    }
+}
+
+thread_local! {
+    static JOINT_SCRATCH: RefCell<JointScratch> = RefCell::new(JointScratch::new());
 }
 
 fn single_prior(state: &BattleState, dex: &Dex, s: usize, slot: usize, act: SlotAction) -> f32 {
@@ -952,21 +1248,45 @@ fn single_prior(state: &BattleState, dex: &Dex, s: usize, slot: usize, act: Slot
     }
 }
 
-fn build_joint_opts(
+fn build_joint_opts_into(
     state: &BattleState,
     dex: &Dex,
     s: usize,
-    override_slots: Option<[Vec<SlotAction>; 2]>,
-) -> Vec<JointOpt> {
-    let slots = override_slots.unwrap_or_else(|| slot_options(state, dex, s));
-    let p0s: Vec<f32> = slots[0].iter().map(|&a| single_prior(state, dex, s, 0, a)).collect();
-    let p1s: Vec<f32> = slots[1].iter().map(|&a| single_prior(state, dex, s, 1, a)).collect();
-    let mut raw: Vec<([SlotAction; 2], f32)> = Vec::with_capacity(slots[0].len() * slots[1].len());
-    for (i, &a) in slots[0].iter().enumerate() {
-        for (j, &b) in slots[1].iter().enumerate() {
-            if !SlotAction::compatible(a, b) { continue; }
-            let mut sc = p0s[i] + p1s[j];
-            if a.switch_target().is_some() && b.switch_target().is_some() { sc -= 0.5; }
+    override_slots: Option<&[Vec<SlotAction>; 2]>,
+    raw: &mut Vec<([SlotAction; 2], f32)>,
+    arena: &mut Vec<JointOpt>,
+) -> u16 {
+    let fixed;
+    let (s0, s1): (&[SlotAction], &[SlotAction]) = if let Some(ov) = override_slots {
+        (&ov[0], &ov[1])
+    } else {
+        fixed = slot_options_fixed(state, dex, s);
+        (fixed[0].as_slice(), fixed[1].as_slice())
+    };
+    let mut p0s = [0.0f32; MAX_SLOT_OPTIONS];
+    let mut p1s = [0.0f32; MAX_SLOT_OPTIONS];
+    let n0 = s0.len().min(MAX_SLOT_OPTIONS);
+    let n1 = s1.len().min(MAX_SLOT_OPTIONS);
+    for i in 0..n0 {
+        p0s[i] = single_prior(state, dex, s, 0, s0[i]);
+    }
+    for j in 0..n1 {
+        p1s[j] = single_prior(state, dex, s, 1, s1[j]);
+    }
+    raw.clear();
+    for i in 0..n0 {
+        let a = s0[i];
+        let a_sw = a.switch_target().is_some();
+        let p0 = p0s[i];
+        for j in 0..n1 {
+            let b = s1[j];
+            if !SlotAction::compatible(a, b) {
+                continue;
+            }
+            let mut sc = p0 + p1s[j];
+            if a_sw && b.switch_target().is_some() {
+                sc -= 0.5;
+            }
             raw.push(([a, b], sc));
         }
     }
@@ -975,18 +1295,25 @@ fn build_joint_opts(
     }
     raw.sort_by(|x, y| y.1.total_cmp(&x.1));
     let max_s = raw[0].1;
-    let exps: Vec<f32> = raw.iter().map(|r| ((r.1 - max_s) * 0.7).exp()).collect();
-    let sum: f32 = exps.iter().sum::<f32>().max(1e-6);
-    raw.into_iter()
-        .zip(exps)
-        .map(|((pair, _), e)| JointOpt { pair, prior: e / sum, n: 0, w: 0.0 })
-        .collect()
+    let mut sum = 0.0f32;
+    for r in raw.iter_mut() {
+        let e = ((r.1 - max_s) * 0.7).exp();
+        r.1 = e;
+        sum += e;
+    }
+    let denom = sum.max(1e-6);
+    arena.reserve(raw.len());
+    for &(pair, e) in raw.iter() {
+        arena.push(JointOpt { pair, prior: e / denom, n: 0, w: 0.0 });
+    }
+    u16::try_from(raw.len()).expect("joint option list overflow")
 }
 
-fn pick_joint(list: &[JointOpt], visits: u32) -> usize {
-    let limit = list.len().min((4.0 * (visits.max(1) as f32).sqrt()) as usize).max(10).min(list.len());
+#[inline]
+fn pick_joint(list: &[JointOpt], visits: u32, ln_tbl: &[f32]) -> usize {
     let sqrt_n = (visits.max(1) as f32).sqrt();
-    let ln_n = (visits.max(2) as f32).ln();
+    let limit = list.len().min((4.0 * sqrt_n) as usize).max(10).min(list.len());
+    let ln_n = ucb_ln(visits.max(2), ln_tbl);
     let mut best = 0usize;
     let mut best_s = f32::NEG_INFINITY;
     for k in 0..limit {
@@ -994,7 +1321,8 @@ fn pick_joint(list: &[JointOpt], visits: u32) -> usize {
         if o.n == 0 {
             return k;
         }
-        let s = (o.w / o.n as f32) + 1.6 * o.prior * sqrt_n / (1.0 + o.n as f32) + 0.5 * (ln_n / o.n as f32).sqrt();
+        let n = o.n as f32;
+        let s = (o.w / n) + 1.6 * o.prior * sqrt_n / (1.0 + n) + 0.5 * (ln_n / n).sqrt();
         if s > best_s {
             best_s = s;
             best = k;
@@ -1012,101 +1340,110 @@ fn run_joint_mcts(
     p1_override: Option<[Vec<SlotAction>; 2]>,
 ) -> SearchResult {
     let root_eval = evaluate_doubles(root_state, dex);
-    let mut nodes = Vec::with_capacity(4096);
-    nodes.push(JointNode {
-        visits: 0,
-        sides: [
-            build_joint_opts(root_state, dex, 0, p1_override),
-            build_joint_opts(root_state, dex, 1, None),
-        ],
-        children: HashMap::new(),
-    });
-    let t0 = Instant::now();
-    let mut iterations = 0u32;
-    let mut path: Vec<(usize, [usize; 2])> = Vec::with_capacity(16);
+    let ln_tbl = ln_table();
 
-    loop {
-        if max_iters > 0 {
-            if iterations >= max_iters {
+    JOINT_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        scratch.reset();
+        let JointScratch { arena, nodes, children, path, raw } = &mut *scratch;
+        {
+            let base = u32::try_from(arena.len()).expect("joint option arena overflow");
+            let len0 = build_joint_opts_into(root_state, dex, 0, p1_override.as_ref(), raw, arena);
+            let len1 = build_joint_opts_into(root_state, dex, 1, None, raw, arena);
+            nodes.push(FlatJointNode { visits: 0, base, len0, len1 });
+        }
+        let t0 = Instant::now();
+        let mut iterations = 0u32;
+
+        loop {
+            if max_iters > 0 {
+                if iterations >= max_iters {
+                    break;
+                }
+            } else if iterations & 63 == 0 && t0.elapsed().as_millis() as u64 >= ms {
                 break;
             }
-        } else if iterations & 63 == 0 && t0.elapsed().as_millis() as u64 >= ms {
-            break;
-        }
-        let mut st = *root_state;
-        let mut node_idx = 0usize;
-        let mut score = None;
-        path.clear();
+            let mut st = *root_state;
+            let mut node_idx = 0usize;
+            let mut score = None;
+            path.clear();
 
-        for _depth in 0..12 {
-            let (p0, p1, acts) = {
-                let nd = &nodes[node_idx];
-                let p0 = pick_joint(&nd.sides[0], nd.visits);
-                let p1 = pick_joint(&nd.sides[1], nd.visits);
-                (p0, p1, [nd.sides[0][p0].pair, nd.sides[1][p1].pair])
-            };
-            path.push((node_idx, [p0, p1]));
-            step(&mut st, dex, acts, rng);
-            if let Some(term) = st.terminal() {
-                score = Some(term);
-                break;
+            for _depth in 0..12 {
+                let (p0, p1, acts) = {
+                    let nd = nodes[node_idx];
+                    let s0 = nd.side0(arena);
+                    let s1 = nd.side1(arena);
+                    let p0 = pick_joint(s0, nd.visits, ln_tbl);
+                    let p1 = pick_joint(s1, nd.visits, ln_tbl);
+                    (p0, p1, [s0[p0].pair, s1[p1].pair])
+                };
+                path.push((node_idx, [p0, p1]));
+                step(&mut st, dex, acts, rng);
+                if let Some(term) = st.terminal() {
+                    score = Some(term);
+                    break;
+                }
+                let pk = ((p0 as u64) << 16) | (p1 as u64);
+                let child_key = (((node_idx as u64) << 32) | pk, st.signature());
+                match children.entry(child_key) {
+                    Entry::Occupied(e) => {
+                        node_idx = *e.get() as usize;
+                    }
+                    Entry::Vacant(e) => {
+                        let new_idx = nodes.len();
+                        let base = u32::try_from(arena.len()).expect("joint option arena overflow");
+                        let len0 = build_joint_opts_into(&st, dex, 0, None, raw, arena);
+                        let len1 = build_joint_opts_into(&st, dex, 1, None, raw, arena);
+                        nodes.push(FlatJointNode { visits: 0, base, len0, len1 });
+                        e.insert(u32::try_from(new_idx).expect("joint search tree node overflow"));
+                        score = Some(sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009));
+                        break;
+                    }
+                }
             }
-            let pk = ((p0 as u32) << 16) | (p1 as u32);
-            let child_key = (pk, st.signature());
-            if let Some(&ch) = nodes[node_idx].children.get(&child_key) {
-                node_idx = ch;
-            } else {
-                let new_idx = nodes.len();
-                nodes.push(JointNode {
-                    visits: 0,
-                    sides: [
-                        build_joint_opts(&st, dex, 0, None),
-                        build_joint_opts(&st, dex, 1, None),
-                    ],
-                    children: HashMap::new(),
-                });
-                nodes[node_idx].children.insert(child_key, new_idx);
-                score = Some(sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009));
-                break;
+            let sc = score.unwrap_or_else(|| sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009));
+            let sc1 = 1.0 - sc;
+            for &(ni, [p0, p1]) in path.iter() {
+                let nd = &mut nodes[ni];
+                nd.visits += 1;
+                let base = nd.base as usize;
+                let o0 = &mut arena[base + p0];
+                o0.n += 1;
+                o0.w += sc;
+                let o1 = &mut arena[base + nd.len0 as usize + p1];
+                o1.n += 1;
+                o1.w += sc1;
             }
+            iterations += 1;
         }
-        let sc = score.unwrap_or_else(|| sigmoid(evaluate_doubles(&st, dex) - root_eval, 0.009));
-        for &(ni, [p0, p1]) in &path {
-            let nd = &mut nodes[ni];
-            nd.visits += 1;
-            nd.sides[0][p0].n += 1;
-            nd.sides[0][p0].w += sc;
-            nd.sides[1][p1].n += 1;
-            nd.sides[1][p1].w += 1.0 - sc;
-        }
-        iterations += 1;
-    }
 
-    let root = &nodes[0];
-    let total = root.sides[0].iter().map(|o| o.n).sum::<u32>().max(1) as f32;
-    let mut joint_shares: Vec<(String, f32, u32, f32)> = root.sides[0]
-        .iter()
-        .filter(|o| o.n > 0)
-        .map(|o| {
-            (
-                format!("{}, {}", o.pair[0].to_showdown_string(), o.pair[1].to_showdown_string()),
-                o.n as f32 / total,
-                o.n,
-                o.w,
-            )
-        })
-        .collect();
-    joint_shares.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| (b.3 / b.2.max(1) as f32).total_cmp(&(a.3 / a.2.max(1) as f32))));
-    let best = joint_shares
-        .first()
-        .map(|x| x.0.clone())
-        .unwrap_or_else(|| "pass, pass".to_string());
-    SearchResult {
-        choice: best,
-        iterations,
-        slot_shares: [Vec::new(), Vec::new()],
-        joint_shares,
-    }
+        let root = nodes[0];
+        let s0 = root.side0(arena);
+        let total = s0.iter().map(|o| o.n).sum::<u32>().max(1) as f32;
+        let mut joint_shares: Vec<(String, f32, u32, f32)> = s0
+            .iter()
+            .filter(|o| o.n > 0)
+            .map(|o| {
+                (
+                    format!("{}, {}", o.pair[0].to_showdown_string(), o.pair[1].to_showdown_string()),
+                    o.n as f32 / total,
+                    o.n,
+                    o.w,
+                )
+            })
+            .collect();
+        joint_shares.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| (b.3 / b.2.max(1) as f32).total_cmp(&(a.3 / a.2.max(1) as f32))));
+        let best = joint_shares
+            .first()
+            .map(|x| x.0.clone())
+            .unwrap_or_else(|| "pass, pass".to_string());
+        SearchResult {
+            choice: best,
+            iterations,
+            slot_shares: [Vec::new(), Vec::new()],
+            joint_shares,
+        }
+    })
 }
 
 // ---------------------------------------------------------------- native Rust Team Preview (90 bring-4 options)
@@ -1117,27 +1454,39 @@ pub struct PreviewResult {
     pub foe_affinities: [f32; 6],
 }
 
-fn all_preview_90() -> Vec<[u8; 4]> {
-    let mut out = Vec::with_capacity(90);
-    for a in 0u8..6 {
-        for b in (a + 1)..6 {
+const ALL_PREVIEW_90: [[u8; 4]; 90] = {
+    let mut out = [[0u8; 4]; 90];
+    let mut idx = 0usize;
+    let mut a = 0u8;
+    while a < 6 {
+        let mut b = a + 1;
+        while b < 6 {
             let mut rest = [0u8; 4];
-            let mut rn = 0;
-            for x in 0u8..6 {
+            let mut rn = 0usize;
+            let mut x = 0u8;
+            while x < 6 {
                 if x != a && x != b {
                     rest[rn] = x;
                     rn += 1;
                 }
+                x += 1;
             }
-            for c in 0..4 {
-                for d in (c + 1)..4 {
-                    out.push([a, b, rest[c], rest[d]]);
+            let mut c = 0usize;
+            while c < 4 {
+                let mut d = c + 1;
+                while d < 4 {
+                    out[idx] = [a, b, rest[c], rest[d]];
+                    idx += 1;
+                    d += 1;
                 }
+                c += 1;
             }
+            b += 1;
         }
+        a += 1;
     }
     out
-}
+};
 
 pub(crate) fn build_preview_battle(teams: &[[Mon; 6]; 2], dex: &Dex, p1: [u8; 4], p2: [u8; 4]) -> BattleState {
     let mut st = BattleState::default();
@@ -1234,8 +1583,9 @@ pub fn run_preview_search(
     max_iters: u32,
     seed: u64,
 ) -> PreviewResult {
-    let opts = all_preview_90();
+    let opts = &ALL_PREVIEW_90;
     let n_opts = opts.len();
+    let ln_tbl = ln_table();
     let mut n = [[0u32; 90]; 2];
     let mut w = [[0.0f32; 90]; 2];
     let mut visits = 0u32;
@@ -1259,7 +1609,7 @@ pub fn run_preview_search(
             if is_flat {
                 p[s] = rng.gen_range(n_opts);
             } else {
-                let ln_n = (visits.max(1) as f32).ln();
+                let ln_n = ucb_ln(visits, ln_tbl);
                 let mut best = 0usize;
                 let mut best_s = f32::NEG_INFINITY;
                 let mut unv = None;
@@ -1368,8 +1718,9 @@ pub const PREVIEW_STAGE_ITERS_MAX: u32 = 1_000_000;
 
 /// UCB pick with the same rule as run_preview_search: first unvisited option, else highest
 /// mean + 1.414 * sqrt(ln(visits) / n), first index on ties.
-fn ucb_pick(n: &[u32], w: &[f32], visits: u32) -> usize {
-    let ln_n = (visits.max(1) as f32).ln();
+#[inline]
+fn ucb_pick(n: &[u32], w: &[f32], visits: u32, ln_tbl: &[f32]) -> usize {
+    let ln_n = ucb_ln(visits, ln_tbl);
     let mut best = 0usize;
     let mut best_s = f32::NEG_INFINITY;
     for k in 0..n.len() {
@@ -1433,7 +1784,8 @@ pub(crate) fn leads_first_stats(
     back_iters: u32,
     rng: &mut Rng,
 ) -> LeadsFirstStats {
-    let opts = all_preview_90();
+    let opts = &ALL_PREVIEW_90;
+    let ln_tbl = ln_table();
     let mut cache = PreviewBattleCache::new(teams, dex);
     let mut st = LeadsFirstStats {
         lead_iters,
@@ -1458,11 +1810,11 @@ pub(crate) fn leads_first_stats(
         let mut back = [0usize; 2];
         for s in 0..2 {
             if stage1 {
-                lead[s] = ucb_pick(&st.lead_n[s], &st.lead_w[s], it);
+                lead[s] = ucb_pick(&st.lead_n[s], &st.lead_w[s], it, ln_tbl);
                 back[s] = rng.gen_range(6);
             } else {
                 lead[s] = st.top_lead[s];
-                back[s] = ucb_pick(&st.back_n[s], &st.back_w[s], it - lead_iters);
+                back[s] = ucb_pick(&st.back_n[s], &st.back_w[s], it - lead_iters, ln_tbl);
             }
         }
         let p = [lead[0] * 6 + back[0], lead[1] * 6 + back[1]];
@@ -1521,7 +1873,7 @@ pub fn run_preview_leads_first(
     let budget = |v: u32, default: u32, min: u32| if v == 0 { default } else { v.clamp(min, PREVIEW_STAGE_ITERS_MAX) };
     let lead_iters = budget(lead_iters, PREVIEW_LEAD_ITERS, 15);
     let back_iters = budget(back_iters, PREVIEW_BACK_ITERS, 6);
-    let opts = all_preview_90();
+    let opts = &ALL_PREVIEW_90;
     let use_singles = matches!(mode, SearchMode::FoulPlay | SearchMode::FoulPlayDet);
     let mut rng = Rng::new(seed);
     let st = leads_first_stats(teams, dex, use_singles, lead_iters, back_iters, &mut rng);
