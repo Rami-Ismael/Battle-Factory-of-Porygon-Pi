@@ -3,9 +3,10 @@
     python3 artifacts/olmo-probe-1a-524/build.py
 
 Reads artifacts/olmo-checkpoint-sweep-521/sweep_summary.json (35 OLMo 2 and OLMo 3 snapshots scored on three sets of
-250 Pokémon Showdown team pastes) and artifacts/olmo-infinigram-trace-520/trace_summary.json (exact pretraining-corpus
-counts of the paste markers). Every number on either page comes from those two files or is arithmetic on them, done
-here; the narrative sentences are formatted from the same values. figure.js holds the chart builders both pages share
+250 Pokémon Showdown team pastes), artifacts/olmo-infinigram-trace-520/trace_summary.json (exact pretraining-corpus
+counts of the paste markers) and worked_example.json beside this file (one real paste per set, its exact dolma2 tokens
+and its measured per-paste scores, for the "how the scorer works" section). Every number on either page comes from those
+three files or is arithmetic on them, done here; the narrative sentences are formatted from the same values. figure.js holds the chart builders both pages share
 and is inlined into each, so the built pages are self-contained. The output is deterministic: running the build twice
 writes byte-identical files. render_preview.py then turns the built pages into the issue's PNGs and GIF.
 """
@@ -19,6 +20,8 @@ SWEEP = ROOT / "artifacts/olmo-checkpoint-sweep-521/sweep_summary.json"
 TRACE = ROOT / "artifacts/olmo-infinigram-trace-520/trace_summary.json"
 SWEEP_REL = SWEEP.relative_to(ROOT).as_posix()
 TRACE_REL = TRACE.relative_to(ROOT).as_posix()
+WORKED = HERE / "worked_example.json"
+WORKED_REL = WORKED.relative_to(ROOT).as_posix()
 
 # Reader names and colors (display constants, not measurements). Colors follow code/scripts/olmo_sweep_521_figures.py.
 MODELS = [
@@ -40,6 +43,16 @@ KIND_ORDER = {"stage1": 0, "anneal": 1, "final": 2}
 # Narrative stops of the token scrubber: (label, nominal cumulative tokens in billions).
 MILESTONES = [("0B", 0), ("50B", 50), ("500B", 500), ("1,000B", 1000), ("3,000B", 3000), ("5,930B Stage 1 peak", 5930),
               ("6,357B final", 6357)]
+# Snapshots the worked example can switch between: (checkpoint key, selector label, phrase for "... for MODEL at PHRASE").
+HOW_SNAPSHOTS = [
+    ("olmo3_7b__stage1-step0", "0B", "step 0"),
+    ("olmo3_7b__stage1-step12000", "50B", "50B tokens"),
+    ("olmo3_7b__stage1-step1413814", "5,930B Stage 1", "the Stage 1 end after 5,930B tokens"),
+    ("olmo3_7b__main", "Final", "the final checkpoint"),
+    ("olmo2_7b__main", "Final", "the final checkpoint"),
+    ("olmo2_32b__main", "Final", "the final checkpoint"),
+]
+HOW_DEFAULT = 3  # OLMo 3 7B final
 DETAIL = {"bpb": [0.55, 1.35], "tokens_min": 20.0, "flops_min": 1e20}  # the post-warmup window (display range)
 
 
@@ -63,6 +76,39 @@ def term_count(index, term):
 
 def control_count(index, cid):
     return next(t["count"] for t in index["slice4_context_controls"] if t.get("id") == cid)
+
+
+def worked_example(worked, cks):
+    """The worked example: three real pastes with their exact tokens, and six snapshots' measured scores on each paste."""
+    corpus_ids = [x["id"] for x in CORPORA]
+    by_key = {c["key"]: c for c in cks}
+    for k in corpus_ids:
+        assert len({c["c"][k]["bytes"] for c in cks}) == 1, f"{k}: total bytes differ across snapshots"
+        paste = worked["pastes"][k]
+        pieces = paste["first_block_pieces"]
+        assert len(paste["text"].encode("utf-8")) == paste["utf8_bytes"]
+        assert "".join(t["text"] for t in pieces) == paste["first_block_text"] == paste["text"][:len(paste["first_block_text"])]
+        assert sum(t["bytes"] for t in pieces) == paste["first_block_bytes"] and len(pieces) == paste["first_block_tokens"]
+        assert all(len(t["text"].encode("utf-8")) == t["bytes"] for t in pieces)
+    snaps = []
+    for key, label, phrase in HOW_SNAPSHOTS:
+        ck = by_key[key]
+        scores = worked["scores_by_checkpoint"][key]
+        for k in corpus_ids:
+            r, paste = scores[k], worked["pastes"][k]
+            assert math.isclose(r["bits"], r["nll_nats"] / math.log(2), rel_tol=1e-9)
+            assert math.isclose(r["bpb"], r["bits"] / paste["utf8_bytes"], rel_tol=1e-9)
+            assert math.isclose(r["bpt"], r["bits"] / paste["n_tokens"], rel_tol=1e-9)
+            assert math.isclose(r["ppl"], 2 ** r["bpt"], rel_tol=1e-9)
+            assert math.isclose(r["geo_mean_prob"], 1 / r["ppl"], rel_tol=1e-9)
+        model_name = next(m["name"] for m in MODELS if m["id"] == ck["model"])
+        snaps.append({"key": key, "i": ck["i"], "model": ck["model"], "label": label, "pill": f"{model_name} · {label}",
+                      "phrase": phrase, "s": {k: scores[k] for k in corpus_ids}})
+    fields = ("id", "text", "utf8_bytes", "n_tokens", "first_block_bytes", "first_block_tokens", "first_block_pieces")
+    pastes = {k: {f: worked["pastes"][k][f] for f in fields} for k in corpus_ids}
+    return {"source": WORKED_REL, "tokenizer": worked["tokenizer_repo"], "eos": worked["eos_token"],
+            "eos_id": worked["eos_token_id"], "vocab": worked["vocab_size"], "pastes": pastes, "snapshots": snaps,
+            "default": HOW_DEFAULT, "corpus_bytes": {k: cks[0]["c"][k]["bytes"] for k in corpus_ids}}
 
 
 def main():
@@ -191,6 +237,7 @@ def main():
         "detail": {"bpb": DETAIL["bpb"], "ppl": detail_ppl, "tokens_min": DETAIL["tokens_min"], "flops_min": DETAIL["flops_min"]},
         "stage2": stage2, "p2": p2, "exposure": exposure, "inverted": [c["i"] for c in inverted],
         "late13": {"early": o2_13_51["i"], "late": o2_13_504["i"]},
+        "how": worked_example(json.loads(WORKED.read_text()), cks),
     }
     blob = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     shared = (HERE / "figure.js").read_text()

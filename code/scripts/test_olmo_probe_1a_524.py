@@ -23,6 +23,7 @@ REPO_DIR = Path(__file__).resolve().parents[2]
 ARTIFACT_DIR = REPO_DIR / "artifacts" / "olmo-probe-1a-524"
 SWEEP_PATH = REPO_DIR / "artifacts" / "olmo-checkpoint-sweep-521" / "sweep_summary.json"
 TRACE_PATH = REPO_DIR / "artifacts" / "olmo-infinigram-trace-520" / "trace_summary.json"
+WORKED_PATH = ARTIFACT_DIR / "worked_example.json"
 
 
 def _extract_probe_data(html_text: str) -> dict:
@@ -127,6 +128,33 @@ class TestOlmoProbe1A524(unittest.TestCase):
         self.assertEqual(exp["o3"]["tera"], 8726)
         self.assertEqual(exp["o2"]["sp_evs"], 0)
         self.assertEqual(exp["o3"]["sp_evs"], 0)
+
+    def test_worked_example_walkthrough_parity(self) -> None:
+        worked = json.loads(WORKED_PATH.read_text())
+        how = self.data["how"]
+        self.assertEqual(how["eos"], worked["eos_token"])
+        self.assertEqual(how["eos_id"], worked["eos_token_id"])
+        self.assertEqual(len(how["snapshots"]), 6)
+
+        for corpus_id in ("regf_ev", "regf_notera", "regmb_control"):
+            got_p = how["pastes"][corpus_id]
+            ref_p = worked["pastes"][corpus_id]
+            self.assertEqual(got_p["id"], ref_p["id"])
+            self.assertEqual(got_p["utf8_bytes"], ref_p["utf8_bytes"])
+            self.assertEqual(got_p["n_tokens"], ref_p["n_tokens"])
+            joined = "".join(piece["text"] for piece in got_p["first_block_pieces"])
+            self.assertEqual(joined, ref_p["first_block_text"])
+
+        for snap in how["snapshots"]:
+            ref_scores = worked["scores_by_checkpoint"][snap["key"]]
+            for corpus_id in ("regf_ev", "regf_notera", "regmb_control"):
+                got_s = snap["s"][corpus_id]
+                ref_s = ref_scores[corpus_id]
+                self.assertTrue(math.isclose(got_s["nll_nats"], ref_s["nll_nats"], rel_tol=1e-12, abs_tol=0))
+                self.assertTrue(math.isclose(got_s["bits"], ref_s["bits"], rel_tol=1e-12, abs_tol=0))
+                self.assertTrue(math.isclose(got_s["bpb"], ref_s["bpb"], rel_tol=0, abs_tol=1e-12))
+                self.assertTrue(math.isclose(got_s["ppl"], ref_s["ppl"], rel_tol=1e-12, abs_tol=0))
+                self.assertTrue(math.isclose(got_s["geo_mean_prob"], ref_s["geo_mean_prob"], rel_tol=1e-12, abs_tol=0))
 
     def test_echarts_and_no_banned_libraries(self) -> None:
         self.assertIn("echarts@6.1.0", self.index_html)

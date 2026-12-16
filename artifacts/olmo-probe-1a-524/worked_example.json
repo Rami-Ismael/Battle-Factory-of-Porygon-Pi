@@ -1,0 +1,1805 @@
+{
+  "source_benchmark": "~/vgc-data/olmo_sweep_521/benchmark_521.json",
+  "benchmark_sha256": "b9789b91a4f184886b5fdf654af64c8108b424919f1f268e28f401ed8ba246a7",
+  "tokenizer_repo": "allenai/OLMo-2-0425-1B",
+  "vocab_size": 100278,
+  "eos_token": "<|endoftext|>",
+  "eos_token_id": 100257,
+  "pastes": {
+    "regf_ev": {
+      "id": "F385",
+      "text": "Metagross @ Assault Vest\nAbility: Clear Body\nLevel: 50\nTera Type: Water\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Heavy Slam\n- Psychic Fangs\n- Bullet Punch\n- Earthquake\n\nChien-Pao @ Focus Sash\nAbility: Sword of Ruin\nLevel: 50\nTera Type: Ghost\nEVs: 252 Atk / 4 Def / 252 Spe\nAdamant Nature\n- Ice Spinner\n- Sucker Punch\n- Sacred Sword\n- Protect\n\nDragonite @ Choice Band\nAbility: Inner Focus\nLevel: 50\nTera Type: Normal\nEVs: 172 HP / 252 Atk / 84 Spe\nAdamant Nature\n- Extreme Speed\n- Aerial Ace\n- Stomping Tantrum\n- Outrage\n\nFlutter Mane @ Fairy Feather\nAbility: Protosynthesis\nLevel: 50\nTera Type: Fairy\nEVs: 76 HP / 100 Def / 164 SpA / 4 SpD / 164 Spe\nTimid Nature\nIVs: 0 Atk\n- Moonblast\n- Dazzling Gleam\n- Trick Room\n- Protect\n\nAmoonguss @ Rocky Helmet\nAbility: Regenerator\nLevel: 50\nTera Type: Water\nEVs: 244 HP / 156 Def / 108 SpD\nRelaxed Nature\nIVs: 0 Atk / 0 Spe\n- Spore\n- Rage Powder\n- Pollen Puff\n- Protect\n\nOgerpon-Wellspring @ Wellspring Mask\nAbility: Water Absorb\nLevel: 50\nTera Type: Water\nEVs: 252 HP / 76 Atk / 180 Spe\nAdamant Nature\n- Ivy Cudgel\n- Horn Leech\n- Follow Me\n- Spiky Shield\n",
+      "first_block_text": "Metagross @ Assault Vest\nAbility: Clear Body\nLevel: 50\nTera Type: Water\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Heavy Slam\n- Psychic Fangs\n- Bullet Punch\n- Earthquake",
+      "utf8_bytes": 1104,
+      "n_tokens": 406,
+      "first_block_bytes": 173,
+      "first_block_tokens": 59,
+      "first_block_pieces": [
+        {
+          "id": 35773,
+          "text": "Met",
+          "bytes": 3
+        },
+        {
+          "id": 351,
+          "text": "ag",
+          "bytes": 2
+        },
+        {
+          "id": 2177,
+          "text": "ross",
+          "bytes": 4
+        },
+        {
+          "id": 571,
+          "text": " @",
+          "bytes": 2
+        },
+        {
+          "id": 50071,
+          "text": " Assault",
+          "bytes": 8
+        },
+        {
+          "id": 56988,
+          "text": " Vest",
+          "bytes": 5
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 35003,
+          "text": "Ability",
+          "bytes": 7
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1
+        },
+        {
+          "id": 12292,
+          "text": " Clear",
+          "bytes": 6
+        },
+        {
+          "id": 14285,
+          "text": " Body",
+          "bytes": 5
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 4549,
+          "text": "Level",
+          "bytes": 5
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 1135,
+          "text": "50",
+          "bytes": 2
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 51,
+          "text": "T",
+          "bytes": 1
+        },
+        {
+          "id": 2473,
+          "text": "era",
+          "bytes": 3
+        },
+        {
+          "id": 4078,
+          "text": " Type",
+          "bytes": 5
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1
+        },
+        {
+          "id": 10164,
+          "text": " Water",
+          "bytes": 6
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 47110,
+          "text": "EV",
+          "bytes": 2
+        },
+        {
+          "id": 82,
+          "text": "s",
+          "bytes": 1
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 12326,
+          "text": "252",
+          "bytes": 3
+        },
+        {
+          "id": 12478,
+          "text": " HP",
+          "bytes": 3
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 12326,
+          "text": "252",
+          "bytes": 3
+        },
+        {
+          "id": 2468,
+          "text": " At",
+          "bytes": 3
+        },
+        {
+          "id": 74,
+          "text": "k",
+          "bytes": 1
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 19,
+          "text": "4",
+          "bytes": 1
+        },
+        {
+          "id": 12587,
+          "text": " Spe",
+          "bytes": 4
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 38675,
+          "text": "Adam",
+          "bytes": 4
+        },
+        {
+          "id": 519,
+          "text": "ant",
+          "bytes": 3
+        },
+        {
+          "id": 22037,
+          "text": " Nature",
+          "bytes": 7
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 29201,
+          "text": " Heavy",
+          "bytes": 6
+        },
+        {
+          "id": 74723,
+          "text": " Slam",
+          "bytes": 5
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 93975,
+          "text": " Psychic",
+          "bytes": 8
+        },
+        {
+          "id": 59027,
+          "text": " Fang",
+          "bytes": 5
+        },
+        {
+          "id": 82,
+          "text": "s",
+          "bytes": 1
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 32912,
+          "text": " Bullet",
+          "bytes": 7
+        },
+        {
+          "id": 54275,
+          "text": " Punch",
+          "bytes": 6
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 9420,
+          "text": " Earth",
+          "bytes": 6
+        },
+        {
+          "id": 67818,
+          "text": "quake",
+          "bytes": 5
+        }
+      ]
+    },
+    "regf_notera": {
+      "id": "F385",
+      "text": "Metagross @ Assault Vest\nAbility: Clear Body\nLevel: 50\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Heavy Slam\n- Psychic Fangs\n- Bullet Punch\n- Earthquake\n\nChien-Pao @ Focus Sash\nAbility: Sword of Ruin\nLevel: 50\nEVs: 252 Atk / 4 Def / 252 Spe\nAdamant Nature\n- Ice Spinner\n- Sucker Punch\n- Sacred Sword\n- Protect\n\nDragonite @ Choice Band\nAbility: Inner Focus\nLevel: 50\nEVs: 172 HP / 252 Atk / 84 Spe\nAdamant Nature\n- Extreme Speed\n- Aerial Ace\n- Stomping Tantrum\n- Outrage\n\nFlutter Mane @ Fairy Feather\nAbility: Protosynthesis\nLevel: 50\nEVs: 76 HP / 100 Def / 164 SpA / 4 SpD / 164 Spe\nTimid Nature\nIVs: 0 Atk\n- Moonblast\n- Dazzling Gleam\n- Trick Room\n- Protect\n\nAmoonguss @ Rocky Helmet\nAbility: Regenerator\nLevel: 50\nEVs: 244 HP / 156 Def / 108 SpD\nRelaxed Nature\nIVs: 0 Atk / 0 Spe\n- Spore\n- Rage Powder\n- Pollen Puff\n- Protect\n\nOgerpon-Wellspring @ Wellspring Mask\nAbility: Water Absorb\nLevel: 50\nEVs: 252 HP / 76 Atk / 180 Spe\nAdamant Nature\n- Ivy Cudgel\n- Horn Leech\n- Follow Me\n- Spiky Shield\n",
+      "first_block_text": "Metagross @ Assault Vest\nAbility: Clear Body\nLevel: 50\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Heavy Slam\n- Psychic Fangs\n- Bullet Punch\n- Earthquake",
+      "utf8_bytes": 1001,
+      "n_tokens": 370,
+      "first_block_bytes": 156,
+      "first_block_tokens": 53,
+      "first_block_pieces": [
+        {
+          "id": 35773,
+          "text": "Met",
+          "bytes": 3
+        },
+        {
+          "id": 351,
+          "text": "ag",
+          "bytes": 2
+        },
+        {
+          "id": 2177,
+          "text": "ross",
+          "bytes": 4
+        },
+        {
+          "id": 571,
+          "text": " @",
+          "bytes": 2
+        },
+        {
+          "id": 50071,
+          "text": " Assault",
+          "bytes": 8
+        },
+        {
+          "id": 56988,
+          "text": " Vest",
+          "bytes": 5
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 35003,
+          "text": "Ability",
+          "bytes": 7
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1
+        },
+        {
+          "id": 12292,
+          "text": " Clear",
+          "bytes": 6
+        },
+        {
+          "id": 14285,
+          "text": " Body",
+          "bytes": 5
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 4549,
+          "text": "Level",
+          "bytes": 5
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 1135,
+          "text": "50",
+          "bytes": 2
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 47110,
+          "text": "EV",
+          "bytes": 2
+        },
+        {
+          "id": 82,
+          "text": "s",
+          "bytes": 1
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 12326,
+          "text": "252",
+          "bytes": 3
+        },
+        {
+          "id": 12478,
+          "text": " HP",
+          "bytes": 3
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 12326,
+          "text": "252",
+          "bytes": 3
+        },
+        {
+          "id": 2468,
+          "text": " At",
+          "bytes": 3
+        },
+        {
+          "id": 74,
+          "text": "k",
+          "bytes": 1
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 19,
+          "text": "4",
+          "bytes": 1
+        },
+        {
+          "id": 12587,
+          "text": " Spe",
+          "bytes": 4
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 38675,
+          "text": "Adam",
+          "bytes": 4
+        },
+        {
+          "id": 519,
+          "text": "ant",
+          "bytes": 3
+        },
+        {
+          "id": 22037,
+          "text": " Nature",
+          "bytes": 7
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 29201,
+          "text": " Heavy",
+          "bytes": 6
+        },
+        {
+          "id": 74723,
+          "text": " Slam",
+          "bytes": 5
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 93975,
+          "text": " Psychic",
+          "bytes": 8
+        },
+        {
+          "id": 59027,
+          "text": " Fang",
+          "bytes": 5
+        },
+        {
+          "id": 82,
+          "text": "s",
+          "bytes": 1
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 32912,
+          "text": " Bullet",
+          "bytes": 7
+        },
+        {
+          "id": 54275,
+          "text": " Punch",
+          "bytes": 6
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 9420,
+          "text": " Earth",
+          "bytes": 6
+        },
+        {
+          "id": 67818,
+          "text": "quake",
+          "bytes": 5
+        }
+      ]
+    },
+    "regmb_control": {
+      "id": "MB544",
+      "text": "Froslass @ Froslassite\nAbility: Cursed Body\nLevel: 50\nEVs: 24 HP / 12 Def / 5 SpA / 25 Spe\nTimid Nature\n- Blizzard\n- Shadow Ball\n- Aurora Veil\n- Protect\n\nDragonite @ Life Orb\nAbility: Inner Focus\nLevel: 50\nEVs: 31 HP / 32 Atk / 3 Spe\nAdamant Nature\n- Dragon Claw\n- Extreme Speed\n- Low Kick\n- Protect\n\nToxapex @ Leftovers\nAbility: Regenerator\nLevel: 50\nEVs: 32 HP / 18 Def / 16 SpD\nBold Nature\n- Infestation\n- Toxic\n- Wide Guard\n- Baneful Bunker\n\nSneasler @ Focus Sash\nAbility: Poison Touch\nLevel: 50\nEVs: 32 Atk / 2 Def / 32 Spe\nJolly Nature\n- Close Combat\n- Poison Jab\n- Fake Out\n- Protect\n\nKingambit @ Black Glasses\nAbility: Defiant\nLevel: 50\nEVs: 32 HP / 31 Atk / 2 SpD / 1 Spe\nAdamant Nature\n- Kowtow Cleave\n- Iron Head\n- Sucker Punch\n- Protect\n\nBlaziken @ Blazikenite\nAbility: Speed Boost\nLevel: 50\nEVs: 12 HP / 30 Atk / 24 Spe\nAdamant Nature\n- Close Combat\n- Flare Blitz\n- Rock Slide\n- Protect\n",
+      "first_block_text": "Froslass @ Froslassite\nAbility: Cursed Body\nLevel: 50\nEVs: 24 HP / 12 Def / 5 SpA / 25 Spe\nTimid Nature\n- Blizzard\n- Shadow Ball\n- Aurora Veil\n- Protect",
+      "utf8_bytes": 900,
+      "n_tokens": 334,
+      "first_block_bytes": 152,
+      "first_block_tokens": 58,
+      "first_block_pieces": [
+        {
+          "id": 37,
+          "text": "F",
+          "bytes": 1
+        },
+        {
+          "id": 3714,
+          "text": "ros",
+          "bytes": 3
+        },
+        {
+          "id": 448,
+          "text": "lass",
+          "bytes": 4
+        },
+        {
+          "id": 571,
+          "text": " @",
+          "bytes": 2
+        },
+        {
+          "id": 435,
+          "text": " F",
+          "bytes": 2
+        },
+        {
+          "id": 3714,
+          "text": "ros",
+          "bytes": 3
+        },
+        {
+          "id": 448,
+          "text": "lass",
+          "bytes": 4
+        },
+        {
+          "id": 635,
+          "text": "ite",
+          "bytes": 3
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 35003,
+          "text": "Ability",
+          "bytes": 7
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1
+        },
+        {
+          "id": 356,
+          "text": " C",
+          "bytes": 2
+        },
+        {
+          "id": 52832,
+          "text": "ursed",
+          "bytes": 5
+        },
+        {
+          "id": 14285,
+          "text": " Body",
+          "bytes": 5
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 4549,
+          "text": "Level",
+          "bytes": 5
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 1135,
+          "text": "50",
+          "bytes": 2
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 47110,
+          "text": "EV",
+          "bytes": 2
+        },
+        {
+          "id": 82,
+          "text": "s",
+          "bytes": 1
+        },
+        {
+          "id": 25,
+          "text": ":",
+          "bytes": 1
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 1187,
+          "text": "24",
+          "bytes": 2
+        },
+        {
+          "id": 12478,
+          "text": " HP",
+          "bytes": 3
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 717,
+          "text": "12",
+          "bytes": 2
+        },
+        {
+          "id": 3979,
+          "text": " Def",
+          "bytes": 4
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 20,
+          "text": "5",
+          "bytes": 1
+        },
+        {
+          "id": 3165,
+          "text": " Sp",
+          "bytes": 3
+        },
+        {
+          "id": 32,
+          "text": "A",
+          "bytes": 1
+        },
+        {
+          "id": 611,
+          "text": " /",
+          "bytes": 2
+        },
+        {
+          "id": 220,
+          "text": " ",
+          "bytes": 1
+        },
+        {
+          "id": 914,
+          "text": "25",
+          "bytes": 2
+        },
+        {
+          "id": 12587,
+          "text": " Spe",
+          "bytes": 4
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 20830,
+          "text": "Tim",
+          "bytes": 3
+        },
+        {
+          "id": 307,
+          "text": "id",
+          "bytes": 2
+        },
+        {
+          "id": 22037,
+          "text": " Nature",
+          "bytes": 7
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 53133,
+          "text": " Blizzard",
+          "bytes": 9
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 25284,
+          "text": " Shadow",
+          "bytes": 7
+        },
+        {
+          "id": 13131,
+          "text": " Ball",
+          "bytes": 5
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 47892,
+          "text": " Aurora",
+          "bytes": 7
+        },
+        {
+          "id": 23404,
+          "text": " Ve",
+          "bytes": 3
+        },
+        {
+          "id": 321,
+          "text": "il",
+          "bytes": 2
+        },
+        {
+          "id": 198,
+          "text": "\n",
+          "bytes": 1
+        },
+        {
+          "id": 12,
+          "text": "-",
+          "bytes": 1
+        },
+        {
+          "id": 34763,
+          "text": " Protect",
+          "bytes": 8
+        }
+      ]
+    }
+  },
+  "scores_by_checkpoint": {
+    "olmo2_1b__stage1-step0-tokens0B": {
+      "regf_ev": {
+        "nll_nats": 4775.1064453125,
+        "bits": 6889.02238836927,
+        "bpb": 6.240056511204049,
+        "bpt": 16.96803543933318,
+        "ppl": 128199.88474136987,
+        "geo_mean_prob": 7.800319025382881e-06
+      },
+      "regf_notera": {
+        "nll_nats": 4346.8076171875,
+        "bits": 6271.117793014778,
+        "bpb": 6.264852940074703,
+        "bpt": 16.94896700814805,
+        "ppl": 126516.58624315285,
+        "geo_mean_prob": 7.90410198136468e-06
+      },
+      "regmb_control": {
+        "nll_nats": 3966.493408203125,
+        "bits": 5722.440369733411,
+        "bpb": 6.3582670774815675,
+        "bpt": 17.13305499920183,
+        "ppl": 143735.31071032,
+        "geo_mean_prob": 6.9572326734338176e-06
+      }
+    },
+    "olmo2_1b__stage1-step300-tokens1B": {
+      "regf_ev": {
+        "nll_nats": 2973.90234375,
+        "bits": 4290.43416341619,
+        "bpb": 3.8862628291813315,
+        "bpt": 10.56757183107436,
+        "ppl": 1517.595752931148,
+        "geo_mean_prob": 0.0006589370048437196
+      },
+      "regf_notera": {
+        "nll_nats": 2729.748046875,
+        "bits": 3938.1939701028964,
+        "bpb": 3.934259710392504,
+        "bpt": 10.643767486764585,
+        "ppl": 1599.9016282379703,
+        "geo_mean_prob": 0.0006250384288322378
+      },
+      "regmb_control": {
+        "nll_nats": 2440.924560546875,
+        "bits": 3521.509758685049,
+        "bpb": 3.9127886207611655,
+        "bpt": 10.5434423912726,
+        "ppl": 1492.4246629492416,
+        "geo_mean_prob": 0.0006700505726190955
+      }
+    },
+    "olmo2_1b__stage1-step10000-tokens21B": {
+      "regf_ev": {
+        "nll_nats": 929.996337890625,
+        "bits": 1341.7011047197016,
+        "bpb": 1.2153089716663963,
+        "bpt": 3.304682523940152,
+        "ppl": 9.881174429864396,
+        "geo_mean_prob": 0.10120254501101074
+      },
+      "regf_notera": {
+        "nll_nats": 879.7867431640625,
+        "bits": 1269.2639714026452,
+        "bpb": 1.267995975427218,
+        "bpt": 3.430443165953095,
+        "ppl": 10.781179860864436,
+        "geo_mean_prob": 0.09275422661577042
+      },
+      "regmb_control": {
+        "nll_nats": 740.2657470703125,
+        "bits": 1067.9777222383036,
+        "bpb": 1.1866419135981152,
+        "bpt": 3.1975380905338433,
+        "ppl": 9.173918498652304,
+        "geo_mean_prob": 0.10900467451797236
+      }
+    },
+    "olmo2_1b__stage1-step23100-tokens49B": {
+      "regf_ev": {
+        "nll_nats": 823.7593994140625,
+        "bits": 1188.433600420339,
+        "bpb": 1.0764797105256694,
+        "bpt": 2.9271763557151207,
+        "ppl": 7.60620253876038,
+        "geo_mean_prob": 0.13147165026228383
+      },
+      "regf_notera": {
+        "nll_nats": 778.6875610351562,
+        "bits": 1123.408682707342,
+        "bpb": 1.122286396311031,
+        "bpt": 3.036239682992816,
+        "ppl": 8.20350068333429,
+        "geo_mean_prob": 0.12189917921644552
+      },
+      "regmb_control": {
+        "nll_nats": 654.6210327148438,
+        "bits": 944.418517559317,
+        "bpb": 1.0493539083992411,
+        "bpt": 2.827600351974003,
+        "ppl": 7.098923918038302,
+        "geo_mean_prob": 0.14086642025547125
+      }
+    },
+    "olmo2_1b__stage1-step50000-tokens105B": {
+      "regf_ev": {
+        "nll_nats": 777.7010498046875,
+        "bits": 1121.9854478473635,
+        "bpb": 1.016291166528409,
+        "bpt": 2.763510955289073,
+        "ppl": 6.790467748889888,
+        "geo_mean_prob": 0.14726526021178452
+      },
+      "regf_notera": {
+        "nll_nats": 733.8929443359375,
+        "bits": 1058.783711336857,
+        "bpb": 1.0577259853515055,
+        "bpt": 2.861577598207722,
+        "ppl": 7.268096618652434,
+        "geo_mean_prob": 0.1375876040824301
+      },
+      "regmb_control": {
+        "nll_nats": 597.8583984375,
+        "bits": 862.5273465795992,
+        "bpb": 0.9583637184217769,
+        "bpt": 2.5824172053281416,
+        "ppl": 5.989423746444589,
+        "geo_mean_prob": 0.16696097025921983
+      }
+    },
+    "olmo2_1b__stage1-step240000-tokens504B": {
+      "regf_ev": {
+        "nll_nats": 757.3930053710938,
+        "bits": 1092.687132852865,
+        "bpb": 0.9897528377290444,
+        "bpt": 2.6913476178641997,
+        "ppl": 6.459164746510917,
+        "geo_mean_prob": 0.1548187790906209
+      },
+      "regf_notera": {
+        "nll_nats": 715.16259765625,
+        "bits": 1031.761533067941,
+        "bpb": 1.0307308022656754,
+        "bpt": 2.788544683967408,
+        "ppl": 6.909324565158138,
+        "geo_mean_prob": 0.14473194746744575
+      },
+      "regmb_control": {
+        "nll_nats": 608.4073486328125,
+        "bits": 877.7462647129613,
+        "bpb": 0.9752736274588459,
+        "bpt": 2.62798282848192,
+        "ppl": 6.181610820807276,
+        "geo_mean_prob": 0.1617701322499961
+      }
+    },
+    "olmo2_1b__stage1-step480000-tokens1007B": {
+      "regf_ev": {
+        "nll_nats": 759.0767822265625,
+        "bits": 1095.1163093722134,
+        "bpb": 0.9919531787791789,
+        "bpt": 2.6973308112616095,
+        "ppl": 6.486008036018416,
+        "geo_mean_prob": 0.15417803901055183
+      },
+      "regf_notera": {
+        "nll_nats": 713.1022338867188,
+        "bits": 1028.7890564752108,
+        "bpb": 1.0277612951800308,
+        "bpt": 2.780510963446516,
+        "ppl": 6.870956567034866,
+        "geo_mean_prob": 0.14554014280889946
+      },
+      "regmb_control": {
+        "nll_nats": 586.0264282226562,
+        "bits": 845.4574218266982,
+        "bpb": 0.9393971353629981,
+        "bpt": 2.531309646187719,
+        "ppl": 5.780962228681548,
+        "geo_mean_prob": 0.17298158341852166
+      }
+    },
+    "olmo2_1b__stage1-step1907359-tokens4001B": {
+      "regf_ev": {
+        "nll_nats": 716.3229370117188,
+        "bits": 1033.435548901824,
+        "bpb": 0.936082924729913,
+        "bpt": 2.5454077559158224,
+        "ppl": 5.837731090145771,
+        "geo_mean_prob": 0.17129942858930652
+      },
+      "regf_notera": {
+        "nll_nats": 667.1160888671875,
+        "bits": 962.4450731059325,
+        "bpb": 0.9614835895164161,
+        "bpt": 2.601202900286304,
+        "ppl": 6.067923512805158,
+        "geo_mean_prob": 0.16480102260512955
+      },
+      "regmb_control": {
+        "nll_nats": 519.931640625,
+        "bits": 750.1027995309503,
+        "bpb": 0.8334475550343892,
+        "bpt": 2.245816765062725,
+        "ppl": 4.743055549686952,
+        "geo_mean_prob": 0.2108345537015693
+      }
+    },
+    "olmo2_1b__stage2-ingredient1-step23852-tokens51B": {
+      "regf_ev": {
+        "nll_nats": 796.9530029296875,
+        "bits": 1149.7601451482278,
+        "bpb": 1.041449406837163,
+        "bpt": 2.83192153977396,
+        "ppl": 7.120218626070883,
+        "geo_mean_prob": 0.14044512570702136
+      },
+      "regf_notera": {
+        "nll_nats": 757.671630859375,
+        "bits": 1093.0891044630737,
+        "bpb": 1.091997107355718,
+        "bpt": 2.9542948769272264,
+        "ppl": 7.750529506764492,
+        "geo_mean_prob": 0.12902344273732808
+      },
+      "regmb_control": {
+        "nll_nats": 633.4542846679688,
+        "bits": 913.8813551203443,
+        "bpb": 1.0154237279114937,
+        "bpt": 2.7361717219171986,
+        "ppl": 6.662999207065447,
+        "geo_mean_prob": 0.1500825632606409
+      }
+    },
+    "olmo2_1b__main": {
+      "regf_ev": {
+        "nll_nats": 759.2451171875,
+        "bits": 1095.3591653855663,
+        "bpb": 0.9921731570521434,
+        "bpt": 2.697928978782183,
+        "ppl": 6.488697810120014,
+        "geo_mean_prob": 0.15411412725067314
+      },
+      "regf_notera": {
+        "nll_nats": 723.5306396484375,
+        "bits": 1043.8340657520205,
+        "bpb": 1.042791274477543,
+        "bpt": 2.8211731506811364,
+        "ppl": 7.067368578800917,
+        "geo_mean_prob": 0.14149537962397665
+      },
+      "regmb_control": {
+        "nll_nats": 558.9542236328125,
+        "bits": 806.4004865189993,
+        "bpb": 0.8960005405766659,
+        "bpt": 2.4143727141287403,
+        "ppl": 5.330876331716032,
+        "geo_mean_prob": 0.18758641877518392
+      }
+    },
+    "olmo2_7b__stage1-step150-tokens1B": {
+      "regf_ev": {
+        "nll_nats": 3291.8095703125,
+        "bits": 4749.077342640673,
+        "bpb": 4.3017004915223485,
+        "bpt": 11.697234834090327,
+        "ppl": 3320.615198831423,
+        "geo_mean_prob": 0.00030114901610759227
+      },
+      "regf_notera": {
+        "nll_nats": 3006.13037109375,
+        "bits": 4336.929378642652,
+        "bpb": 4.332596781860792,
+        "bpt": 11.72143075308825,
+        "ppl": 3376.775971328689,
+        "geo_mean_prob": 0.0002961404631194771
+      },
+      "regmb_control": {
+        "nll_nats": 2636.0419921875,
+        "bits": 3803.00470970397,
+        "bpb": 4.225560788559966,
+        "bpt": 11.38624164582027,
+        "ppl": 2676.703539882606,
+        "geo_mean_prob": 0.00037359385718295035
+      }
+    },
+    "olmo2_7b__stage1-step1000-tokens5B": {
+      "regf_ev": {
+        "nll_nats": 1708.1171875,
+        "bits": 2464.2921956634536,
+        "bpb": 2.232148727956027,
+        "bpt": 6.069685210993728,
+        "ppl": 67.16721059582454,
+        "geo_mean_prob": 0.014888216901211691
+      },
+      "regf_notera": {
+        "nll_nats": 1596.4384765625,
+        "bits": 2303.1738732210506,
+        "bpb": 2.3008730002208297,
+        "bpt": 6.2247942519487856,
+        "ppl": 74.79107691647808,
+        "geo_mean_prob": 0.013370578967819069
+      },
+      "regmb_control": {
+        "nll_nats": 1325.777099609375,
+        "bits": 1912.6920469305987,
+        "bpb": 2.125213385478443,
+        "bpt": 5.726622895001793,
+        "ppl": 52.95235324311785,
+        "geo_mean_prob": 0.018884901968544122
+      }
+    },
+    "olmo2_7b__stage1-step6000-tokens26B": {
+      "regf_ev": {
+        "nll_nats": 812.8453369140625,
+        "bits": 1172.6879365756367,
+        "bpb": 1.0622173338547434,
+        "bpt": 2.888393932452307,
+        "ppl": 7.404456958731765,
+        "geo_mean_prob": 0.13505379335357498
+      },
+      "regf_notera": {
+        "nll_nats": 764.6502075195312,
+        "bits": 1103.1570624031444,
+        "bpb": 1.1020550073957487,
+        "bpt": 2.9815055740625525,
+        "ppl": 7.898099670393677,
+        "geo_mean_prob": 0.12661273492768615
+      },
+      "regmb_control": {
+        "nll_nats": 645.1800537109375,
+        "bits": 930.7980639692446,
+        "bpb": 1.0342200710769385,
+        "bpt": 2.7868205508061217,
+        "ppl": 6.901072315125024,
+        "geo_mean_prob": 0.14490501683460238
+      }
+    },
+    "olmo2_7b__stage1-step12000-tokens51B": {
+      "regf_ev": {
+        "nll_nats": 728.1585083007812,
+        "bits": 1050.5106689066422,
+        "bpb": 0.9515495189371759,
+        "bpt": 2.587464701740498,
+        "ppl": 6.010415391073324,
+        "geo_mean_prob": 0.16637785160160498
+      },
+      "regf_notera": {
+        "nll_nats": 681.0115356445312,
+        "bits": 982.4919652625427,
+        "bpb": 0.981510454807735,
+        "bpt": 2.6553836898987644,
+        "ppl": 6.300139134268799,
+        "geo_mean_prob": 0.15872665328304073
+      },
+      "regmb_control": {
+        "nll_nats": 590.015625,
+        "bits": 851.2126162345023,
+        "bpb": 0.9457917958161137,
+        "bpt": 2.5485407671691687,
+        "ppl": 5.850422303702539,
+        "geo_mean_prob": 0.17092783188781654
+      }
+    },
+    "olmo2_7b__stage1-step24000-tokens101B": {
+      "regf_ev": {
+        "nll_nats": 700.5880126953125,
+        "bits": 1010.7348516217816,
+        "bpb": 0.9155206989327731,
+        "bpt": 2.489494708428033,
+        "ppl": 5.615812268357685,
+        "geo_mean_prob": 0.1780686305406795
+      },
+      "regf_notera": {
+        "nll_nats": 653.9895629882812,
+        "bits": 943.5074993163338,
+        "bpb": 0.9425649343819519,
+        "bpt": 2.5500202684225237,
+        "ppl": 5.856425060119791,
+        "geo_mean_prob": 0.1707526331737173
+      },
+      "regmb_control": {
+        "nll_nats": 537.9566650390625,
+        "bits": 776.1074128650207,
+        "bpb": 0.862341569850023,
+        "bpt": 2.3236748888174272,
+        "ppl": 5.006057592920375,
+        "geo_mean_prob": 0.19975798948342335
+      }
+    },
+    "olmo2_7b__stage1-step119000-tokens500B": {
+      "regf_ev": {
+        "nll_nats": 661.9180908203125,
+        "bits": 954.9459471011554,
+        "bpb": 0.8649872709249596,
+        "bpt": 2.352083613549644,
+        "ppl": 5.105610970063963,
+        "geo_mean_prob": 0.19586294487836234
+      },
+      "regf_notera": {
+        "nll_nats": 617.9445190429688,
+        "bits": 891.5054931678067,
+        "bpb": 0.8906148782895171,
+        "bpt": 2.4094743058589367,
+        "ppl": 5.312807004896282,
+        "geo_mean_prob": 0.18822441678728405
+      },
+      "regmb_control": {
+        "nll_nats": 485.97772216796875,
+        "bits": 701.117649754243,
+        "bpb": 0.7790196108380477,
+        "bpt": 2.099154639982763,
+        "ppl": 4.284582525133422,
+        "geo_mean_prob": 0.2333949676856463
+      }
+    },
+    "olmo2_7b__stage1-step238000-tokens999B": {
+      "regf_ev": {
+        "nll_nats": 614.5335083007812,
+        "bits": 886.5844448856337,
+        "bpb": 0.8030656203674219,
+        "bpt": 2.18370552927496,
+        "ppl": 4.543189647008598,
+        "geo_mean_prob": 0.22010967573375165
+      },
+      "regf_notera": {
+        "nll_nats": 571.6407470703125,
+        "bits": 824.7032709684021,
+        "bpb": 0.8238793915768252,
+        "bpt": 2.2289277593740597,
+        "ppl": 4.687854392077537,
+        "geo_mean_prob": 0.21331720577541777
+      },
+      "regmb_control": {
+        "nll_nats": 486.4453430175781,
+        "bits": 701.7922840349908,
+        "bpb": 0.7797692044833231,
+        "bpt": 2.1011745030987745,
+        "ppl": 4.290585409355063,
+        "geo_mean_prob": 0.23306842880219333
+      }
+    },
+    "olmo2_7b__stage1-step928646-tokens3896B": {
+      "regf_ev": {
+        "nll_nats": 573.127197265625,
+        "bits": 826.8477652937079,
+        "bpb": 0.7489563091428514,
+        "bpt": 2.036570850477113,
+        "ppl": 4.102691997540561,
+        "geo_mean_prob": 0.24374240147675466
+      },
+      "regf_notera": {
+        "nll_nats": 526.0453491210938,
+        "bits": 758.9230164597054,
+        "bpb": 0.7581648516080973,
+        "bpt": 2.0511432877289337,
+        "ppl": 4.1443426477788705,
+        "geo_mean_prob": 0.24129278995209108
+      },
+      "regmb_control": {
+        "nll_nats": 438.56805419921875,
+        "bits": 632.719956885535,
+        "bpb": 0.7030221743172611,
+        "bpt": 1.8943711283998055,
+        "ppl": 3.717598913702032,
+        "geo_mean_prob": 0.26899082531853535
+      }
+    },
+    "olmo2_7b__stage2-ingredient1-step11931-tokens50B": {
+      "regf_ev": {
+        "nll_nats": 594.9110107421875,
+        "bits": 858.2751649679948,
+        "bpb": 0.7774231566739083,
+        "bpt": 2.1139782388374257,
+        "ppl": 4.328833282837676,
+        "geo_mean_prob": 0.23100912755514366
+      },
+      "regf_notera": {
+        "nll_nats": 551.690185546875,
+        "bits": 795.9206947955887,
+        "bpb": 0.7951255692263623,
+        "bpt": 2.1511370129610508,
+        "ppl": 4.441777150716109,
+        "geo_mean_prob": 0.22513511283175897
+      },
+      "regmb_control": {
+        "nll_nats": 459.57354736328125,
+        "bits": 663.024477704755,
+        "bpb": 0.7366938641163945,
+        "bpt": 1.985103226660943,
+        "ppl": 3.958909880552859,
+        "geo_mean_prob": 0.25259478749749936
+      }
+    },
+    "olmo2_7b__main": {
+      "regf_ev": {
+        "nll_nats": 595.1942138671875,
+        "bits": 858.6837407119965,
+        "bpb": 0.7777932433985476,
+        "bpt": 2.1149845830344742,
+        "ppl": 4.331853890685874,
+        "geo_mean_prob": 0.2308480445635869
+      },
+      "regf_notera": {
+        "nll_nats": 553.108642578125,
+        "bits": 797.9670957202871,
+        "bpb": 0.7971699257944926,
+        "bpt": 2.1566678262710464,
+        "ppl": 4.458838130263582,
+        "geo_mean_prob": 0.22427367192647682
+      },
+      "regmb_control": {
+        "nll_nats": 460.603271484375,
+        "bits": 664.5100555877407,
+        "bpb": 0.7383445062086007,
+        "bpt": 1.989551064633954,
+        "ppl": 3.9711340587830413,
+        "geo_mean_prob": 0.25181723537846296
+      }
+    },
+    "olmo2_13b__stage1-step0-tokens0B": {
+      "regf_ev": {
+        "nll_nats": 5017.5146484375,
+        "bits": 7238.743500888512,
+        "bpb": 6.556832881239594,
+        "bpt": 17.829417489873183,
+        "ppl": 232910.7155701012,
+        "geo_mean_prob": 4.2934907376514465e-06
+      },
+      "regf_notera": {
+        "nll_nats": 4541.35595703125,
+        "bits": 6551.791718120537,
+        "bpb": 6.545246471648888,
+        "bpt": 17.70754518410956,
+        "ppl": 214043.60159108575,
+        "geo_mean_prob": 4.6719453072483105e-06
+      },
+      "regmb_control": {
+        "nll_nats": 4155.62109375,
+        "bits": 5995.2939437666955,
+        "bpb": 6.661437715296328,
+        "bpt": 17.949981867564958,
+        "ppl": 253211.23051794065,
+        "geo_mean_prob": 3.949271910074887e-06
+      }
+    },
+    "olmo2_13b__stage1-step6000-tokens51B": {
+      "regf_ev": {
+        "nll_nats": 4353.7119140625,
+        "bits": 6281.078587877166,
+        "bpb": 5.689382778874244,
+        "bpt": 15.47063691595361,
+        "ppl": 45407.30888642165,
+        "geo_mean_prob": 2.2022886282499654e-05
+      },
+      "regf_notera": {
+        "nll_nats": 3976.218994140625,
+        "bits": 5736.471424335182,
+        "bpb": 5.73074068365153,
+        "bpt": 15.503976822527518,
+        "ppl": 46468.866142239385,
+        "geo_mean_prob": 2.1519784815472774e-05
+      },
+      "regmb_control": {
+        "nll_nats": 3514.800537109375,
+        "bits": 5070.785304601561,
+        "bpb": 5.6342058940017345,
+        "bpt": 15.181991929944793,
+        "ppl": 37173.62939033029,
+        "geo_mean_prob": 2.6900790060066692e-05
+      }
+    },
+    "olmo2_13b__stage1-step60000-tokens504B": {
+      "regf_ev": {
+        "nll_nats": 611.332275390625,
+        "bits": 881.9660420414208,
+        "bpb": 0.7988822844578087,
+        "bpt": 2.1723301528113814,
+        "ppl": 4.507508314412482,
+        "geo_mean_prob": 0.2218520588864054
+      },
+      "regf_notera": {
+        "nll_nats": 574.5599975585938,
+        "bits": 828.9148591709582,
+        "bpb": 0.8280867723985595,
+        "bpt": 2.2403104301917787,
+        "ppl": 4.724987229857864,
+        "geo_mean_prob": 0.21164078363659022
+      },
+      "regmb_control": {
+        "nll_nats": 497.6578369140625,
+        "bits": 717.9684933754465,
+        "bpb": 0.7977427704171628,
+        "bpt": 2.149606267591157,
+        "ppl": 4.437066783111924,
+        "geo_mean_prob": 0.22537411512626654
+      }
+    },
+    "olmo2_13b__stage1-step119000-tokens999B": {
+      "regf_ev": {
+        "nll_nats": 610.8698120117188,
+        "bits": 881.29884841808,
+        "bpb": 0.7982779424076811,
+        "bpt": 2.170686818763744,
+        "ppl": 4.502376859374917,
+        "geo_mean_prob": 0.22210490841471542
+      },
+      "regf_notera": {
+        "nll_nats": 569.7774047851562,
+        "bits": 822.0150362941284,
+        "bpb": 0.8211938424516768,
+        "bpt": 2.2216622602544014,
+        "ppl": 4.664305421795738,
+        "geo_mean_prob": 0.21439419368361265
+      },
+      "regmb_control": {
+        "nll_nats": 487.35552978515625,
+        "bits": 703.1054059708584,
+        "bpb": 0.7812282288565093,
+        "bpt": 2.105106005900774,
+        "ppl": 4.302293672821951,
+        "geo_mean_prob": 0.2324341563006512
+      }
+    },
+    "olmo2_13b__stage1-step238000-tokens1997B": {
+      "regf_ev": {
+        "nll_nats": 608.9036865234375,
+        "bits": 878.4623289263712,
+        "bpb": 0.795708631273887,
+        "bpt": 2.1637003175526384,
+        "ppl": 4.480626026346732,
+        "geo_mean_prob": 0.22318309854914353
+      },
+      "regf_notera": {
+        "nll_nats": 552.3662719726562,
+        "bits": 796.8960813292756,
+        "bpb": 0.7960999813479277,
+        "bpt": 2.1537731927818258,
+        "ppl": 4.449900854945017,
+        "geo_mean_prob": 0.22472410792899697
+      },
+      "regmb_control": {
+        "nll_nats": 463.4815368652344,
+        "bits": 668.6625147790689,
+        "bpb": 0.742958349754521,
+        "bpt": 2.001983577182841,
+        "ppl": 4.00550342622031,
+        "geo_mean_prob": 0.24965650845632262
+      }
+    },
+    "olmo2_13b__stage1-step596057-tokens5001B": {
+      "regf_ev": {
+        "nll_nats": 535.30078125,
+        "bits": 772.2757824933628,
+        "bpb": 0.6995251653019591,
+        "bpt": 1.902157099737347,
+        "ppl": 3.7377163774196664,
+        "geo_mean_prob": 0.26754303939196966
+      },
+      "regf_notera": {
+        "nll_nats": 490.7056884765625,
+        "bits": 707.9386633011413,
+        "bpb": 0.7072314318692721,
+        "bpt": 1.9133477386517332,
+        "ppl": 3.766821681098073,
+        "geo_mean_prob": 0.26547580019994155
+      },
+      "regmb_control": {
+        "nll_nats": 436.0240173339844,
+        "bits": 629.0496875162227,
+        "bpb": 0.6989440972402474,
+        "bpt": 1.8833822979527624,
+        "ppl": 3.689389988963655,
+        "geo_mean_prob": 0.27104751815106937
+      }
+    },
+    "olmo2_13b__main": {
+      "regf_ev": {
+        "nll_nats": 559.2149047851562,
+        "bits": 806.7765699247389,
+        "bpb": 0.730775878555017,
+        "bpt": 1.9871344086816227,
+        "ppl": 3.9644875873324934,
+        "geo_mean_prob": 0.2522394074823804
+      },
+      "regf_notera": {
+        "nll_nats": 519.8824462890625,
+        "bits": 750.0318271064534,
+        "bpb": 0.7492825445618916,
+        "bpt": 2.0271130462336577,
+        "ppl": 4.075884150772797,
+        "geo_mean_prob": 0.2453455405032544
+      },
+      "regmb_control": {
+        "nll_nats": 452.22894287109375,
+        "bits": 652.4284532265854,
+        "bpb": 0.7249205035850949,
+        "bpt": 1.9533786024748065,
+        "ppl": 3.8728043035669284,
+        "geo_mean_prob": 0.25821082647501203
+      }
+    },
+    "olmo2_32b__main": {
+      "regf_ev": {
+        "nll_nats": 531.4170532226562,
+        "bits": 766.6727473281526,
+        "bpb": 0.6944499522899933,
+        "bpt": 1.888356520512691,
+        "ppl": 3.702132474494085,
+        "geo_mean_prob": 0.27011459122263176
+      },
+      "regf_notera": {
+        "nll_nats": 485.95660400390625,
+        "bits": 701.0871826836774,
+        "bpb": 0.7003867958877896,
+        "bpt": 1.8948302234693983,
+        "ppl": 3.7187821179626974,
+        "geo_mean_prob": 0.2689052405543569
+      },
+      "regmb_control": {
+        "nll_nats": 427.230224609375,
+        "bits": 616.3629263618233,
+        "bpb": 0.6848476959575814,
+        "bpt": 1.8453979831192313,
+        "ppl": 3.5935206665788635,
+        "geo_mean_prob": 0.27827862778149237
+      }
+    },
+    "olmo3_7b__stage1-step0": {
+      "regf_ev": {
+        "nll_nats": 5053.83740234375,
+        "bits": 7291.146157820489,
+        "bpb": 6.60429905599682,
+        "bpt": 17.95848807344948,
+        "ppl": 254708.58716763274,
+        "geo_mean_prob": 3.926055305476861e-06
+      },
+      "regf_notera": {
+        "nll_nats": 4588.91015625,
+        "bits": 6620.397925506873,
+        "bpb": 6.613784141365508,
+        "bpt": 17.892967366234792,
+        "ppl": 243399.6159689413,
+        "geo_mean_prob": 4.108469916927082e-06
+      },
+      "regmb_control": {
+        "nll_nats": 4170.14501953125,
+        "bits": 6016.247539465544,
+        "bpb": 6.684719488295049,
+        "bpt": 18.012717184028574,
+        "ppl": 264464.98253211734,
+        "geo_mean_prob": 3.7812189365318236e-06
+      }
+    },
+    "olmo3_7b__stage1-step12000": {
+      "regf_ev": {
+        "nll_nats": 621.78271484375,
+        "bits": 897.0428392155546,
+        "bpb": 0.8125388036372777,
+        "bpt": 2.209465121220578,
+        "ppl": 4.625037686296307,
+        "geo_mean_prob": 0.21621445441686596
+      },
+      "regf_notera": {
+        "nll_nats": 594.615234375,
+        "bits": 857.8484498698413,
+        "bpb": 0.8569914584114299,
+        "bpt": 2.318509323972544,
+        "ppl": 4.98816547064485,
+        "geo_mean_prob": 0.20047450428117494
+      },
+      "regmb_control": {
+        "nll_nats": 555.701904296875,
+        "bits": 801.708381541655,
+        "bpb": 0.8907870906018388,
+        "bpt": 2.4003244956336975,
+        "ppl": 5.27921892855483,
+        "geo_mean_prob": 0.1894219606220701
+      }
+    },
+    "olmo3_7b__stage1-step119000": {
+      "regf_ev": {
+        "nll_nats": 486.13818359375,
+        "bits": 701.3491466574716,
+        "bpb": 0.6352800241462605,
+        "bpt": 1.7274609523583044,
+        "ppl": 3.311445127944785,
+        "geo_mean_prob": 0.3019829595124954
+      },
+      "regf_notera": {
+        "nll_nats": 459.0299987792969,
+        "bits": 662.2403028581585,
+        "bpb": 0.6615787241340245,
+        "bpt": 1.7898386563734014,
+        "ppl": 3.457762205186605,
+        "geo_mean_prob": 0.28920438730575837
+      },
+      "regmb_control": {
+        "nll_nats": 419.8526611328125,
+        "bits": 605.719352120343,
+        "bpb": 0.6730215023559367,
+        "bpt": 1.8135309943722846,
+        "ppl": 3.515015361794819,
+        "geo_mean_prob": 0.28449377799856473
+      }
+    },
+    "olmo3_7b__stage1-step238000": {
+      "regf_ev": {
+        "nll_nats": 485.52569580078125,
+        "bits": 700.4655135559506,
+        "bpb": 0.6344796318441581,
+        "bpt": 1.7252845161476615,
+        "ppl": 3.3064532791508023,
+        "geo_mean_prob": 0.3024388719797155
+      },
+      "regf_notera": {
+        "nll_nats": 453.91473388671875,
+        "bits": 654.8605355648027,
+        "bpb": 0.6542063292355671,
+        "bpt": 1.7698933393643317,
+        "ppl": 3.4102874300219503,
+        "geo_mean_prob": 0.2932304154766109
+      },
+      "regmb_control": {
+        "nll_nats": 453.6100769042969,
+        "bits": 654.4210084470905,
+        "bpb": 0.7271344538301006,
+        "bpt": 1.9593443366679355,
+        "ppl": 3.888852016774784,
+        "geo_mean_prob": 0.25714529524045737
+      }
+    },
+    "olmo3_7b__stage1-step715000": {
+      "regf_ev": {
+        "nll_nats": 445.99578857421875,
+        "bits": 643.435912433388,
+        "bpb": 0.5828223844505326,
+        "bpt": 1.5848175183088375,
+        "ppl": 2.9996985326971157,
+        "geo_mean_prob": 0.3333668330666786
+      },
+      "regf_notera": {
+        "nll_nats": 420.43560791015625,
+        "bits": 606.5603665451191,
+        "bpb": 0.6059544121329862,
+        "bpt": 1.6393523420138354,
+        "ppl": 3.115259495204238,
+        "geo_mean_prob": 0.32100054635559
+      },
+      "regmb_control": {
+        "nll_nats": 423.2076416015625,
+        "bits": 610.559565804888,
+        "bpb": 0.6783995175609867,
+        "bpt": 1.8280226521104432,
+        "ppl": 3.5505010959332037,
+        "geo_mean_prob": 0.28165038482748667
+      }
+    },
+    "olmo3_7b__stage1-step1413814": {
+      "regf_ev": {
+        "nll_nats": 413.67767333984375,
+        "bits": 596.8107278538771,
+        "bpb": 0.5405894274038742,
+        "bpt": 1.4699771622016677,
+        "ppl": 2.770175084126386,
+        "geo_mean_prob": 0.3609880132595894
+      },
+      "regf_notera": {
+        "nll_nats": 406.0683288574219,
+        "bits": 585.8327643046713,
+        "bpb": 0.5852475167878834,
+        "bpt": 1.5833317954180306,
+        "ppl": 2.996610959359415,
+        "geo_mean_prob": 0.333710319278072
+      },
+      "regmb_control": {
+        "nll_nats": 390.2032470703125,
+        "bits": 562.9442894871108,
+        "bpb": 0.6254936549856787,
+        "bpt": 1.6854619445721881,
+        "ppl": 3.216433685949923,
+        "geo_mean_prob": 0.31090334750820947
+      }
+    },
+    "olmo3_7b__main": {
+      "regf_ev": {
+        "nll_nats": 551.6671752929688,
+        "bits": 795.8874980163886,
+        "bpb": 0.7209125887829607,
+        "bpt": 1.9603140345231245,
+        "ppl": 3.8914667613791516,
+        "geo_mean_prob": 0.2569725148174196
+      },
+      "regf_notera": {
+        "nll_nats": 513.341796875,
+        "bits": 740.595664632592,
+        "bpb": 0.7398558088237682,
+        "bpt": 2.001609904412411,
+        "ppl": 4.00446609421313,
+        "geo_mean_prob": 0.24972118042030725
+      },
+      "regmb_control": {
+        "nll_nats": 438.2467346191406,
+        "bits": 632.2563907208158,
+        "bpb": 0.7025071008009065,
+        "bpt": 1.8929832057509457,
+        "ppl": 3.7140241744418376,
+        "geo_mean_prob": 0.26924972833551497
+      }
+    }
+  }
+}

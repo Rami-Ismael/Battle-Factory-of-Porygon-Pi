@@ -155,6 +155,136 @@
   footer h4 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
   footer ul { margin: 0; padding-left: 18px; } footer li { margin: 4px 0; max-width: 90ch; }
   @media (prefers-reduced-motion: reduce) { .callout.fade p { animation: none; } }
+
+  /* ---------- section 1: how the scorer works ---------- */
+  .how-block { margin-top: 26px; }
+  #panel-how code, #panel-how .chip, #panel-how .tr-text, #panel-how .paste, #panel-how dd { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+  .eq-brk { flex-basis: 100%; height: 0; }
+  #panel-how [hidden] { display: none !important; }
+  .how-block > h3 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.005em; display: flex; align-items: center; gap: 10px; }
+  .how-block > h3 .tag { flex: none; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--paper); background: var(--o3); border-radius: 999px; padding: 2px 8px; }
+  .how-block > p { margin: 6px 0 0; color: var(--ink-2); max-width: 75ch; font-size: 15px; }
+  .how-block > p.how-prompt { color: var(--ink); font-weight: 500; margin-top: 14px; }
+  .corpus-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .corpus-list li { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px 12px; font-size: 14px; line-height: 1.5; color: var(--ink-2); display: grid; grid-template-rows: auto 1fr auto; gap: 6px; transition: border-color 200ms ease, box-shadow 200ms ease; }
+  .corpus-list li .cl-name { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+  .corpus-list li .cl-bar { height: 6px; border-radius: 3px; background: var(--rule); overflow: hidden; }
+  .corpus-list li .cl-bar i { display: block; height: 100%; border-radius: 3px; background: var(--muted); transition: background-color 200ms ease; }
+  .corpus-list li.on { border-color: var(--o3); box-shadow: inset 0 0 0 1px var(--o3); }
+  .corpus-list li.on .cl-name { color: var(--o3); }
+  .corpus-list li.on .cl-bar i { background: var(--o3); }
+  .num { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); }
+
+  .insp { margin-top: 10px; background: var(--surface-2); border: 1px solid var(--rule); border-radius: 12px; padding: 14px; }
+  .insp-ctl { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-end; }
+  .insp-body { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 14px; margin-top: 14px; }
+  .insp-body.paste-mode { grid-template-columns: minmax(0, 1fr); }
+  .tok-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--ink-2); margin: 0 0 10px; }
+  .tok-legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .tok-legend i { display: inline-block; width: 18px; height: 12px; border-radius: 3px; }
+  .tok-legend .lg-ctx { background: var(--ctx-bg); }
+  .tok-legend .lg-tgt { background: var(--tgt-bg); box-shadow: 0 0 0 2px var(--accent); }
+  .tok-legend .lg-fut { border: 1px dashed var(--rule-strong); }
+  .tok-legend .lg-hl { background: transparent; border-bottom: 3px solid var(--hl); border-radius: 0; height: 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px 3px; align-items: center; background: var(--paper); border: 1px solid var(--rule); border-radius: 10px; padding: 12px; min-height: 150px; }
+  .chips .br { flex-basis: 100%; height: 0; }
+  .chip { position: relative; font: 500 13px/1 var(--mono); padding: 5px 5px 6px; border-radius: 5px; border: 1px solid transparent; background: var(--ctx-bg); color: var(--ink); cursor: pointer; white-space: pre; transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease, box-shadow 160ms ease, transform 160ms cubic-bezier(.2, .8, .2, 1); }
+  .chip .ws { color: var(--muted); }
+  .chip.fut { background: transparent; border: 1px dashed var(--rule-strong); color: var(--muted); }
+  .chip.fut .ws { color: var(--muted); opacity: 0.8; }
+  .chip.tgt { background: var(--tgt-bg); color: var(--ink); font-weight: 700; box-shadow: 0 0 0 2px var(--accent); border-color: transparent; transform: translateY(-1px); z-index: 1; }
+  .chip.hl::after { content: ""; position: absolute; left: 3px; right: 3px; bottom: 1px; height: 2px; border-radius: 1px; background: var(--hl); }
+  .chip.eos { font-size: 11.5px; background: var(--eos-bg); color: var(--ink-2); }
+  .chip:hover:not(.tgt) { border-color: var(--muted); }
+  .tok-nav { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); gap: 8px; align-items: center; margin-top: 10px; }
+  .tok-nav .tbtn { height: 32px; font-size: 12.5px; }
+  .tok-side { display: grid; gap: 10px; align-content: start; min-width: 0; }
+  .tok-readout { background: var(--surface); border: 1px solid var(--rule); border-top: 3px solid var(--accent); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+  .tok-readout .tr-pos { font-size: 12px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .tok-readout .tr-text { margin: 6px 0 8px; font: 700 22px/1.2 var(--mono); white-space: pre; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+  .tok-readout .tr-text .ws { color: var(--muted); font-weight: 500; }
+  .tok-readout dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0; font-size: 13px; }
+  .tok-readout dt { color: var(--muted); }
+  .tok-readout dd { margin: 0; color: var(--ink); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+  .tok-readout .tr-ask { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--ink-2); line-height: 1.45; }
+  .ctx-meter { height: 6px; border-radius: 3px; background: var(--rule); overflow: hidden; margin-top: 8px; }
+  .ctx-meter i { display: block; height: 100%; width: 0; background: var(--o3); transition: width 200ms ease; }
+  .how-note { margin: 12px 0 0; font-size: 12.5px; color: var(--muted); max-width: 90ch; }
+
+  .paste { background: var(--paper); border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; column-width: 250px; column-gap: 22px; column-rule: 1px solid var(--rule); font: 400 12.5px/1.6 var(--mono); color: var(--ink-2); }
+  .paste .blk { break-inside: avoid; margin: 0 0 10px; }
+  .paste .ln { display: block; white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 6px; border-left: 3px solid transparent; border-radius: 0 3px 3px 0; }
+  .paste .ln:first-child { color: var(--ink); font-weight: 600; }
+  .paste .ln.hl { background: var(--hl-bg); border-left-color: var(--hl); color: var(--ink); }
+  .paste-key { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--ink-2); margin: 0 0 10px; }
+  .paste-key i { display: inline-block; width: 14px; height: 12px; border-left: 3px solid var(--hl); background: var(--hl-bg); vertical-align: -1px; margin-right: 6px; }
+
+  .how-two { display: grid; grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr); gap: 18px; margin-top: 12px; align-items: start; }
+  .how-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; counter-reset: step; }
+  .how-steps li { position: relative; background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px 12px 52px; font-size: 14.5px; line-height: 1.55; color: var(--ink-2); transition: border-color 180ms ease, background-color 180ms ease; }
+  .how-steps li::before { counter-increment: step; content: counter(step); position: absolute; left: 14px; top: 12px; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; background: var(--chip-on); color: var(--chip-on-ink); }
+  .how-steps li b.lead { display: block; color: var(--ink); font-weight: 650; margin-bottom: 2px; }
+  .how-steps li.lit, .how-steps li:hover { border-color: var(--accent); }
+  .live { font-variant-numeric: tabular-nums; font-weight: 650; color: var(--ink); background: var(--live-bg); border-radius: 3px; padding: 0 3px; }
+  .how-steps var, .tr-ask var { font-family: var(--sans); font-style: italic; }
+
+  .eq-card { background: var(--surface-2); border: 1px solid var(--rule); border-radius: 12px; padding: 14px; min-width: 0; }
+  .snap-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .snap-pill { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink-2); border-radius: 999px; padding: 4px 11px 4px 8px; font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .snap-pill i { width: 9px; height: 9px; border-radius: 50%; background: var(--c, var(--muted)); flex: none; }
+  .snap-pill:hover:not([aria-pressed="true"]) { border-color: var(--muted); color: var(--ink); }
+  .snap-pill[aria-pressed="true"] { background: var(--chip-on); color: var(--chip-on-ink); border-color: var(--chip-on); font-weight: 650; }
+  .eqn { display: grid; gap: 12px; margin-top: 14px; }
+  .eq-row { display: grid; gap: 6px; }
+  .eq-cap { font-size: 11.5px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+  .eq-line { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px 5px; }
+  .eq-tile { position: relative; display: grid; align-content: center; gap: 1px; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 9px 5px; min-width: 0; transition: border-color 180ms ease, box-shadow 180ms ease; }
+  .eq-tile .eq-k { font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .eq-tile .eq-v { font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+  .eq-tile .eq-v b { font: 700 18px/1.2 var(--sans); font-variant-numeric: tabular-nums; color: var(--ink); letter-spacing: -0.01em; }
+  .eq-tile.result { border-color: var(--accent); background: var(--res-bg); }
+  .eq-tile.result .eq-v b { color: var(--accent-ink); }
+  .eq-tile .sb { position: absolute; top: -7px; right: -6px; width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; background: var(--chip-on); color: var(--chip-on-ink); }
+  .eq-tile.lit { box-shadow: 0 0 0 2px var(--accent); }
+  .eq-op { align-self: center; font: 600 14px var(--sans); color: var(--muted); white-space: nowrap; padding: 0 1px; }
+  .eq-op sup { font-size: 11px; }
+  .eq-tile.flash { animation: tileFlash 520ms ease-out; }
+  @keyframes tileFlash { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
+  .bits-head { margin: 16px 0 0; font-size: 14px; font-weight: 650; }
+  .bits-sub { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+  .chart-bits { height: 426px; margin-top: 6px; }
+
+  .why { margin-top: 18px; border-left: 3px solid var(--o3); background: var(--surface); border-radius: 0 10px 10px 0; padding: 12px 16px; }
+  .why h3 { margin: 0; font-size: 15px; font-weight: 650; }
+  .why p { margin: 4px 0 0; font-size: 14.5px; color: var(--ink-2); max-width: 82ch; }
+
+  :root { --ctx-bg: rgba(45, 212, 191, 0.16); --tgt-bg: rgba(251, 191, 36, 0.20); --eos-bg: rgba(148, 163, 184, 0.18); --hl: #fbbf24; --hl-bg: rgba(251, 191, 36, 0.12); --live-bg: rgba(251, 191, 36, 0.12); --res-bg: rgba(251, 191, 36, 0.08); --accent-ink: #fcd34d; }
+  .hl-mb { --hl: #2dd4bf; --hl-bg: rgba(45, 212, 191, 0.12); }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) { --ctx-bg: rgba(15, 118, 110, 0.12); --tgt-bg: rgba(180, 83, 9, 0.13); --eos-bg: rgba(82, 97, 118, 0.12); --hl: #b45309; --hl-bg: rgba(180, 83, 9, 0.09); --live-bg: rgba(180, 83, 9, 0.09); --res-bg: rgba(180, 83, 9, 0.06); --accent-ink: #92400e; }
+    :root:not([data-theme="dark"]) .hl-mb { --hl: #0f766e; --hl-bg: rgba(15, 118, 110, 0.10); }
+  }
+  :root[data-theme="light"] { --ctx-bg: rgba(15, 118, 110, 0.12); --tgt-bg: rgba(180, 83, 9, 0.13); --eos-bg: rgba(82, 97, 118, 0.12); --hl: #b45309; --hl-bg: rgba(180, 83, 9, 0.09); --live-bg: rgba(180, 83, 9, 0.09); --res-bg: rgba(180, 83, 9, 0.06); --accent-ink: #92400e; }
+  :root[data-theme="light"] .hl-mb { --hl: #0f766e; --hl-bg: rgba(15, 118, 110, 0.10); }
+
+  @media (max-width: 960px) { .how-two { grid-template-columns: minmax(0, 1fr); } .insp-body { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 760px) { .corpus-list { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 600px) {
+    .insp, .eq-card { padding: 10px; }
+    .chips { padding: 9px; gap: 4px 2px; }
+    .chip { font-size: 12px; padding: 4px 4px 5px; }
+    .tok-nav { grid-template-columns: auto auto auto; }
+    .tok-nav input[type="range"] { grid-column: 1 / -1; }
+    .how-steps li { padding-left: 46px; font-size: 14px; }
+    .how-steps li::before { left: 11px; }
+    .eq-tile .eq-v b { font-size: 17px; }
+    .chart-bits { height: 446px; }
+    .paste { max-height: 460px; overflow-y: auto; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .chip, .corpus-list li, .eq-tile, .ctx-meter i, .how-steps li, .corpus-list li .cl-bar i { transition: none; }
+    .eq-tile.flash { animation: none; }
+  }
 </style>
 </head>
 <body>
@@ -180,8 +310,114 @@
     </div>
   </section>
 
+  <section class="panel" id="panel-how" aria-labelledby="h-how">
+    <h2 id="h-how"><span class="n">1</span>How the scorer calculates bits per byte on a team paste</h2>
+    <p class="sub">No prompt, no question, and no generation happen here. The evaluation script feeds a plain Pokémon Showdown team paste straight into each model snapshot, one subword token at a time. At every token, the model assigns a probability to the real next token in the paste, and the scorer turns those probabilities into bits per byte.</p>
+
+    <div class="how-block" id="how-read">
+      <h3><span class="tag">A</span>What text the model reads</h3>
+      <p>Each benchmark panel holds 250 full six-Pokémon Showdown pastes. The three panels isolate format rules from pretraining cutoff:</p>
+      <ul class="corpus-list" id="how-corpus-list">
+        <li data-corpus="regf_ev"><span class="cl-name">Regulation F EV</span><span>Regulation F EV pastes hold 250 deduplicated VGC 2024 teams with Effort Value spreads and Tera Type lines. Together they span <span class="num" data-total="regf_ev">–</span> UTF-8 bytes.</span><span class="cl-bar" aria-hidden="true"><i data-bar="regf_ev"></i></span></li>
+        <li data-corpus="regf_notera"><span class="cl-name">Tera-stripped Regulation F</span><span>Tera-stripped Regulation F pastes use the exact same 250 teams with every Tera Type line deleted. Removing those lines cuts the panel to <span class="num" data-total="regf_notera">–</span> UTF-8 bytes.</span><span class="cl-bar" aria-hidden="true"><i data-bar="regf_notera"></i></span></li>
+        <li data-corpus="regmb_control"><span class="cl-name">Regulation M-B control</span><span>Regulation M-B control pastes hold 250 deduplicated Champions teams released after both cutoffs. They omit Tera Type lines and use Stat Point spreads capped at 32 per stat and 66 per Pokémon, totaling <span class="num" data-total="regmb_control">–</span> UTF-8 bytes.</span><span class="cl-bar" aria-hidden="true"><i data-bar="regmb_control"></i></span></li>
+      </ul>
+      <p class="how-prompt">Select a paste set below to inspect one real team from <code>benchmark_521.json</code> and its exact dolma2 BPE tokens.</p>
+
+      <div class="insp" id="how-inspector">
+        <div class="insp-ctl">
+          <div class="ctl"><span>Paste set</span><div class="seg" data-how="corpus" role="group" aria-label="Paste set for the worked example">
+            <button type="button" id="how-corpus-regf_ev" data-v="regf_ev">Regulation F EV</button><button type="button" id="how-corpus-regf_notera" data-v="regf_notera">Tera-stripped</button><button type="button" id="how-corpus-regmb_control" data-v="regmb_control">Regulation M-B</button></div></div>
+          <div class="ctl"><span>View</span><div class="seg" data-how="view" role="group" aria-label="Paste view">
+            <button type="button" id="how-view-tokens" data-v="tokens">Tokenized first Pokémon</button><button type="button" id="how-view-paste" data-v="paste">Full 6-Pokémon paste</button></div></div>
+        </div>
+        <div class="insp-body" id="how-insp-body">
+          <div id="how-tok-view">
+            <div class="tok-legend" aria-hidden="true"><span><i class="lg-ctx"></i>Context seen so far</span><span><i class="lg-tgt"></i>Target token predicted now</span><span><i class="lg-fut"></i>Not yet seen</span><span id="how-lg-hl"><i class="lg-hl"></i><span id="how-lg-hl-text">Tera Type line</span></span></div>
+            <div class="chips" id="how-chips" aria-label="BPE tokens of the first Pokémon block"></div>
+            <div class="tok-nav">
+              <button type="button" class="tbtn" id="how-tok-prev">Prev token</button>
+              <button type="button" class="tbtn primary" id="how-tok-play" aria-label="Play the reading cursor"><svg viewBox="0 0 16 16" id="how-play-icon" aria-hidden="true"><path d="M4 2l10 6-10 6z"/></svg><span id="how-play-text">Play</span></button>
+              <button type="button" class="tbtn" id="how-tok-next">Next token</button>
+              <input type="range" id="how-tok-pos" min="1" max="59" step="1" value="1" aria-label="Reading cursor position">
+            </div>
+          </div>
+          <div class="tok-side" id="how-tok-side">
+            <div class="tok-readout" id="how-tok-readout" aria-live="polite">
+              <div class="tr-pos" id="how-tok-pos-label">Token 1 of 406</div>
+              <div class="tr-text" id="how-tok-text">–</div>
+              <dl>
+                <dt>Token ID</dt><dd id="how-tok-id">–</dd>
+                <dt>UTF-8 bytes</dt><dd id="how-tok-bytes">–</dd>
+                <dt>Context</dt><dd id="how-tok-ctx">–</dd>
+              </dl>
+              <div class="ctx-meter" aria-hidden="true"><i id="how-ctx-meter"></i></div>
+              <p class="tr-ask" id="how-tok-ask"></p>
+            </div>
+          </div>
+          <div id="how-paste-view" hidden>
+            <div class="paste-key" id="how-paste-key"></div>
+            <div class="paste" id="how-paste" aria-label="Full Showdown paste text"></div>
+          </div>
+        </div>
+        <p class="how-note">The sweep stores summed paste-level negative log-likelihood rather than individual per-token probabilities, so the token stepper shows the real context window while the equation cards show exact measured paste totals.</p>
+      </div>
+    </div>
+
+    <div class="how-block" id="how-math">
+      <h3><span class="tag">B</span>From next-token probabilities to bits per byte</h3>
+      <div class="how-two">
+        <ol class="how-steps" id="how-steps">
+          <li data-step="1"><b class="lead">Start with a document boundary and slice into tokens.</b> <code>eval_olmo_checkpoint_521.py</code> prepends one <code>&lt;|endoftext|&gt;</code> token, ID <span data-f="eos_id">100257</span>, to the raw paste text. The dolma2 tokenizer splits paste <span class="live" data-f="id"></span> into <span class="live" data-f="n_tokens"></span> tokens across <span class="live" data-f="utf8_bytes"></span> UTF-8 bytes, an average of <span class="live" data-f="bytes_per_token"></span> bytes per token.</li>
+          <li data-step="2"><b class="lead">Predict every next token from the text before it.</b> In one forward pass, the model reads all prior tokens and outputs a probability <var>p</var><sub>t</sub> for the true next token at each position <var>t</var> from 1 to <span class="live" data-f="n_tokens"></span>. Because every true prefix token stays fixed, the model never drifts off format.</li>
+          <li data-step="3"><b class="lead">Turn each probability into bits of surprise.</b> The scorer converts every probability <var>p</var><sub>t</sub> into bits with −log₂(<var>p</var><sub>t</sub>). A confident 50% guess costs 1.00 bit, a 90% guess costs 0.15 bits, and a 1% guess costs 6.64 bits. PyTorch computes negative log-likelihood in nats, so the scorer divides by ln(2) to get bits.</li>
+          <li data-step="4"><b class="lead">Divide total bits by UTF-8 bytes.</b> Summing across all <span class="live" data-f="n_tokens"></span> tokens of paste <span class="live" data-f="id"></span> gives <span class="live" data-f="bits"></span> total bits for <span class="live" data-f="model_name"></span> at <span class="live" data-f="snapshot_label"></span>. Dividing <span class="live" data-f="bits"></span> bits by <span class="live" data-f="utf8_bytes"></span> UTF-8 bytes yields <span class="live" data-f="bpb"></span> bits per byte. Dividing by <span class="live" data-f="n_tokens"></span> tokens instead and taking 2 to that power gives token perplexity <span class="live" data-f="ppl"></span>, which corresponds to a geometric-mean probability of <span class="live"><span data-f="avg_p"></span>%</span> on each true next token.</li>
+        </ol>
+        <div class="eq-card" id="how-eq-card">
+          <div class="ctl"><span>Snapshot scored on this paste</span><div class="snap-pills" id="how-snaps" role="group" aria-label="Snapshot for the worked example"></div></div>
+          <div class="eqn" id="how-eqn">
+            <div class="eq-row">
+              <div class="eq-cap">Bits per byte · compares across tokenizers</div>
+              <div class="eq-line">
+                <div class="eq-tile" data-step="2"><span class="sb">2</span><span class="eq-k">Summed surprise</span><span class="eq-v"><b id="how-eq-nats">–</b> nats</span></div>
+                <span class="eq-op">÷ ln 2 =</span>
+                <div class="eq-tile" data-step="3"><span class="sb">3</span><span class="eq-k">Summed surprise</span><span class="eq-v"><b id="how-eq-bits">–</b> bits</span></div>
+                <span class="eq-op">÷</span>
+                <div class="eq-tile" data-step="1"><span class="sb">1</span><span class="eq-k">Paste length</span><span class="eq-v"><b id="how-eq-bytes">–</b> bytes</span></div>
+                <span class="eq-op">=</span>
+                <div class="eq-tile result" data-step="4"><span class="sb">4</span><span class="eq-k">Bits per byte</span><span class="eq-v"><b id="how-eq-bpb">–</b> BPB</span></div>
+              </div>
+            </div>
+            <div class="eq-row">
+              <div class="eq-cap">Token perplexity · tied to one tokenizer</div>
+              <div class="eq-line">
+                <div class="eq-tile" data-step="3"><span class="eq-k">Summed surprise</span><span class="eq-v"><b id="how-eq-bits2">–</b> bits</span></div>
+                <span class="eq-op">÷</span>
+                <div class="eq-tile" data-step="1"><span class="eq-k">Paste length</span><span class="eq-v"><b id="how-eq-tokens">–</b> tokens</span></div>
+                <span class="eq-op">=</span>
+                <div class="eq-tile" data-step="4"><span class="eq-k">Bits per token</span><span class="eq-v"><b id="how-eq-bpt">–</b> bits</span></div>
+                <span class="eq-brk" aria-hidden="true"></span>
+                <span class="eq-op">→ 2<sup>x</sup> =</span>
+                <div class="eq-tile result" data-step="4"><span class="eq-k">Token perplexity</span><span class="eq-v"><b id="how-eq-ppl">–</b> PPL</span></div>
+                <span class="eq-op">→ 1/PPL =</span>
+                <div class="eq-tile" data-step="4"><span class="eq-k">Geometric-mean p</span><span class="eq-v"><b id="how-eq-prob">–</b></span></div>
+              </div>
+            </div>
+          </div>
+          <h4 class="bits-head">Bits of surprise for one token</h4>
+          <p class="bits-sub" id="how-bits-sub"></p>
+          <div id="chart-bits" class="chart chart-bits" role="img" aria-label="Curve of bits of surprise against the probability of the true next token, with one dot per snapshot"></div>
+        </div>
+      </div>
+      <aside class="why" id="how-why">
+        <h3>Why divide by bytes instead of tokens</h3>
+        <p>Two models with different tokenizers split the same Showdown paste into different numbers of tokens, so per-token perplexity cannot compare them fairly. Dividing total bits by raw UTF-8 bytes puts every model and every paste length on the same compression scale, following Gao et al., 2024.</p>
+      </aside>
+    </div>
+  </section>
+
   <section class="panel" id="panel-trajectory" aria-labelledby="h-traj">
-    <h2 id="h-traj"><span class="n">1</span>OLMo 3 7B pulls away from OLMo 2 7B early in pretraining, then gives part of the lead back in Stage 2</h2>
+    <h2 id="h-traj"><span class="n">2</span>OLMo 3 7B pulls away from OLMo 2 7B early in pretraining, then gives part of the lead back in Stage 2</h2>
     <p class="sub">Every model and snapshot over training. Ribbons are 95% bootstrap intervals over the 250 pastes. Press play to step through the seven token stops, or drag the scrubber through all 35 snapshots.</p>
     <div class="controls" role="group" aria-label="Chart settings">
       <div class="ctl"><span>Measure</span><div class="seg" data-key="metric">
@@ -220,7 +456,7 @@
   </section>
 
   <section class="panel" id="panel-crossover" aria-labelledby="h-cross">
-    <h2 id="h-cross"><span class="n">2</span>Only OLMo 3 7B's late Stage 1 finds Regulation F EV pastes easier than the post-cutoff Regulation M-B control</h2>
+    <h2 id="h-cross"><span class="n">3</span>Only OLMo 3 7B's late Stage 1 finds Regulation F EV pastes easier than the post-cutoff Regulation M-B control</h2>
     <p class="sub" id="cross-sub"></p>
     <div class="controls" role="group" aria-label="Gap settings">
       <div class="ctl"><span>Gap</span><div class="seg" data-key="gap">
@@ -235,7 +471,7 @@
   </section>
 
   <section class="panel" id="panel-stage2" aria-labelledby="h-s2">
-    <h2 id="h-s2"><span class="n">3</span>Stage 2 annealing makes every scored model worse at Pokémon pastes, OLMo 3 7B most</h2>
+    <h2 id="h-s2"><span class="n">4</span>Stage 2 annealing makes every scored model worse at Pokémon pastes, OLMo 3 7B most</h2>
     <p class="sub" id="s2-sub"></p>
     <div class="two">
       <div class="card"><h3>Stage 1 end to final <code>main</code></h3><p class="c-sub" id="slope-sub"></p>
@@ -246,7 +482,7 @@
   </section>
 
   <section class="panel" id="panel-table" aria-labelledby="h-table">
-    <h2 id="h-table"><span class="n">4</span>Every measured snapshot</h2>
+    <h2 id="h-table"><span class="n">5</span>Every measured snapshot</h2>
     <details class="tbl" id="table-details">
       <summary>Show all 35 snapshots: bits per byte with 95% interval and perplexity for each paste set</summary>
       <div class="table-wrap"><table id="snap-table" aria-label="All 35 snapshots"></table></div>
@@ -310,6 +546,7 @@
     `Paste sets, ${D.source.n_pastes} each: ${D.corpora.map(c => `<b>${c.name}</b>, ${c.about}`).join("; ")}.`,
     `95% intervals are bootstrap intervals over pastes, as stored in the sweep summary. Gaps between paste sets are differences of point estimates.`,
     `Compute is 6ND: six times parameters times cumulative training tokens (Biderman et al., Pythia, ICML 2023, §2.4 and §3.3). Step 0 sits at half the smallest nonzero value on the log axes and is labelled 0.`,
+    `The worked example in section 1 uses one real paste per set, tokenized with the <code>${D.how.tokenizer}</code> dolma2 tokenizer, vocabulary ${D.how.vocab.toLocaleString("en-US")}, and each snapshot's measured score on that paste alone: <code>${D.how.source}</code>.`,
     `Data: <code>${D.source.sweep}</code> (schema <code>${D.source.schema}</code>) and <code>${D.source.trace}</code>.`,
   ].map(t => `<li>${t}</li>`).join("");
   $("table-src").innerHTML = `Source: <code>${D.source.sweep}</code>. Shaded rows: Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.`;
@@ -412,6 +649,7 @@
     charts.dots.setOption(dotsOption(k, a), {replaceMerge: ["series"]});
     charts.slope.setOption(FIG.slope({...state, colors: k, compact: compact("slope"), static: !a}), {replaceMerge: ["series"]});
     charts.bars.setOption(barsOption(k, a), {replaceMerge: ["series"]});
+    if (charts.bits) renderHowChart(k, a);
     document.querySelectorAll(".exp-bar i").forEach(el => { el.style.background = k.model[el.dataset.model]; });
     document.querySelectorAll(".ro[data-model]").forEach(el => el.style.setProperty("--c", k.model[el.dataset.model]));
   }
@@ -547,9 +785,226 @@
     else if (e.key === "ArrowLeft" && tag !== "button") { $("btn-back").click(); }
   });
 
+  /* ---------- section 1: how the scorer works ---------- */
+  const H = D.how, HS = H.snapshots;
+  const how = {
+    corpus: pick("howc", D.corpora.map(c => c.id), "regf_ev"), view: pick("howv", ["tokens", "paste"], "tokens"),
+    snap: pick("hows", HS.map((_, i) => String(i)), String(H.default)), t: 1, playing: false,
+  };
+  how.snap = +how.snap;
+  charts.bits = echarts.init($("chart-bits"), null, {renderer: "canvas"});
+  const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const showWs = s => esc(s).replace(/ /g, '<span class="ws">·</span>').replace(/\n/g, '<span class="ws">↵</span>');
+  const int = n => n.toLocaleString("en-US");
+  const pct = p => { const x = p * 100; return x >= 1 ? x.toFixed(1) : x >= 0.01 ? x.toFixed(2) : x.toPrecision(2); };
+  const pplFmt = x => (x < 1000 ? x.toFixed(2) : int(Math.round(x)));
+  const HL = {regf_ev: {re: /^Tera Type:/, key: "Tera Type line", many: "Tera Type lines", cls: ""}, regf_notera: null, regmb_control: {re: /^EVs:/, key: "EVs line holding Stat Points", many: "EVs lines holding Stat Points", cls: "hl-mb"}};
+  const maxTotal = Math.max(...Object.values(H.corpus_bytes));
+  document.querySelectorAll("[data-total]").forEach(el => { el.textContent = int(H.corpus_bytes[el.dataset.total]); });
+  document.querySelectorAll("[data-bar]").forEach(el => { el.style.width = `${(100 * H.corpus_bytes[el.dataset.bar] / maxTotal).toFixed(1)}%`; });
+  $("how-snaps").innerHTML = HS.map((sn, i) => `<button type="button" class="snap-pill" id="how-snap-${i}" data-i="${i}" data-model="${sn.model}"><i></i>${sn.pill}</button>`).join("");
+
+  function pieces() {
+    const P2 = H.pastes[how.corpus];
+    return [{id: H.eos_id, text: H.eos, bytes: 0, eos: true}, ...P2.first_block_pieces];
+  }
+  function buildChips() {
+    const ps = pieces(), hl = HL[how.corpus];
+    let lineHl = false, html = "";
+    // a token is marked when the paste line it starts on is highlighted; li counts the newlines in the tokens before it
+    const lines = H.pastes[how.corpus].text.split("\n");
+    let li = 0;
+    ps.forEach((p, i) => {
+      if (i > 0) lineHl = !!(hl && hl.re.test(lines[li] || ""));
+      const cls = ["chip", p.eos ? "eos" : "", lineHl && p.text !== "\n" ? "hl" : ""].filter(Boolean).join(" ");
+      html += `<button type="button" tabindex="-1" class="${cls}" data-i="${i}" aria-label="Token ${i}">${p.eos ? esc(p.text) : showWs(p.text)}</button>`;
+      if (p.eos || p.text.includes("\n")) html += '<span class="br"></span>';
+      if (i > 0) li += (p.text.match(/\n/g) || []).length;
+    });
+    $("how-chips").innerHTML = html;
+    $("how-chips").className = `chips ${hl ? hl.cls : ""}`;
+    $("how-lg-hl").hidden = !hl;
+    if (hl) $("how-lg-hl-text").textContent = hl.key;
+    $("how-tok-pos").max = ps.length - 1;
+  }
+  function buildPaste() {
+    const P2 = H.pastes[how.corpus], hl = HL[how.corpus];
+    const blocks = P2.text.split("\n\n");
+    let nHl = 0;
+    $("how-paste").innerHTML = blocks.map(b => `<div class="blk">${b.split("\n").map(l => {
+      const on = !!(hl && hl.re.test(l)); nHl += on;
+      return `<span class="ln${on ? " hl" : ""}">${esc(l)}</span>`;
+    }).join("")}</div>`).join("");
+    $("how-paste").className = `paste ${hl ? hl.cls : ""}`;
+    const ref = H.pastes.regf_ev;
+    $("how-paste-key").className = `paste-key ${hl ? hl.cls : ""}`;
+    $("how-paste-key").innerHTML = (hl ? `<span><i></i>${nHl} ${hl.many} highlighted</span>` :
+      `<span>No Tera Type lines: ${int(ref.utf8_bytes - P2.utf8_bytes)} bytes and ${ref.n_tokens - P2.n_tokens} tokens fewer than paste ${ref.id} with them</span>`) +
+      `<span>Paste ${P2.id} · ${blocks.length} Pokémon · <b class="num">${int(P2.utf8_bytes)}</b> UTF-8 bytes · <b class="num">${int(P2.n_tokens)}</b> tokens</span>`;
+  }
+  function setT(t) {
+    const ps = pieces(), n = ps.length - 1;
+    how.t = Math.max(1, Math.min(n, t));
+    $("how-chips").querySelectorAll(".chip").forEach((el, i) => {
+      el.classList.toggle("ctx", i < how.t); el.classList.toggle("tgt", i === how.t); el.classList.toggle("fut", i > how.t);
+      el.setAttribute("aria-current", i === how.t ? "true" : "false");
+    });
+    const p = ps[how.t], P2 = H.pastes[how.corpus];
+    const ctxBytes = ps.slice(1, how.t).reduce((s, x) => s + x.bytes, 0);
+    $("how-tok-pos").value = how.t;
+    $("how-tok-pos").setAttribute("aria-valuetext", `Token ${how.t} of ${P2.n_tokens}`);
+    $("how-tok-pos-label").textContent = `Token ${how.t} of ${int(P2.n_tokens)}`;
+    $("how-tok-text").innerHTML = showWs(p.text);
+    $("how-tok-id").textContent = int(p.id);
+    $("how-tok-bytes").textContent = `${p.bytes}`;
+    $("how-tok-ctx").textContent = how.t === 1 ? `${H.eos} only, 0 paste bytes` : `${H.eos} + ${how.t - 1} tokens, ${ctxBytes} bytes`;
+    $("how-ctx-meter").style.width = `${(100 * (ctxBytes + p.bytes) / P2.utf8_bytes).toFixed(2)}%`;
+    $("how-tok-ask").innerHTML = `The model outputs <var>p</var><sub>${how.t}</sub>, its probability that the next token is “${showWs(p.text)}”, given everything to its left.`;
+  }
+  let howTimer = null;
+  function howPlay(on) {
+    how.playing = on;
+    $("how-play-text").textContent = on ? "Pause" : "Play";
+    $("how-tok-play").setAttribute("aria-label", on ? "Pause the reading cursor" : "Play the reading cursor");
+    $("how-play-icon").innerHTML = on ? '<path d="M3 2h4v12H3zM9 2h4v12H9z"/>' : '<path d="M4 2l10 6-10 6z"/>';
+    clearInterval(howTimer);
+    if (!on) return;
+    if (how.t >= pieces().length - 1) setT(1);
+    howTimer = setInterval(() => { if (how.t >= pieces().length - 1) { howPlay(false); return; } setT(how.t + 1); }, reduced ? 700 : 420);
+  }
+  function howWriteURL() {
+    const q = new URLSearchParams(location.search);
+    q.set("howc", how.corpus); q.set("howv", how.view); q.set("hows", how.snap);
+    history.replaceState(null, "", `${location.href.split(/[?#]/)[0]}?${q}`);
+  }
+  function howNumbers() {
+    const sn = HS[how.snap], r = sn.s[how.corpus], P2 = H.pastes[how.corpus];
+    const F = {
+      eos_id: String(H.eos_id), id: P2.id, n_tokens: int(P2.n_tokens), utf8_bytes: int(P2.utf8_bytes),
+      bytes_per_token: (P2.utf8_bytes / P2.n_tokens).toFixed(2), bits: r.bits.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}), model_name: MODEL[sn.model].name,
+      snapshot_label: sn.phrase, bpb: r.bpb.toFixed(3), ppl: pplFmt(r.ppl), avg_p: pct(r.geo_mean_prob),
+    };
+    document.querySelectorAll("#panel-how [data-f]").forEach(el => { el.textContent = F[el.dataset.f]; });
+    tween($("how-eq-nats"), r.nll_nats, x => x.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}));
+    tween($("how-eq-bits"), r.bits, x => x.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}));
+    tween($("how-eq-bits2"), r.bits, x => x.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}));
+    $("how-eq-bytes").textContent = int(P2.utf8_bytes);
+    $("how-eq-tokens").textContent = int(P2.n_tokens);
+    tween($("how-eq-bpb"), r.bpb, x => x.toFixed(3));
+    tween($("how-eq-bpt"), r.bpt, x => x.toFixed(3));
+    $("how-eq-ppl").textContent = pplFmt(r.ppl); tweens["how-eq-ppl"] = undefined;
+    $("how-eq-prob").textContent = `${pct(r.geo_mean_prob)}%`;
+    if (!reduced) document.querySelectorAll("#how-eqn .eq-tile.result").forEach(el => { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
+    $("how-bits-sub").textContent = `−log₂ p for one token whose true next token gets probability p. Each dot is a snapshot's geometric-mean probability per token on paste ${P2.id}, so its height is that snapshot's bits per token.`;
+  }
+  function syncHow() {
+    document.querySelectorAll(".seg[data-how]").forEach(seg => seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(how[seg.dataset.how] === b.dataset.v))));
+    HS.forEach((_, i) => $(`how-snap-${i}`).setAttribute("aria-pressed", String(i === how.snap)));
+    document.querySelectorAll("#how-corpus-list li").forEach(li => li.classList.toggle("on", li.dataset.corpus === how.corpus));
+    const paste = how.view === "paste";
+    $("how-tok-view").hidden = paste; $("how-tok-side").hidden = paste; $("how-paste-view").hidden = !paste;
+    $("how-insp-body").classList.toggle("paste-mode", paste);
+  }
+
+  // the zoom window of the lower grid spans every trained snapshot on every paste set, so switching sets keeps the axes still
+  const trained = HS.filter(sn => CK[sn.i].tokens > 0);
+  const allP = trained.flatMap(sn => D.corpora.map(c => sn.s[c.id].geo_mean_prob));
+  const ZOOM = {lo: Math.floor(Math.min(...allP) * 0.9 * 100) / 100, hi: Math.ceil(Math.max(...allP) * 1.06 * 100) / 100};
+  ZOOM.ylo = Math.floor(-Math.log2(ZOOM.hi) * 10) / 10; ZOOM.yhi = Math.ceil(-Math.log2(ZOOM.lo) * 10) / 10;
+  const curve = (lo, hi, n, log) => Array.from({length: n + 1}, (_, j) => {
+    const p = log ? Math.pow(10, Math.log10(lo) + (Math.log10(hi) - Math.log10(lo)) * j / n) : lo + (hi - lo) * j / n;
+    return [p, -Math.log2(p)];
+  });
+  const pctTick = v => { const x = v * 100; return `${x >= 1 ? +x.toFixed(0) : +x.toPrecision(1)}%`; };
+  function bitsOption(k, anim) {
+    const cmp = compact("bits"), fs = cmp ? 11 : 12;
+    const sel = HS[how.snap], selR = sel.s[how.corpus], selTrained = CK[sel.i].tokens > 0;
+    const shortName = sn => (sn.label === "Final" ? `${MODEL[sn.model].short} final` : `${MODEL[sn.model].short} ${sn.label.replace(" Stage 1", "")}`);
+    const order = [...trained].sort((a, b) => a.s[how.corpus].geo_mean_prob - b.s[how.corpus].geo_mean_prob);
+    const dot = (sn, gi) => {
+      const r = sn.s[how.corpus], on = sn === sel, j = order.indexOf(sn);
+      return {value: [r.geo_mean_prob, r.bpt, HS.indexOf(sn)], symbolSize: on ? 15 : 9,
+              itemStyle: {color: k.model[sn.model], borderColor: on ? k.accent : k.paper, borderWidth: on ? 3 : 1.5},
+              label: {show: gi === 1 || CK[sn.i].tokens === 0, position: gi === 1 ? (j % 2 ? "bottom" : "top") : "right", distance: on ? 9 : 6,
+                      formatter: gi === 1 ? shortName(sn) : `${shortName(sn)} · ${r.bpt.toFixed(2)} bits per token`,
+                      color: on ? k.ink : k.ink2, fontWeight: on ? 700 : 500, fontSize: fs, fontFamily: k.font},
+              z: on ? 10 : 5};
+    };
+    const guide = (gi, xlo, ylo) => (gi === 1 ? selTrained : true) ? {silent: true, symbol: "none", animation: anim, lineStyle: {color: k.accent, type: "dashed", width: 1.2},
+      label: {show: false}, data: [[{coord: [selR.geo_mean_prob, ylo]}, {coord: [selR.geo_mean_prob, selR.bpt]}], [{coord: [xlo, selR.bpt]}, {coord: [selR.geo_mean_prob, selR.bpt]}]]} : undefined;
+    const refs = [[0.01, 20], [0.1, 20], [0.25, 16.5], [0.5, 20], [0.9, cmp ? 13 : 16.5]];
+    const g0top = 46, g0h = cmp ? 150 : 140, g1top = g0top + g0h + 62, g1h = cmp ? 150 : 140;
+    const axisBase = {axisLine: {lineStyle: {color: k.ruleStrong}}, splitLine: {lineStyle: {color: k.rule, opacity: 0.8}}, nameTextStyle: {color: k.muted, fontSize: 11.5, fontFamily: k.font}};
+    return {
+      backgroundColor: "transparent", animation: anim, animationDurationUpdate: 500, textStyle: {fontFamily: k.font},
+      title: [{text: "Bits, whole probability range on a log scale", left: 0, top: 0, textStyle: {color: k.ink2, fontSize: 12, fontWeight: 600, fontFamily: k.font}},
+              {text: "Bits, trained snapshots zoomed to the shaded band", left: 0, top: g0top + g0h + 34, textStyle: {color: k.ink2, fontSize: 12, fontWeight: 600, fontFamily: k.font}}],
+      grid: [{left: 46, right: 14, top: g0top, height: g0h}, {left: 46, right: 14, top: g1top, height: g1h}],
+      tooltip: {trigger: "axis", confine: true, backgroundColor: k.surface, borderColor: k.ruleStrong, textStyle: {color: k.ink, fontSize: 12, fontFamily: k.font},
+                axisPointer: {type: "line", lineStyle: {color: k.muted, type: "dotted"}},
+                formatter: ps => {
+                  const cur = ps.find(p => p.seriesId.startsWith("curve"));
+                  const p = cur ? cur.value[0] : ps[0].value[0];
+                  const near = ps.filter(q => q.seriesId.startsWith("dots")).map(q => HS[q.value[2]]).filter(sn => Math.abs(Math.log10(sn.s[how.corpus].geo_mean_prob) - Math.log10(p)) < 0.04);
+                  return `p = <b>${pct(p)}%</b> → <b>${(-Math.log2(p)).toFixed(2)}</b> bits` + near.map(sn => `<br><span style="color:${k.model[sn.model]}">●</span> ${sn.pill}: ${pct(sn.s[how.corpus].geo_mean_prob)}%, ${sn.s[how.corpus].bpt.toFixed(3)} bits per token`).join("");
+                }},
+      xAxis: [
+        {...axisBase, gridIndex: 0, type: "log", logBase: 10, min: 1e-6, max: 1, axisLabel: {color: k.muted, fontSize: fs, formatter: pctTick, hideOverlap: true}, name: "", splitLine: {lineStyle: {color: k.rule, opacity: 0.6}}},
+        {...axisBase, gridIndex: 1, type: "value", min: ZOOM.lo, max: ZOOM.hi, axisLabel: {color: k.muted, fontSize: fs, formatter: v => `${+(v * 100).toFixed(1)}%`, hideOverlap: true},
+         name: "probability of the true next token", nameLocation: "middle", nameGap: 26},
+      ],
+      yAxis: [
+        {...axisBase, gridIndex: 0, type: "value", min: 0, max: 20, interval: 5, axisLabel: {color: k.muted, fontSize: fs}},
+        {...axisBase, gridIndex: 1, type: "value", min: ZOOM.ylo, max: ZOOM.yhi, axisLabel: {color: k.muted, fontSize: fs, formatter: v => v.toFixed(1)}},
+      ],
+      series: [
+        {id: "curve0", type: "line", xAxisIndex: 0, yAxisIndex: 0, data: curve(1e-6, 1, 160, true), showSymbol: false, smooth: false, lineStyle: {color: k.ink2, width: 2}, emphasis: {focus: "series"}, z: 2,
+         markArea: {silent: true, itemStyle: {color: k.theme === "dark" ? "rgba(251,191,36,0.10)" : "rgba(180,83,9,0.08)"}, data: [[{xAxis: ZOOM.lo, yAxis: 0}, {xAxis: ZOOM.hi, yAxis: 20}]]},
+         markLine: {silent: true, symbol: "none", lineStyle: {color: k.muted, type: [3, 3], width: 1, opacity: 0.7},
+                    label: {position: "end", color: k.muted, fontSize: 11, fontFamily: k.font, formatter: "{b}"},
+                    data: refs.map(([p, top]) => [{coord: [p, 0], name: pctTick(p)}, {coord: [p, top]}])}},
+        {id: "curve1", type: "line", xAxisIndex: 1, yAxisIndex: 1, data: curve(ZOOM.lo, ZOOM.hi, 60, false), showSymbol: false, lineStyle: {color: k.ink2, width: 2}, emphasis: {focus: "series"}, z: 2},
+        {id: "dots0", type: "scatter", xAxisIndex: 0, yAxisIndex: 0, data: HS.map(sn => dot(sn, 0)), markLine: guide(0, 1e-6, 0), z: 5},
+        {id: "dots1", type: "scatter", xAxisIndex: 1, yAxisIndex: 1, data: trained.map(sn => dot(sn, 1)), markLine: guide(1, ZOOM.lo, ZOOM.ylo), labelLayout: {hideOverlap: false}, z: 5},
+      ],
+    };
+  }
+  function renderHowChart(k, anim) {
+    charts.bits.setOption(bitsOption(k, anim), {replaceMerge: ["series"]});
+    document.querySelectorAll(".snap-pill[data-model]").forEach(el => el.style.setProperty("--c", k.model[el.dataset.model]));
+  }
+  function howRender({rebuild = false, anim = true} = {}) {
+    if (rebuild) { buildChips(); buildPaste(); }
+    syncHow(); setT(how.t); howNumbers(); renderHowChart(FIG.colors(), anim && !reduced);
+  }
+  document.querySelectorAll(".seg[data-how]").forEach(seg => seg.addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    const key = seg.dataset.how; if (how[key] === b.dataset.v) return;
+    how[key] = b.dataset.v;
+    howRender({rebuild: key === "corpus"}); howWriteURL();
+  }));
+  $("how-snaps").addEventListener("click", e => { const b = e.target.closest(".snap-pill"); if (!b) return; how.snap = +b.dataset.i; howRender(); howWriteURL(); });
+  $("how-chips").addEventListener("click", e => { const b = e.target.closest(".chip"); if (!b || +b.dataset.i === 0) return; howPlay(false); setT(+b.dataset.i); });
+  $("how-tok-prev").addEventListener("click", () => { howPlay(false); setT(how.t - 1); });
+  $("how-tok-next").addEventListener("click", () => { howPlay(false); setT(how.t + 1); });
+  $("how-tok-play").addEventListener("click", () => howPlay(!how.playing));
+  $("how-tok-pos").addEventListener("input", e => { howPlay(false); setT(+e.target.value); });
+  // hovering a step lights the equation tiles it produces, and the reverse
+  const lightStep = n => {
+    document.querySelectorAll("#how-steps li").forEach(li => li.classList.toggle("lit", li.dataset.step === n));
+    document.querySelectorAll("#how-eqn .eq-tile").forEach(t => t.classList.toggle("lit", t.dataset.step === n));
+  };
+  document.querySelectorAll("#how-steps li, #how-eqn .eq-tile").forEach(el => {
+    el.addEventListener("mouseenter", () => lightStep(el.dataset.step)); el.addEventListener("mouseleave", () => lightStep(null));
+  });
+  buildChips(); buildPaste();
+  const tParam = +P.get("howt");
+  if (tParam >= 1) how.t = tParam;
+
   /* ---------- boot ---------- */
   syncControls(); buildTable(FIG.colors());
   renderAll({anim: false}); lastZoomKey = `${state.zoom}|${state.xaxis}`; updateReadout();
+  howRender({anim: false});
   const compactNow = () => Object.keys(charts).map(compact).join();
   let compactKey = compactNow();
   new ResizeObserver(() => {

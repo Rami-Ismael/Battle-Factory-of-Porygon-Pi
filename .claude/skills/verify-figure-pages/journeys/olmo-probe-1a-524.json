@@ -3,6 +3,29 @@
   "viewport": "1440x900",
   "theme": "dark",
   "steps": [
+    {"id": "how-defaults", "scroll": "#panel-how"},
+    {"id": "how-defaults", "expect": "#how-eq-bpb", "text": "0.721", "within": 3000},
+    {"id": "how-defaults", "expect": "#how-eq-bytes", "text": "1,104", "within": 1500},
+    {"id": "how-defaults", "expect": "#how-eq-tokens", "text": "406", "within": 1500},
+    {"id": "how-defaults", "expect": "#how-eq-ppl", "text": "3.89", "within": 3000},
+    {"id": "how-defaults", "expect": "#how-eq-prob", "text": "25.7%", "within": 3000},
+    {"shot": "00-how-default"},
+
+    {"id": "how-step-token", "click": "#how-tok-next"},
+    {"id": "how-step-token", "expect": "#how-tok-pos-label", "contains": "Token 2 of 406", "within": 1500},
+    {"id": "how-step-token", "expect": "#how-tok-text", "text": "ag", "within": 1500},
+
+    {"id": "how-step0-snapshot", "click": "#how-snap-0"},
+    {"id": "how-step0-snapshot", "expect": "#how-eq-bpb", "text": "6.604", "within": 3000},
+    {"id": "how-step0-snapshot", "expect": "#how-eq-prob", "text": "0.00039%", "within": 3000},
+
+    {"id": "how-switch-regmb", "click": "#how-corpus-regmb_control"},
+    {"id": "how-switch-regmb", "expect": "#how-eq-bytes", "text": "900", "within": 1500},
+    {"id": "how-switch-regmb", "expect": "#how-eq-tokens", "text": "334", "within": 1500},
+    {"id": "how-switch-regmb", "click": "#how-view-paste"},
+    {"id": "how-switch-regmb", "expect": "#how-paste-key", "contains": "Stat Points", "within": 1500},
+    {"shot": "00b-how-regmb-paste"},
+
     {"id": "initial-final", "scroll": "#stage"},
     {"id": "initial-final", "expect": "#ro-olmo3_7b-val", "text": "0.797 BPB", "within": 3000},
     {"id": "initial-final", "expect": "#ro-olmo2_7b-val", "text": "0.850 BPB", "within": 3000},
