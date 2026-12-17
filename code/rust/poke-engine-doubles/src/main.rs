@@ -1483,17 +1483,20 @@ mod tests {
     }
 
     #[test]
-    fn lazy_expand_off_matches_main_on_a_recorded_search() {
-        // Expected values are main's output (a279e37) for this request; the replay of all 117 requests
-        // is byte-identical too, but this pins the default path inside `cargo test`.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn lazy_expand_off_matches_recorded_search_pin() {
+        // Pins the default (lazyExpand = false) path on request 89 inside `cargo test` on
+        // macOS arm64 (platform libm `f32::ln` can round a few UCB ties differently on Linux x86_64).
+        // Updated after fixing the one-sided force-switch waiting-side bug in `slot_options_emit`,
+        // which removes ignored waiting-side moves at post-KO plies inside the lookahead tree.
         let (st, mb, req) = recorded_search();
         assert!(!req.lazy_expand, "a request without lazyExpand must leave it off");
         let res = run_search(&st, &mb, SearchMode::FoulPlayDet, 1000, 30_000, req.seed, Some(recorded_options(&req)), false, false);
-        assert_eq!(res.choice, "move 1, move 3 2");
+        assert_eq!(res.choice, "move 1, move 3 1");
         assert_eq!(res.iterations, 30_000);
         assert_eq!(
             visit_counts(&res),
-            [vec![15025, 1075, 1137, 2222, 7871, 1924, 746], vec![4504, 2798, 3816, 4275, 4865, 5013, 2157, 2572]]
+            [vec![15292, 1048, 939, 2136, 7699, 2090, 796], vec![4602, 2462, 2970, 3552, 7520, 4046, 1975, 2873]]
         );
     }
 
@@ -1517,6 +1520,96 @@ mod tests {
                 // The flag reaches the search: this request's visits, and here its choice, move.
                 assert_ne!(visit_counts(&a), visit_counts(&off));
                 assert_eq!(a.choice, "move 1, move 3 1");
+            }
+        }
+    }
+
+    #[test]
+    fn one_sided_force_switch_emits_only_pass_for_waiting_side() {
+        let mb = load_regmb_dex();
+        let make_side_4 = |dex: &Dex| {
+            let mut sd = Side::default();
+            sd.mon_count = 4;
+            sd.active = [0, 1];
+            sd.mons[0] = make_mon(dex, "incineroar", &["flareblitz", "protect"], "", "intimidate", "");
+            sd.mons[1] = make_mon(dex, "whimsicott", &["moonblast", "tailwind"], "", "prankster", "");
+            sd.mons[2] = make_mon(dex, "garchomp", &["earthquake", "protect"], "", "roughskin", "");
+            sd.mons[3] = make_mon(dex, "gholdengo", &["makeitrain", "shadowball"], "", "goodasgold", "");
+            sd
+        };
+
+        // Side 0 fainted in slot 0 and must force-switch; side 1 is healthy and waiting.
+        let mut st = BattleState::default();
+        st.sides[0] = make_side_4(&mb);
+        st.sides[1] = make_side_4(&mb);
+        st.sides[0].mons[0].hp = 0;
+        st.sides[0].mons[0].fainted = true;
+        st.sides[0].active[0] = -1;
+        st.sides[0].force_switch = [true, false];
+
+        let opts_0 = slot_options(&st, &mb, 0);
+        assert_eq!(opts_0[0], vec![SlotAction::Switch(2), SlotAction::Switch(3)]);
+        assert_eq!(opts_0[1], vec![SlotAction::Pass]);
+
+        let opts_1 = slot_options(&st, &mb, 1);
+        assert_eq!(opts_1[0], vec![SlotAction::Pass], "waiting side slot 0 must only Pass during opponent force-switch");
+        assert_eq!(opts_1[1], vec![SlotAction::Pass], "waiting side slot 1 must only Pass during opponent force-switch");
+
+        // Symmetric check: only side 1 has a pending force-switch; side 0 must wait with [Pass, Pass].
+        let mut st2 = BattleState::default();
+        st2.sides[0] = make_side_4(&mb);
+        st2.sides[1] = make_side_4(&mb);
+        st2.sides[1].mons[1].hp = 0;
+        st2.sides[1].mons[1].fainted = true;
+        st2.sides[1].active[1] = -1;
+        st2.sides[1].force_switch = [false, true];
+
+        let opts2_0 = slot_options(&st2, &mb, 0);
+        assert_eq!(opts2_0[0], vec![SlotAction::Pass]);
+        assert_eq!(opts2_0[1], vec![SlotAction::Pass]);
+        let opts2_1 = slot_options(&st2, &mb, 1);
+        assert_eq!(opts2_1[0], vec![SlotAction::Pass]);
+        assert_eq!(opts2_1[1], vec![SlotAction::Switch(2), SlotAction::Switch(3)]);
+
+        // Both sides force-switching: each gets its own bench switches (fresh state).
+        let mut st_both = BattleState::default();
+        st_both.sides[0] = make_side_4(&mb);
+        st_both.sides[1] = make_side_4(&mb);
+        st_both.sides[0].mons[0].hp = 0;
+        st_both.sides[0].mons[0].fainted = true;
+        st_both.sides[0].active[0] = -1;
+        st_both.sides[0].force_switch = [true, false];
+        st_both.sides[1].mons[1].hp = 0;
+        st_both.sides[1].mons[1].fainted = true;
+        st_both.sides[1].active[1] = -1;
+        st_both.sides[1].force_switch = [false, true];
+        let both_0 = slot_options(&st_both, &mb, 0);
+        let both_1 = slot_options(&st_both, &mb, 1);
+        assert_eq!(both_0[0], vec![SlotAction::Switch(2), SlotAction::Switch(3)]);
+        assert_eq!(both_0[1], vec![SlotAction::Pass]);
+        assert_eq!(both_1[0], vec![SlotAction::Pass]);
+        assert_eq!(both_1[1], vec![SlotAction::Switch(2), SlotAction::Switch(3)]);
+
+        // Search-level check: run_search on a one-sided force-switch state (both lazy_expand modes,
+        // with and without early_stop) must return legal waiting-side [Pass, Pass] when side 1 is
+        // switching, and legal bench switch when side 0 is switching.
+        for lazy in [false, true] {
+            for early in [false, true] {
+                let r_wait = run_search(&st2, &mb, SearchMode::FoulPlayDet, 1000, 512, 7, None, early, lazy);
+                assert_eq!(r_wait.choice, "pass, pass", "lazy={lazy} early={early}: waiting side must choose pass, pass");
+                assert_eq!(r_wait.slot_shares[0].len(), 1, "lazy={lazy} early={early}: waiting slot 0 has only Pass");
+                assert_eq!(r_wait.slot_shares[1].len(), 1, "lazy={lazy} early={early}: waiting slot 1 has only Pass");
+                assert_eq!(r_wait.slot_shares[0][0].0, "pass");
+                assert_eq!(r_wait.slot_shares[1][0].0, "pass");
+
+                let r_sw = run_search(&st, &mb, SearchMode::FoulPlayDet, 1000, 512, 7, None, early, lazy);
+                assert!(
+                    r_sw.choice == "switch 3, pass" || r_sw.choice == "switch 4, pass",
+                    "lazy={lazy} early={early}: unexpected switch choice {}",
+                    r_sw.choice
+                );
+                assert_eq!(r_sw.slot_shares[0].len(), 2);
+                assert_eq!(r_sw.slot_shares[1].len(), 1);
             }
         }
     }
