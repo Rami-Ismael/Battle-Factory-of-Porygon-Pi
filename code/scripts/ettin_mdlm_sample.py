@@ -23,7 +23,7 @@ import math
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pydantic import BaseModel, ConfigDict
 from pathlib import Path
 from typing import Any
@@ -301,8 +301,8 @@ def _forbid_mask_raw_scores(logits_cond: torch.Tensor, *, mask_id: int) -> torch
 
 
 def _autocast_ctx(device: torch.device, use_amp_bf16: bool):
-    if use_amp_bf16 and device.type == 'cuda':
-        return torch.amp.autocast('cuda', dtype=torch.bfloat16)
+    if use_amp_bf16 and device.type in ('cuda', 'mps'):
+        return torch.amp.autocast(device.type, dtype=torch.bfloat16)
     return contextlib.nullcontext()
 
 
@@ -1372,7 +1372,9 @@ def _lineups_from_team_keys(
     return out
 
 
-def _verdict_lineup(verdict: dict[str, Any]) -> tuple[str, ...] | None:
+def _verdict_lineup(verdict: team_codec.TeamVerdict | Mapping[str, Any]) -> tuple[str, ...] | None:
+    if isinstance(verdict, team_codec.TeamVerdict):
+        return verdict.canonical_lineup()
     existing = verdict.get('lineup')
     if isinstance(existing, tuple) and existing:
         return existing
@@ -1382,8 +1384,14 @@ def _verdict_lineup(verdict: dict[str, Any]) -> tuple[str, ...] | None:
     return team_codec.canonical_lineup_from_team(team)
 
 
+def _verdict_field(verdict: team_codec.TeamVerdict | Mapping[str, Any], field_name: str, default: Any = None) -> Any:
+    if isinstance(verdict, team_codec.TeamVerdict):
+        return getattr(verdict, field_name)
+    return verdict.get(field_name, default)
+
+
 def summarize_diversity_and_novelty(
-    verdicts: Sequence[dict[str, Any]],
+    verdicts: Sequence[team_codec.TeamVerdict | Mapping[str, Any]],
     *,
     known_train_lineups: set[tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
@@ -1401,19 +1409,19 @@ def summarize_diversity_and_novelty(
     lineup_counts_all: Counter[tuple[str, ...]] = Counter()
     lineup_counts_legal: Counter[tuple[str, ...]] = Counter()
 
-    for v in verdicts:
-        lu = _verdict_lineup(v)
+    for team_verdict in verdicts:
+        lu = _verdict_lineup(team_verdict)
         if lu is None:
             continue
         all_lineups.append(lu)
         lineup_counts_all[lu] += 1
         species_all.update(lu)
-        is_legal = bool(v.get('legal'))
+        is_legal = bool(_verdict_field(team_verdict, 'legal', False))
         if is_legal:
             legal_lineups.append(lu)
             lineup_counts_legal[lu] += 1
             species_legal.update(lu)
-        rules = v.get('rules') or {}
+        rules = _verdict_field(team_verdict, 'rules') or {}
         valid_six = (
             len(lu) == 6
             and len(set(lu)) == 6
@@ -1503,30 +1511,35 @@ def decode_and_judge_samples(
 
 
 def aggregate_legality_verdicts(
-    verdicts: Sequence[dict[str, Any]],
+    verdicts: Sequence[team_codec.TeamVerdict | Mapping[str, Any]],
     *,
     known_train_lineups: set[tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
     """Aggregate judged draws into `illegal_share`, `rule_shares`, diversity, novel line-ups, and reasons."""
     n = len(verdicts)
-    legal_n = sum(1 for v in verdicts if v['legal'])
-    unreadable_n = sum(1 for v in verdicts if not v['reads_as_team'])
-    copied_n = sum(1 for v in verdicts if v.get('copied_train'))
-    counts = ipg.rule_counts(verdicts)
+    legal_n = sum(1 for team_verdict in verdicts if _verdict_field(team_verdict, 'legal', False))
+    unreadable_n = sum(1 for team_verdict in verdicts if not _verdict_field(team_verdict, 'reads_as_team', False))
+    copied_n = sum(1 for team_verdict in verdicts if _verdict_field(team_verdict, 'copied_train', False))
+    rule_rows = [
+        {'rules': team_verdict.rules} if isinstance(team_verdict, team_codec.TeamVerdict) else dict(team_verdict)
+        for team_verdict in verdicts
+    ]
+    counts = ipg.rule_counts(rule_rows)
     shares: dict[str, float | None] = {
         rule: (counts[rule]['broken'] / counts[rule]['of']) if counts[rule]['of'] > 0 else None
         for rule in ipg.RULES
     }
     reason_counter: Counter[str] = Counter()
     total_errors = 0
-    for v in verdicts:
-        if v['legal']:
+    for team_verdict in verdicts:
+        if _verdict_field(team_verdict, 'legal', False):
             continue
-        if v['showdown_errors'] is not None:
-            total_errors += max(1, len(v['showdown_errors']))
+        showdown_errors = _verdict_field(team_verdict, 'showdown_errors')
+        if showdown_errors is not None:
+            total_errors += max(1, len(showdown_errors))
         else:
             total_errors += 1
-        for reason in v.get('reasons') or ():
+        for reason in _verdict_field(team_verdict, 'reasons') or ():
             reason_counter[reason] += 1
     div_nov = summarize_diversity_and_novelty(verdicts, known_train_lineups=known_train_lineups)
     return {

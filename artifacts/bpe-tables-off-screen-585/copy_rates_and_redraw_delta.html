@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training copy rates and validator redraw delta across arms</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:460px}
+</style>
+</head>
+<body>
+<main>
+<h1>Training copy rates and validator redraw delta across arms</h1>
+<p class="sub">Line-up copy (6 fields), set copy (48 fields), exact copy (84 fields), and redraw delta across asks 12/24 and 0.531.</p>
+<div id="chart"></div>
+<p class="note"></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "legend": {"top": 8}, "grid": {"left": 60, "right": 64, "top": 48, "bottom": 150}, "dataZoom": [{"type": "inside"}, {"type": "slider", "bottom": 12}], "xAxis": {"type": "category", "data": ["Ettin 17M all-global WSD: g=2.0 conf (ctrl)", "Ettin 17M all-global WSD: g=1.0 conf (ref)", "Ettin 17M all-global WSD: g=1.5 conf", "Ettin 17M all-global WSD: STC Tsp=1.00", "Ettin 17M all-global WSD: STC Tsp=1.125", "Ettin 17M all-global WSD: STC Tsp=1.25", "Ettin 17M all-global WSD: Sched 25% g1->g2", "Ettin 17M all-global WSD: Random g=2.0 T=1.0", "Ettin 17M ep50 WSD: g=2.0 conf (ctrl)", "Ettin 17M ep50 WSD: g=1.0 conf (ref)", "Ettin 17M ep50 WSD: g=1.5 conf", "Ettin 17M ep50 WSD: STC Tsp=1.00", "Ettin 17M ep50 WSD: STC Tsp=1.125", "Ettin 17M ep50 WSD: STC Tsp=1.25", "Ettin 17M ep50 WSD: Sched 25% g1->g2", "Ettin 17M ep50 WSD: Random g=2.0 T=1.0", "Small [CLS] BPE WSD: g=2.0 conf (ctrl)", "Small [CLS] BPE WSD: g=1.0 conf (ref)", "Small [CLS] BPE WSD: g=1.5 conf", "Small [CLS] BPE WSD: Sched 25% T1.0->0.75", "Small [CLS] BPE WSD: Sched 25% T1.25->0.75", "Small [CLS] BPE WSD: Random g=2.0 T=1.0", "Small [CLS] BPE WSD: Random g=2.0 T=0.75"], "axisLabel": {"rotate": 35, "interval": 0, "fontSize": 10}}, "yAxis": [{"type": "value", "name": "Training copy rate (%)"}, {"type": "value", "name": "Validator redraw eff5 delta"}], "series": [{"name": "Line-up copy, 6 fields (%)", "type": "bar", "yAxisIndex": 0, "data": [100.0, 99.74, 100.0, 99.74, 99.74, 99.22, 100.0, 91.67, 100.0, 99.74, 92.45, 98.7, 98.18, 97.92, 100.0, 93.75, 100.0, 99.32, 99.22, 99.69, 99.48, 94.27, 96.61], "itemStyle": {"color": "#ea580c"}, "emphasis": {"focus": "series"}}, {"name": "Set copy, 48 fields (%)", "type": "bar", "yAxisIndex": 0, "data": [0.52, 0.0, 0.0, 0.0, 0.0, 0.0, 0.26, 0.78, 0.0, 0.0, 0.0, 0.26, 0.26, 0.52, 0.0, 1.56, 1.56, 0.0, 0.26, 0.0, 0.0, 0.0, 0.26], "itemStyle": {"color": "#7c3aed"}, "emphasis": {"focus": "series"}}, {"name": "Exact copy, 84 fields (%)", "type": "bar", "yAxisIndex": 0, "data": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "itemStyle": {"color": "#dc2626"}, "emphasis": {"focus": "series"}}, {"name": "Post- minus pre-validator eff5", "type": "line", "yAxisIndex": 1, "data": [0.001, 0.241, 0.02, -0.014, -0.011, -0.081, 0.004, -0.292, -0.02, 0.264, -0.371, -0.288, -0.24, -0.267, 0.007, -0.362, 0.073, 0.828, -0.136, 0.381, 0.374, -0.891, -0.916], "itemStyle": {"color": "#2563eb"}, "emphasis": {"focus": "series"}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

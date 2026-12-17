@@ -739,7 +739,7 @@ def decode_team_84(row: Sequence[int] | Any, vocab: RegMBVocab) -> Team:
 # Canonical team identities & held-out exclusion
 # ---------------------------------------------------------------------------
 
-def _slot_48_tuple(species: str, ability: str, item: str, moves: Sequence[str], nature: str) -> tuple[str, ...]:
+def _slot_set_copy_tuple(species: str, ability: str, item: str, moves: Sequence[str], nature: str) -> tuple[str, ...]:
     # Sort all non-empty moves before truncating to 4 (matches heldout.grid_fields on >4 moves),
     # and pad empty move slots at the end (matches masked_lora_trainer & Showdown pastes on <4 moves).
     ms = sorted(m for m in (to_id(x) for x in moves) if m)[:4]
@@ -747,39 +747,36 @@ def _slot_48_tuple(species: str, ability: str, item: str, moves: Sequence[str], 
     return (to_id(species), to_id(ability), to_id(item), *ms, normalize_nature(nature, display=False))
 
 
-def _hash_48_tuples(tuples: list[tuple[str, ...]]) -> str:
+def _hash_set_copy_tuples(tuples: list[tuple[str, ...]]) -> str:
     tuples.sort(key=lambda s: (s[0], s[2], s[1]))
     return hashlib.sha1('|'.join(x for s in tuples for x in s).encode()).hexdigest()
 
 
-def canonical_48_fields(team: Sequence[SlotInput]) -> list[str]:
-    """Return the 48 canonical normalized fields (ignoring slot/move order, Stat Points, and neutral nature spelling)."""
+def canonical_set_copy_fields(team: Sequence[SlotInput]) -> list[str]:
+    """Return the 48 canonical set-copy fields (ignoring slot/move order, Stat Points, and neutral nature spelling)."""
     tuples = []
     for raw in team:
         s = coerce_slot(raw)
-        tuples.append(_slot_48_tuple(s.species, s.ability, s.item, s.moves, s.nature))
+        tuples.append(_slot_set_copy_tuple(s.species, s.ability, s.item, s.moves, s.nature))
     tuples.sort(key=lambda s: (s[0], s[2], s[1]))
     return [x for s in tuples for x in s]
 
 
-def canonical_48_hash(team: Sequence[SlotInput]) -> str:
-    """Canonical 48-field SHA-1 team identity matching `heldout.grid_key_team` and `masked-lora-excluded-teams.json`."""
-    return hashlib.sha1('|'.join(canonical_48_fields(team)).encode()).hexdigest()
+def canonical_set_copy_hash(team: Sequence[SlotInput]) -> str:
+    """Canonical set-copy SHA-1 identity (48 build fields, matching `heldout.grid_key_team`)."""
+    return hashlib.sha1('|'.join(canonical_set_copy_fields(team)).encode()).hexdigest()
 
 
-team_48_key = canonical_48_hash
+def canonical_set_copy_hash_from_paste(text: str) -> str:
+    """Compute the canonical set-copy SHA-1 identity directly from Showdown paste text."""
+    return canonical_set_copy_hash(parse_showdown_paste(text))
 
 
-def canonical_48_hash_from_paste(text: str) -> str:
-    """Compute the canonical 48-field SHA-1 identity directly from Showdown paste text."""
-    return canonical_48_hash(parse_showdown_paste(text))
-
-
-def row_48_key(row: Sequence[int] | Any, vocab: RegMBVocab) -> str:
-    """Canonical 48-field SHA-1 identity of an encoded 84-field row (matches `team_48_key(decode_slots_84(...))`)."""
+def row_set_copy_key(row: Sequence[int] | Any, vocab: RegMBVocab) -> str:
+    """Canonical set-copy SHA-1 identity of an encoded 84-field row (matches `canonical_set_copy_hash`)."""
     itos = vocab.itos
     tuples = [
-        _slot_48_tuple(
+        _slot_set_copy_tuple(
             itos['species'][int(row[s * 8 + 0])],
             itos['ability'][int(row[s * 8 + 1])],
             itos['item'][int(row[s * 8 + 2])],
@@ -788,11 +785,11 @@ def row_48_key(row: Sequence[int] | Any, vocab: RegMBVocab) -> str:
         )
         for s in range(6)
     ]
-    return _hash_48_tuples(tuples)
+    return _hash_set_copy_tuples(tuples)
 
 
 def load_excluded_groups(path: Path = EXCLUDED_TEAMS_FILE) -> dict[str, frozenset[str]]:
-    """Load the pinned 48-field SHA-1 exclusion groups: `top50`, `ranks51_100`, and `heldout_grid`."""
+    """Load the pinned set-copy SHA-1 exclusion groups: `top50`, `ranks51_100`, and `heldout_grid`."""
     raw = json.loads(path.read_text())
     return {
         'top50': frozenset(raw.get('top50', ())),
@@ -801,9 +798,18 @@ def load_excluded_groups(path: Path = EXCLUDED_TEAMS_FILE) -> dict[str, frozense
     }
 
 
-def load_heldout_48_keys(path: Path = EXCLUDED_TEAMS_FILE) -> frozenset[str]:
-    """Load ranks 51-100 (`ranks51_100`) 48-field SHA-1 keys."""
+def load_heldout_set_copy_keys(path: Path = EXCLUDED_TEAMS_FILE) -> frozenset[str]:
+    """Load ranks 51-100 (`ranks51_100`) set-copy SHA-1 keys."""
     return load_excluded_groups(path).get('ranks51_100', frozenset())
+
+
+# Legacy 48-field aliases retained for existing callers outside Stage 0.
+canonical_48_fields = canonical_set_copy_fields
+canonical_48_hash = canonical_set_copy_hash
+team_48_key = canonical_set_copy_hash
+canonical_48_hash_from_paste = canonical_set_copy_hash_from_paste
+row_48_key = row_set_copy_key
+load_heldout_48_keys = load_heldout_set_copy_keys
 
 
 def canonical_team_key_84(row: Sequence[int] | Any) -> tuple[tuple[int, ...], ...]:
@@ -868,6 +874,14 @@ def canonical_team_keys_from_npz(rows_x: Any, vocab: RegMBVocab) -> set[tuple[tu
             ))
         keys.add(tuple(sorted(mons)))
     return keys
+
+
+def canonical_set_copy_keys_from_npz(rows_x: Any, vocab: RegMBVocab) -> set[str]:
+    """Build canonical set-copy SHA-1 keys matching `canonical_set_copy_hash_from_paste`."""
+    return {row_set_copy_key(row, vocab) for row in rows_x}
+
+
+canonical_set_keys_from_npz = canonical_set_copy_keys_from_npz
 
 
 def canonical_lineups_from_npz(rows_x: Any, vocab: RegMBVocab) -> set[tuple[str, ...]]:
@@ -935,3 +949,43 @@ def species_keys(
         entry = dex_entry(s.species, pokedex_path=pokedex_path)
         base.append(to_id((entry.get('baseSpecies') or s.species) if entry else s.species))
     return ','.join(sorted(full)), ','.join(sorted(base))
+
+
+class TeamVerdict(BaseModel):
+    """Typed verdict for one judged six-Pokémon team from either BPE team judge."""
+
+    model_config = ConfigDict(frozen=True, extra='forbid', arbitrary_types_allowed=True)
+
+    legal: bool
+    reads_as_team: bool = False
+    json_parses: bool | None = None
+    visible_kept: bool | None = None
+    regmb_names: bool | None = None
+    showdown_errors: list[str] | None = None
+    showdown_accepts: bool = False
+    failed: str | None = None
+    reasons: list[str] = Field(default_factory=list)
+    rules: dict[str, bool | None] = Field(default_factory=dict)
+    team: list[SlotInput | None] | None = None
+    copied_train: bool = False
+    lineup: tuple[str, ...] | None = None
+    novel_lineup: bool | None = None
+    values: list[str] | None = None
+    special_dropped: int | None = None
+    text: str | None = None
+    not_regmb: list[str] | None = None
+    raw_text: str | None = None
+
+    def canonical_lineup(self) -> tuple[str, ...] | None:
+        """Return the sorted six-species ID tuple, or `None` when the team is incomplete."""
+        if self.lineup:
+            return self.lineup
+        if self.team is None or len(self.team) != 6 or any(slot is None for slot in self.team):
+            return None
+        return canonical_lineup_from_team(self.team)
+
+    def showdown_paste(self) -> str | None:
+        """Format the parsed team as Level-50 Regulation M-B Showdown paste text."""
+        if self.team is None:
+            return None
+        return format_team_paste(self.team, include_tera=False, include_ivs=False, level_override=50)
