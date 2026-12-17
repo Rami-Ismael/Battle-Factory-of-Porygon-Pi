@@ -56,7 +56,11 @@
   .hero { padding: 36px 0 8px; }
   .kicker { margin: 0 0 16px; font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--o3); }
   h1 { margin: 0; font-size: 38px; line-height: 1.16; letter-spacing: -0.02em; font-weight: 700; max-width: 34ch; text-wrap: balance; }
-  .dek { margin: 10px 0 0; max-width: 56ch; color: var(--ink-2); font-size: 16px; line-height: 1.5; }
+  .tldr { margin: 12px 0 0; max-width: 64ch; background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--o3); border-radius: 10px; padding: 14px 18px; }
+  .tldr-k { margin: 0 0 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--o3); }
+  .tldr ul { margin: 0; padding-left: 18px; display: grid; gap: 8px; color: var(--ink-2); font-size: 16px; line-height: 1.5; }
+  .tldr li { max-width: 56ch; }
+  .tldr strong { color: var(--ink); font-weight: 600; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin: 26px 0 0; }
   .tile { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; }
   .tile .t-label { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
@@ -544,7 +548,14 @@
   <section class="hero">
     <p class="kicker" id="kicker">Probe 1A · 35 snapshots · 5 models · 3 × 250 Showdown pastes</p>
     <h1>How a newer training cutoff lets a 7B model beat a 32B model</h1>
-    <p class="dek" id="dek">Each snapshot reads Pokémon Showdown team pastes, scored by how many bits it needs per byte of text, where lower means more familiar. Because OLMo 3 trained on data up to mid-2025 while OLMo 2 stopped in December 2023, OLMo 3 7B beats OLMo 2 32B on Regulation F pastes by the end of Stage 1, before Stage 2 annealing pulls it back.</p>
+    <aside class="tldr" id="dek" aria-label="TL;DR summary">
+      <p class="tldr-k">TL;DR</p>
+      <ul>
+        <li>We scored <strong>35 OLMo 2 and OLMo 3 checkpoints</strong> on 750 Pokémon Showdown team pastes in bits per byte, where lower scores mean better prediction.</li>
+        <li>Because OLMo 3 trained through mid-2025 after the VGC 2024 Regulation F season, <strong>OLMo 3 7B reaches 0.623 bits per byte</strong> at the end of Stage 1 and beats <strong>OLMo 2 32B at 0.748</strong>.</li>
+        <li><strong>Stage 2 annealing worsens scores</strong> on every multi-snapshot model, lifting OLMo 3 7B by +0.174 to 0.797, though it still beats OLMo 2 7B at 0.850 by 0.053.</li>
+      </ul>
+    </aside>
     <div class="tiles">
       <div class="tile o3"><div class="t-label">P2 · 7B cutoff test, final checkpoints</div><div class="t-big" id="tile-p2">–</div><div class="t-sub" id="tile-p2-sub"></div></div>
       <div class="tile o3"><div class="t-label">OLMo 3 7B, Stage 1 end</div><div class="t-big" id="tile-peak">–</div><div class="t-sub" id="tile-peak-sub"></div></div>
