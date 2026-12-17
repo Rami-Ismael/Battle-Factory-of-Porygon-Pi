@@ -252,9 +252,18 @@ pub fn slot_options_fixed(state: &BattleState, dex: &Dex, side_idx: usize) -> [A
 pub fn slot_options_emit<S: OptSink>(state: &BattleState, dex: &Dex, side_idx: usize, out: &mut S) {
     let side = &state.sides[side_idx];
     let foe = &state.sides[1 - side_idx];
-    let (bench, bench_len) = side.bench_alive();
 
-    if state.needs_force_switch(side_idx) {
+    let my_fs = state.needs_force_switch(side_idx);
+    if my_fs || state.needs_force_switch(1 - side_idx) {
+        // When only the opposing side has a pending force-switch, `step()` resolves that switch
+        // without executing any action for this side, so this side must wait with [Pass, Pass]
+        // instead of emitting ~25 ignored move/switch options that fragment the search tree.
+        if !my_fs {
+            out.push(0, SlotAction::Pass);
+            out.push(1, SlotAction::Pass);
+            return;
+        }
+        let (bench, bench_len) = side.bench_alive();
         let need_count = (side.force_switch[0] as usize) + (side.force_switch[1] as usize);
         let short = bench_len < need_count;
         for slot in 0..2 {
@@ -273,6 +282,8 @@ pub fn slot_options_emit<S: OptSink>(state: &BattleState, dex: &Dex, side_idx: u
         }
         return;
     }
+
+    let (bench, bench_len) = side.bench_alive();
 
     let mut foes = [0i8; 2];
     let mut foe_n = 0usize;
