@@ -30,6 +30,7 @@ DEMO = HERE / "team_completion_demo.json"
 DEMO_REL = DEMO.relative_to(ROOT).as_posix()
 # Sprite store: unmodified 96x96 PokeAPI PNGs, embedded byte for byte and sized in CSS (.claude/skills/verify-sprites).
 SPRITE_DIR = ROOT / "notes" / "Blog" / "visuals" / "search-loop" / "sprites"
+ITEM_DIR = ROOT / "notes" / "Blog" / "visuals" / "item-sprites"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 VISIBLE_SPRITES = {"Metagross": "metagross", "Chien-Pao": "chienpao", "Dragonite": "dragonite", "Flutter Mane": "fluttermane",
                    "Amoonguss": "amoonguss"}
@@ -172,6 +173,12 @@ def generated_species(text):
     return line.split(" @ ")[0].strip() if line else None
 
 
+def generated_item(text):
+    """The held item on the first Showdown set line (`Species @ Item`) in a generated slot 6, or None when there is none."""
+    line = next((ln for ln in text.splitlines() if " @ " in ln and not ln.startswith(("#", "-"))), None)
+    return line.split(" @ ", 1)[1].strip() if line else None
+
+
 def sprite_key(name):
     return "".join(ch for ch in name.lower() if ch.isalnum())
 
@@ -185,6 +192,18 @@ def sprite_uris(ids):
         data = path.read_bytes()
         assert data.startswith(PNG_MAGIC), f"{path}: not a PNG"
         out[sid] = "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+    return out
+
+
+def item_uris(ids):
+    """data: URIs of held item minisprites from notes/Blog/visuals/item-sprites/, keyed by item id."""
+    out = {}
+    for iid in sorted(ids):
+        path = ITEM_DIR / f"item-{iid}.png"
+        assert path.is_file(), f"{path}: item sprite missing from the store"
+        data = path.read_bytes()
+        assert data.startswith(PNG_MAGIC), f"{path}: not a PNG"
+        out[iid] = "data:image/png;base64," + base64.b64encode(data).decode("ascii")
     return out
 
 
@@ -216,12 +235,18 @@ def team_demo(demo, sweep):
         else:
             assert species is not None and sprite_key(species) == sid, f"{step['short_tok']}: slot 6 is {species}, sprite is {sid}"
     sprites = sprite_uris({*VISIBLE_SPRITES.values(), *(sid for sid in STEP_SPRITES.values() if sid)})
+    step_items = {st["short_tok"]: (sprite_key(it) if (it := generated_item(st["display_text"])) else None)
+                  for st in demo["steps"]}
+    items = item_uris({*(sprite_key(m["item"]) for m in demo["visible_pokemon"]),
+                       *(iid for iid in step_items.values() if iid)})
     keep = ("species", "item", "ability", "tera", "moves")
     steps = ("key", "short_tok", "label", "tokens_b", "bpb", "ppl", "legal_rate", "legal_n", "total_n", "legal", "reads_as_team",
              "showdown_errors", "display_text")
-    return {"source": DEMO_REL, "team": demo["team_id"], "model": demo["model_name"], "sprites": sprites,
-            "visible_pokemon": [{**{f: m[f] for f in keep}, "sprite": VISIBLE_SPRITES[m["species"]]} for m in demo["visible_pokemon"]],
-            "steps": [{**{f: st[f] for f in steps}, "sprite": STEP_SPRITES[st["short_tok"]]} for st in demo["steps"]]}
+    return {"source": DEMO_REL, "team": demo["team_id"], "model": demo["model_name"], "sprites": sprites, "items": items,
+            "visible_pokemon": [{**{f: m[f] for f in keep}, "sprite": VISIBLE_SPRITES[m["species"]],
+                                 "item_sprite": sprite_key(m["item"])} for m in demo["visible_pokemon"]],
+            "steps": [{**{f: st[f] for f in steps}, "sprite": STEP_SPRITES[st["short_tok"]],
+                       "item_sprite": step_items[st["short_tok"]]} for st in demo["steps"]]}
 
 
 def main():

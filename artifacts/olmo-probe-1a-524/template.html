@@ -639,27 +639,39 @@
   /* hero walkthrough: PokeAPI sprites, embedded unchanged and sized here */
   .hero-demo { margin: 28px 0 0; padding: 22px 0 0; }
   .hero-demo + .hero-fig { margin-top: 28px; }
-  .demo-spr, .dt-spr, .s6-art img { display: block; image-rendering: pixelated; object-fit: contain; background: transparent; }
-  .vis { display: grid; grid-template-columns: 56px minmax(0, 1fr); column-gap: 10px; align-items: center; }
+  .demo-spr, .dt-spr, .s6-art img, .itm-spr, .dt-itm, .s6-itm, .itm-inline { display: block; image-rendering: pixelated; object-fit: contain; background: transparent; }
+  .vis { display: grid; grid-template-columns: 58px minmax(0, 1fr); column-gap: 10px; align-items: center; }
+  .vis-art { position: relative; width: 58px; height: 58px; display: grid; place-items: center; }
   .vis .demo-spr { width: 56px; height: 56px; }
+  .vis-art .itm-spr { position: absolute; right: -3px; bottom: -2px; width: 22px; height: 22px; padding: 2px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--rule-strong); transition: border-color 300ms ease, background-color 300ms ease, box-shadow 300ms ease; }
+  .vis.clash .vis-art .itm-spr { border-color: var(--warn); background: var(--warn-bg); box-shadow: 0 0 0 1px var(--warn); }
   .vis .v-body { min-width: 0; }
   .dm-team { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 14px 0 0; padding: 8px 12px; background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; }
   .dt-k { font-size: 12px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .dt-row { display: grid; grid-template-columns: repeat(6, 52px); gap: 10px; padding: 6px 0 0 6px; }
-  .dt-c { position: relative; width: 52px; height: 52px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--rule); transition: border-color 300ms ease, box-shadow 300ms ease; }
-  .dt-c .dt-spr, .dt-c svg { width: 48px; height: 48px; }
+  .dt-row { display: grid; grid-template-columns: repeat(6, 54px); gap: 10px; padding: 6px 2px 2px 6px; }
+  .dt-c { position: relative; width: 54px; height: 54px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--rule); transition: border-color 300ms ease, box-shadow 300ms ease; }
+  .dt-c .dt-spr, .dt-c svg { width: 46px; height: 46px; }
+  .dt-c .dt-itm { position: absolute; right: -5px; bottom: -5px; width: 20px; height: 20px; padding: 2px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--rule-strong); }
+  .dt-c.clash .dt-itm, .dt-c.s6c[data-tone="clash"] .dt-itm { border-color: var(--warn); background: var(--warn-bg); box-shadow: 0 0 0 1px var(--warn); }
+  .dt-c.s6c[data-tone="legal"] .dt-itm { border-color: var(--ok); }
   .dt-c b { position: absolute; left: -6px; top: -7px; min-width: 18px; height: 18px; padding: 0 4px; display: grid; place-items: center; border-radius: 999px; font-size: 12px; line-height: 1; font-weight: 700;
     color: var(--ink-2); background: var(--surface); border: 1px solid var(--rule-strong); }
   .dt-c.s6c b { background: var(--st); border-color: var(--st); color: var(--paper); }
   .dt-note { font-size: 12px; line-height: 1.5; color: var(--muted); max-width: 32ch; }
   .dt-c.clash { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn); }
   .dt-c.s6c { border: 2px solid var(--st); background: var(--st-bg); }
-  .dt-c.s6c[data-tone="break"] img { filter: saturate(0.55); }
+  .dt-c.s6c[data-tone="break"] .dt-spr { filter: saturate(0.55); }
   .s6-id { display: flex; align-items: center; gap: 14px; min-width: 0; }
   .s6-art { flex: none; position: relative; width: 84px; height: 84px; display: grid; place-items: center; border-radius: 14px; border: 2px solid var(--st); background: var(--st-bg);
     box-shadow: 0 0 0 3px var(--st-bg); transition: border-color 300ms ease, box-shadow 400ms ease; }
-  .s6-art img, .s6-art svg { width: 72px; height: 72px; }
-  .s6-art[data-tone="break"] img { filter: saturate(0.55); }
+  .s6-art #demo-slot6-img, .s6-art svg { width: 72px; height: 72px; }
+  .s6-art .s6-itm { position: absolute; right: -6px; bottom: -6px; width: 28px; height: 28px; padding: 3px; border-radius: 999px;
+    background: var(--surface); border: 2px solid var(--st); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25); }
+  .s6-art[data-tone="break"] #demo-slot6-img { filter: saturate(0.55); }
+  .s6-meta { font-size: 12px; line-height: 1.5; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .itm-inline { display: inline-block; width: 18px; height: 18px; vertical-align: -3px; }
   .s6-art[data-tone="legal"] { box-shadow: 0 0 0 3px var(--ok-bg), 0 0 22px 2px var(--ok-bg); }
   .s6-art.enter img { animation: s6In 420ms cubic-bezier(0.22, 1, 0.36, 1) both; }
   @keyframes s6In { from { opacity: 0; transform: translateY(6px) scale(0.92); } to { opacity: 1; transform: none; } }
@@ -670,7 +682,6 @@
   @keyframes glShift { 0%, 100% { transform: none; } 18% { transform: translateX(1px); } 22% { transform: none; } 61% { transform: translateX(-1px); } 66% { transform: none; } }
   .s6-who { display: grid; gap: 2px; min-width: 0; }
   .s6-sp { font-size: 20px; line-height: 1.25; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
-  .s6-meta { font-size: 12px; line-height: 1.5; color: var(--muted); }
   .s6-meta .clash-item { color: var(--warn); font-weight: 650; }
   footer .credit { margin: 14px 0 0; max-width: 56ch; color: var(--ink-2); }
   footer a { color: var(--focus); text-decoration: underline; text-underline-offset: 2px; }
@@ -686,14 +697,18 @@
   }
   @media (max-width: 600px) {
     .demo { padding: 10px 8px; }
-    .vis { grid-template-columns: 48px minmax(0, 1fr); }
+    .vis { grid-template-columns: 50px minmax(0, 1fr); }
+    .vis-art { width: 50px; height: 50px; }
     .vis .demo-spr { width: 48px; height: 48px; }
+    .vis-art .itm-spr { width: 20px; height: 20px; }
     .s6-art { width: 66px; height: 66px; border-radius: 12px; }
-    .s6-art img, .s6-art svg { width: 56px; height: 56px; }
+    .s6-art #demo-slot6-img, .s6-art svg { width: 56px; height: 56px; }
+    .s6-art .s6-itm { width: 24px; height: 24px; right: -5px; bottom: -5px; }
     .dm-team { padding: 8px; }
     .dt-row { grid-template-columns: repeat(6, minmax(0, 1fr)); width: 100%; gap: 8px; }
     .dt-c { width: auto; height: 50px; }
-    .dt-c .dt-spr, .dt-c svg { width: 44px; height: 44px; }
+    .dt-c .dt-spr, .dt-c svg { width: 42px; height: 42px; }
+    .dt-c .dt-itm { width: 18px; height: 18px; right: -4px; bottom: -4px; }
     .tb-vis { grid-template-columns: 1fr; }
     .s6-text { font-size: 12px; min-height: 16em; }
     .dm-ctl .transport { width: 100%; }
@@ -1092,7 +1107,7 @@
   <footer>
     <h4>How these numbers are made</h4>
     <ul id="method"></ul>
-    <p class="credit" id="sprite-credit">Pokémon sprites come from <a href="https://github.com/PokeAPI/sprites">PokeAPI's sprites repository</a>. Pokémon and its character names and images belong to Nintendo, Game Freak and Creatures.</p>
+    <p class="credit" id="sprite-credit">Pokémon sprites come from <a href="https://github.com/PokeAPI/sprites">PokeAPI's sprites repository</a>, and item icons come from <a href="https://github.com/smogon/sprites">Smogon's sprites repository</a>. Pokémon and its character names and images belong to Nintendo, Game Freak and Creatures.</p>
   </footer>
 </main>
 
@@ -2033,9 +2048,11 @@
   const dm = {i: dmValid ? +dmParam : 0, playing: !reduced && P.get("autoplay") !== "0" && dmParam === null, inView: false, timer: null, first: true};
   const clashItem = s => DS[s].showdown_errors.some(e => /Item Clause/.test(e)) ? DS[s].display_text.split("\n")[0].split(" @ ")[1] : null;
 
-  const SPR = DM.sprites;
+  const SPR = DM.sprites, ITM = DM.items;
   $("demo-vis").innerHTML = DM.visible_pokemon.map((m, k) => `<li class="vis" id="demo-vis-${k}" data-item="${esc(m.item)}">` +
-    `<img class="demo-spr" id="demo-vis-${k}-spr" src="${SPR[m.sprite]}" alt="${esc(m.species)}" width="56" height="56" decoding="async"><div class="v-body"><div class="v-head"><span class="v-n" aria-label="Slot ${k + 1}">${k + 1}</span><span class="v-sp">${esc(m.species)}</span><span class="v-item">${esc(m.item)}</span>` +
+    `<span class="vis-art"><img class="demo-spr" id="demo-vis-${k}-spr" src="${SPR[m.sprite]}" alt="${esc(m.species)}" width="56" height="56" decoding="async">` +
+    `<img class="itm-spr" id="demo-vis-${k}-itm" src="${ITM[m.item_sprite]}" alt="${esc(m.item)}" title="${esc(m.item)}" width="20" height="20" decoding="async"></span>` +
+    `<div class="v-body"><div class="v-head"><span class="v-n" aria-label="Slot ${k + 1}">${k + 1}</span><span class="v-sp">${esc(m.species)}</span><span class="v-item">${esc(m.item)}</span>` +
     `<span class="v-clash" id="demo-vis-${k}-clash">Item Clause · same item as slot 6</span><span class="v-tera">Tera ${esc(m.tera)}</span></div>` +
     `<ul class="v-moves" aria-label="Moves">${m.moves.map(mv => `<li>${esc(mv)}</li>`).join("")}</ul></div></li>`).join("");
   // Step 0 has no Pokémon: a MissingNo-style block of corrupted pixels, drawn from a fixed seed so every load matches.
@@ -2052,7 +2069,7 @@
   const setLine = k => DS[k].display_text.replace(/\r\n?/g, "\n").split("\n").find(l => / @ /.test(l) && !/^[#-]/.test(l));
   const dmTone = k => DS[k].sprite === null ? "glitch" : (!DS[k].reads_as_team ? "break" : (DS[k].legal ? "legal" : "clash"));
   $("demo-team").innerHTML = `<span class="dt-k" id="demo-team-k">Team F385</span><div class="dt-row">` +
-    DM.visible_pokemon.map((m, k) => `<span class="dt-c" id="demo-team-${k}"><img class="dt-spr" src="${SPR[m.sprite]}" alt="" width="48" height="48" decoding="async"><b aria-hidden="true">${k + 1}</b></span>`).join("") +
+    DM.visible_pokemon.map((m, k) => `<span class="dt-c" id="demo-team-${k}"><img class="dt-spr" src="${SPR[m.sprite]}" alt="" width="46" height="46" decoding="async"><img class="dt-itm" src="${ITM[m.item_sprite]}" alt="" title="${esc(m.item)}" width="18" height="18" decoding="async"><b aria-hidden="true">${k + 1}</b></span>`).join("") +
     `<span class="dt-c s6c" id="demo-team-5"></span></div><span class="dt-note" id="demo-team-note">Slots 1–5 are given in the prompt. Slot 6 is what OLMo 3 7B writes.</span>`;
   $("demo-steps").innerHTML = DS.map((s, k) => `<button type="button" class="dm-pill${k === 5 ? " peak" : ""}" id="demo-step-${k}" data-i="${k}" data-state="${DEMO[k].st}" aria-pressed="false" aria-label="Team F385 ${DM_NAME[k]}"><i aria-hidden="true"></i>${DM_PILL[k]}</button>`).join("");
   $("demo-cells").innerHTML = Array.from({length: DS[0].total_n}, () => "<i></i>").join("");
@@ -2087,13 +2104,17 @@
     const s = DS[k], art = $("demo-slot6-art"), tone = dmTone(k), line = setLine(k);
     const [species, item] = line ? line.split(" @ ").map(x => x.trim()) : [null, null];
     art.dataset.tone = tone;
-    art.innerHTML = s.sprite === null ? GLITCH : `<img id="demo-slot6-img" src="${SPR[s.sprite]}" alt="${esc(species)}, generated by ${esc(DM.model)} at ${esc(s.short_tok)}" width="72" height="72" decoding="async">`;
+    art.innerHTML = s.sprite === null ? GLITCH :
+      `<img id="demo-slot6-img" src="${SPR[s.sprite]}" alt="${esc(species)}, generated by ${esc(DM.model)} at ${esc(s.short_tok)}" width="72" height="72" decoding="async">` +
+      (s.item_sprite ? `<img class="s6-itm" id="demo-slot6-itm" src="${ITM[s.item_sprite]}" alt="${esc(item)}" title="${esc(item)}" width="22" height="22" decoding="async">` : "");
     $("demo-slot6-species").textContent = species || "No Pokémon";
-    $("demo-slot6-meta").innerHTML = species ? `@ <span class="${clashItem(k) ? "clash-item" : ""}">${esc(item)}</span> · ${esc(s.short_tok)} tokens` : "Corrupted output, no species line";
+    const itmIcon = s.item_sprite ? `<img class="itm-inline" src="${ITM[s.item_sprite]}" alt="" width="18" height="18" decoding="async">` : "";
+    $("demo-slot6-meta").innerHTML = species ? `${itmIcon}<span class="${clashItem(k) ? "clash-item" : ""}">${esc(item)}</span> · ${esc(s.short_tok)} tokens` : "Corrupted output, no species line";
     const cell = $("demo-team-5");
     cell.dataset.tone = tone;
     cell.innerHTML = (s.sprite === null ? GLITCH.replace(' id="demo-slot6-glitch"', "").replace(/ role="img" aria-label="[^"]*"/, ' aria-hidden="true"') :
-      `<img class="dt-spr" src="${SPR[s.sprite]}" alt="" width="48" height="48" decoding="async">`) + '<b aria-hidden="true">6</b>';
+      `<img class="dt-spr" src="${SPR[s.sprite]}" alt="" width="46" height="46" decoding="async">` +
+      (s.item_sprite ? `<img class="dt-itm" src="${ITM[s.item_sprite]}" alt="" title="${esc(item)}" width="18" height="18" decoding="async">` : "")) + '<b aria-hidden="true">6</b>';
     $("demo-team-k").textContent = `Team F385 · ${s.short_tok}`;
     $("demo-team").setAttribute("aria-label", `Team F385 at ${s.short_tok}: ${DM.visible_pokemon.map(m => m.species).join(", ")}, and slot 6 ${species || "corrupted, no Pokémon"}`);
     art.classList.remove("enter"); if (!reduced) { void art.offsetWidth; art.classList.add("enter"); }
