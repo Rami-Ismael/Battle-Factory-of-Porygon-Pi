@@ -6,11 +6,14 @@ Reads artifacts/olmo-checkpoint-sweep-521/sweep_summary.json (35 OLMo 2 and OLMo
 250 Pokémon Showdown team pastes), artifacts/olmo-infinigram-trace-520/trace_summary.json (exact pretraining-corpus
 counts of the paste markers) and worked_example.json beside this file (one real paste per set, its exact dolma2 tokens
 and its measured per-paste scores, for the "how the scorer works" section) and team_completion_demo.json beside it (team
-F385's five visible Pokémon and OLMo 3 7B's real Probe 2A slot 6 at seven checkpoints, checked against the sweep). Every
+F385's five visible Pokémon and OLMo 3 7B's real Probe 2A slot 6 at seven checkpoints, checked against the sweep). The
+walkthrough's Pokémon sprites are the unmodified PokeAPI PNGs from notes/Blog/visuals/search-loop/sprites/, embedded as data
+URIs and sized in CSS. Every
 number on either page comes from those four files or is arithmetic on them, done here; the narrative sentences are formatted from the same values. figure.js holds the chart builders both pages share
 and is inlined into each, so the built pages are self-contained. The output is deterministic: running the build twice
 writes byte-identical files. render_preview.py then turns the built pages into the issue's PNGs and GIF.
 """
+import base64
 import json
 import math
 from pathlib import Path
@@ -25,6 +28,14 @@ WORKED = HERE / "worked_example.json"
 WORKED_REL = WORKED.relative_to(ROOT).as_posix()
 DEMO = HERE / "team_completion_demo.json"
 DEMO_REL = DEMO.relative_to(ROOT).as_posix()
+# Sprite store: unmodified 96x96 PokeAPI PNGs, embedded byte for byte and sized in CSS (.claude/skills/verify-sprites).
+SPRITE_DIR = ROOT / "notes" / "Blog" / "visuals" / "search-loop" / "sprites"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+VISIBLE_SPRITES = {"Metagross": "metagross", "Chien-Pao": "chienpao", "Dragonite": "dragonite", "Flutter Mane": "fluttermane",
+                   "Amoonguss": "amoonguss"}
+# Slot 6 species OLMo 3 7B generated at each checkpoint; None where step 0 emits no Pokémon at all.
+STEP_SPRITES = {"0B": None, "50B": "rhydon", "500B": "glaceon", "1,000B": "gyarados", "3,000B": "rillaboom", "5,930B": "landorus",
+                "6,080B": "rillaboom"}
 
 # Reader names and colors (display constants, not measurements). Colors follow code/scripts/olmo_sweep_521_figures.py.
 MODELS = [
@@ -155,6 +166,28 @@ def sample_texts(worked, corpus_ids):
     return out
 
 
+def generated_species(text):
+    """The species of the first Showdown set line (`Species @ Item`) in a generated slot 6, or None when there is none."""
+    line = next((ln for ln in text.splitlines() if " @ " in ln and not ln.startswith(("#", "-"))), None)
+    return line.split(" @ ")[0].strip() if line else None
+
+
+def sprite_key(name):
+    return "".join(ch for ch in name.lower() if ch.isalnum())
+
+
+def sprite_uris(ids):
+    """data: URIs of the store PNGs, bytes unchanged, keyed by store id in sorted order."""
+    out = {}
+    for sid in sorted(ids):
+        path = SPRITE_DIR / f"{sid}.png"
+        assert path.is_file(), f"{path}: sprite missing from the store"
+        data = path.read_bytes()
+        assert data.startswith(PNG_MAGIC), f"{path}: not a PNG"
+        out[sid] = "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+    return out
+
+
 def team_demo(demo, sweep):
     """Section 1: team F385's five visible Pokémon and OLMo 3 7B's real slot 6 at seven checkpoints, checked against the sweep."""
     assert len(demo["visible_pokemon"]) == 5, "team F385 shows five visible Pokémon"
@@ -172,12 +205,23 @@ def team_demo(demo, sweep):
         assert step["legal"] == (not step["showdown_errors"] and step["reads_as_team"]), step["key"]
     for mon in demo["visible_pokemon"]:
         assert len(mon["moves"]) == 4 and mon["text"].startswith(f"{mon['species']} @ {mon['item']}"), mon["species"]
+    assert [m["species"] for m in demo["visible_pokemon"]] == list(VISIBLE_SPRITES), "visible sprite map is out of order"
+    assert [st["short_tok"] for st in demo["steps"]] == list(STEP_SPRITES), "slot 6 sprite map is out of order"
+    for mon in demo["visible_pokemon"]:
+        assert sprite_key(mon["species"]) == VISIBLE_SPRITES[mon["species"]], mon["species"]
+    for step in demo["steps"]:
+        species, sid = generated_species(step["display_text"]), STEP_SPRITES[step["short_tok"]]
+        if sid is None:
+            assert species is None and not step["reads_as_team"], f"{step['short_tok']}: expected no Pokémon in slot 6"
+        else:
+            assert species is not None and sprite_key(species) == sid, f"{step['short_tok']}: slot 6 is {species}, sprite is {sid}"
+    sprites = sprite_uris({*VISIBLE_SPRITES.values(), *(sid for sid in STEP_SPRITES.values() if sid)})
     keep = ("species", "item", "ability", "tera", "moves")
     steps = ("key", "short_tok", "label", "tokens_b", "bpb", "ppl", "legal_rate", "legal_n", "total_n", "legal", "reads_as_team",
              "showdown_errors", "display_text")
-    return {"source": DEMO_REL, "team": demo["team_id"], "model": demo["model_name"],
-            "visible_pokemon": [{f: m[f] for f in keep} for m in demo["visible_pokemon"]],
-            "steps": [{f: st[f] for f in steps} for st in demo["steps"]]}
+    return {"source": DEMO_REL, "team": demo["team_id"], "model": demo["model_name"], "sprites": sprites,
+            "visible_pokemon": [{**{f: m[f] for f in keep}, "sprite": VISIBLE_SPRITES[m["species"]]} for m in demo["visible_pokemon"]],
+            "steps": [{**{f: st[f] for f in steps}, "sprite": STEP_SPRITES[st["short_tok"]]} for st in demo["steps"]]}
 
 
 def main():
