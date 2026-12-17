@@ -5,8 +5,9 @@
 Reads artifacts/olmo-checkpoint-sweep-521/sweep_summary.json (35 OLMo 2 and OLMo 3 snapshots scored on three sets of
 250 Pokémon Showdown team pastes), artifacts/olmo-infinigram-trace-520/trace_summary.json (exact pretraining-corpus
 counts of the paste markers) and worked_example.json beside this file (one real paste per set, its exact dolma2 tokens
-and its measured per-paste scores, for the "how the scorer works" section). Every number on either page comes from those
-three files or is arithmetic on them, done here; the narrative sentences are formatted from the same values. figure.js holds the chart builders both pages share
+and its measured per-paste scores, for the "how the scorer works" section) and team_completion_demo.json beside it (team
+F385's five visible Pokémon and OLMo 3 7B's real Probe 2A slot 6 at seven checkpoints, checked against the sweep). Every
+number on either page comes from those four files or is arithmetic on them, done here; the narrative sentences are formatted from the same values. figure.js holds the chart builders both pages share
 and is inlined into each, so the built pages are self-contained. The output is deterministic: running the build twice
 writes byte-identical files. render_preview.py then turns the built pages into the issue's PNGs and GIF.
 """
@@ -22,6 +23,8 @@ SWEEP_REL = SWEEP.relative_to(ROOT).as_posix()
 TRACE_REL = TRACE.relative_to(ROOT).as_posix()
 WORKED = HERE / "worked_example.json"
 WORKED_REL = WORKED.relative_to(ROOT).as_posix()
+DEMO = HERE / "team_completion_demo.json"
+DEMO_REL = DEMO.relative_to(ROOT).as_posix()
 
 # Reader names and colors (display constants, not measurements). Colors follow code/scripts/olmo_sweep_521_figures.py.
 MODELS = [
@@ -152,6 +155,31 @@ def sample_texts(worked, corpus_ids):
     return out
 
 
+def team_demo(demo, sweep):
+    """Section 1: team F385's five visible Pokémon and OLMo 3 7B's real slot 6 at seven checkpoints, checked against the sweep."""
+    assert len(demo["visible_pokemon"]) == 5, "team F385 shows five visible Pokémon"
+    assert len(demo["steps"]) == 7, "the demo walks seven OLMo 3 7B checkpoints"
+    by_key = {c["key"]: c for c in sweep["checkpoints"]}
+    for step in demo["steps"]:
+        ck = by_key[step["key"]]
+        p1, p2 = ck["probe_1a"]["regf_ev"], ck["probe_2a"]["gen9vgc2024regf"]
+        assert ck["model_id"] == demo["model_id"] and ck["revision"] == step["revision"], step["key"]
+        assert math.isclose(step["tokens_b"], ck["total_tokens_b"], abs_tol=1e-9), step["key"]
+        for field, want in (("bpb", p1["bpb"]), ("ppl", p1["ppl"]), ("legal_rate", p2["legal_rate"]),
+                            ("legal_n", p2["legal"]), ("total_n", p2["n"])):
+            assert math.isclose(step[field], want, rel_tol=1e-9, abs_tol=1e-9), f"{step['key']}: {field} differs from the sweep"
+        assert math.isclose(step["legal_rate"], step["legal_n"] / step["total_n"], abs_tol=1e-9), step["key"]
+        assert step["legal"] == (not step["showdown_errors"] and step["reads_as_team"]), step["key"]
+    for mon in demo["visible_pokemon"]:
+        assert len(mon["moves"]) == 4 and mon["text"].startswith(f"{mon['species']} @ {mon['item']}"), mon["species"]
+    keep = ("species", "item", "ability", "tera", "moves")
+    steps = ("key", "short_tok", "label", "tokens_b", "bpb", "ppl", "legal_rate", "legal_n", "total_n", "legal", "reads_as_team",
+             "showdown_errors", "display_text")
+    return {"source": DEMO_REL, "team": demo["team_id"], "model": demo["model_name"],
+            "visible_pokemon": [{f: m[f] for f in keep} for m in demo["visible_pokemon"]],
+            "steps": [{f: st[f] for f in steps} for st in demo["steps"]]}
+
+
 def main():
     sweep = json.loads(SWEEP.read_text())
     trace = json.loads(TRACE.read_text())
@@ -279,6 +307,7 @@ def main():
         "stage2": stage2, "p2": p2, "exposure": exposure, "inverted": [c["i"] for c in inverted],
         "late13": {"early": o2_13_51["i"], "late": o2_13_504["i"]},
         "how": worked_example(json.loads(WORKED.read_text()), cks),
+        "demo": team_demo(json.loads(DEMO.read_text()), sweep),
     }
     blob = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     shared = (HERE / "figure.js").read_text()

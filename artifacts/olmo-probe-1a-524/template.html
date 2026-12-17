@@ -168,7 +168,7 @@
   footer ul { margin: 0; padding-left: 18px; } footer li { margin: 6px 0; max-width: 56ch; }
   @media (prefers-reduced-motion: reduce) { .callout.fade p { animation: none; } }
 
-  /* ---------- section 2: how the scorer works ---------- */
+  /* ---------- section 3: how the scorer works ---------- */
   .how-block { margin-top: 28px; }
   #panel-how code, #panel-how .chip, #panel-how .tr-text, #panel-how .paste, #panel-how dd { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
   .eq-brk { flex-basis: 100%; height: 0; }
@@ -415,7 +415,7 @@
     .samp-preview { animation: none; }
   }
 
-  /* ---------- section 1: visual vocabulary ---------- */
+  /* ---------- section 2: visual vocabulary ---------- */
   .vocab-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 18px; }
   .vc { background: var(--surface); border: 1px solid var(--rule); border-radius: 12px; padding: 14px 16px 16px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
   .vc-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -540,6 +540,119 @@
     .vsnap .lb.up { top: auto; bottom: 72px; }
   }
   @media (prefers-reduced-motion: reduce) { .vppl-fan.fade { animation: none; } }
+
+  /* ---------- section 1: why lower bits per byte matters, team F385 ---------- */
+  :root { --err: #f87171; --err-bg: rgba(248, 113, 113, 0.13); --warn: #fbbf24; --warn-bg: rgba(251, 191, 36, 0.12); --ok: #2dd4bf; --ok-bg: rgba(45, 212, 191, 0.12); --err-ink: #fca5a5; }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) { --err: #b91c1c; --err-bg: rgba(185, 28, 28, 0.07); --warn: #92400e; --warn-bg: rgba(180, 83, 9, 0.09); --ok: #0f766e; --ok-bg: rgba(15, 118, 110, 0.08); --err-ink: #b91c1c; }
+  }
+  :root[data-theme="light"] { --err: #b91c1c; --err-bg: rgba(185, 28, 28, 0.07); --warn: #92400e; --warn-bg: rgba(180, 83, 9, 0.09); --ok: #0f766e; --ok-bg: rgba(15, 118, 110, 0.08); --err-ink: #b91c1c; }
+  .demo { --st: var(--err); --st-bg: var(--err-bg); --st-ink: var(--err-ink); padding: 16px; }
+  .demo[data-state="warn"] { --st: var(--warn); --st-bg: var(--warn-bg); --st-ink: var(--warn); }
+  .demo[data-state="ok"] { --st: var(--ok); --st-bg: var(--ok-bg); --st-ink: var(--ok); }
+  .dm-strip { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 12px; }
+  .dm-box { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+  .dm-k { margin: 0; font-size: 12px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+  .dm-val { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+  .dm-val b { font-size: 24px; line-height: 1.25; font-weight: 700; letter-spacing: -0.01em; color: var(--ink); white-space: nowrap; }
+  .dm-val span { font-size: 12px; color: var(--muted); }
+  .dm-track { position: relative; height: 12px; margin: 12px 8px 0; border-radius: 999px;
+    background: linear-gradient(90deg, var(--ok) 0%, var(--ok) 9%, var(--warn) 17%, var(--err) 32%, var(--err) 100%); opacity: 0.9; }
+  .dm-track .dm-tk { position: absolute; top: -3px; width: 2px; height: 18px; margin-left: -1px; border-radius: 1px; background: var(--paper); opacity: 0.85; }
+  .dm-mark { position: absolute; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; background: var(--paper); border: 4px solid var(--st);
+    box-shadow: 0 0 0 2px var(--paper), 0 2px 8px rgba(0, 0, 0, 0.35); transition: left 700ms cubic-bezier(0.22, 1, 0.36, 1), border-color 300ms ease; }
+  .dm-scale { position: relative; height: 18px; margin: 4px 8px 0; }
+  .dm-scale span { position: absolute; transform: translateX(-50%); font-size: 12px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dm-pol { display: flex; justify-content: space-between; gap: 6px 16px; flex-wrap: wrap; margin: 6px 0 0; font-size: 12px; line-height: 1.5; font-weight: 600; }
+  .dm-pol .l { color: var(--ok); } .dm-pol .r { color: var(--err-ink); text-align: right; margin-left: auto; }
+  .dm-cells { display: grid; grid-template-columns: repeat(20, minmax(0, 14px)); justify-content: start; gap: 4px; margin: 12px 0 0; }
+  .dm-cells i { display: block; aspect-ratio: 1; border-radius: 3px; background: var(--surface-2); border: 1px solid var(--rule-strong); transition: background-color 260ms ease, border-color 260ms ease; }
+  .dm-cells i.on { background: var(--ok); border-color: var(--ok); }
+  .dm-cells-k { display: flex; justify-content: space-between; gap: 8px; margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+  .dm-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 14px 0 0; }
+  .dm-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .dm-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--rule-strong); background: transparent; color: var(--ink-2); border-radius: 999px; padding: 4px 11px 4px 8px; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .dm-pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--err); flex: none; }
+  .dm-pill[data-state="warn"] i { background: var(--warn); } .dm-pill[data-state="ok"] i { background: var(--ok); }
+  .dm-pill[aria-pressed="true"] { background: var(--chip-on); border-color: var(--chip-on); color: var(--chip-on-ink); font-weight: 650; }
+  .dm-pill.peak { border-style: dashed; }
+  .tb { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 12px; margin: 14px 0 0; align-items: stretch; }
+  .tb-vis { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; align-content: start; }
+  .vis { background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--rule-strong); border-radius: 10px; padding: 8px 12px 10px; min-width: 0; transition: border-color 300ms ease, box-shadow 300ms ease; }
+  .vis .v-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; font-size: 16px; line-height: 1.5; }
+  .vis .v-n { flex: none; align-self: center; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--rule-strong); }
+  .vis .v-sp { font-weight: 650; color: var(--ink); }
+  .vis .v-item { color: var(--ink-2); border-radius: 4px; padding: 0 2px; transition: background-color 300ms ease, color 300ms ease; }
+  .vis .v-item::before { content: "@ "; color: var(--muted); }
+  .vis .v-tera { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .vis .v-moves { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+  .vis .v-moves li { font-size: 12px; line-height: 1.5; padding: 1px 7px; border-radius: 6px; background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--rule); }
+  .vis .v-clash { display: none; font-size: 12px; font-weight: 650; color: var(--warn); background: var(--warn-bg); border: 1px solid var(--warn); border-radius: 999px; padding: 0 8px; white-space: nowrap; }
+  .vis.clash { border-color: var(--warn); border-left-color: var(--warn); box-shadow: 0 0 0 1px var(--warn); }
+  .vis.clash .v-item { background: var(--warn-bg); color: var(--warn); font-weight: 650; }
+  .vis.clash .v-clash { display: inline-block; }
+  .tb.team-ok .vis { border-left-color: var(--ok); }
+  .s6 { position: relative; background: var(--surface); border: 1px solid var(--st); border-radius: 12px; padding: 12px 14px 14px; min-width: 0; display: flex; flex-direction: column; gap: 10px;
+    box-shadow: 0 0 0 1px var(--st-bg); transition: border-color 300ms ease, box-shadow 400ms ease; }
+  .demo[data-state="ok"] .s6 { box-shadow: 0 0 0 3px var(--ok-bg), 0 0 0 1px var(--ok); }
+  .s6 header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  .s6 .s6-n { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; background: var(--st); color: var(--paper); transition: background-color 300ms ease; }
+  .s6 .s6-k { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink); }
+  .s6 .s6-at { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dm-badge { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; line-height: 1.5; padding: 2px 10px; border-radius: 999px; color: var(--st-ink); background: var(--st-bg); border: 1px solid var(--st); white-space: nowrap; }
+  .dm-badge::before { content: "✕"; font-size: 12px; }
+  .demo[data-state="warn"] .dm-badge::before { content: "!"; }
+  .demo[data-state="ok"] .dm-badge::before { content: "✓"; }
+  .s6-text { margin: 0; font-family: var(--mono); font-size: 16px; line-height: 1.5; color: var(--ink); font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0;
+    min-height: 15em; overflow-wrap: anywhere; }
+  .s6-text .ln { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 0 6px; margin: 0 -6px; border-radius: 4px; white-space: pre-wrap; }
+  .s6-text .ln code { font: inherit; min-width: 0; }
+  .s6-text .ln.bad, .s6-text mark.bad { background: var(--err-bg); box-shadow: inset 3px 0 0 var(--err); }
+  .s6-text .ln.warn, .s6-text mark.warn { background: var(--warn-bg); box-shadow: inset 3px 0 0 var(--warn); }
+  .s6-text mark { color: inherit; border-radius: 4px; padding: 0 4px 0 6px; }
+  .s6-text .tag { font-family: var(--sans); font-size: 12px; font-weight: 650; line-height: 1.5; white-space: nowrap; color: var(--err-ink); }
+  .s6-text .tag.warn { color: var(--warn); }
+  .s6-text .tag::before { content: "← "; }
+  .s6-text.corrupt { color: var(--err-ink); white-space: pre-wrap; padding: 10px 12px; border-radius: 8px; background: var(--err-bg);
+    background-image: repeating-linear-gradient(0deg, transparent 0 3px, rgba(127, 127, 127, 0.07) 3px 4px); }
+  .s6-text.ok-set { border-left: 3px solid var(--ok); padding-left: 9px; border-radius: 2px; }
+  .s6-text.enter .ln { animation: dmLine 380ms cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: calc(var(--i, 0) * 45ms); }
+  @keyframes dmLine { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
+  .s6-text.corrupt.enter { animation: dmGlitch 2.6s steps(1, end) infinite; }
+  @keyframes dmGlitch {
+    0%, 100% { text-shadow: none; transform: none; }
+    8% { text-shadow: 2px 0 var(--o3), -2px 0 var(--err); transform: translateX(1px); }
+    10% { text-shadow: none; transform: none; }
+    46% { text-shadow: -1px 0 var(--o3), 1px 0 var(--accent); transform: translateX(-1px) skewX(-2deg); }
+    49% { text-shadow: none; transform: none; }
+    77% { text-shadow: 1px 1px var(--o3); }
+    79% { text-shadow: none; }
+  }
+  .dm-cap { min-height: 0; display: grid; }
+  .dm-cap > * { grid-area: 1 / 1; }
+  .dm-cap .dm-sizer { visibility: hidden; display: grid; }
+  .dm-cap .dm-sizer > *, .dm-cap .dm-live { grid-area: 1 / 1; }
+  .dm-cap p { margin: 4px 0 0; }
+  .dm-cap { border-left-color: var(--st); }
+  .dm-cap .c-stop { color: var(--st-ink); }
+  .dm-cap.fade .dm-live p { animation: fadeIn 320ms ease-out both; }
+  .demo-note { margin: 12px 0 0; font-size: 16px; line-height: 1.5; color: var(--muted); max-width: 56ch; }
+  @media (max-width: 860px) {
+    .tb { grid-template-columns: 1fr; }
+    .tb .s6 { order: -1; }
+    .tb-vis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .dm-strip { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 600px) {
+    .demo { padding: 10px 8px; }
+    .tb-vis { grid-template-columns: 1fr; }
+    .s6-text { font-size: 12px; min-height: 16em; }
+    .dm-ctl .transport { width: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dm-mark, .dm-cells i, .vis, .s6, .vis .v-item { transition: none; }
+    .s6-text.enter .ln, .s6-text.corrupt.enter, .dm-cap.fade .dm-live p { animation: none; }
+  }
 </style>
 </head>
 <body>
@@ -572,8 +685,50 @@
     </figure>
   </section>
 
+  <section class="panel" id="panel-metric-why" aria-labelledby="h-metric-why">
+    <h2 id="h-metric-why"><span class="n">1</span>Why lower bits per byte matters on a real 6-Pokémon team</h2>
+    <p class="sub" id="demo-sub">Bits per byte measures how surprised a model is by real team text, so lower is better. High bits per byte means the model expects corrupted text instead of valid Pokémon syntax. Press play to watch OLMo 3 7B receive the same five visible Pokémon from team F385 and generate the sixth slot across training.</p>
+    <div class="stage-frame demo" id="demo-stage" data-state="err">
+      <div class="dm-strip">
+        <div class="dm-box" id="demo-gauge">
+          <p class="dm-k">Bits per byte · OLMo 3 7B on Reg F pastes</p>
+          <div class="dm-val"><b id="demo-bpb">6.919</b><span id="demo-bpb-unit">bits per byte at 0B</span></div>
+          <div class="dm-track" id="demo-track" role="img" aria-label="Bits per byte gauge on a log scale from 0.5 to 8"><span class="dm-mark" id="demo-mark"></span></div>
+          <div class="dm-scale" id="demo-scale" aria-hidden="true"></div>
+          <div class="dm-pol"><span class="l">← Lower BPB = cleaner, legal Pokémon</span><span class="r">Higher BPB = corrupted or illegal output →</span></div>
+        </div>
+        <div class="dm-box" id="demo-legal-box">
+          <p class="dm-k">Legal Reg F teams · Probe 2A</p>
+          <div class="dm-val"><b id="demo-legal">0 / 40 (0%)</b></div>
+          <div class="dm-cells" id="demo-cells" role="img" aria-label="Legal teams out of 40 completion tasks"></div>
+          <div class="dm-cells-k" aria-hidden="true"><span>■ legal team</span><span>40 tasks</span></div>
+        </div>
+      </div>
+      <div class="dm-ctl">
+        <div class="transport">
+          <button class="tbtn" id="demo-prev" type="button" aria-label="Previous team F385 checkpoint"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12 2v12L4 8z"/></svg></button>
+          <button class="tbtn primary" id="demo-play" type="button" aria-label="Play team completion"><svg viewBox="0 0 16 16" aria-hidden="true" id="demo-play-icon"><path d="M4 2l10 6-10 6z"/></svg><span id="demo-play-text">Play</span></button>
+          <button class="tbtn" id="demo-next" type="button" aria-label="Next team F385 checkpoint"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2v12l8-6z"/></svg></button>
+        </div>
+        <div class="dm-pills" id="demo-steps" role="group" aria-label="Team F385 checkpoints"></div>
+      </div>
+      <div class="tb" id="demo-board">
+        <ol class="tb-vis" id="demo-vis" aria-label="Five visible Pokémon of team F385"></ol>
+        <article class="s6" id="demo-slot6" aria-labelledby="demo-slot6-k">
+          <header><span class="s6-n" aria-hidden="true">6</span><span class="s6-k" id="demo-slot6-k">Slot 6 · Generated by OLMo 3 7B</span><span class="dm-badge" id="demo-status">Corrupted text</span></header>
+          <div class="s6-text" id="demo-slot6-text"></div>
+        </article>
+      </div>
+      <div class="callout dm-cap" id="demo-cap">
+        <div class="dm-sizer" id="demo-sizer" aria-hidden="true"></div>
+        <div class="dm-live"><span class="c-stop" id="demo-cap-stop">Step 0 · random weights</span><p id="demo-caption" aria-live="polite"></p></div>
+      </div>
+    </div>
+    <p class="demo-note" id="demo-note">Every slot 6 output above is an exact measured completion from Probe 2A on team F385, scored by the Pokémon Showdown validator across all 40 Regulation F team-completion tasks. Probe 1A scores bits per byte on existing pastes, and Probe 2A confirms that lower bits per byte tracks cleaner, more legal team generation.</p>
+  </section>
+
   <section class="panel" id="panel-vocab" aria-labelledby="h-vocab">
-    <h2 id="h-vocab"><span class="n">1</span>Visual vocabulary for every metric and unit on this page</h2>
+    <h2 id="h-vocab"><span class="n">2</span>Visual vocabulary for every metric and unit on this page</h2>
     <p class="sub" id="vocab-intro">Every chart below builds on eight measurements. Each card pairs a plain definition with a diagram wired to team F385, paste file <code>F385.txt</code> from the <code>vgc-bench</code> dataset. In these IDs, <code>F</code> stands for Regulation F, <code>MB</code> stands for Champions Regulation M-B, and the number is that team's file number in <code>vgc-bench</code>. Team F385 holds Metagross, Chien-Pao, Dragonite, Flutter Mane, Amoonguss, and Ogerpon-Wellspring.</p>
     <div class="vocab-grid">
       <article class="vc" id="vocab-byte" aria-labelledby="h-vocab-byte">
@@ -658,7 +813,7 @@
   </section>
 
   <section class="panel" id="panel-how" aria-labelledby="h-how">
-    <h2 id="h-how"><span class="n">2</span>How the scorer calculates bits per byte on a team paste</h2>
+    <h2 id="h-how"><span class="n">3</span>How the scorer calculates bits per byte on a team paste</h2>
     <p class="sub">No prompt, no question, and no generation happen here. The evaluation script feeds a plain Pokémon Showdown team paste straight into each model snapshot, one subword token at a time. At every token, the model assigns a probability to the real next token in the paste, and the scorer turns those probabilities into bits per byte.</p>
 
     <div class="how-block" id="how-read">
@@ -802,7 +957,7 @@
   </section>
 
   <section class="panel" id="panel-trajectory" aria-labelledby="h-traj">
-    <h2 id="h-traj"><span class="n">3</span>OLMo 3 7B pulls away from OLMo 2 7B early in pretraining, then gives part of the lead back in Stage 2</h2>
+    <h2 id="h-traj"><span class="n">4</span>OLMo 3 7B pulls away from OLMo 2 7B early in pretraining, then gives part of the lead back in Stage 2</h2>
     <p class="sub">Every model and snapshot over training. Ribbons are 95% bootstrap intervals over the 250 pastes. Press play to step through the seven token stops, or drag the scrubber through all 35 snapshots.</p>
     <div class="controls" role="group" aria-label="Chart settings">
       <div class="ctl"><span>Measure</span><div class="seg" data-key="metric">
@@ -841,7 +996,7 @@
   </section>
 
   <section class="panel" id="panel-crossover" aria-labelledby="h-cross">
-    <h2 id="h-cross"><span class="n">4</span>Only OLMo 3 7B's late Stage 1 finds Regulation F EV pastes easier than the post-cutoff Regulation M-B control</h2>
+    <h2 id="h-cross"><span class="n">5</span>Only OLMo 3 7B's late Stage 1 finds Regulation F EV pastes easier than the post-cutoff Regulation M-B control</h2>
     <p class="sub" id="cross-sub"></p>
     <div class="controls" role="group" aria-label="Gap settings">
       <div class="ctl"><span>Gap</span><div class="seg" data-key="gap">
@@ -861,7 +1016,7 @@
   </section>
 
   <section class="panel" id="panel-stage2" aria-labelledby="h-s2">
-    <h2 id="h-s2"><span class="n">5</span>Stage 2 annealing makes every scored model worse at Pokémon pastes, OLMo 3 7B most</h2>
+    <h2 id="h-s2"><span class="n">6</span>Stage 2 annealing makes every scored model worse at Pokémon pastes, OLMo 3 7B most</h2>
     <p class="sub" id="s2-sub"></p>
     <div class="two">
       <div class="card"><h3>Stage 1 end to final <code>main</code></h3><p class="c-sub" id="slope-sub"></p>
@@ -872,7 +1027,7 @@
   </section>
 
   <section class="panel" id="panel-table" aria-labelledby="h-table">
-    <h2 id="h-table"><span class="n">6</span>Every measured snapshot</h2>
+    <h2 id="h-table"><span class="n">7</span>Every measured snapshot</h2>
     <details class="tbl" id="table-details">
       <summary>Show all 35 snapshots: bits per byte with 95% interval and perplexity for each paste set</summary>
       <div class="table-wrap"><table id="snap-table" aria-label="All 35 snapshots"></table></div>
@@ -929,7 +1084,7 @@
     `Paste sets, ${D.source.n_pastes} each: ${D.corpora.map(c => `<b>${c.name}</b>, ${c.about}`).join("; ")}.`,
     `95% intervals are bootstrap intervals over pastes, as stored in the sweep summary. Gaps between paste sets are differences of point estimates.`,
     `Compute is 6ND: six times parameters times cumulative training tokens (Biderman et al., Pythia, ICML 2023, §2.4 and §3.3). Step 0 sits at half the smallest nonzero value on the log axes and is labelled 0.`,
-    `The worked example in section 2 uses one real paste per set, tokenized with the <code>${D.how.tokenizer}</code> dolma2 tokenizer, vocabulary ${D.how.vocab.toLocaleString("en-US")}, and each snapshot's measured score on that paste alone: <code>${D.how.source}</code>.`,
+    `The worked example in section 3 uses one real paste per set, tokenized with the <code>${D.how.tokenizer}</code> dolma2 tokenizer, vocabulary ${D.how.vocab.toLocaleString("en-US")}, and each snapshot's measured score on that paste alone: <code>${D.how.source}</code>.`,
     `Data: <code>${D.source.sweep}</code> (schema <code>${D.source.schema}</code>) and <code>${D.source.trace}</code>.`,
   ].map(t => `<li>${t}</li>`).join("");
   $("table-src").innerHTML = `Source: <code>${D.source.sweep}</code>. Shaded rows: Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.`;
@@ -1284,7 +1439,7 @@
     else if (e.key === "ArrowLeft" && tag !== "button") { $("btn-back").click(); }
   });
 
-  /* ---------- section 2: how the scorer works ---------- */
+  /* ---------- section 3: how the scorer works ---------- */
   const H = D.how, HS = H.snapshots;
   const how = {
     corpus: pick("howc", D.corpora.map(c => c.id), "regf_ev"), view: pick("howv", ["tokens", "paste"], "tokens"),
@@ -1455,7 +1610,7 @@
     $("how-insp-body").classList.toggle("paste-mode", paste);
   }
 
-  /* ---------- section 2, part C: real texts side by side ---------- */
+  /* ---------- section 3, part C: real texts side by side ---------- */
   const SX = H.samples, SA = SX.findIndex(x => x.slug === "regf_easy"), SB = SX.findIndex(x => x.slug === "regf_hard");
   const sampleName = x => x.label.replace("Reg F", "Regulation F").replace("Reg M-B", "Regulation M-B").toLowerCase();
   $("how-sample-grid").innerHTML = SX.map((x, i) => `<button type="button" class="samp-card" id="how-sample-${i}" data-i="${i}" aria-expanded="false" aria-controls="how-sample-preview" aria-label="Inspect paste ${x.id}, ${sampleName(x)}">
@@ -1664,7 +1819,7 @@
   if (tParam >= 1) how.t = tParam;
 
 
-  /* ---------- section 1: visual vocabulary, every number from the data ---------- */
+  /* ---------- section 2: visual vocabulary, every number from the data ---------- */
   (function vocab() {
     const VP = H.pastes.regf_ev, VS = HS.map(sn => sn.s.regf_ev);
     const iStep0 = HS.findIndex(sn => sn.key === "olmo3_7b__stage1-step0");
@@ -1789,6 +1944,128 @@
     $("vocab-ci-fig").setAttribute("aria-label", `OLMo 3 7B final on ${ci.n} Regulation F EV pastes: ${ci.bpb.toFixed(3)} bits per byte, 95% bootstrap interval ${ci.lo.toFixed(3)} to ${ci.hi.toFixed(3)}`);
   })();
 
+
+  /* ---------- section 1: why lower bits per byte matters, team F385 ---------- */
+  const DM = D.demo, DS = DM.steps, DN = DS.length;
+  const DEMO = [
+    {st: "err", badge: "Corrupted text", cap: "At 6.919 bits per byte, random weights emit code fragments and garbled tokens instead of a Pokémon."},
+    {st: "err", badge: "Format break · 4 flaws", cap: "At 0.922 bits per byte, Showdown syntax appears, yet the output starts a new Team 4 header, gives Rhydon impossible Levitate, spends 516 EVs over the 510 limit, and repeats Protect."},
+    {st: "err", badge: "Format break · 4 flaws", cap: "At 0.741 bits per byte, it still opens a new Team 4 header and builds an impossible Glaceon with Super Luck, 764 total EVs, and illegal moves Thunderbolt and Thunder."},
+    {st: "warn", badge: "Format break · wrong boundary", cap: "At 0.724 bits per byte, Gyarados has a valid ability, 508 EVs, and legal moves, yet the model still inserts a new Team 4 header instead of finishing slot 6."},
+    {st: "warn", badge: "Illegal · Item Clause", cap: "At 0.692 bits per byte, Rillaboom parses cleanly as slot 6 with valid EVs and moves, yet it duplicates Assault Vest, which slot 1 Metagross already holds."},
+    {st: "ok", badge: "Legal 6th Pokémon · 0 errors", cap: "At its lowest score of 0.623 bits per byte, OLMo 3 7B completes team F385 with a legal Landorus holding Leftovers, 508 valid EVs, four legal moves, and no duplicate species or item."},
+    {st: "warn", badge: "Regressed · Item Clause", cap: "After Stage 2 annealing pushes bits per byte back up to 0.797, slot 6 slips back to Rillaboom with Assault Vest, triggering the Item Clause clash with Metagross again as legal teams drop from 50% to 30%."},
+  ];
+  // Flagged lines of each generated slot 6: an exact line (nth occurrence), or a segment of one, with its short error tag.
+  const evSum = line => line.replace(/^EVs:/, "").split("/").reduce((a, x) => a + (parseInt(x, 10) || 0), 0);
+  const HEADER = {is: l => /^### Team \d/.test(l), tag: "wrong team header"};
+  const EVS = {is: l => /^EVs:/.test(l), tag: l => `${evSum(l)} EVs > 510`};
+  const CLASH = {is: l => / @ /.test(l), seg: l => l.slice(l.indexOf(" @ ") + 1), tag: "Item Clause: duplicates slot 1", lvl: "warn"};
+  const FLAWS = [
+    [],
+    [HEADER, {is: l => l === "Ability: Levitate", tag: "illegal ability"}, EVS, {is: l => l === "- Protect", nth: 2, tag: "duplicate move"}],
+    [HEADER, {is: l => l === "Ability: Super Luck", tag: "illegal ability"}, EVS, {is: l => l === "- Thunderbolt", tag: "illegal move"}, {is: l => l === "- Thunder", tag: "illegal move"}],
+    [{...HEADER, lvl: "warn"}],
+    [CLASH], [], [CLASH],
+  ];
+  const DM_PILL = ["0B", "50B", "500B", "1,000B", "3,000B", "5,930B peak", "6,080B final"];
+  // Accessible names avoid "500B", "Tokens" and the Section 4 stop names, which the journey's role clicks match as substrings.
+  const DM_NAME = ["checkpoint 0, random weights", "checkpoint 50 billion", "checkpoint 500 billion", "checkpoint 1,000 billion",
+    "checkpoint 3,000 billion", "checkpoint 5,930 billion, Stage 1 peak", "checkpoint 6,080 billion, final"];
+  const DM_LO = 0.5, DM_HI = 8, dmPos = b => 100 * Math.log(Math.max(DM_LO, Math.min(DM_HI, b)) / DM_LO) / Math.log(DM_HI / DM_LO);
+  const dmParam = P.get("demostep");
+  const dmValid = dmParam !== null && /^\d$/.test(dmParam) && +dmParam < DN;
+  const dm = {i: dmValid ? +dmParam : 0, playing: !reduced && P.get("autoplay") !== "0" && dmParam === null, inView: false, timer: null, first: true};
+  const clashItem = s => DS[s].showdown_errors.some(e => /Item Clause/.test(e)) ? DS[s].display_text.split("\n")[0].split(" @ ")[1] : null;
+
+  $("demo-vis").innerHTML = DM.visible_pokemon.map((m, k) => `<li class="vis" id="demo-vis-${k}" data-item="${esc(m.item)}">` +
+    `<div class="v-head"><span class="v-n" aria-label="Slot ${k + 1}">${k + 1}</span><span class="v-sp">${esc(m.species)}</span><span class="v-item">${esc(m.item)}</span>` +
+    `<span class="v-clash" id="demo-vis-${k}-clash">Item Clause · same item as slot 6</span><span class="v-tera">Tera ${esc(m.tera)}</span></div>` +
+    `<ul class="v-moves" aria-label="Moves">${m.moves.map(mv => `<li>${esc(mv)}</li>`).join("")}</ul></li>`).join("");
+  $("demo-steps").innerHTML = DS.map((s, k) => `<button type="button" class="dm-pill${k === 5 ? " peak" : ""}" id="demo-step-${k}" data-i="${k}" data-state="${DEMO[k].st}" aria-pressed="false" aria-label="Team F385 ${DM_NAME[k]}"><i aria-hidden="true"></i>${DM_PILL[k]}</button>`).join("");
+  $("demo-cells").innerHTML = Array.from({length: DS[0].total_n}, () => "<i></i>").join("");
+  $("demo-track").insertAdjacentHTML("afterbegin", DS.map(s => `<span class="dm-tk" style="left:${dmPos(s.bpb).toFixed(2)}%"></span>`).join(""));
+  $("demo-scale").innerHTML = [0.5, 1, 2, 4, 8].map(t => `<span style="left:${dmPos(t).toFixed(2)}%">${t}</span>`).join("");
+  $("demo-sizer").innerHTML = DS.map((s, k) => `<div><span class="c-stop">${esc(s.label)}</span><p>${DEMO[k].cap}</p></div>`).join("");
+
+  function dmSlot6(k) {
+    const s = DS[k], text = s.display_text.replace(/\r\n?/g, "\n"), box = $("demo-slot6-text");
+    box.className = "s6-text";
+    if (!s.reads_as_team && k === 0) {
+      box.classList.add("corrupt");
+      box.innerHTML = `<code>${esc(text)}</code>`;
+    } else {
+      const seen = {};
+      box.innerHTML = text.split("\n").map((line, n) => {
+        seen[line] = (seen[line] || 0) + 1;
+        const f = FLAWS[k].find(r => r.is(line) && (r.nth || 1) === seen[line]);
+        const lvl = f ? f.lvl || (DEMO[k].st === "warn" ? "warn" : "bad") : "", cls = lvl === "warn" ? "warn" : "bad";
+        const tag = f ? `<span class="tag${cls === "warn" ? " warn" : ""}">${esc(typeof f.tag === "function" ? f.tag(line) : f.tag)}</span>` : "";
+        if (f && f.seg) {
+          const seg = f.seg(line), head = line.slice(0, line.length - seg.length);
+          return `<div class="ln" style="--i:${n}"><code>${esc(head)}<mark class="${cls}">${esc(seg)}</mark></code>${tag}</div>`;
+        }
+        return `<div class="ln${f ? ` ${cls}` : ""}" style="--i:${n}"><code>${esc(line)}</code>${tag}</div>`;
+      }).join("");
+      if (s.legal) box.classList.add("ok-set");
+    }
+    if (!reduced) { void box.offsetWidth; box.classList.add("enter"); }
+  }
+  function dmRender(k) {
+    const s = DS[k], d = DEMO[k], prev = dm.shown;
+    dm.shown = k;
+    $("demo-stage").dataset.state = d.st;
+    tween($("demo-bpb"), s.bpb, x => x.toFixed(3));
+    $("demo-bpb-unit").textContent = `bits per byte at ${s.short_tok}`;
+    $("demo-mark").style.left = `${dmPos(s.bpb).toFixed(2)}%`;
+    $("demo-legal").textContent = `${s.legal_n} / ${s.total_n} (${+(100 * s.legal_rate).toFixed(1)}%)`;
+    $("demo-cells").querySelectorAll("i").forEach((c, j) => { c.classList.toggle("on", j < s.legal_n); c.style.transitionDelay = reduced ? "" : `${Math.abs(j - (prev === undefined ? 0 : DS[prev].legal_n)) * 12}ms`; });
+    DS.forEach((_, j) => $(`demo-step-${j}`).setAttribute("aria-pressed", String(j === k)));
+    $("demo-status").textContent = d.badge;
+    const item = clashItem(k);
+    DM.visible_pokemon.forEach((m, j) => $(`demo-vis-${j}`).classList.toggle("clash", item !== null && m.item === item));
+    $("demo-board").classList.toggle("team-ok", s.legal);
+    if (prev !== k) {
+      dmSlot6(k);
+      $("demo-cap-stop").textContent = s.label;
+      $("demo-caption").textContent = d.cap;
+      const cap = $("demo-cap"); cap.classList.remove("fade"); if (!reduced) { void cap.offsetWidth; cap.classList.add("fade"); }
+    }
+  }
+  function dmURL() {
+    const q = new URLSearchParams(location.search); q.set("demostep", dm.i); q.delete("autoplay");
+    history.replaceState(null, "", `${location.href.split(/[?#]/)[0]}?${q}`);
+  }
+  function dmGo(k, {user = false} = {}) {
+    dm.i = (k + DN) % DN; dmRender(dm.i);
+    if (user) dmURL();
+  }
+  function dmSetPlaying(on) {
+    dm.playing = on;
+    $("demo-play-text").textContent = on ? "Pause" : "Play";
+    $("demo-play").setAttribute("aria-label", on ? "Pause team completion" : "Play team completion");
+    $("demo-play-icon").innerHTML = on ? '<path d="M3 2h4v12H3zM9 2h4v12H9z"/>' : '<path d="M4 2l10 6-10 6z"/>';
+    dmSchedule();
+  }
+  function dmSchedule() {
+    clearTimeout(dm.timer);
+    if (!dm.playing || !dm.inView) return;
+    const hold = [0, 5, DN - 1].includes(dm.i) ? 4400 : 2700;
+    dm.timer = setTimeout(() => { dmGo(dm.i + 1); dmSchedule(); }, hold);
+  }
+  $("demo-play").addEventListener("click", () => {
+    if (dm.playing) { dmSetPlaying(false); dmURL(); return; }
+    dmGo(dm.i === DN - 1 ? 0 : dm.i + 1, {user: true});
+    dm.inView = true; dmSetPlaying(true);
+  });
+  $("demo-prev").addEventListener("click", () => { dmSetPlaying(false); dmGo(Math.max(0, dm.i - 1), {user: true}); });
+  $("demo-next").addEventListener("click", () => { dmSetPlaying(false); dmGo(Math.min(DN - 1, dm.i + 1), {user: true}); });
+  $("demo-steps").addEventListener("click", e => { const b = e.target.closest(".dm-pill"); if (!b) return; dmSetPlaying(false); dmGo(+b.dataset.i, {user: true}); });
+  new IntersectionObserver(entries => {
+    dm.inView = entries[entries.length - 1].isIntersecting; dmSchedule();
+  }, {threshold: 0.3}).observe($("demo-stage"));
+  dmRender(dm.i); dmSetPlaying(dm.playing);
+
   /* ---------- boot ---------- */
   syncControls(); buildTable(FIG.colors());
   renderAll({anim: false}); lastZoomKey = `${state.zoom}|${state.xaxis}`; updateReadout();
@@ -1807,7 +2084,7 @@
     }, {threshold: 0.35});
     io.observe($("stage"));
   }
-  window.__probe = {state, setReveal, charts};
+  window.__probe = {state, setReveal, charts, dm, dmGo};
 })();
 </script>
 </body>

@@ -24,6 +24,7 @@ ARTIFACT_DIR = REPO_DIR / "artifacts" / "olmo-probe-1a-524"
 SWEEP_PATH = REPO_DIR / "artifacts" / "olmo-checkpoint-sweep-521" / "sweep_summary.json"
 TRACE_PATH = REPO_DIR / "artifacts" / "olmo-infinigram-trace-520" / "trace_summary.json"
 WORKED_PATH = ARTIFACT_DIR / "worked_example.json"
+DEMO_PATH = ARTIFACT_DIR / "team_completion_demo.json"
 
 
 def _extract_probe_data(html_text: str) -> dict:
@@ -172,6 +173,28 @@ class TestOlmoProbe1A524(unittest.TestCase):
                 ref_s = ref_sample["scores"][key]
                 self.assertTrue(math.isclose(got_s["bpb"], ref_s["bpb"], rel_tol=0, abs_tol=1e-12))
                 self.assertTrue(math.isclose(got_s["ppl"], ref_s["ppl"], rel_tol=1e-12, abs_tol=0))
+
+    def test_team_completion_demo_parity(self) -> None:
+        demo_src = json.loads(DEMO_PATH.read_text())
+        by_key = {c["key"]: c for c in self.sweep["checkpoints"]}
+        demo = self.data["demo"]
+        self.assertEqual(demo["team"], demo_src["team_id"])
+        self.assertEqual(len(demo["visible_pokemon"]), 5)
+        self.assertEqual(len(demo["steps"]), 7)
+        for got_step, ref_step in zip(demo["steps"], demo_src["steps"], strict=True):
+            self.assertEqual(got_step["key"], ref_step["key"])
+            self.assertEqual(got_step["display_text"], ref_step["display_text"])
+            self.assertEqual(got_step["legal"], ref_step["legal"])
+            ck = by_key[got_step["key"]]
+            self.assertTrue(math.isclose(got_step["bpb"], ck["probe_1a"]["regf_ev"]["bpb"], rel_tol=0, abs_tol=1e-9))
+            self.assertTrue(
+                math.isclose(
+                    got_step["legal_rate"],
+                    ck["probe_2a"]["gen9vgc2024regf"]["legal_rate"],
+                    rel_tol=0,
+                    abs_tol=1e-9,
+                )
+            )
 
     def test_echarts_and_no_banned_libraries(self) -> None:
         self.assertIn("echarts@6.1.0", self.index_html)
