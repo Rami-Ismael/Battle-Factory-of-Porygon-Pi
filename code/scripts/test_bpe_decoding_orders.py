@@ -19,6 +19,7 @@ for _d in (_SCRIPTS_DIR, _SRC_DIR):
         sys.path.insert(0, _d)
 
 import bpe_infill_decoding_orders_probe as iprobe
+import bpe_sampling_comparison as sampling_comparison
 import ettin_mdlm_eval as eeval
 import ettin_mdlm_sample as esamp
 import net84_bpe_models as bmodels
@@ -605,6 +606,334 @@ class TestBpeInfillDecodingOrdersProbe(unittest.TestCase):
             forced = iprobe._check_or_init_probe_payload(path, cfg_diff, force=True)
             self.assertEqual(forced['suites'], {})
             self.assertEqual(forced['config']['checkpoint_sha256'], 'sha_bbb')
+
+    def test_ettin_autocast_enables_bfloat16_on_cuda_and_mps(self) -> None:
+        cuda_ctx = esamp._autocast_ctx(torch.device('cuda'), True)
+        mps_ctx = esamp._autocast_ctx(torch.device('mps'), True)
+        cpu_ctx = esamp._autocast_ctx(torch.device('cpu'), True)
+        disabled_ctx = esamp._autocast_ctx(torch.device('mps'), False)
+        self.assertIsInstance(cuda_ctx, torch.amp.autocast)
+        self.assertIsInstance(mps_ctx, torch.amp.autocast)
+        self.assertEqual(mps_ctx.device, 'mps')
+        self.assertEqual(mps_ctx.fast_dtype, torch.bfloat16)
+        self.assertNotIsInstance(cpu_ctx, torch.amp.autocast)
+        self.assertNotIsInstance(disabled_ctx, torch.amp.autocast)
+
+    def test_stage0_advancement_selection_and_stop_rule(self) -> None:
+        def _arm(code: str, role: str, l12: float, l531: float, e12: list[float], e531: list[float]) -> dict[str, Any]:
+            return {
+                'code': code,
+                'reader_name': code,
+                'role': role,
+                'gate_a_pass': l12 > 0.50 and l531 > 0.50,
+                'first_try_legal_pooled': (l12 + l531) / 2.0,
+                'eff5_mean_across_asks': (sum(e12) / len(e12) + sum(e531) / len(e531)) / 2.0,
+                'by_ask': {
+                    '12/24': {'first_try_legal': l12, 'eff5_by_seed': e12},
+                    '0.531': {'first_try_legal': l531, 'eff5_by_seed': e531},
+                },
+            }
+
+        arms = {
+            'ctrl': _arm('ctrl', 'control', 0.95, 0.95, [6.5, 6.6, 6.4], [6.2, 6.3, 6.1]),
+            'ref_pass': _arm('ref_pass', 'reference', 0.85, 0.85, [7.1, 7.2, 7.0], [7.0, 7.1, 6.9]),
+            'cand_high_div': _arm('cand_high_div', 'candidate', 0.80, 0.78, [11.0, 11.1, 10.9], [10.4, 10.6, 10.3]),
+            'cand_high_leg': _arm('cand_high_leg', 'candidate', 0.96, 0.96, [9.5, 9.6, 9.4], [9.0, 9.1, 8.9]),
+            'cand_dominated': _arm('cand_dominated', 'candidate', 0.76, 0.76, [9.0, 9.1, 8.9], [8.5, 8.6, 8.4]),
+            'cand_gate_fail': _arm('cand_gate_fail', 'candidate', 0.49, 0.80, [12.0, 12.0, 12.0], [11.5, 11.5, 11.5]),
+            'cand_seed_fail': _arm('cand_seed_fail', 'candidate', 0.85, 0.85, [9.0, 6.5, 9.0], [9.0, 9.0, 9.0]),
+        }
+        adv = sampling_comparison.evaluate_checkpoint_advancement(arms)
+        self.assertFalse(adv['stop_at_stage0'])
+        self.assertTrue(adv['reference_clears_gate_a'])
+        self.assertEqual(adv['chosen_candidates'], ['cand_high_div', 'cand_high_leg'])
+        self.assertEqual(adv['advancing'], ['ctrl', 'cand_high_div', 'cand_high_leg'])
+
+        # Exact (x, y) tie on the Pareto frontier keeps both tied points
+        tied = sampling_comparison._pareto_frontier([
+            {'code': 'a', 'value': [90.0, 9.5]},
+            {'code': 'b', 'value': [90.0, 9.5]},
+            {'code': 'dom', 'value': [85.0, 9.0]},
+        ])
+        self.assertEqual({pt['code'] for pt in tied}, {'a', 'b'})
+
+        # Stop rule when zero candidates qualify
+        arms_stop = {
+            'ctrl': arms['ctrl'],
+            'ref_pass': arms['ref_pass'],
+            'cand_gate_fail': arms['cand_gate_fail'],
+            'cand_seed_fail': arms['cand_seed_fail'],
+        }
+        adv_stop = sampling_comparison.evaluate_checkpoint_advancement(arms_stop)
+        self.assertTrue(adv_stop['stop_at_stage0'])
+        self.assertEqual(adv_stop['advancing'], [])
+
+    def test_consume_cell_verdicts_counts_exact_set_and_lineup_copies(self) -> None:
+        def _build_slot(species_name: str, move_name: str, hp_ev: int = 252) -> dict[str, Any]:
+            return {
+                'species': species_name,
+                'item': 'Leftovers',
+                'ability': 'Intimidate',
+                'nature': 'Adamant',
+                'moves': [move_name, 'Protect', 'Fake Out', 'Parting Shot'],
+                'evs': {'hp': hp_ev, 'atk': 4, 'def': 0, 'spa': 0, 'spd': 252 - hp_ev, 'spe': 0},
+            }
+
+        training_species = ('Incineroar', 'Rillaboom', 'Amoonguss', 'Flutter Mane', 'Urshifu', 'Tornadus')
+        novel_species = ('Arcanine', 'Gholdengo', 'Dragonite', 'Chien-Pao', 'Dondozo', 'Tatsugiri')
+
+        exact_copy_team = [_build_slot(name, 'Flare Blitz', hp_ev=252) for name in training_species]
+        set_only_team = [_build_slot(name, 'Flare Blitz', hp_ev=128) for name in training_species]
+        lineup_only_team = [_build_slot(name, 'Knock Off', hp_ev=252) for name in training_species]
+        novel_team = [_build_slot(name, 'Extreme Speed') for name in novel_species]
+        heldout_team = [_build_slot(name, 'Protect') for name in novel_species]
+
+        exact_paste = sampling_comparison.mask_paste.team_paste(exact_copy_team)
+        heldout_paste = sampling_comparison.mask_paste.team_paste(heldout_team)
+        heldout_identities = frozenset({sampling_comparison.team_codec.canonical_set_copy_hash_from_paste(heldout_paste)})
+        known_train_set_copy_keys = {sampling_comparison.team_codec.canonical_set_copy_hash_from_paste(exact_paste)}
+        known_train_lineups = {sampling_comparison.team_codec.canonical_lineup_from_team(exact_copy_team)}
+
+        team_verdicts = [
+            sampling_comparison.team_codec.TeamVerdict(
+                legal=True, reads_as_team=True, team=exact_copy_team, copied_train=True,
+            ),
+            sampling_comparison.team_codec.TeamVerdict(
+                legal=True, reads_as_team=True, team=set_only_team, copied_train=False,
+            ),
+            sampling_comparison.team_codec.TeamVerdict(
+                legal=True, reads_as_team=True, team=lineup_only_team, copied_train=False,
+            ),
+            sampling_comparison.team_codec.TeamVerdict(
+                legal=True, reads_as_team=True, team=novel_team, copied_train=False,
+            ),
+            sampling_comparison.team_codec.TeamVerdict(
+                legal=False, reads_as_team=True, team=novel_team, copied_train=False, reasons=['invalid move'],
+            ),
+            sampling_comparison.team_codec.TeamVerdict(
+                legal=True, reads_as_team=True, team=heldout_team, copied_train=False,
+            ),
+        ]
+        from pydantic import ValidationError
+        with self.assertRaises(ValidationError):
+            sampling_comparison.team_codec.TeamVerdict.model_validate({'legal': True, 'exact_copy': True})
+
+        aggregated = esamp.aggregate_legality_verdicts(team_verdicts, known_train_lineups=known_train_lineups)
+        self.assertEqual(aggregated['legal_count'], 5)
+        self.assertAlmostEqual(aggregated['copied_share'], 1 / 6)
+
+        row_seeds = [101, 102, 103, 104, 105, 106]
+        kept_records: list[dict[str, Any]] = []
+        kept_lineups: list[tuple[str, ...]] = []
+        draw_tallies = sampling_comparison.DrawTallies()
+
+        sampling_comparison._consume_cell_verdicts(
+            team_verdicts,
+            row_seeds,
+            0,
+            ask_label='12/24',
+            ask_val=0.5,
+            seed=0,
+            keep_target=10,
+            heldout_ids=heldout_identities,
+            known_train_set_copy_keys=known_train_set_copy_keys,
+            known_train_lineups=known_train_lineups,
+            kept_records=kept_records,
+            kept_lineups=kept_lineups,
+            draw_tallies=draw_tallies,
+        )
+
+        self.assertEqual(len(kept_records), 4)
+        self.assertEqual(draw_tallies.tried, 6)
+        self.assertEqual(draw_tallies.rejected, 1)
+        self.assertEqual(draw_tallies.heldout_dropped, 1)
+        self.assertEqual(draw_tallies.exact_copies, 1)
+        self.assertEqual(draw_tallies.set_copies, 2)
+        self.assertEqual(draw_tallies.lineup_copies, 3)
+        # Exact 84-field copy: exact, set, and lineup copy
+        self.assertTrue(kept_records[0]['exact_copy'])
+        self.assertTrue(kept_records[0]['set_copy'])
+        self.assertTrue(kept_records[0]['lineup_copy'])
+        # Same 48-field set, different Stat Points: set and lineup copy only
+        self.assertFalse(kept_records[1]['exact_copy'])
+        self.assertTrue(kept_records[1]['set_copy'])
+        self.assertTrue(kept_records[1]['lineup_copy'])
+        # Same 6 species, different move: lineup copy only
+        self.assertFalse(kept_records[2]['exact_copy'])
+        self.assertFalse(kept_records[2]['set_copy'])
+        self.assertTrue(kept_records[2]['lineup_copy'])
+        # Novel species: none
+        self.assertFalse(kept_records[3]['exact_copy'])
+        self.assertFalse(kept_records[3]['set_copy'])
+        self.assertFalse(kept_records[3]['lineup_copy'])
+
+    def test_load_train_reference_detects_planted_heldout_row(self) -> None:
+        import tempfile
+
+        import numpy as np
+
+        vocab = sampling_comparison.edata.load_regmb_vocab()
+        sample_rows = np.zeros((2, 84), dtype=np.int64)
+        for slot_index in range(6):
+            sample_rows[0, slot_index * 8 + 0] = slot_index + 1
+            sample_rows[1, slot_index * 8 + 0] = slot_index + 10
+        planted_hash = sampling_comparison.team_codec.row_set_copy_key(sample_rows[0], vocab)
+        fake_heldout_ids = frozenset({planted_hash} | {f'dummy_{idx:02d}' for idx in range(49)})
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            table_path = Path(tmp_dir) / 'mini_train.npz'
+            np.savez(
+                table_path,
+                all_X=sample_rows,
+                all_val=np.array([False, False]),
+                all_W=np.array([0.5, 0.5], dtype=np.float32),
+            )
+            _, known_set_copy_keys, _, _, separation = sampling_comparison._load_train_reference(
+                table_path, vocab, fake_heldout_ids,
+            )
+
+        self.assertIn(planted_hash, known_set_copy_keys)
+        self.assertEqual(separation['heldout_meta_overlap'], 1)
+        self.assertFalse(separation['passed'])
+
+    def test_hardware_profile_autodetects_a100_bf16_and_resume_guard_blocks_mix(self) -> None:
+        # 80 GB A100 auto-selects bfloat16 and batch size 256 for Ettin
+        a100_profile = sampling_comparison._build_hardware_profile(
+            'ettin17m',
+            device_type='cuda',
+            hardware='NVIDIA A100-SXM4-80GB',
+            vram_gb=80.0,
+            bf16_supported=True,
+        )
+        self.assertTrue(a100_profile.use_amp_bf16)
+        self.assertEqual(a100_profile.precision, 'bf16')
+        self.assertEqual(a100_profile.batch_size, 256)
+
+        # 24 GB L4 auto-selects bfloat16 and batch size 96
+        l4_profile = sampling_comparison._build_hardware_profile(
+            'ettin17m',
+            device_type='cuda',
+            hardware='NVIDIA L4',
+            vram_gb=24.0,
+            bf16_supported=True,
+        )
+        self.assertTrue(l4_profile.use_amp_bf16)
+        self.assertEqual(l4_profile.batch_size, 96)
+
+        # Apple MPS with bfloat16 support auto-selects bf16 and batch size 32 for Ettin
+        mps_profile = sampling_comparison._build_hardware_profile(
+            'ettin17m',
+            device_type='mps',
+            hardware='Apple MPS',
+            vram_gb=None,
+            bf16_supported=True,
+        )
+        self.assertTrue(mps_profile.use_amp_bf16)
+        self.assertEqual(mps_profile.precision, 'bf16')
+        self.assertEqual(mps_profile.batch_size, 32)
+
+        # 16 GB T4 lacks native bf16, so auto picks fp32 and batch size 32
+        t4_profile = sampling_comparison._build_hardware_profile(
+            'ettin17m',
+            device_type='cuda',
+            hardware='Tesla T4',
+            vram_gb=15.0,
+            bf16_supported=False,
+        )
+        self.assertFalse(t4_profile.use_amp_bf16)
+        self.assertEqual(t4_profile.precision, 'fp32')
+        self.assertEqual(t4_profile.batch_size, 32)
+
+        # Small from-scratch BPE stays fp32 on A100 while scaling batch size to 256
+        small_bpe_a100 = sampling_comparison._build_hardware_profile(
+            'net84_bpe',
+            device_type='cuda',
+            hardware='NVIDIA A100-SXM4-80GB',
+            vram_gb=80.0,
+            bf16_supported=True,
+        )
+        self.assertFalse(small_bpe_a100.use_amp_bf16)
+        self.assertEqual(small_bpe_a100.precision, 'fp32')
+        self.assertEqual(small_bpe_a100.batch_size, 256)
+
+        # Requesting bf16 on CPU must fail fast instead of silently downgrading to fp32
+        with self.assertRaises(ValueError):
+            sampling_comparison.detect_hardware_runtime(
+                'ettin17m', torch.device('cpu'), requested_precision='bf16',
+            )
+        cpu_profile = sampling_comparison.detect_hardware_runtime(
+            'ettin17m', torch.device('cpu'), requested_precision='auto',
+        )
+        self.assertFalse(cpu_profile.use_amp_bf16)
+        self.assertEqual(cpu_profile.precision, 'fp32')
+        self.assertEqual(cpu_profile.hardware, 'CPU')
+        self.assertEqual(cpu_profile.batch_size, 16)
+
+        checkpoint_state: dict[str, Any] = {
+            'key': 'ettin_allglobal',
+            'checkpoint_sha256': 'abc123',
+            'cells': {'ettin_conf_g2_t1': {'12/24__s0': {'first_batch': 96, 'keep_target': 64, 'precision': 'bf16'}}},
+        }
+        bf16_config = sampling_comparison.CheckpointRunConfig(
+            checkpoint_sha256='abc123', first_batch=96, keep_target=64, precision='bf16',
+        )
+        fp32_config = sampling_comparison.CheckpointRunConfig(
+            checkpoint_sha256='abc123', first_batch=96, keep_target=64, precision='fp32',
+        )
+        sampling_comparison._validate_or_init_checkpoint_config(checkpoint_state, bf16_config, fresh=False)
+        self.assertEqual(checkpoint_state['run_config']['precision'], 'bf16')
+        with self.assertRaises(ValueError):
+            sampling_comparison._validate_or_init_checkpoint_config(checkpoint_state, fp32_config, fresh=False)
+        sampling_comparison._validate_or_init_checkpoint_config(checkpoint_state, fp32_config, fresh=True)
+        self.assertEqual(checkpoint_state['run_config']['precision'], 'fp32')
+
+    def test_cuda_vram_autotune_picks_largest_fitting_sampling_batch(self) -> None:
+        class _FakeA100Adapter:
+            def __init__(self) -> None:
+                self.total = 80 * (1024 ** 3)
+                self.current_batch = 0
+                self.probed_batches: list[int] = []
+
+            def record_batch(self, batch_size: int) -> None:
+                self.current_batch = int(batch_size)
+
+            def gpu_name(self) -> str:
+                return 'NVIDIA A100-SXM4-80GB'
+
+            def total_bytes(self) -> int:
+                return self.total
+
+            def measure_step(self, workload: Any) -> tuple[int, int] | None:
+                workload()
+                batch_size = self.current_batch
+                self.probed_batches.append(batch_size)
+                # Simulate 0.25 GB per batch item (256 -> 64 GB = 80%, 384 -> 96 GB OOM)
+                used = int(batch_size * 0.25 * (1024 ** 3))
+                if used > self.total:
+                    return None
+                return (int(used * 0.9), used)
+
+            def release_cache(self) -> None:
+                return None
+
+        adapter = _FakeA100Adapter()
+        dummy_model = torch.nn.Linear(2, 2)
+        tuned_batch, receipt = sampling_comparison._autotune_sampling_batch(
+            'ettin17m',
+            dummy_model,
+            device=torch.device('cpu'),
+            base_batch=96,
+            max_batch=512,
+            use_amp_bf16=True,
+            target_vram_frac=0.85,
+            adapter=adapter,
+            probe_workload=adapter.record_batch,
+        )
+        self.assertEqual(tuned_batch, 256)
+        self.assertEqual(receipt['gpu_name'], 'NVIDIA A100-SXM4-80GB')
+        self.assertTrue(receipt['passed'])
+        self.assertEqual(receipt['sample_batch'], 256)
+        self.assertAlmostEqual(receipt['sample_batch_vram_pct'], 80.0, places=1)
 
 
 if __name__ == '__main__':

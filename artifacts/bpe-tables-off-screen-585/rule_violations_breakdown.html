@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rule-violation shares across BPE sampling arms</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:460px}
+</style>
+</head>
+<body>
+<main>
+<h1>Rule-violation shares across BPE sampling arms</h1>
+<p class="sub">Unreadable share is over all first-batch drafts; individual rule bars are conditional shares over readable teams.</p>
+<div id="chart"></div>
+<p class="note"></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "legend": {"top": 8}, "grid": {"left": 60, "right": 30, "top": 64, "bottom": 150}, "dataZoom": [{"type": "inside"}, {"type": "slider", "bottom": 12}], "xAxis": {"type": "category", "data": ["Ettin 17M all-global WSD: g=2.0 conf (ctrl)", "Ettin 17M all-global WSD: g=1.0 conf (ref)", "Ettin 17M all-global WSD: g=1.5 conf", "Ettin 17M all-global WSD: STC Tsp=1.00", "Ettin 17M all-global WSD: STC Tsp=1.125", "Ettin 17M all-global WSD: STC Tsp=1.25", "Ettin 17M all-global WSD: Sched 25% g1->g2", "Ettin 17M all-global WSD: Random g=2.0 T=1.0", "Ettin 17M ep50 WSD: g=2.0 conf (ctrl)", "Ettin 17M ep50 WSD: g=1.0 conf (ref)", "Ettin 17M ep50 WSD: g=1.5 conf", "Ettin 17M ep50 WSD: STC Tsp=1.00", "Ettin 17M ep50 WSD: STC Tsp=1.125", "Ettin 17M ep50 WSD: STC Tsp=1.25", "Ettin 17M ep50 WSD: Sched 25% g1->g2", "Ettin 17M ep50 WSD: Random g=2.0 T=1.0", "Small [CLS] BPE WSD: g=2.0 conf (ctrl)", "Small [CLS] BPE WSD: g=1.0 conf (ref)", "Small [CLS] BPE WSD: g=1.5 conf", "Small [CLS] BPE WSD: Sched 25% T1.0->0.75", "Small [CLS] BPE WSD: Sched 25% T1.25->0.75", "Small [CLS] BPE WSD: Random g=2.0 T=1.0", "Small [CLS] BPE WSD: Random g=2.0 T=0.75"], "axisLabel": {"rotate": 35, "interval": 0, "fontSize": 10}}, "yAxis": {"type": "value", "name": "Violation share (%)", "min": 0, "max": 100}, "series": [{"name": "Unreadable output", "type": "bar", "data": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.52, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.52, 4.17, 83.51, 80.03, 86.46, 81.08, 26.56, 17.53], "itemStyle": {"color": "#111827"}, "emphasis": {"focus": "series"}}, {"name": "Unknown move", "type": "bar", "data": [0.0, 0.52, 0.0, 0.0, 0.0, 0.0, 0.0, 1.91, 3.12, 76.74, 8.16, 1.74, 0.35, 1.22, 5.03, 2.78, 0.0, 0.0, 0.0, 0.0, 1.96, 16.15, 7.34], "itemStyle": {"color": "#dc2626"}, "emphasis": {"focus": "series"}}, {"name": "Move species can't learn", "type": "bar", "data": [0.0, 0.0, 0.35, 0.17, 0.52, 0.35, 0.0, 2.45, 0.0, 0.69, 0.0, 1.04, 0.87, 0.87, 0.0, 2.63, 0.55, 0.0, 1.86, 5.98, 6.73, 23.34, 9.98], "itemStyle": {"color": "#7c3aed"}, "emphasis": {"focus": "series"}}, {"name": "Duplicate move", "type": "bar", "data": [0.0, 1.74, 0.0, 0.0, 0.0, 0.0, 0.0, 0.87, 0.0, 0.17, 0.17, 0.17, 0.0, 0.0, 0.0, 2.27, 0.19, 0.0, 0.0, 33.1, 16.26, 9.28, 10.3], "itemStyle": {"color": "#2563eb"}, "emphasis": {"focus": "series"}}, {"name": "Duplicate species", "type": "bar", "data": [0.0, 11.63, 4.17, 0.0, 0.35, 0.35, 0.0, 1.22, 0.0, 0.17, 0.0, 0.0, 0.17, 0.87, 0.0, 0.17, 0.19, 28.1, 1.92, 8.23, 6.48, 3.53, 2.16], "itemStyle": {"color": "#0891b2"}, "emphasis": {"focus": "series"}}, {"name": "Duplicate item", "type": "bar", "data": [0.0, 0.87, 3.65, 0.0, 0.17, 0.17, 0.0, 1.39, 0.0, 0.52, 0.0, 0.0, 0.0, 0.17, 0.0, 0.35, 0.0, 1.88, 0.0, 1.67, 0.79, 2.33, 1.06], "itemStyle": {"color": "#0d9488"}, "emphasis": {"focus": "series"}}, {"name": "Stat Points over 66", "type": "bar", "data": [0.0, 0.0, 0.17, 0.0, 0.0, 0.0, 0.0, 2.97, 1.22, 1.04, 1.22, 3.3, 4.34, 3.82, 0.35, 15.16, 0.0, 0.0, 0.0, 0.0, 0.0, 22.12, 4.66], "itemStyle": {"color": "#64748b"}, "emphasis": {"focus": "series"}}, {"name": "Unknown species", "type": "bar", "data": [0.0, 0.69, 0.35, 0.0, 0.17, 0.0, 0.0, 0.87, 0.0, 0.17, 9.03, 4.17, 5.9, 7.64, 0.0, 1.22, 0.0, 0.0, 0.0, 0.0, 0.0, 1.43, 1.26], "itemStyle": {"color": "#ea580c"}, "emphasis": {"focus": "series"}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>
