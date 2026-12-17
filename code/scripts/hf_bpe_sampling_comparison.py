@@ -21,8 +21,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from huggingface_hub import HfApi
-
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _CODE_DIR = _SCRIPTS_DIR.parent
 _SRC_DIR = _CODE_DIR / 'src'
@@ -311,8 +309,14 @@ def _merge_results(local_blob: dict[str, Any], remote_blob: dict[str, Any]) -> d
     return merged
 
 
+def _import_hf_hub() -> Any:
+    import huggingface_hub  # ty: ignore[import-not-found]
+
+    return huggingface_hub
+
+
 def _upload_stage(repo_id: str, local_out: Path, ckpt_keys: Sequence[str]) -> None:
-    api = HfApi()
+    api = _import_hf_hub().HfApi()
     api.create_repo(repo_id=repo_id, repo_type='dataset', private=True, exist_ok=True)
     heldout_keys = sorted(HO.identities())
     assert len(heldout_keys) == 50, f'Expected 50 held-out keys, got {len(heldout_keys)}'
@@ -383,12 +387,10 @@ def _upload_stage(repo_id: str, local_out: Path, ckpt_keys: Sequence[str]) -> No
 
 
 def _sync_local(repo_id: str, local_out: Path) -> int:
-    from huggingface_hub import snapshot_download
-
     local_out.mkdir(parents=True, exist_ok=True)
     local_kept = local_out / 'kept_teams'
     local_kept.mkdir(parents=True, exist_ok=True)
-    snap = Path(snapshot_download(repo_id=repo_id, repo_type='dataset', allow_patterns=['outputs/*']))
+    snap = Path(_import_hf_hub().snapshot_download(repo_id=repo_id, repo_type='dataset', allow_patterns=['outputs/*']))
     rem_out = snap / 'outputs'
     rem_res = rem_out / 'stage0_results.json'
     if not rem_res.is_file():
