@@ -1465,6 +1465,41 @@ def check_gate_a(
     }
 
 
+def _grid_cell_order_kwargs(decoding_order: str, batcher: edata.EttinFastBatcher) -> dict[str, Any]:
+    order = esample.validate_decoding_order(decoding_order)
+    kwargs: dict[str, Any] = {'decoding_order': order}
+    if order == 'species_first':
+        kwargs['fixed_order'] = esample.species_first_local_order(batcher)
+    elif order in ('species_then_confidence', 'species_then_margin'):
+        kwargs['stage1_local_indices'] = esample.species_local_indices(batcher)
+    return kwargs
+
+
+def _parse_ask_spec_item(item: int | str | tuple[str, float]) -> tuple[str, int | None, float]:
+    if isinstance(item, tuple):
+        label, val = item
+        return str(label), None, float(val)
+    if isinstance(item, int):
+        return f'a{item:02d}of24', item, item / 24.0
+    raw = str(item).strip()
+    if '/' in raw:
+        num_s, den_s = raw.split('/', 1)
+        num, den = int(num_s), int(den_s)
+        if den == 24:
+            return f'a{num:02d}of24', num, num / 24.0
+        return f'a{num}of{den}', None, num / den
+    val = float(raw)
+    tag = 'a' + f'{val:.3f}'.rstrip('0').rstrip('.').replace('.', 'p')
+    return tag, None, val
+
+
+def _parse_grid_ask_list(raw: str) -> tuple[str, ...]:
+    items = tuple(tok.strip() for tok in raw.split(',') if tok.strip())
+    if not items:
+        raise ValueError('--asks must list at least one ask value')
+    return items
+
+
 def draw_ettin_cell(
     model: torch.nn.Module,
     batcher: edata.EttinFastBatcher,
@@ -1481,8 +1516,10 @@ def draw_ettin_cell(
     guidance: float = esample.DEFAULT_GUIDANCE,
     temperature: float = esample.DEFAULT_TEMPERATURE,
     steps: int = esample.DEFAULT_STEPS,
+    decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER,
 ) -> tuple[list[str], list[list[tuple[str, dict[str, int]]]], dict[str, Any]]:
     """Draw up to `keep` Showdown-legal, non-held-out teams within `max_tries` (8x redraw cap)."""
+    order_kwargs = _grid_cell_order_kwargs(decoding_order, batcher)
     blank_task = edata.make_blank_all6_task()
     built = diffusion_text.in_place_text(
         blank_task, float(ask), batcher.tokenizer, edata.TEXT_LIMIT, null_ask=batcher.null_ask
@@ -1516,6 +1553,7 @@ def draw_ettin_cell(
             steps=steps,
             generator=gen,
             use_amp_bf16=use_amp_bf16,
+            **order_kwargs,
         )
         verdicts = esample.decode_and_judge_samples(
             res.ids.cpu().numpy(), built, blank_task, batcher.tokenizer, validate, regmb_names=names,
@@ -1553,7 +1591,7 @@ def run_ettin_grid_sample(
     *,
     arm_key: str,
     stage_name: str,
-    asks: Sequence[int],
+    asks: Sequence[int | str | tuple[str, float]],
     seeds: Sequence[int],
     keep: int,
     max_tries: int,
@@ -1564,11 +1602,13 @@ def run_ettin_grid_sample(
     steps: int = esample.DEFAULT_STEPS,
     guidance: float = esample.DEFAULT_GUIDANCE,
     temperature: float = esample.DEFAULT_TEMPERATURE,
+    decoding_order: str = esample.DEFAULT_GUIDED_DECODING_ORDER,
     stage2_json: Path | None = None,
     ignore_gate: bool = False,
     showdown_dir: str | None = None,
 ) -> dict[str, Any]:
     """Resumably sample Stage 4 (8-ask) or Stage 5 (23-ask) legal candidates for one Ettin checkpoint."""
+    decoding_order = esample.validate_decoding_order(decoding_order)
     model, ckpt_meta = eckpt.load_ema_checkpoint(ckpt_path, device=device)
     gate_info = check_gate_a(
         stage2_json,
@@ -1591,6 +1631,7 @@ def run_ettin_grid_sample(
             'guidance': float(guidance),
             'temperature': float(temperature),
             'steps': int(steps),
+            'decoding_order': decoding_order,
         }
         cfg_mismatch = {k: (prev.get(k), v) for k, v in expected_cfg.items() if prev.get(k) not in (None, v)}
         if cfg_mismatch:
@@ -1611,6 +1652,7 @@ def run_ettin_grid_sample(
         'guidance': float(guidance),
         'temperature': float(temperature),
         'steps': int(steps),
+        'decoding_order': decoding_order,
         'gate_a': gate_info,
     }
     eckpt.atomic_write_json(state_path, state)
@@ -1620,24 +1662,29 @@ def run_ettin_grid_sample(
     val = Validator(showdown=Path(showdown_dir) if showdown_dir else None)
     try:
         for s in seeds:
-            for k in asks:
-                tag = f'{arm_key}_a{k:02d}of24_s{s}'
+            for item in asks:
+                ask_tag, num, ask_val = _parse_ask_spec_item(item)
+                tag = f'{arm_key}_{ask_tag}_s{s}'
                 if tag in state['cells']:
                     continue
                 t0 = time.perf_counter()
-                cell_seed = seed0 * 1000 + k * 10 + s
+                seed_key = num if num is not None else round(ask_val * 1000)
+                cell_seed = seed0 * 1000 + seed_key * 10 + s
                 pastes, stats, counts = draw_ettin_cell(
                     model, batcher, val, heldout_keys,
-                    ask=k / 24.0, seed=cell_seed, keep=keep, max_tries=max_tries,
+                    ask=ask_val, seed=cell_seed, keep=keep, max_tries=max_tries,
                     batch_size=batch_size, device=device, use_amp_bf16=use_amp,
                     guidance=guidance, temperature=temperature, steps=steps,
+                    decoding_order=decoding_order,
                 )
                 state['cells'][tag] = {
                     'arm': arm_key,
-                    'numerator': int(k),
-                    'ask': float(k / 24.0),
+                    'numerator': num,
+                    'ask_tag': ask_tag,
+                    'ask': float(ask_val),
                     'seed': int(s),
                     'cell_seed': int(cell_seed),
+                    'decoding_order': decoding_order,
                     **counts,
                     'pastes': pastes,
                     'stat_points': stats,
@@ -1850,18 +1897,47 @@ def _cmd_stage3(args: argparse.Namespace) -> None:
     )
 
 
+def _resolve_grid_sample_args(
+    args: argparse.Namespace,
+    *,
+    default_asks: tuple[int, ...],
+    smoke_asks: tuple[int, ...],
+    default_keep: int,
+    smoke_keep: int,
+    default_max_tries: int,
+    smoke_max_tries: int,
+) -> tuple[Sequence[int | str], tuple[int, ...], int, int]:
+    asks: Sequence[int | str] = (
+        _parse_grid_ask_list(args.asks) if args.asks else (smoke_asks if args.smoke else default_asks)
+    )
+    seeds = (
+        tuple(int(tok.strip()) for tok in args.seeds.split(',') if tok.strip())
+        if args.seeds
+        else ((1,) if args.smoke else DEFAULT_SEEDS)
+    )
+    keep = int(args.keep) if args.keep is not None else (smoke_keep if args.smoke else default_keep)
+    max_tries = max(keep * 8, 16) if args.keep is not None else (smoke_max_tries if args.smoke else default_max_tries)
+    return asks, seeds, keep, max_tries
+
+
 def _cmd_stage4_sample(args: argparse.Namespace) -> None:
     device = eckpt.resolve_device(args.device)
-    asks = (4, 12) if args.smoke else STAGE4_ASKS
-    seeds = (1,) if args.smoke else DEFAULT_SEEDS
-    keep = 2 if args.smoke else STAGE4_KEEP
-    max_tries = 16 if args.smoke else STAGE4_MAX_TRIES
+    asks, seeds, keep, max_tries = _resolve_grid_sample_args(
+        args,
+        default_asks=STAGE4_ASKS,
+        smoke_asks=(4, 12),
+        default_keep=STAGE4_KEEP,
+        smoke_keep=2,
+        default_max_tries=STAGE4_MAX_TRIES,
+        smoke_max_tries=16,
+    )
     run_ettin_grid_sample(
         Path(args.checkpoint), arm_key=args.arm, stage_name='stage4_foul_play',
         asks=asks, seeds=seeds, keep=keep, max_tries=max_tries,
         state_path=Path(args.state), device=device, use_amp_bf16=bool(args.amp_bf16),
         batch_size=int(args.sample_batch),
         steps=int(args.steps), guidance=float(args.guidance), temperature=float(args.temperature),
+        decoding_order=str(args.decoding_order),
         stage2_json=Path(args.stage2_json) if args.stage2_json else None,
         ignore_gate=bool(args.ignore_gate), showdown_dir=args.showdown_dir,
     )
@@ -1879,16 +1955,22 @@ def _cmd_stage4_battle(args: argparse.Namespace) -> None:
 
 def _cmd_stage5_sample(args: argparse.Namespace) -> None:
     device = eckpt.resolve_device(args.device)
-    asks = (12,) if args.smoke else STAGE5_ASKS
-    seeds = (1,) if args.smoke else DEFAULT_SEEDS
-    keep = 4 if args.smoke else STAGE5_KEEP
-    max_tries = 32 if args.smoke else STAGE5_MAX_TRIES
+    asks, seeds, keep, max_tries = _resolve_grid_sample_args(
+        args,
+        default_asks=STAGE5_ASKS,
+        smoke_asks=(12,),
+        default_keep=STAGE5_KEEP,
+        smoke_keep=4,
+        default_max_tries=STAGE5_MAX_TRIES,
+        smoke_max_tries=32,
+    )
     run_ettin_grid_sample(
         Path(args.checkpoint), arm_key=args.arm, stage_name='stage5_bc_grid',
         asks=asks, seeds=seeds, keep=keep, max_tries=max_tries,
         state_path=Path(args.state), device=device, use_amp_bf16=bool(args.amp_bf16),
         batch_size=int(args.sample_batch),
         steps=int(args.steps), guidance=float(args.guidance), temperature=float(args.temperature),
+        decoding_order=str(args.decoding_order),
         stage2_json=Path(args.stage2_json) if args.stage2_json else None,
         ignore_gate=bool(args.ignore_gate), showdown_dir=args.showdown_dir,
     )
@@ -2002,6 +2084,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         sp.add_argument('--steps', type=int, default=esample.DEFAULT_STEPS)
         sp.add_argument('--guidance', type=float, default=esample.DEFAULT_GUIDANCE)
         sp.add_argument('--temperature', type=float, default=esample.DEFAULT_TEMPERATURE)
+        sp.add_argument(
+            '--decoding-order',
+            default=esample.DEFAULT_GUIDED_DECODING_ORDER,
+            choices=esample.DECODING_ORDERS,
+        )
+        sp.add_argument('--asks', default=None, help='Optional comma-separated asks such as 4/24,12/24,0.531,16/24')
+        sp.add_argument('--seeds', default=None, help='Optional comma-separated seeds (default: 1,2,3)')
+        sp.add_argument('--keep', type=int, default=None, help='Optional legal teams to keep per (ask, seed) cell')
         sp.add_argument('--smoke', action='store_true')
         sp.add_argument('--showdown-dir', default=None)
         sp.set_defaults(func=fn)
