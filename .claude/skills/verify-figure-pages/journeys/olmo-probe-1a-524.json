@@ -4,6 +4,7 @@
   "theme": "dark",
   "steps": [
     {"id": "vocab-cards", "scroll": "#panel-vocab"},
+    {"id": "vocab-cards", "expect": "#vocab-intro", "contains": "F385.txt", "within": 1500},
     {"id": "vocab-cards", "expect": "#vocab-tok-avg-label", "contains": "2.72", "within": 1500},
     {"id": "vocab-cards", "expect": "#vocab-ppl-val", "text": "3.89", "within": 1500},
     {"shot": "00-vocab-grid"},

@@ -554,7 +554,7 @@
 
   <section class="panel" id="panel-vocab" aria-labelledby="h-vocab">
     <h2 id="h-vocab"><span class="n">1</span>Visual vocabulary for every metric and unit on this page</h2>
-    <p class="sub">Every chart below builds on eight measurements. Each card pairs a plain definition with a diagram wired to the real Metagross and Chien-Pao team paste, benchmark ID F385.</p>
+    <p class="sub" id="vocab-intro">Every chart below builds on eight measurements. Each card pairs a plain definition with a diagram wired to team F385, paste file <code>F385.txt</code> from the <code>vgc-bench</code> dataset. In these IDs, <code>F</code> stands for Regulation F, <code>MB</code> stands for Champions Regulation M-B, and the number is that team's file number in <code>vgc-bench</code>. Team F385 holds Metagross, Chien-Pao, Dragonite, Flutter Mane, Amoonguss, and Ogerpon-Wellspring.</p>
     <div class="vocab-grid">
       <article class="vc" id="vocab-byte" aria-labelledby="h-vocab-byte">
         <div class="vc-head"><span class="vc-i">1</span><h3 id="h-vocab-byte">Byte</h3><span class="vc-unit">B</span></div>
@@ -1280,9 +1280,9 @@
   }
   // what a team ID such as F385 names: the paste file F385.txt in the vgc-bench team folder the panel was drawn from
   const TEAM_SOURCE = {
-    regf_ev: "Regulation F paste file from vgc-bench",
-    regf_notera: "the same Regulation F paste with its Tera Type lines removed",
-    regmb_control: "Champions Regulation M-B paste file from vgc-bench",
+    regf_ev: id => `paste file <code>${id}.txt</code> from vgc-bench Regulation F`,
+    regf_notera: id => `<code>${id}.txt</code> with every Tera Type line removed`,
+    regmb_control: id => `paste file <code>${id}.txt</code> from vgc-bench Champions Regulation M-B`,
   };
   function howNumbers() {
     const sn = HS[how.snap], r = sn.s[how.corpus], P2 = H.pastes[how.corpus];
@@ -1302,7 +1302,7 @@
     $("how-eq-ppl").textContent = pplFmt(r.ppl); tweens["how-eq-ppl"] = undefined;
     $("how-eq-prob").textContent = `${pct(r.geo_mean_prob)}%`;
     if (!reduced) document.querySelectorAll("#how-eqn .eq-tile.result").forEach(el => { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
-    $("how-txt-cap").innerHTML = `Team <b>${P2.id}</b> · ${TEAM_SOURCE[how.corpus]} · scored by <b>${sn.pill}</b>`;
+    $("how-txt-cap").innerHTML = `Team <b>${P2.id}</b> · ${TEAM_SOURCE[how.corpus](P2.id)} · scored by <b>${sn.pill}</b>`;
     $("how-txt-bytes").textContent = int(P2.utf8_bytes);
     $("how-txt-tokens").textContent = int(P2.n_tokens);
     tween($("how-txt-nats"), r.nll_nats, f2);
