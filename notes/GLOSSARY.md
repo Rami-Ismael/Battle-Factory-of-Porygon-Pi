@@ -465,7 +465,7 @@ The order in which a sampler picks the next masked field to fill. It never picks
 _Avoid_: unmasking order, generation order, slot order (slot order is the order of Pokémon in a battle)
 
 **Species-first order**:
-The default decoding order: all six species, then abilities and items, then moves, then Stat Alignments.
+The archived decoding order of the 84-field model: all six species, then abilities and items, then moves, then Stat Alignments. It needs each field at a fixed position, so text diffusion models use confidence, left-to-right, margin or random order instead.
 
 **Pokémon-by-Pokémon order**:
 The decoding order that fills all of one Pokémon's fields before starting the next Pokémon.
@@ -548,7 +548,7 @@ _Origin_: DiffuCoder, [Gong et al. 2025](https://arxiv.org/abs/2506.20639), §4.
 _Avoid_: autoregressiveness (spell it AR-ness, autoregressive-ness, on first use)
 
 **Plain masking**:
-Sampling in which a filled field is never masked again, so every choice is final once drawn. The default sampler is plain masking in species-first order.
+Sampling in which a filled field is never masked again, so every choice is final once drawn. The default sampler is plain masking in random order; guided validation uses confidence order.
 _Avoid_: vanilla sampling, standard sampling
 
 **Remasking**:
