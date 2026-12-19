@@ -70,7 +70,6 @@
   .hero-fig { margin: 22px 0 0; background: var(--surface-2); border: 1px solid var(--rule); border-radius: 12px; padding: 16px 16px 14px; }
   .hf-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 18px; }
   .hf-title { margin: 0; font-size: 20px; line-height: 1.25; font-weight: 650; letter-spacing: -0.005em; max-width: 40ch; text-wrap: balance; min-width: 0; flex: 1 1 22em; }
-  .hf-sub { margin: 8px 0 0; font-size: 16px; line-height: 1.5; color: var(--ink-2); max-width: 56ch; }
   .chart-hero { height: 350px; margin-top: 10px; }
   .hf-key { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 6px 0 0; font-size: 12px; color: var(--muted); }
   .hf-key b { font-weight: 700; }
@@ -794,7 +793,6 @@
         <h2 class="hf-title" id="hero-fig-title">OLMo 3 7B beats OLMo 2 32B at Stage 1 end, then loses that lead in Stage 2</h2>
         <div class="seg" id="hero-corp" role="group" aria-label="Paste set for hero comparison"><button type="button" id="hero-corp-regf_ev" data-hc="regf_ev" aria-pressed="true">2024 Reg F</button><button type="button" id="hero-corp-regf_notera" data-hc="regf_notera" aria-pressed="false">No Tera line</button><button type="button" id="hero-corp-regmb_control" data-hc="regmb_control" aria-pressed="false">2026 Reg M-B</button></div>
       </div>
-      <p class="hf-sub" id="hero-fig-sub">Bits per byte across 250 Pokémon Showdown team pastes per set, where lower means better prediction. Solid circles mark Stage 1 end, squares mark final checkpoints after Stage 2 annealing, and connecting segments show how much each model pulls back.</p>
       <div id="chart-hero" class="chart chart-hero" role="img" aria-label="Horizontal comparison of Stage 1 end and final bits per byte across all five OLMo models"></div>
       <div class="hf-key" aria-hidden="true"><span><b class="k-s1">●</b> Stage 1 end</span><span><b class="k-arrow">→</b> Stage 2 pullback</span><span><b class="k-fin">■</b> final <code>main</code></span><span><b class="k-ref">⋯</b> OLMo 2 32B reference</span></div>
       <figcaption class="hf-note" id="hero-fig-note"></figcaption>
@@ -1072,6 +1070,7 @@
   <section class="panel" id="panel-crossover" aria-labelledby="h-cross">
     <h2 id="h-cross"><span class="n">4</span>Only OLMo 3 7B's late Stage 1 finds Regulation F EV pastes easier than the post-cutoff Regulation M-B control</h2>
     <p class="sub" id="cross-sub"></p>
+    <p class="callout" id="cross-edge"></p>
     <div class="controls" role="group" aria-label="Gap settings">
       <div class="ctl"><span>Gap</span><div class="seg" data-key="gap">
         <button type="button" id="ctl-gap-mb" data-v="mb">Reg F EV − Reg M-B</button><button type="button" id="ctl-gap-tera" data-v="tera">Reg F EV − Tera-stripped</button></div></div>
@@ -1204,12 +1203,16 @@
               note: n => `OLMo 3 7B hits ${FIG.f3(n.o3_s1)} bits per byte at Stage 1 end, ${FIG.f3(n.o32 - n.o3_s1)} below OLMo 2 32B's final ${FIG.f3(n.o32)}. Stage 2 lifts OLMo 3 7B by ${FIG.signed(n.o3_delta)} to ${FIG.f3(n.o3_fin)}, which still beats OLMo 2 7B's final ${FIG.f3(n.o2_fin)} by ${FIG.f3(n.o2_fin - n.o3_fin)}.`},
     regf_notera: {title: "Stripping Tera Type lines barely dents OLMo 3 7B's Stage 1 lead over OLMo 2 32B",
                   note: n => `Without Tera Type lines, OLMo 3 7B still reaches ${FIG.f3(n.o3_s1)} at Stage 1 end, ${FIG.f3(n.o32 - n.o3_s1)} below OLMo 2 32B's final ${FIG.f3(n.o32)}, before Stage 2 lifts it by ${FIG.signed(n.o3_delta)} to ${FIG.f3(n.o3_fin)}.`},
-    regmb_control: {title: "On post-cutoff Regulation M-B pastes, OLMo 3 7B's edge over OLMo 2 32B nearly vanishes",
+    regmb_control: {title: "The same five models on 2026 Regulation M-B pastes",
                     note: n => `On 2026 Regulation M-B pastes unseen by either family, OLMo 3 7B at ${FIG.f3(n.o3_s1)} nearly ties OLMo 2 32B's final ${FIG.f3(n.o32)} at Stage 1 end, then Stage 2 lifts it by ${FIG.signed(n.o3_delta)} to ${FIG.f3(n.o3_fin)}.`},
   };
   function heroNums(c) {
     const o3 = heroVals("olmo3_7b", c);
     return {o3_s1: o3.s1.bpb, o3_fin: o3.fin.bpb, o3_delta: o3.d, o32: heroVals("olmo2_32b", c).fin.bpb, o2_fin: heroVals("olmo2_7b", c).fin.bpb};
+  }
+  {
+    const f = heroNums("regf_ev"), b = heroNums("regmb_control");
+    $("cross-edge").innerHTML = `<b>On post-cutoff Regulation M-B pastes, OLMo 3 7B's edge over OLMo 2 32B nearly vanishes.</b> At Stage 1 end it leads the 32B's final checkpoint by ${FIG.f3(f.o32 - f.o3_s1)} bits per byte on Regulation F EV pastes, but by only ${FIG.f3(b.o32 - b.o3_s1)} on Regulation M-B.`;
   }
   function heroText() {
     const n = heroNums(hero.corpus), t = HERO_TEXT[hero.corpus];

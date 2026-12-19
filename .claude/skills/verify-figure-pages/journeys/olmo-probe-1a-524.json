@@ -132,6 +132,8 @@
     {"id": "step-forward-and-back", "expect": "#scrub-label", "contains": "Snapshot 18 of 35", "within": 1500},
 
     {"id": "toggle-gap-tera", "scroll": "#panel-crossover"},
+    {"id": "toggle-gap-tera", "expect": "#cross-edge", "contains": "edge over OLMo 2 32B nearly vanishes", "within": 1500},
+    {"shot": "crossover-edge"},
     {"id": "toggle-gap-tera", "click": {"role": "button", "name": "Reg F EV − Tera-stripped"}},
     {"id": "toggle-gap-tera", "expect": "#gap-sub", "contains": "Tera Type:", "within": 1500},
     {"shot": "06-gap-tera"},
