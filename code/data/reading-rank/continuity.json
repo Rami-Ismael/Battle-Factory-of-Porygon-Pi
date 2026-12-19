@@ -1,6 +1,6 @@
 {
  "updated": "2026-12-08 11:33",
- "checked_count": 571,
+ "checked_count": 567,
  "summary": {
   "non_paper": 225,
   "recent": 85,
@@ -2771,10 +2771,6 @@
    "publication_date": "2026-01-01",
    "checked": "2026-12-07"
   },
-  "ud8667e9fd9": {
-   "status": "non_paper",
-   "checked": "2026-12-07"
-  },
   "u179a2b4984": {
    "status": "recent",
    "source": "reading_list_metadata",
@@ -4042,43 +4038,6 @@
    "later_other_papers_count": 5,
    "checked": "2026-12-07"
   },
-  "u409247045b": {
-   "status": "continued",
-   "source": "semantic_scholar",
-   "matched_title": "PokeLLMon: A Human-Parity Agent for Pokemon Battles with Large Language Models",
-   "publication_date": "2024-02-02",
-   "venue": "arXiv.org",
-   "peer_reviewed": false,
-   "cited_by_count": 27,
-   "authors": [
-    "Si-Hao Hu",
-    "Tian-Sheng Huang",
-    "Ling Liu"
-   ],
-   "self_citing_followups": [
-    {
-     "title": "A Survey on Large Language Model-Based Game Agents",
-     "date": "2024-04-02",
-     "venue": "ACM Computing Surveys",
-     "signal": "self_cite"
-    }
-   ],
-   "author_topic_followups": [
-    {
-     "title": "PokéLLMon: A Grounding and Reasoning Benchmark for Large Language Models in Pokémon Battles",
-     "date": "2025-10-07",
-     "venue": "ACM Trans. Internet Techn.",
-     "signal": "author_topic",
-     "overlap": [
-      "battles",
-      "language"
-     ]
-    }
-   ],
-   "authors_published_other_work_later": true,
-   "later_other_papers_count": 54,
-   "checked": "2026-12-07"
-  },
   "u2e22216e9c": {
    "status": "stalled",
    "source": "semantic_scholar",
@@ -4098,56 +4057,6 @@
    "author_topic_followups": [],
    "authors_published_other_work_later": true,
    "later_other_papers_count": 72,
-   "checked": "2026-12-07"
-  },
-  "ucd7f542f52": {
-   "status": "continued",
-   "source": "semantic_scholar",
-   "matched_title": "PokéChamp: an Expert-level Minimax Language Agent",
-   "publication_date": "2025-03-06",
-   "venue": "International Conference on Machine Learning",
-   "peer_reviewed": true,
-   "cited_by_count": 22,
-   "authors": [
-    "Seth Karten",
-    "A. Nguyen",
-    "Chi Jin"
-   ],
-   "self_citing_followups": [
-    {
-     "title": "NetHack+: A Configurable Environment for Long-Horizon Agent Research",
-     "date": "2026-12-03",
-     "venue": null,
-     "signal": "self_cite"
-    },
-    {
-     "title": "Continual Harness: Online Adaptation for Self-Improving Foundation Agents",
-     "date": "2026-05-11",
-     "venue": "arXiv.org",
-     "signal": "self_cite"
-    },
-    {
-     "title": "Odysseus: Scaling VLMs to 100+ Turn Decision-Making in Games via Reinforcement Learning",
-     "date": "2026-05-01",
-     "venue": "arXiv.org",
-     "signal": "self_cite"
-    },
-    {
-     "title": "Automatic Generation of High-Performance RL Environments",
-     "date": "2026-03-12",
-     "venue": "arXiv.org",
-     "signal": "self_cite"
-    },
-    {
-     "title": "GameDevBench: Evaluating Agentic Capabilities Through Game Development",
-     "date": "2026-02-11",
-     "venue": "arXiv.org",
-     "signal": "self_cite"
-    }
-   ],
-   "author_topic_followups": [],
-   "authors_published_other_work_later": true,
-   "later_other_papers_count": 5,
    "checked": "2026-12-07"
   },
   "uda1a62db66": {
@@ -12437,10 +12346,6 @@
    "checked": "2026-12-08"
   },
   "u80d4fb2527": {
-   "status": "non_paper",
-   "checked": "2026-12-08"
-  },
-  "ua87f32854c": {
    "status": "non_paper",
    "checked": "2026-12-08"
   },

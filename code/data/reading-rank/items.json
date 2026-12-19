@@ -1,5 +1,166 @@
 [
  {
+  "title": "Large Language Models Struggle to Learn Long-Tail Knowledge",
+  "url": "https://arxiv.org/abs/2211.08411",
+  "section": "Probe 1B foundation papers",
+  "details": "2023 · 🟢 ICML 2023 · Nikhil Kandpal, Haikang Deng, Adam Roberts, Eric Wallace, and Colin Raffel. Co-occurrence counting, base-10 log frequency bins, and scaling across model sizes. Read Sections 2 to 3 and Table 1. · Core method for Probe 1B, tracked in issue `#758`.",
+  "id": "u3898f93bbc"
+ },
+ {
+  "title": "Infini-gram: Scaling Unbounded n-gram Language Models to a Trillion Tokens",
+  "url": "https://arxiv.org/abs/2401.17377",
+  "section": "Probe 1B foundation papers",
+  "details": "2024 · 🟢 COLM 2024 · Jiacheng Liu, Sewon Min, Luke Zettlemoyer, Yejin Choi, and Hannaneh Hajishirzi. Suffix-array engine for exact n-gram and conjunctive co-occurrence queries across trillion-token corpora. Read Sections 2 to 4. · Promoted from `#436` in To sort on 2026-12-17; tracked in issue `#758`.",
+  "id": "u94033f322a"
+ },
+ {
+  "title": "Language Models are Few-Shot Learners",
+  "url": "https://arxiv.org/abs/2005.14165",
+  "section": "Probe 1B foundation papers",
+  "details": "2020 · 🟢 NeurIPS 2020 · Tom Brown and coauthors. Four-shot base-model prompting and multiple-choice log-probability scoring with byte-length normalization. Read Section 3. · Scoring protocol for Probe 1B, tracked in issue `#758`.",
+  "id": "uc137121c2a"
+ },
+ {
+  "title": "Surface Form Competition: Why the Highest Probability Answer Isn't Always Right",
+  "url": "https://arxiv.org/abs/2104.08315",
+  "section": "Probe 1B foundation papers",
+  "details": "2021 · 🟢 EMNLP 2021 · Ari Holtzman, Peter West, Vered Shwartz, Yejin Choi, and Luke Zettlemoyer. Domain-conditional pointwise mutual information scoring `pmi_mc_acc`. Read Sections 2 to 4. · Calibration metric for Probe 1B, tracked in issue `#758`.",
+  "id": "uae5f1ef125"
+ },
+ {
+  "title": "Pythia: A Suite for Analyzing Large Language Models Across Training and Scaling",
+  "url": "https://arxiv.org/abs/2304.01373",
+  "section": "Probe 1B foundation papers",
+  "details": "2023 · 🟢 ICML 2023 · Stella Biderman and coauthors. Plotting checkpoint learning curves against cumulative training tokens instead of step count. Read Sections 2.4 and 3.3. · Checkpoint trajectory axis for Probe 1B, tracked in issue `#758`.",
+  "id": "u4b4cfc11a3"
+ },
+ {
+  "title": "Predictable Confabulations: Factual Recall by LLMs Scales with Model Size and Topic Frequency",
+  "url": "https://arxiv.org/abs/2605.18732",
+  "section": "Probe 1B foundation papers",
+  "details": "2026 · 🟢 arXiv preprint · Matthew L. Smith and coauthors. Fits one S-shaped curve to recall from model size and topic frequency, using existing models only. Read Sections 3.3, 4.6, 5.3 and 7. · Added 2026-12-18. Curve to fit on the Probe 1B sweep in issue `#525`. The authors could not see any model's training corpus; OLMo's can be counted.",
+  "id": "u1ec8669e98"
+ },
+ {
+  "title": "Memory vs. Context? Influential Factors of Factual Recall in Language Models",
+  "url": "https://arxiv.org/abs/2609.24238",
+  "section": "Probe 1B foundation papers",
+  "details": "2026 · 🟢 BlackboxNLP (EMNLP 2026 workshop), Reproducibility Challenge · Guilhem Fouilhé, Nicholas Asher, and Philippe Muller. Tests 31 existing models on prompts that contradict a known fact. Read Sections 4 and 5 and Appendix K. · Added 2026-12-18. Warning for Probe 1B's single prompt wording: the question template alone moved reliance on memorized answers by up to 95 points.",
+  "id": "u51f43c11f8"
+ },
+ {
+  "title": "PolyPythias: Stability and Outliers across Fifty Language Model Pre-Training Runs",
+  "url": "https://arxiv.org/abs/2503.09543",
+  "section": "Probe 1B foundation papers",
+  "details": "2025 · 🟢 ICLR 2025 · Oskar van der Wal and coauthors. Releases 9 extra training runs per Pythia size to measure differences between random seeds. Read Sections 3 and 5. · Added 2026-12-18. Background on seed noise for Probe 1B, which has one training run per model size.",
+  "id": "ua575780130"
+ },
+ {
+  "title": "Three reasons context compaction cannot replace continual learning",
+  "url": "https://x.com/lateinteraction/status/2131756380302266524",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u5829907fc5"
+ },
+ {
+  "title": "DuckIR brings fast filtered vector search to DuckDB",
+  "url": "https://x.com/peterabcz/status/2131451044198494704",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u68ecd39c82"
+ },
+ {
+  "title": "How OpenAI builds and iterates on model evaluations",
+  "url": "https://x.com/sahkho/status/2131060501841113418",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u470b802ce8"
+ },
+ {
+  "title": "Clash Royale Bench pits 8 decision models against each other",
+  "url": "https://x.com/DevvMandal/status/2131087077173580018",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "ue3ae9a7e2d"
+ },
+ {
+  "title": "GEPA: rollouts, not FLOPs, are the scarce resource",
+  "url": "https://x.com/LakshyAAAgrawal/status/2130803630525878279",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u6f441ad77b"
+ },
+ {
+  "title": "Rules of prompting for reinforcement learning",
+  "url": "https://x.com/omouamoua/status/2091821242395271430",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u8fdca2111e"
+ },
+ {
+  "title": "FlashRetrieve searches 100M+ documents in 56 microseconds",
+  "url": "https://x.com/macavaney/status/2130998336874316057",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "ud7e12cac1c"
+ },
+ {
+  "title": "Auto-evolved kits make agents good at domain tasks",
+  "url": "https://x.com/the_legitamit/status/2130763617368961126",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u3aa7195ae9"
+ },
+ {
+  "title": "Evals built from looking at data work, says Hamel",
+  "url": "https://x.com/HamelHusain/status/2131065165756166563",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u0511c61411"
+ },
+ {
+  "title": "Unified Continuous Diffusion vs AR and discrete diffus",
+  "url": "https://x.com/qkrwlgh0314/status/2130220647980949718",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u5ba5d5d16d"
+ },
+ {
+  "title": "Clairo: superhuman Catan AI trained from scratch on on",
+  "url": "https://x.com/JohnHo/status/2130359314623983946",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "ufa9215305e"
+ },
+ {
+  "title": "Blog recommendation for getting deep into LLM optimiza",
+  "url": "https://x.com/itsnamgyu/status/2130072231011344743",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "uc4b5b7580d"
+ },
+ {
+  "title": "CFGRL: RL via Classifier-Free Guidance",
+  "url": "https://x.com/seohong_park/status/2130079346497102108",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "udbc0d49a77"
+ },
+ {
+  "title": "TUBE: True Perplexity for Discrete Diffusion",
+  "url": "https://x.com/BayesianArseny/status/2130347762348904678",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u40c2a04fcb"
+ },
+ {
+  "title": "Steering Discrete Diffusion (NeurIPS 2026)",
+  "url": "https://x.com/r_de_santi/status/2130453189212377390",
+  "section": "To sort",
+  "details": "Saved link",
+  "id": "u90eb161804"
+ },
+ {
   "title": "Active Flow Matching (NeurIPS 2026 poster)",
   "url": "https://arxiv.org/abs/2603.00877",
   "section": "To sort",
@@ -12,13 +173,6 @@
   "section": "To sort",
   "details": "Saved link",
   "id": "u80d4fb2527"
- },
- {
-  "title": "DireSMC — generating rare events on the fly (NeurIPS STODY oral)",
-  "url": "https://x.com/asubedi01/status/2129371087578542528",
-  "section": "To sort",
-  "details": "Saved link",
-  "id": "ua87f32854c"
  },
  {
   "title": "Teaching LLMs to Search — Patrick Jiang UIUC talk (Xinya Du)",
@@ -229,13 +383,6 @@
   "section": "To sort",
   "details": "Saved link",
   "id": "u1d9e17b15c"
- },
- {
-  "title": "Infini-gram: Scaling Unbounded n-gram Language Models to a Trillion Tokens",
-  "url": "https://arxiv.org/abs/2401.17377",
-  "section": "To sort",
-  "details": "2024 · 🟢 COLM 2024 · Liu et al. (AI2/UW) — suffix-array engine for exact n-gram and co-occurrence queries across multi-trillion-token corpora (Dolma, Pile, RedPajama).",
-  "id": "u94033f322a"
  },
  {
   "title": "OLMoTrace: Tracing Language Model Outputs Back to Trillions of Training Tokens",
@@ -476,6 +623,13 @@
   "id": "u2f51b17101"
  },
  {
+  "title": "Chanhyuk Lee's thread on Lafa, an 8B flow language model",
+  "url": "https://x.com/chandavidlee/status/2112946669461627039",
+  "section": "To sort",
+  "details": "",
+  "id": "u0f3e1bb058"
+ },
+ {
   "title": "Essentials of Metaheuristics",
   "url": "https://people.cs.gmu.edu/~sean/book/metaheuristics/Essentials.pdf",
   "section": "Textbooks and foundations",
@@ -488,6 +642,13 @@
   "section": "Textbooks and foundations",
   "details": "A. E. Eiben and J. E. Smith. Second edition, 2015. · Purchase or institutional library access. · After Luke: chapter 3, then chapters 4 and 5. Keep chapters 10, 13, and 11 for local search, legality, and noisy evaluation when needed. · [[Introduction to Evolutionary Computing - reading guide]]",
   "id": "uf5002677ff"
+ },
+ {
+  "title": "Planning Algorithms: Low-discrepancy sampling methods",
+  "url": "https://lavalle.pl/planning/node210.html",
+  "section": "Textbooks and foundations",
+  "details": "Steven M. LaValle. · Free online.",
+  "id": "ufc8fd3f422"
  },
  {
   "title": "Deep Learning, chapter 5: Machine Learning Basics",
@@ -546,18 +707,18 @@
   "id": "u2e22216e9c"
  },
  {
-  "title": "PokéChamp: An Expert-level Minimax Language Agent",
-  "url": "https://arxiv.org/abs/2503.04094",
+  "title": "PokéChamp an Expert-level Minimax Language Agent",
+  "url": "wikilink:PokéChamp an Expert-level Minimax Language Agent",
   "section": "Battle agents",
-  "details": "2025 · 17",
-  "id": "ucd7f542f52"
+  "details": "2025 · 17 · 🟢 ICML 2025 spotlight poster · Karten, Nguyen, Jin — LLM-augmented minimax tree search (action sampling, opponent modeling, value estimation); Gen 9 OU singles in paper, MIT repo adds VGC doubles player (`llm_vgc_player.py`) and multi-provider backends. · [arXiv 2503.04094](https://arxiv.org/abs/2503.04094) · [OpenReview](https://openreview.net/forum?id=SnZ7SKykHh) · [Code](https://github.com/sethkarten/pokechamp) · [Dataset](https://huggingface.co/datasets/milkkarten/pokechamp)",
+  "id": "u77f2132c23"
  },
  {
-  "title": "PokéLLMon: A Human-Parity Agent for Pokémon Battles with Large Language Models",
-  "url": "https://arxiv.org/abs/2402.01118",
+  "title": "PokeLLMon A Human-Parity Agent for Pokemon Battles with Large Language Models",
+  "url": "wikilink:PokeLLMon A Human-Parity Agent for Pokemon Battles with Large Language Models",
   "section": "Battle agents",
-  "details": "2024 · 26",
-  "id": "u409247045b"
+  "details": "2026 · 26 · 🟢 preprint / 🔒 ACM Transactions on Internet Technology (TOIT) 2026, Vol. 26 No. 1 (retitled *PokéLLMon: A Grounding and Reasoning Benchmark for Large Language Models in Pokémon Battles*; ICLR 2025 withdrawn) · Hu et al. — in-context RL, knowledge-augmented generation, consistent action generation; `gen8randombattle` singles. · [arXiv 2402.01118](https://arxiv.org/abs/2402.01118) · [OpenReview](https://openreview.net/forum?id=nGBJpY4rIJ) · 🔒 [DOI](https://doi.org/10.1145/3771095) · [Code](https://github.com/git-disl/PokeLLMon)",
+  "id": "u3efae89c65"
  },
  {
   "title": "VGC-Bench Towards Mastering Diverse Team Strategies in Competitive Pokémon",
@@ -789,6 +950,34 @@
   "section": "Generative optimization and learned representations",
   "details": "2026 · 🟢 NeurIPS 2026 (poster) - Annealed sequential Monte Carlo over completed sequences steers frozen masked discrete-diffusion and autoregressive DNA generators toward high-reward designs at test time.",
   "id": "uac0bfd4268"
+ },
+ {
+  "title": "On the Design Space of Discrete Diffusion Online Adaptation for Molecular Optimization",
+  "url": "https://arxiv.org/abs/2607.02834",
+  "section": "Generative optimization and learned representations",
+  "details": "2026 · 0 · 🟢 NeurIPS 2026 (poster) · [OpenReview](https://openreview.net/forum?id=4utR9RrMnf) · Chen et al. — Restored from Rejected readings (2026-12-08) for inference-time Thompson-sampling acquisition, surrogate screening vs. Tweedie shortcuts (Appendix D.2), and validity control.",
+  "id": "u914d4a4f6f"
+ },
+ {
+  "title": "Acquisition Function-Guided Generation for Bayesian Optimization over Discrete Spaces",
+  "url": "https://arxiv.org/abs/2610.22763",
+  "section": "Generative optimization and learned representations",
+  "details": "2026 · 🟢 arXiv preprint, no venue listed (Oct 2026) · Ancilli, Wedenig, Moss & Peharz — AFGG; tilts a pretrained categorical diffusion (CDCD) or autoregressive flow (SeqFlow) by a data-space surrogate's acquisition function via a Gaussian diffusion bridge.",
+  "id": "uad6807e3e2"
+ },
+ {
+  "title": "High-Dimensional Black-Box Optimization via Guidance Sampling of Diffusion Models",
+  "url": "https://arxiv.org/abs/2611.22965",
+  "section": "Generative optimization and learned representations",
+  "details": "2026 · 🟢 arXiv preprint, no venue listed (Nov 2026) · Hu, Sonker, Butt, Chen, Kolemen & Schneider — BReaD; Upper Confidence Bound (UCB) and reward-directed Gaussian Process guidance via ForwardUniversalGuidance for continuous black-box diffusion optimization.",
+  "id": "ub022d90c46"
+ },
+ {
+  "title": "Thompson Sampling using Prior-fitted Diffusion Transformers",
+  "url": "https://arxiv.org/abs/2611.14656",
+  "section": "Generative optimization and learned representations",
+  "details": "2026 · 🟢 NeurIPS 2026 (poster) · [NeurIPS page](https://neurips.cc/virtual/2026/poster/150531) · [Project page](https://papers.avt.im/pfn-thompson-sampling/) · [X post](https://x.com/avt_im/status/2134012049747521598) · Park, Zhu, Jain, Chou & Terenin — diffusion transformers pretrained on sampled functions do Thompson sampling in context at inference time, with non-Gaussian priors; continuous global optimization only, no categorical search space.",
+  "id": "u704b334c92"
  },
  {
   "title": "Trust-Region Noise Search for Black-Box Alignment of Diffusion and Flow Models",
@@ -1134,6 +1323,27 @@
   "id": "u2ddfb87d32"
  },
  {
+  "title": "Representation-Space MMD for Diffusion Language Models",
+  "url": "https://arxiv.org/abs/2610.06648",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 arXiv preprint · Drobyshevskiy et al. (Yandex Research) — post-trains discrete and continuous diffusion language models by matching feature distributions with Maximum Mean Discrepancy. · [code](https://github.com/yandex-research/mmd-dlm) · [X thread](https://x.com/free001style/status/2107464231042138343)",
+  "id": "ua08c5ca079"
+ },
+ {
+  "title": "SoloSpec turns any LLM into its own diffusion drafter",
+  "url": "https://x.com/PavloMolchanov/status/2132752843060720071",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 X paper thread by @PavloMolchanov (NVIDIA) — single LoRA turns a frozen LLM into a block diffusion drafter verified by the base model (up to 3.7x lossless speedup, no extra KV)",
+  "id": "u53cbb6238a"
+ },
+ {
+  "title": "Optimal diffusion training schedules concentrate on select noise levels",
+  "url": "https://x.com/LucaAmb/status/2130999730922721607",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 X paper thread by @LucaAmb — optimal diffusion training schedule concentrates on select noise levels",
+  "id": "ufdc461312c"
+ },
+ {
   "title": "Masked Diffusion Language Models with Frequency-Informed Training",
   "url": "https://aclanthology.org/2025.babylm-main.38/",
   "section": "Discrete diffusion foundations",
@@ -1174,6 +1384,41 @@
   "section": "Discrete diffusion foundations",
   "details": "2026 · 🟢 NeurIPS 2026 (poster) - Quokka: scaling laws for diffusion language models in compute- and data-constrained regimes, plus guidance on masking, schedules, objectives and regularization.",
   "id": "u54f33232f2"
+ },
+ {
+  "title": "Beyond the Words: A Continuous View of Language Generation",
+  "url": "https://continuous-lm.github.io/blog/",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 blog, Sophia Tang, Chanhyuk Lee, Floor Eijkelboom, Jinwoo Kim",
+  "id": "u6ed52c2334"
+ },
+ {
+  "title": "Demystifying Variational Diffusion Models",
+  "url": "https://arxiv.org/abs/2401.06281",
+  "section": "Discrete diffusion foundations",
+  "details": "2024 · 🟢 arXiv preprint · Ribeiro & Glocker",
+  "id": "u39bd71479f"
+ },
+ {
+  "title": "Variational Diffusion Models",
+  "url": "https://arxiv.org/abs/2107.00630",
+  "section": "Discrete diffusion foundations",
+  "details": "2021 · 1,694 · 🟢 NeurIPS 2021 · [code](https://github.com/google-research/vdm)",
+  "id": "u3b07975ec2"
+ },
+ {
+  "title": "Variational Diffusion Models, paper notes in Korean",
+  "url": "https://letter-night.tistory.com/598",
+  "section": "Discrete diffusion foundations",
+  "details": "2025 · 🟢 blog, letter-night (in Korean)",
+  "id": "uaf0b911d5d"
+ },
+ {
+  "title": "Diffusion and large vision models, from forward process to few-step samplers",
+  "url": "https://www.stanleyjacob.dev/classes/diffusion-and-large-vision-models",
+  "section": "Discrete diffusion foundations",
+  "details": "🟢 course notes, Stanley Jacob",
+  "id": "u5b4a6205ca"
  },
  {
   "title": "Continuous diffusion language models",
@@ -1328,6 +1573,13 @@
   "section": "Discrete diffusion foundations",
   "details": "2025 · 🟢 arXiv preprint · Ettin encoder/decoder scaling suite (`17M` to `1B`, ModernBERT architecture, 2T open tokens, 30% → 15% decay masking).",
   "id": "u04e55e9fe4"
+ },
+ {
+  "title": "Learning Hierarchical Forward Processes For Discrete Diffusion Language Models",
+  "url": "https://openreview.net/forum?id=kYO08R5mas",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 NeurIPS 2026 · Jeong, Choi, Park & Park — Learnable Hierarchical Diffusion Language Model (LHDLM): learns a soft column-stochastic token-cluster hierarchy for the forward process while preserving a tractable continuous-time Markov chain with block-conditional transitions and a closed-form continuous-time evidence lower bound (ELBO), regularized against degenerate cluster maps via an information-retention penalty. · [Papers with Code](https://paperswithcode.co/paper/124140) · Added 2026-12-09",
+  "id": "u5be074bd74"
  },
  {
   "title": "Improving Diffusion Language Model Decoding through Joint Search in Generation Order and Token Space",
@@ -1498,6 +1750,13 @@
   "id": "ubd82646375"
  },
  {
+  "title": "DiffusionGemma Technical Report",
+  "url": "https://www.semanticscholar.org/paper/9182172c0f61c4b913dca883de0b5195a4891ef2",
+  "section": "Sampling order, remasking and diversity",
+  "details": "2026 · arXiv technical report. The DiffusionGemma team fine-tunes Gemma 4 for discrete diffusion. The model refines 256-token blocks in parallel and uses reinforcement learning and sampler distillation. · [arXiv](https://arxiv.org/abs/2608.00146)",
+  "id": "u7abefe9569"
+ },
+ {
   "title": "A Visual Guide to DiffusionGemma",
   "url": "https://newsletter.maartengrootendorst.com/p/a-visual-guide-to-diffusiongemma",
   "section": "Sampling order, remasking and diversity",
@@ -1566,6 +1825,20 @@
   "section": "Sampling order, remasking and diversity",
   "details": "2025 · 🟢 arXiv preprint",
   "id": "u7979d5be9a"
+ },
+ {
+  "title": "Train for the Worst, Plan for the Best: Understanding Token Ordering in Masked Diffusions",
+  "url": "https://arxiv.org/abs/2502.06768",
+  "section": "Sampling order, remasking and diversity",
+  "details": "2025 · 🟢 ICML 2025 · Kim, Shah, Kontonis, Kakade & Chen — proves why top-1 confidence ordering fails on global constraints and shows top-2 probability margin unmasking lifts masked-diffusion Sudoku accuracy from <7% to ~90%. · Added 2026-12-08 (confidence-order vs. margin unmasking)",
+  "id": "uffc715cd81"
+ },
+ {
+  "title": "Multi-Hop Attention Graph Sampling for Masked Diffusion LLMs",
+  "url": "https://arxiv.org/abs/2612.06029",
+  "section": "Sampling order, remasking and diversity",
+  "details": "2026 · 🟢 arXiv preprint · Mendelman et al. — GRID (Graph Resistance Independent Decoding): training-free parallel decoding for masked diffusion LLMs using effective resistance on the masked-token self-attention graph to capture multi-hop token dependencies; introduces Dep-Bench and reports up to 2x step speedup on ParallelBench and 3–10x over top-1 decoding. · Added 2026-12-09",
+  "id": "u470c9a0531"
  },
  {
   "title": "NonMBB: Rethinking Synchronous Denoising for Bundle Construction",
@@ -1827,6 +2100,13 @@
   "id": "uf5d973d96d"
  },
  {
+  "title": "Tempered Guided Diffusion",
+  "url": "https://www.semanticscholar.org/paper/8d1ada7b4fe121f1f2f46b6d90c781ec533e11e3",
+  "section": "Guidance methods",
+  "details": "2026 · NeurIPS 2026. Makris, Fearnhead, and Nemeth use annealed sequential Monte Carlo for training-free conditional diffusion. The accelerated variant explores several trajectories early, then continues with one. · Evaluated on continuous inverse problems, including image reconstruction. [arXiv](https://arxiv.org/abs/2605.03712)",
+  "id": "u5d35041f6f"
+ },
+ {
   "title": "Why Deterministic PRM Guidance Underperforms in Discrete Diffusion Reasoning",
   "url": "https://openreview.net/forum?id=xogwvIhOYH",
   "section": "Guidance analysis and correction",
@@ -1837,7 +2117,7 @@
   "title": "What Exactly Does Guidance Do in Masked Discrete Diffusion Models",
   "url": "https://api.semanticscholar.org/arXiv:2506.10971",
   "section": "Guidance analysis and correction",
-  "details": "2025 · 8 · 🟢 arXiv preprint, no venue listed",
+  "details": "2025 · 8 · 🟢 ICLR 2026 · He, Rojas & Tao — exact 1D/2D guided masked CTMC solutions proving double-exponential mode extinction of overlapping/shared modes · [arXiv 2506.10971](https://arxiv.org/abs/2506.10971)",
   "id": "u25eb0654f9"
  },
  {
@@ -1848,11 +2128,32 @@
   "id": "u2bf9eebe54"
  },
  {
+  "title": "Steering Diffusion Models to Rare Events with Sequential Monte Carlo",
+  "url": "https://arxiv.org/abs/2610.08652",
+  "section": "Guidance analysis and correction",
+  "details": "2026 · NeurIPS 2026 STODY workshop (oral, per the [author's post](https://x.com/asubedi01/status/2129371087578542528)) · Subedi, Reichelt, Williams, Stier, Teh & Syed (Oxford, UBC) — DireSMC steers a weighted particle population toward a rare event through an analytical relaxation of the event set, returning both samples and a calibrated estimate of the event's probability; 9× to 1413× faster than Monte Carlo at rarities 10⁻³ to 10⁻⁵ on a climate emulator.",
+  "id": "ud32d627677"
+ },
+ {
   "title": "Improving Classifier-Free Guidance in Masked Diffusion: Low-Dim Theoretical Insights with High-Dim Impact",
   "url": "https://www.alphaxiv.org/abs/2507.08965",
   "section": "Guidance analysis and correction",
   "details": "2025 · 🟢 ICLR 2026",
   "id": "u8052469745"
+ },
+ {
+  "title": "Stage-wise Dynamics of Classifier-Free Guidance in Diffusion Models",
+  "url": "https://arxiv.org/abs/2509.22007",
+  "section": "Guidance analysis and correction",
+  "details": "2025 · 🟢 ICLR 2026 · Jin, Shi & Gu — proves multimodal CFG unfolds in three stages (Direction Shift → Mode Separation → Concentration), where early bias kills weaker modes, and introduces time-varying CFG schedules. · Added 2026-12-08 (early CFG lock-in reading batch)",
+  "id": "u2bf0810e35"
+ },
+ {
+  "title": "Commitment Before Realization: When Classifier-Free Guidance Becomes Unnecessary in Masked Diffusion Language Models",
+  "url": "https://arxiv.org/abs/2608.08082",
+  "section": "Guidance analysis and correction",
+  "details": "2026 · 🟢 arXiv preprint (Aug 2026) · Zhou, Wang & Van de Cruys — committor martingale analysis showing CFG stops helping past a commitment horizon while many tokens remain masked. · Added 2026-12-08 (early CFG lock-in reading batch)",
+  "id": "u039e283350"
  },
  {
   "title": "What does guidance do? A fine-grained analysis in a simple setting",
@@ -2049,6 +2350,13 @@
   "section": "Diversity measurement and diversity-preserving fine-tuning",
   "details": "Saved link",
   "id": "u0ad0bcb3df"
+ },
+ {
+  "title": "BlitzRank++ turns decision models into zero-finetune rerankers",
+  "url": "https://x.com/Sahel_Sharify/status/2132920804459335961",
+  "section": "Learning objectives for team selection",
+  "details": "2026 · 🟢 Practical guide by @Sahel_Sharify — zero-finetune reranking with decision models across 12 models, 24 datasets, and 3,381 queries",
+  "id": "uf5109c69e8"
  },
  {
   "title": "Decision-Focused Learning: Through the Lens of Learning to Rank",
@@ -2534,6 +2842,20 @@
   "id": "uc9f8162868"
  },
  {
+  "title": "Convex Dominance sequence-length schedule sets modded-nanogpt records",
+  "url": "https://x.com/eriastin/status/2133280539172094408",
+  "section": "Batch size and parallel training",
+  "details": "2026 · 🟢 X thread by @eriastin — modifying only the sequence-length schedule sets GPT-2 Small speedrun records (1,194 to 1,175 steps, -2.05%)",
+  "id": "u4a786bacbc"
+ },
+ {
+  "title": "End-to-end scaling laws: smaller models win after SFT and RL",
+  "url": "https://sadhikamalladi.github.io/blog/2026/12/16/end-to-end-scaling/",
+  "section": "Batch size and parallel training",
+  "details": "2026 · 🟢 X paper thread by @SadhikaMalladi (`2133356418275414326`) — smaller models trained on more tokens beat 2–3x larger models after SFT and RL (998M beats 3.4B by 7.9 points on p@1)",
+  "id": "ue8b6b8559c"
+ },
+ {
   "title": "Batch size-invariance for policy optimization",
   "url": "https://api.semanticscholar.org/arXiv:2110.00641",
   "section": "Batch size and parallel training",
@@ -2926,6 +3248,20 @@
   "id": "u98b60a9dac"
  },
  {
+  "title": "Type Checking in Agentic Workflows - Conner Nilsen - PyCon US 2026 Typing Summit",
+  "url": "https://www.youtube.com/watch?v=xNaKm4fTFtw",
+  "section": "Talks and interviews",
+  "details": "2026 · 🟢 talk, PyCon US 2026 Typing Summit (Meta / Pyrefly)",
+  "id": "u46fc537bc5"
+ },
+ {
+  "title": "Increasing types in a large codebase with Pyrefly and AI tooling - Maggie Moss (PyBay 2025)",
+  "url": "https://www.youtube.com/watch?v=4GotlL94kTA",
+  "section": "Talks and interviews",
+  "details": "2025 · 🟢 talk, PyBay 2025",
+  "id": "ud40ae75a3a"
+ },
+ {
   "title": "Tracer bullets + working backwards: simple framework for solving problems - Caitlin Hudon",
   "url": "https://www.youtube.com/watch?v=vNZY0zhg3Do",
   "section": "Talks and interviews",
@@ -2994,6 +3330,20 @@
   "section": "Reflecting on your own work",
   "details": "Saved link",
   "id": "ua1cc154aaf"
+ },
+ {
+  "title": "Autorubric 1.8.1 adds Gemini Decision 2 grading support",
+  "url": "https://x.com/deliprao/status/2133283126071759017",
+  "section": "Working with agents",
+  "details": "2026 · 🟢 Release & blog by @deliprao — Autorubric 1.8.1 adds Gemini Decision 2 support with Decision 1 vs. 2 differences and caveats",
+  "id": "ud000fd4873"
+ },
+ {
+  "title": "Multi-agent orchestration keeps LLMs exploring past 1M tokens",
+  "url": "https://x.com/ianwu97/status/2131115726186668342",
+  "section": "Working with agents",
+  "details": "2026 · 🟢 X paper thread by @ianwu97 — training for multi-agent orchestration to keep LLMs exploring new ideas past a million test-time tokens",
+  "id": "u78b910e3e3"
  },
  {
   "title": "From QA to /autoqa",
@@ -3178,6 +3528,34 @@
   "id": "u12a6186ce3"
  },
  {
+  "title": "ROOTS organizes ICLR 2027 papers into one review tree",
+  "url": "https://x.com/Haw_Shiuan/status/2133662456249790487",
+  "section": "Academic research and writing",
+  "details": "@Haw_Shiuan · A browsable tree of ICLR 2027 submissions, for finding related work by topic.",
+  "id": "udb114d82d8"
+ },
+ {
+  "title": "Training LLMs to guide research by studying AI papers",
+  "url": "https://x.com/QuYuxiao/status/2132551240517357639",
+  "section": "Academic research and writing",
+  "details": "Yuxiao Qu (@QuYuxiao) · Paper on training LLMs to guide architecture, objective, and experiment choices by studying existing AI research papers.",
+  "id": "u7895ef1cbe"
+ },
+ {
+  "title": "Princeton AI/ML paper writing-guide and figure-guide Markdown docs",
+  "url": "https://x.com/liuzhuang1234/status/2133331389726736708",
+  "section": "Academic research and writing",
+  "details": "Zhuang Liu (@liuzhuang1234) · Two Markdown guides (`zlab-princeton-internal/writing-guide` and `figure-guide`) distilling 10 years of ML paper writing.",
+  "id": "u79352d4f0b"
+ },
+ {
+  "title": "PaperDraw open-source AI harness for research paper figures",
+  "url": "https://x.com/xzx_34/status/2133340668517093387",
+  "section": "Academic research and writing",
+  "details": "Zixiang Xu (@xzx_34) · Open-source AI harness (`github.com/xzx34/PaperDraw`) for ICML-style paper figures and tables.",
+  "id": "u3c8f5ff54b"
+ },
+ {
   "title": "Linking paper, concept and project notes",
   "url": "https://www.emilevankrieken.com/blog/2025/academic-obsidian/",
   "section": "Academic research and writing",
@@ -3281,6 +3659,13 @@
   "section": "Project management",
   "details": "",
   "id": "ub88287de56"
+ },
+ {
+  "title": "ArtRL agentic RL rewrites its training tasks online",
+  "url": "https://x.com/YichuanM/status/2132917764667138186",
+  "section": "Fine-tuning and reward objectives",
+  "details": "2026 · 🟢 X paper thread by @YichuanM — online task rewriting in pure RL lifts Qwen3.5-9B from 22.2% to 40.2% on Terminal-Bench 2.1",
+  "id": "u87f1f2a904"
  },
  {
   "title": "GDSD: Reinforcement Learning as Guided Denoiser Self-Distillation for Diffusion Language Models",
@@ -3829,13 +4214,6 @@
   "id": "u1148f6cc1a"
  },
  {
-  "title": "On the Design Space of Discrete Diffusion Online Adaptation for Molecular Optimization",
-  "url": "https://arxiv.org/abs/2607.02834",
-  "section": "Rejected readings",
-  "details": "2026 · 0 · NeurIPS 2026 (poster; previously arXiv preprint, no venue listed) · [OpenReview](https://openreview.net/forum?id=4utR9RrMnf). Rejected 2026-09-02 with the molecular-optimization family.",
-  "id": "u914d4a4f6f"
- },
- {
   "title": "On failure modes in molecule generation and optimization",
   "url": "https://epub.jku.at/obvulioa/download/pdf/5687408?originalFilename=true",
   "section": "Rejected readings",
@@ -3960,13 +4338,6 @@
   "section": "Sources and reading notes",
   "details": "2 MED additions; see the screening note for the assessment.",
   "id": "u7ef10f28e2"
- },
- {
-  "title": "_Workshops index",
-  "url": "wikilink:_Workshops index",
-  "section": "Sources and reading notes",
-  "details": "",
-  "id": "ud8667e9fd9"
  },
  {
   "title": "VGC AI Competition (IEEE CoG)",

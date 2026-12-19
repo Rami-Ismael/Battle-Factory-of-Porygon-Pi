@@ -11,14 +11,6 @@
   "text": "We present a metagame analysis of the competitive Pokemon Trading Card Game, machine-checked in Lean 4 over real tournament data. The headline game-theoretic results, including Nash equilibrium, replicator dynamics, and the matrix-level type-bridge computation, rely on native_decide, which trusts Lean's compiler rather than its kernel; the trust boundary is made explicit. The artifact spans approximately 31,900 lines, 87 files, and 2,627 theorems, of which roughly 200 directly verify empirical claims, with no sorry, admit, or custom axioms. Analyzing Trainer Hill data from January to February 2026 for events with at least 50 players, over 14 archetypes and their full pairwise matchup matrix, we prove a popularity paradox: the most played deck, Dragapult, with 15.5% metagame share, has only 46.7% expected win rate, while Grimmsnarl, with 5.1% share, achieves 52.7%. A machine-checked Nash ",
   "source": "arxiv abstract"
  },
- "ucd7f542f52": {
-  "text": "We introduce PokéChamp, a minimax agent powered by Large Language Models (LLMs) for Pokémon battles. Built on a general framework for two-player competitive games, PokéChamp leverages the generalist capabilities of LLMs to enhance minimax tree search. Specifically, LLMs replace three key modules: (1) player action sampling, (2) opponent modeling, and (3) value function estimation, enabling the agent to effectively utilize gameplay history and human knowledge to reduce the search space and address partial observability. Notably, our framework requires no additional LLM training. We evaluate PokéChamp in the popular Gen 9 OU format. When powered by GPT-4o, it achieves a win rate of 76% against the best existing LLM-based bot and 84% against the strongest rule-based bot, demonstrating its superior performance. Even with an open-source 8-billion-parameter Llama 3.1 model, PokéChamp consisten",
-  "source": "arxiv abstract"
- },
- "u409247045b": {
-  "text": "We introduce PokeLLMon, the first LLM-embodied agent that achieves human-parity performance in tactical battle games, as demonstrated in Pokemon battles. The design of PokeLLMon incorporates three key strategies: (i) In-context reinforcement learning that instantly consumes text-based feedback derived from battles to iteratively refine the policy; (ii) Knowledge-augmented generation that retrieves external knowledge to counteract hallucination and enables the agent to act timely and properly; (iii) Consistent action generation to mitigate the panic switching phenomenon when the agent faces a powerful opponent and wants to elude the battle. We show that online battles against human demonstrates PokeLLMon's human-like battle strategies and just-in-time decision making, achieving 49% of win rate in the Ladder competitions and 56% of win rate in the invited battles. Our implementation and pl",
-  "source": "arxiv abstract"
- },
  "ud5a7b970a1": {
   "text": "We present the PokeAgent Challenge, a large-scale benchmark for decision-making research built on Pokemon's multi-agent battle system and expansive role-playing game (RPG) environment. Partial observability, game-theoretic reasoning, and long-horizon planning remain open problems for frontier AI, yet few benchmarks stress all three simultaneously under realistic conditions. PokeAgent targets these limitations at scale through two complementary tracks: our Battling Track, which calls for strategic reasoning and generalization under partial observability in competitive Pokemon battles, and our Speedrunning Track, which requires long-horizon planning and sequential decision-making in the Pokemon RPG. Our Battling Track supplies a dataset of 20M+ battle trajectories alongside a suite of heuristic, RL, and LLM-based baselines capable of high-level competitive play. Our Speedrunning Track prov",
   "source": "semantic scholar"
@@ -1379,10 +1371,6 @@
   "text": "EIML 2026 — corrected reading-list decision Two MED readings added; no HIGH readings. Reassessment on 2026-09-06 separated “worth learning from” from “ready to implement.” The first pass was too restrictive: it demanded a present implementation need even where a paper offered a distinct lesson for an existing project strand. Current totals are 2 MED, 57 skipped, 20 insufficiently verified . Papers 25 and 62 are promoted; other decisions remain unchanged. | Paper | Why read it | Scope of the recommendation | | --- | --- | --- | | 25 — Space-sampled Value Decay (https://arxiv.org/html/2606.11797v1) | Deliberately reduce stale value estimates under drift. This complements existing plasticity readings about restoring a network's ability to learn; changing self-play opponents already motivate the question. | MED , training-dynamics section. Read §§3–6. DQN/SAC experiments, mixed high-dimensio",
   "source": "page"
  },
- "ud8667e9fd9": {
-  "text": "Each venue has its own note with website, candidate papers, and a relevance verdict. Ranked most → least relevant to \"search the VGC team space for the best counter-team.\" Organised by conference (2026-08-18): each conference is a top-level heading and a folder; the workshops and competitions it hosts sit under it. Where a conference has no note of its own (NeurIPS, RLC) the heading is the folder only. NeurIPS No conference note — NeurIPS itself is a publication venue, not a reading target; the workshops are what matter. | Relevance | Workshop | Why (one line) | | ----------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | | 🟢 High | PokeAgent Challenge (NeurIPS 2025) | The domain itself — competitive Pokémon AI, 20M battle trajectories, baselines | | 🟡 Med-High |",
-  "source": "page"
- },
  "u926308410e": {
   "text": "ToDo - x only keep the section from backlink only sibiling — done: Backlink section now holds only the sibling link - x find releavnt paper from this their wiki https://gitlab.com/DracoStriker/pokemon-vgc-engine/-/wikis/Documentation/Research — done 2026-08-18: all 9 tabulated under \"Every paper on their Research wiki\"; 1 (ToG 2023) is the one that matters most - Go through paper - Deep Team Synthesis: Opponent-Conditioned Latent Space Mapping for the Pokémon VGC AI Competition - Architecting Meta-Game Diversity: Novel Objective Formalizations for the VGC AI Benchmark Every paper on their Research wiki All 9 entries on Documentation/Research (https://gitlab.com/DracoStriker/pokemon-vgc-engine/-/wikis/Documentation/Research), fetched 2026-08-18. Verdicts are quoted from the numbered list below, not re-derived. | | Paper | Venue | Free copy | Relevance | | --- | ---------------------------",
   "source": "page"
@@ -1855,10 +1843,6 @@
   "text": "Contrary to popular belief, SGD does not converge to an SDE as the step size goes to zero. It converges to gradient flow. The interesting part is what happens at the next order. Find out in this new blog post. https://francisbach.com/asymptotic-analyses-of-sgd/",
   "source": "page"
  },
- "ua87f32854c": {
-  "text": "🎲 Generating a one-in-a-million event shouldn’t take millions of samples. ✨ Our new paper introduces DireSMC, which not only generates rare events on the fly but also cheaply estimates their probability. See it in action 👇 🇦🇺 Oral at #NeurIPS STODY workshop 🧵",
-  "source": "page"
- },
  "ud6c44ec474": {
   "text": "[1/5] We hosted Patrick (Pengcheng) Jiang @patpcj (UIUC) for a talk on Teaching Large Language Models to Search: what should a searcher learn through RL, and what should the environment provide (the reward, the context, the bookkeeping)? The recording is now up 🧵 https://www.youtube.com/watch?v=dAWSfuy3l5A",
   "source": "page"
@@ -1920,7 +1904,7 @@
   "source": "page"
  },
  "ub881d0059c": {
-  "text": "",
+  "text": "*If you’re the owner of this website and have questions, reach out to Bluehost. We’re happy to help.",
   "source": "page"
  },
  "ueb30466c8f": {
@@ -2077,7 +2061,7 @@
  },
  "ua4450b2563": {
   "text": "",
-  "source": "page"
+  "source": "unread: URLError"
  },
  "u55380b4d95": {
   "text": "",
@@ -2282,5 +2266,233 @@
  "ucb16553c41": {
   "text": "A 1-billion-parameter diffusion language model for reasoning, trained from scratch on 89B tokens. Rhine AI Lab, University of Basel. Why we built BasilTrillions of tokens is the norm for small models. We trained Basil from scratch on only 89 billion. The best models with one to two billion parameters are autoregressive. They are pre-trained on 2 to 36 trillion tokens and then distilled from much larger teachers[1, 2]. Diffusion language models generate text differently: they start from noise and refine many positions in parallel, using context from both sides[3, 4]. At seven to eight billion parameters they now compete with autoregressive models[5, 6], but they are also trained on trillions of tokens, and pre-training them costs more: scaling-law studies find that masked diffusion models need about 16 times the compute of an autoregressive model to reach the same loss[7, 8], and uniform-",
   "source": "page"
+ },
+ "u3898f93bbc": {
+  "text": "The Internet contains a wealth of knowledge -- from the birthdays of historical figures to tutorials on how to code -- all of which may be learned by language models. However, while certain pieces of information are ubiquitous on the web, others appear extremely rarely. In this paper, we study the relationship between the knowledge memorized by large language models and the information in pre-training datasets scraped from the web. In particular, we show that a language model's ability to answer a fact-based question relates to how many documents associated with that question were seen during pre-training. We identify these relevant documents by entity linking pre-training datasets and counting documents that contain the same entities as a given question-answer pair. Our results demonstrate strong correlational and causal relationships between accuracy and relevant document count for num",
+  "source": "arxiv abstract"
+ },
+ "uc137121c2a": {
+  "text": "Recent work has demonstrated substantial gains on many NLP tasks and benchmarks by pre-training on a large corpus of text followed by fine-tuning on a specific task. While typically task-agnostic in architecture, this method still requires task-specific fine-tuning datasets of thousands or tens of thousands of examples. By contrast, humans can generally perform a new language task from only a few examples or from simple instructions - something which current NLP systems still largely struggle to do. Here we show that scaling up language models greatly improves task-agnostic, few-shot performance, sometimes even reaching competitiveness with prior state-of-the-art fine-tuning approaches. Specifically, we train GPT-3, an autoregressive language model with 175 billion parameters, 10x more than any previous non-sparse language model, and test its performance in the few-shot setting. For all ",
+  "source": "arxiv abstract"
+ },
+ "uae5f1ef125": {
+  "text": "Large language models have shown promising results in zero-shot settings (Brown et al.,2020; Radford et al., 2019). For example, they can perform multiple choice tasks simply by conditioning on a question and selecting the answer with the highest probability. However, ranking by string probability can be problematic due to surface form competition-wherein different surface forms compete for probability mass, even if they represent the same underlying concept, e.g. \"computer\" and \"PC.\" Since probability mass is finite, this lowers the probability of the correct answer, due to competition from other strings that are valid answers (but not one of the multiple choice options). We introduce Domain Conditional Pointwise Mutual Information, an alternative scoring function that directly compensates for surface form competition by simply reweighing each option according to a term that is proporti",
+  "source": "arxiv abstract"
+ },
+ "u4b4cfc11a3": {
+  "text": "How do large language models (LLMs) develop and evolve over the course of training? How do these patterns change as models scale? To answer these questions, we introduce \\textit{Pythia}, a suite of 16 LLMs all trained on public data seen in the exact same order and ranging in size from 70M to 12B parameters. We provide public access to 154 checkpoints for each one of the 16 models, alongside tools to download and reconstruct their exact training dataloaders for further study. We intend \\textit{Pythia} to facilitate research in many areas, and we present several case studies including novel results in memorization, term frequency effects on few-shot performance, and reducing gender bias. We demonstrate that this highly controlled setup can be used to yield novel insights toward LLMs and their training dynamics. Trained models, analysis code, training code, and training data can be found a",
+  "source": "arxiv abstract"
+ },
+ "u5829907fc5": {
+  "text": "why can’t “good compaction” suffice for “continual learning”? 3 reasons: (1) what’s important to preserve (in compaction) depends on what becomes important in the future, (2) a lot of skills needed over time are non-verbal and cumulative, like subtle biases or emergent preferences that only arise from the totality of feedback bits, and (3) a lot of practical intelligence is about expertise, which means the *efficiency* of displaying capabilities. that’s why we train models on python, lean, and blender - we don’t just ask them to discover these tools at inference time (we’d be too busy to wait for that shit) can explain like im 5 why for LLMs: good compaction + a good RL auto QC loop does not equal continual learning",
+  "source": "page"
+ },
+ "u68ecd39c82": {
+  "text": "DuckIR: vector search in DuckDB! Awesome ingest speed, drift resilience, superfast queries, best filtered search. 🔥 🔥 🔥 https://lkuffo.com/duckir-vector-search-duckdb in-browser demo: https://lkuffo.com/duckir-vector-search-duckdb/#try-duckir-in-your-browser CIDR 2027 paper: https://lkuffo.com/duckir-paper.pdf",
+  "source": "page"
+ },
+ "u470b802ce8": {
+  "text": "Here’s a peek into how we do evals at OpenAI and what we've learned along the way 🧵",
+  "source": "page"
+ },
+ "ue3ae9a7e2d": {
+  "text": "Today, we're releasing the most complex and economically valuable benchmark ever made - Clash Royale Bench. We tested 8 decision models against each other on this seemingly simple video game which tests strategy & high stakes decision making. d1.3 Ultra by @liquidai came on top. Full report and findings below.",
+  "source": "page"
+ },
+ "u6f441ad77b": {
+  "text": "In the GEPA paper, we argued that FLOPs are getting cheaper, but rollouts aren't. That feels even truer now. Frontier models are taking real shots at hard scientific problems, but increasingly, the bottleneck is how many attempts they can make. If a problem needs a million experiments and you only have the budget for a thousand (physical constraints, latency, etc.), it stays unsolved. More GPUs won't make a wet-lab assay or a long simulation finish any faster. That's why sample efficiency is the core challenge in AI for discovery. With Reflective Optimizers like GEPA, we can learn directly from rollout feedback and keep diverse ideas that win for different reasons. In our new work on Auto-Evolved Kits, we use reflective optimization to evolve Kits (libraries of domain-specific code) that enable frontier agents to attack domain-specific problems much more efficiently. It addresses 2 key a",
+  "source": "page"
+ },
+ "u8fdca2111e": {
+  "text": "I recently wrote down a few rules of prompting for RL. There's exceptions for each of them, but they are good guidelines so I thought I'd make them public.",
+  "source": "page"
+ },
+ "ud7e12cac1c": {
+  "text": "People keep asking how ⚡FlashRetrieve gets retrieval over 100M+ documents down to 56 µs, so we wrote it up as a blog post with some nice visualizations. Enjoy! https://retrieval.blog/flash-retr/ @maik_froebe @fschlatt1 @antonio_mallia @bennostein @ntonellotto",
+  "source": "page"
+ },
+ "u3aa7195ae9": {
+  "text": "How do we make agents great at domain-specific tasks (e.g. nucleic acid design)? Give them an Auto-Evolved Kit 🧰 Reflective optimization builds kits that enable frontier agents to solve a decade-old RNA inverse folding benchmark and even rediscover an FDA-approved ALS drug🧵",
+  "source": "page"
+ },
+ "u0511c61411": {
+  "text": "Nice thread from Sahil! His team is one of the first I met with at OpenAI and I’m happy to say they are looking at the data pilled Evals informed by looking at data works! Here’s a peek into how we do evals at OpenAI and what we've learned along the way 🧵",
+  "source": "page"
+ },
+ "u5ba5d5d16d": {
+  "text": "Continuous diffusion is closing the gap with AR in language modeling. What happens if we model both text and images with continuous diffusion? We study Unified Continuous Diffusion, comparing it with AR and discrete diffusion language modeling. 📄 https://arxiv.org/abs/2612.06732 🧵👇",
+  "source": "page"
+ },
+ "ufa9215305e": {
+  "text": "I trained Clairo, the world's first truly superhuman Catan AI, from scratch on one GPU. • Won 20 of 25 (80%) vs the 2025 Catan World Champion • 74% vs OversizedPig, an AI that hit #1 in 1v1 on the top online Catan site (296–104) • 67% vs @jackson_stokes's #1 Catan AI (67-33) Big thanks to @ajhinh and @modal for sponsoring the compute!",
+  "source": "page"
+ },
+ "uc4b5b7580d": {
+  "text": "I think I met a 10x researcher yesterday… a humbling experience 😳. His blog looks super helpful for anyone looking to get deep into LLM optimization. https://www.nabo.dev/blogs/kernel-primer",
+  "source": "page"
+ },
+ "udbc0d49a77": {
+  "text": "I'll be presenting CFGRL (which is admittedly a bit overdue 🙃) at NeurIPS in the morning session on the second day (12/9 Wed, 10a-1p)! It's about doing RL only with BC policies (via CFG).",
+  "source": "page"
+ },
+ "u40c2a04fcb": {
+  "text": "Everyone says discrete diffusion needs proxy metrics because you can’t compute Perplexity (PPL). Not anymore! We're bringing true data PPL to discrete diffusion & any-order LMs. Meet TUBE (Tangent Upper Bound on Evidence), NeurIPS 2026, Paris.",
+  "source": "page"
+ },
+ "u90eb161804": {
+  "text": "Check out our work on feedback-efficient molecular design via discrete diffusion at NeurIPS2026 Atlanta! Read more in the Genesis Molecular AI blog post: https://www.genesis.ml/news/steering-discrete-diffusion-design-choices-for-feedback-efficient-molecular-optimization I'll be at #NeurIPS2026 Atlanta from Fri Dec 11 - Sun Dec 13! Fri 10AM Poster A912: \"On the Design Space of Discrete Diffusion Online Adaptation for Molecular Optimization\" @ariel_1214_ @yisongyue Sun at GEM workshop: EZSolver for enzyme reaction mechanisms @Lun_Hsin_Kuo",
+  "source": "page"
+ },
+ "u0f3e1bb058": {
+  "text": "Can flow language models scale to billions of parameters and handle real generative tasks? Introducing 🌊 Lafa (Large flow language model), a flow LM scaled up to 8B that matches AR quality, with 🚀 2.5× AR throughput at 7B. Co-led with @ArnavChavan6 @UdbhavBamba. Joint work with @wognsfjq96 @hongseu33 @AdtRaghunathan @jw9730",
+  "source": "page"
+ },
+ "u77f2132c23": {
+  "text": "We introduce PokéChamp, a minimax agent powered by Large Language Models (LLMs) for Pokémon battles. Built on a general framework for two-player competitive games, PokéChamp leverages the generalist capabilities of LLMs to enhance minimax tree search. Specifically, LLMs replace three key modules: (1) player action sampling, (2) opponent modeling, and (3) value function estimation, enabling the agent to effectively utilize gameplay history and human knowledge to reduce the search space and address partial observability. Notably, our framework requires no additional LLM training. We evaluate PokéChamp in the popular Gen 9 OU format. When powered by GPT-4o, it achieves a win rate of 76% against the best existing LLM-based bot and 84% against the strongest rule-based bot, demonstrating its superior performance. Even with an open-source 8-billion-parameter Llama 3.1 model, PokéChamp consisten",
+  "source": "arxiv abstract"
+ },
+ "u3efae89c65": {
+  "text": "We introduce PokeLLMon, the first LLM-embodied agent that achieves human-parity performance in tactical battle games, as demonstrated in Pokemon battles. The design of PokeLLMon incorporates three key strategies: (i) In-context reinforcement learning that instantly consumes text-based feedback derived from battles to iteratively refine the policy; (ii) Knowledge-augmented generation that retrieves external knowledge to counteract hallucination and enables the agent to act timely and properly; (iii) Consistent action generation to mitigate the panic switching phenomenon when the agent faces a powerful opponent and wants to elude the battle. We show that online battles against human demonstrates PokeLLMon's human-like battle strategies and just-in-time decision making, achieving 49% of win rate in the Ladder competitions and 56% of win rate in the invited battles. Our implementation and pl",
+  "source": "arxiv abstract"
+ },
+ "uad6807e3e2": {
+  "text": "Bayesian optimization (BO) over discrete spaces is challenging due to missing gradients and the sparsity of valid solutions. Latent-space BO sidesteps both issues by fitting a surrogate in the latent space of a generative model, which however substantially complicates the direct incorporation of domain knowledge that is naturally expressed in the original discrete space. In this work, we instead combine a pretrained generative model with a surrogate defined directly in data space, where inductive biases such as domain-specific kernels can be readily incorporated. Rather than maximizing the acquisition function over the discrete design space, our method samples candidates from the generative model under a distribution tilted by the acquisition function. To recover useful gradients for sampling, we embed this tilted distribution into a diffusion bridge that yields a smooth, posterior-avera",
+  "source": "arxiv abstract"
+ },
+ "ub022d90c46": {
+  "text": "Many real-world optimization problems involve optimizing black-box objectives for which only a limited number of evaluations are available. Bayesian optimization (BO) is a powerful framework for such problems, but its effectiveness often deteriorates in high-dimensional spaces. Recent work leverages diffusion models for black-box optimization, often through pre-training a reward-conditioned score network to steer generation towards high-reward samples. Alternatively, gradient-based guidance methods assume access to a differentiable reward function from which guidance gradients are queried. However, these approaches either require large amounts of labeled data for offline training or access to exact reward gradients, limiting their applicability in black-box settings. We propose BReaD (Black-box Reward-guided Sampling of Diffusion Model), a guidance sampling framework for optimizing black",
+  "source": "arxiv abstract"
+ },
+ "u704b334c92": {
+  "text": "Thompson sampling is natural randomized strategy for optimizing unknown functions in a black-box manner. In continuous global optimization, Thompson sampling has largely been restricted to Gaussian process priors, as these are essentially the only class for which computing the posterior distribution has been tractable in practice. In this work, we introduce \\emph{prior-fitted diffusion transformers}, which are diffusion models that perform Thompson sampling in-context at inference time, after being pre-trained using the prior-fitted network paradigm. To apply these models, we develop a set of practical non-Gaussian priors for general black-box functions---including those that have characteristics that cannot be achieved under Gaussianity, such as priors over unimodal functions. We also quantify the tradeoff between model size and the number of pre-training iterations, and show that these",
+  "source": "arxiv abstract"
+ },
+ "ua08c5ca079": {
+  "text": "We introduce a post-training method for diffusion language models (DLMs) that minimizes Maximum Mean Discrepancy (MMD) between generated and reference distributions in the feature space of a frozen pretrained DLM. To estimate MMD, we retain contextual features at individual token positions, obtaining multiple observations per sequence from a single extractor pass. We optimize this objective using policy gradients for discrete models and direct differentiation through generated latents for continuous models. In both cases, computing the loss directly from these features enables efficient post-training without full sampling trajectories or jointly trained auxiliary models. Experiments show lower generative perplexity at comparable entropy on OpenWebText and better accuracy-computation trade-offs on GSM8K. On 16B DMax-LLaDA2.0 models with hybrid masked-uniform diffusion, we increase decodin",
+  "source": "arxiv abstract"
+ },
+ "u53cbb6238a": {
+  "text": "🚀 SoloSpec - turn any LLM into its own diffusion drafter! Up to 3.7x real speedup, lossless, no extra KV. Freeze the model, train one LoRA: • LoRA on - the model drafts a block of tokens in one forward pass • LoRA off - the original model verifies them One model and one KV cache. No draft model. 🟢 1.3-2.3x as many tokens accepted per verification as the fastest released drafters 🟢 Up to 3.7x faster than AR, 1.5x faster than DFlash 🟢 Up to 19x fewer drafter parameters 🟢 7 models (dense, MoE, hybrid, looped, diffusion-trained), adapters, SGlang, vLLM, training code, NVIDIA ModelOpt integration - all released 📰 Tech report: https://nvlabs.github.io/SoloSpec/downloads/SoloSpec.pdf 🤗 HF Collection: https://huggingface.co/collections/nvidia/solospec 🛜 Project page: https://nvlabs.github.io/SoloSpec/ Github: https://github.com/NVlabs/SoloSpec Details below 👇",
+  "source": "page"
+ },
+ "ufdc461312c": {
+  "text": "1/5) What if diffusion models didn't need to train on every noise level? Our new paper shows that, under certain conditions, an optimal training schedule concentrates on finitely many noise levels. In another regime, a beautiful square-root entropy law emerges.",
+  "source": "page"
+ },
+ "u5be074bd74": {
+  "text": "",
+  "source": "unread: HTTPError"
+ },
+ "u7abefe9569": {
+  "text": "We introduce DiffusionGemma, an experimental open-weight language model that uses discrete diffusion to generate text at exceptionally high speed. Rather than decoding one token at a time, DiffusionGemma iteratively refines blocks of 256 tokens in parallel, avoiding the sequential decoding bottleneck of conventional autoregressive (AR) large language models. Instead of training from scratch, we obtain DiffusionGemma by fine-tuning the mixture-of-experts Gemma 4 model with 3.8B activated and 25.2B total parameters. Our compute-efficient two-stage training pipeline uses fewer than 10% of the starting AR model's total training token budget. The first stage uses supervised fine-tuning to teach bidirectional denoising, while the second stage combines reinforcement learning with sampler distillation to jointly improve generation quality and inference efficiency. DiffusionGemma establishes a ne",
+  "source": "arxiv abstract"
+ },
+ "uffc715cd81": {
+  "text": "In recent years, masked diffusion models (MDMs) have emerged as a promising alternative approach for generative modeling over discrete domains. Compared to autoregressive models (ARMs), MDMs trade off complexity at training time with flexibility at inference time. At training time, they must learn to solve an exponentially large number of infilling problems, but at inference time, they can decode tokens in essentially arbitrary order. In this work, we closely examine these two competing effects. On the training front, we theoretically and empirically demonstrate that MDMs indeed train on computationally intractable subproblems compared to their autoregressive counterparts. On the inference front, we show that a suitable strategy for adaptively choosing the token decoding order significantly enhances the capabilities of MDMs, allowing them to sidestep hard subproblems. On logic puzzles li",
+  "source": "arxiv abstract"
+ },
+ "u470c9a0531": {
+  "text": "Masked Diffusion LLMs can accelerate language generation through parallel decoding, but unmasking incompatible token combinations can degrade quality. Recent attention-based dependency-aware samplers construct a graph where the masked positions are nodes and the edges correspond to direct attention map weights. Though achieving impressive acceleration, these consider only direct or single-hop relations in the graph, disregarding multi-hop connectivity. We introduce GRID -- Graph Resistance Independent Decoding -- a training-free sampler that replaces the direct-edge coupling score with effective resistance, a parameter-free connectivity measure that aggregates both direct and indirect routes between masked positions. To analyze how samplers perform on complex multi-hop graph structures, we introduce Dep-Bench, a controlled benchmark with five datasets spanning four graph structures and k",
+  "source": "arxiv abstract"
+ },
+ "u5d35041f6f": {
+  "text": "Training-free conditional diffusion provides a flexible alternative to task-specific conditional model training, but existing samplers often allocate computation inefficiently: independent guided trajectories can vary widely in quality, and additional function evaluations along a single trajectory may not recover from poor early decisions. We propose Tempered Guided Diffusion (TGD), an annealed sequential Monte Carlo framework for training-free conditional sampling with diffusion priors. TGD targets tempered posterior distributions over the clean signal, using noisy diffusion states only as auxiliary variables for proposing reconstructions and propagating particles. Particles are reweighted by incremental likelihood ratios, resampled, and propagated across noise levels, concentrating computation on trajectories plausible under both the prior and observation. Under idealized exact-reconst",
+  "source": "arxiv abstract"
+ },
+ "ud32d627677": {
+  "text": "Diffusion models are increasingly used as surrogates for expensive simulators in weather prediction, molecular dynamics, and materials design. In these models, computing the probability $p_0[E]$ of an event $E$ is difficult, especially when the event of interest is rare. A stable estimate using Monte Carlo becomes computationally intractable, requiring a growing sample size $\\propto\\!1/p_0[E]$ to compensate for an increasing rarity. In this paper, we present Diffusion rare event sampling with Sequential Monte Carlo (DireSMC), a sequential Monte Carlo scheme that guides a population of weighted samples towards the rare event, giving access not only to samples but also to a calibrated estimate of its probability. We set up our guidance using an analytical relaxation of the event set, allowing the method to easily extend to a wide range of user-defined rare events. We validate our method on",
+  "source": "arxiv abstract"
+ },
+ "u2bf0810e35": {
+  "text": "Classifier-Free Guidance (CFG) is widely used to improve conditional fidelity in diffusion models, but its impact on sampling dynamics remains poorly understood. Prior studies, often restricted to unimodal conditional distributions or simplified cases, provide only a partial picture. We analyze CFG under multimodal conditionals and show that the sampling process unfolds in three successive stages. In the Direction Shift stage, guidance accelerates movement toward the weighted mean, introducing initialization bias and norm growth. In the Mode Separation stage, local dynamics remain largely neutral, but the inherited bias suppresses weaker modes, reducing global diversity. In the Concentration stage, guidance amplifies within-mode contraction, diminishing fine-grained variability. This unified view explains a widely observed phenomenon: stronger guidance improves semantic alignment but ine",
+  "source": "arxiv abstract"
+ },
+ "u039e283350": {
+  "text": "Classifier-free guidance (CFG) is usually kept on throughout masked diffusion language model decoding, although its benefit varies across prompts and over time. We study when CFG is actually needed by comparing, from any partial output, the probability of eventual constraint satisfaction under continued CFG and under base-only continuation. Their difference defines the remaining value of guidance. Guidance dependence is highly prompt-specific. Many prompts already succeed without CFG, while for others it provides no measurable benefit or can be harmful. For prompts that do benefit, the gain is often concentrated early. We define the commitment horizon $\\astar$ as the earliest point from which switching all remaining decoding to the base model reduces final success by no more than a chosen tolerance. Under the base model, the corresponding success probability, or committor, is a martingal",
+  "source": "arxiv abstract"
+ },
+ "uf5109c69e8": {
+  "text": "🚀 Wanna turn decision models into powerful rerankers? Let me show you how! 👇 🔥 BlitzRank++: better rankings, smaller bills, no reranking fine-tuning. Your practical guide: 12 models, 24 datasets, 3,381 queries.",
+  "source": "page"
+ },
+ "u4a786bacbc": {
+  "text": "The 𝗖𝗼𝗻𝘃𝗲𝘅 𝗗𝗼𝗺𝗶𝗻𝗮𝗻𝗰𝗲 philosophy reaches new 𝘀𝗽𝗲𝗲𝗱𝗿𝘂𝗻 𝘄𝗼𝗿𝗹𝗱 𝗿𝗲𝗰𝗼𝗿𝗱𝘀 on both @kellerjordan0 modded-nanogpt tracks by modifying 𝗢𝗡𝗟𝗬 𝘁𝗵𝗲 𝘀𝗲𝗾𝘂𝗲𝗻𝗰𝗲-𝗹𝗲𝗻𝗴𝘁𝗵 𝘀𝗰𝗵𝗲𝗱𝘂𝗹𝗲: • GPT-2 Small: 1194 → 1175 steps, −𝟮.𝟬𝟱% 𝘄𝗮𝗹𝗹-𝗰𝗹𝗼𝗰𝗸 𝘁𝗶𝗺𝗲 & −𝟮.𝟬% 𝗙𝗟𝗢𝗣𝘀 (12/12 seeds) • GPT-2 Medium: −𝟮.𝟱𝟮% 𝘄𝗮𝗹𝗹-𝗰𝗹𝗼𝗰𝗸 𝘁𝗶𝗺𝗲 & −𝟲.𝟬% 𝗙𝗟𝗢𝗣𝘀 (8/8 seeds) Why it works: We model the training dynamics with a convex surrogate that trades off context-window truncation bias, gradient variance, and attention compute under the given LR schedule. Optimizing this model gives a principled schedule: 1. Keep seq len short and cheap during the early, high-LR phase (~𝟱𝟬% 𝗹𝗲𝘀𝘀 𝗮𝘁𝘁𝗲𝗻𝘁𝗶𝗼𝗻 𝗰𝗼𝗺𝗽𝘂𝘁𝗲 on Medium). 2. Train with the full sequence-length window during the late, low-LR decay phase (2560 tokens on Small, 3456 on Medium). We will release the paper and more SOTA results soon! Joint work with Zhiqi Bu (@woodyx218), Jiaxiang Li (@Jason_JX_Li), and ",
+  "source": "page"
+ },
+ "ue8b6b8559c": {
+  "text": "How pretraining, supervised fine-tuning, and reinforcement learning together change the compute-optimal model size. Frontier LLMs are typically trained in separate stages. A pretraining team fits a Chinchilla scaling law on validation cross-entropy to pick a compute-optimal base model; post-training teams then take that frozen checkpoint through supervised fine-tuning (SFT) and reinforcement learning with verifiable rewards (RLVR), where the model learns from sparse pass/fail feedback on its own rollouts. Because these stages are optimized independently, a model sized for next-token prediction need not remain optimal once SFT and RL are added. As RL post-training claims a growing share of total compute—approaching or exceeding pretraining in recent frontier runs—choosing the wrong base model size wastes a substantial fraction of the training budget. The natural solution is to fit scaling",
+  "source": "page"
+ },
+ "u46fc537bc5": {
+  "text": "",
+  "source": "unread: HTTPError"
+ },
+ "ud40ae75a3a": {
+  "text": "",
+  "source": "unread: HTTPError"
+ },
+ "ud000fd4873": {
+  "text": "New Autorubric release (1.8.1) supports Gemini Decision 2 out of the box! Decision 2 is one of the most competitive models I have tested. Here's a detailed blog post on how to use Decision 2 with Autorubric, differences between 1 & 2, and caveats. https://autorubric.org/blog/using-gemini-decision-2/",
+  "source": "page"
+ },
+ "u78b910e3e3": {
+  "text": "How do we keep LLMs exploring new ideas as test-time compute scales beyond a million tokens? In our latest paper, we show that training for multi-agent orchestration, where an orchestrator LLM reasons about what to explore and then delegates directions to executor agents, can be highly effective if done right. The most important thing to do is to correct for bad orchestration behaviors, which many LLMs, including strong open-weight models, exhibit. Once this is done, multi-turn RL can be used to further amplify good behaviors and improve performance. We call this recipe LOrE (Learning to Orchestrate Exploration). Paper: https://arxiv.org/pdf/2612.13552 Website: https://cmu-aire.github.io/LOrE/",
+  "source": "page"
+ },
+ "udb114d82d8": {
+  "text": "Do your ICLR 2027 papers get rejected😥? This may help❤️‍🩹. We built ROOTS: ICLR 2027 papers organized into one giant tree, to help you analyze reviewers in each subfield and probably raise your score next time! 🌳 https://roots-iclr2027.vercel.app/from-x With @mr_simple_ali @iclr_conf [1/N]🧵",
+  "source": "page"
+ },
+ "u7895ef1cbe": {
+  "text": "🚨 NEW PAPER: “Training LLMs to Guide Research by Studying AI Research Papers”! ❓ RSI needs models that can improve AI architectures, objectives, and experiments. How do we train them to make these choices? We explore a first step: turning existing research papers into training tasks that help models learn to guide AI research. 🧵 [1/10]",
+  "source": "page"
+ },
+ "u79352d4f0b": {
+  "text": "I've spent 10 years writing AI/ML papers and have always tried to make them as easy as possible for the readers. I wrote down what I learned in two .md files a year ago. hoping to reach a few more humans and agents :) https://github.com/zlab-princeton-internal/writing-guide https://github.com/zlab-princeton-internal/figure-guide",
+  "source": "page"
+ },
+ "u3c8f5ff54b": {
+  "text": "我把这半年来同AI交互完成论文作图的经验（尤其是最近赶ICML热乎的经验）沉淀成了这套开源Harness。这也是我实际上用来完成论文作图的工作流，致力于追求更高水准的美术质量。效果如封面所示，以学术论文的标准来看相当不错，欢迎大家试用 GitHub：https://github.com/xzx34/PaperDraw https://x.com/i/article/2133337454682001408 开源Harness⚡让AI绘制真正具有美术水准的论文图",
+  "source": "page"
+ },
+ "u87f1f2a904": {
+  "text": "New paper: ArtRL, agentic RL that rewrites its training tasks online as the policy learns. RL alone (no SFT) takes Qwen3.5-9B from 22.2 → 40.2% on Terminal-Bench 2.1, a new open-source SOTA at 9B. 122B-A10B: 42.9 → 56.0%. the trick: when a task stops teaching, a coding agent reads the policy’s rollouts and rewrites the task’s instruction, environment, solution, and verifier to make it harder or easier. the rewritten task goes asynchronously back into RL, while training continues without waiting. the tasks train the agent; the agent's rollouts rewrite the tasks. a concrete step toward recursive self-improvement.",
+  "source": "page"
+ },
+ "u1ec8669e98": {
+  "text": "While scaling laws govern aggregate large language model performance, no scaling law has linked factual recall to both model size and training-data composition. We evaluated 38 models on over 8,900 scholarly references evaluated by an automated reference verification system. Recall quality follows a sigmoid in the log-linear combination of model parameter count and topic representation in training data. These two variables alone explain 60% of the variance across 16 dense models from four families, rising to 74-94% within individual families. The form matches a superposition-inspired account in which recall is gated by a signal-to-noise ratio: signal strength scales with concept frequency and the noise floor with model capacity.",
+  "source": "arxiv abstract"
+ },
+ "u51f43c11f8": {
+  "text": "We reproduce and stress-test the work of Yu et al. (2023), who characterize how language models (LMs) arbitrate between memorized knowledge and contradictory in-context statements. We replicate their world-capitals experiments on 31 models spanning Pythia, GPT-2, Qwen3, and Ministral families, including base and post-trained variants, and extend evaluations to five additional knowledge relation types from the ParaConflict dataset. We empirically confirm most of their original findings: larger models and higher-frequency entities tend to favor memorized answers, with substantial family-level variance. However, several conclusions do not generalize cleanly: entity-frequency effects disappear on Qwen3-14B and 32B; post-training shifts the memory-context trade-off inconsistently across families; question phrasing alone can change a model's reliance on memorized knowledge by up to 80 percenta",
+  "source": "arxiv abstract"
+ },
+ "ua575780130": {
+  "text": "The stability of language model pre-training and its effects on downstream performance are still understudied. Prior work shows that the training process can yield significantly different results in response to slight variations in initial conditions, e.g., the random seed. Crucially, the research community still lacks sufficient resources and tools to systematically investigate pre-training stability, particularly for decoder-only language models. We introduce the PolyPythias, a set of 45 new training runs for the Pythia model suite: 9 new seeds across 5 model sizes, from 14M to 410M parameters, resulting in about 7k new checkpoints that we release. Using these new 45 training runs, in addition to the 5 already available, we study the effects of different initial conditions determined by the seed -- i.e., parameters' initialisation and data order -- on (i) downstream performance, (ii) l",
+  "source": "arxiv abstract"
+ },
+ "ufc8fd3f422": {
+  "text": "Low-discrepancy sampling methods Due to the fundamental importance of numerical integration and the intricate link between discrepancy and integration error, most sampling literature has led to low-discrepancy sequences and point sets [738,893,937]. Although motion planning is quite different from integration, it is worth evaluating these carefully constructed and well-analyzed samples. Their potential use in motion planning is no less reasonable than using pseudorandom sequences, which were also designed with a different intention in mind (satisfying statistical tests of randomness). Low-discrepancy sampling methods can be divided into three categories: 1) Halton/Hammersley sampling; 2) (t,s)-sequences and (t,m,s)-nets; and 3) lattices. The first category represents one of the earliest methods, and is based on extending the van der Corput sequence. The Halton sequence is an -dimensional",
+  "source": "page"
+ },
+ "u6ed52c2334": {
+  "text": "Continuous diffusion and flow models are emerging as a powerful paradigm for language generation. We explore what transfers from image diffusion, where those intuitions break down, and what becomes possible when we design continuous models specifically for language. When James Clerk Maxwell developed his theory of electromagnetism, he drew heavily on ideas from mechanics, modeling electric and magnetic fields through fluid flows and spinning molecular vortices[1, 2]. These analogies helped him develop a theory that went far beyond the mechanical picture that inspired it[3]. Many of the ideas behind image and video diffusion are now finding their way into language. Continuous diffusion and flow models have become a serious approach to language generation, offering ways to generate in parallel and to rethink how we represent and control text1. Language gives us a chance to revisit the assu",
+  "source": "page"
+ },
+ "u3b07975ec2": {
+  "text": "Diffusion-based generative models have demonstrated a capacity for perceptually impressive synthesis, but can they also be great likelihood-based models? We answer this in the affirmative, and introduce a family of diffusion-based generative models that obtain state-of-the-art likelihoods on standard image density estimation benchmarks. Unlike other diffusion-based models, our method allows for efficient optimization of the noise schedule jointly with the rest of the model. We show that the variational lower bound (VLB) simplifies to a remarkably short expression in terms of the signal-to-noise ratio of the diffused data, thereby improving our theoretical understanding of this model class. Using this insight, we prove an equivalence between several models proposed in the literature. In addition, we show that the continuous-time VLB is invariant to the noise schedule, except for the signa",
+  "source": "arxiv abstract"
+ },
+ "uaf0b911d5d": {
+  "text": "https://arxiv.org/pdf/2107.00630https://github.com/google-research/vdm(NeurIPS 2021) Jul 2021 ★ ★ ★ ★ 이걸 먼저 봐야 함!!!!! ★ ★ ★ ★ ↓ ↓ ↓ ↓ ↓ ↓ ↓Demystifying Variational Diffusion Models https://arxiv.org/pdf/2401.06281 ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ 「 Variational Diffusion Models 」 이 논문에서의 수식이 Classifier-free guidance, distillation, Imagen 등등..에서 계속 이어지는데,(score-based model 계열 논문에서도 수식, 개념이.. ↓ ↓ ↓ ↓ ↓ ↓ ↓Demystifying Variational Diffusion Models https://arxiv.org/pdf/2401.06281 ↑ ↑ ↑ ↑ ↑ ↑ ↑ ↑ 「 Variational Diffusion Models 」 이 논문에서의 수식이 Classifier-free guidance, distillation, Imagen 등등..에서 계속 이어지는데,(score-based model 계열 논문에서도 수식, 개념이 나옴)본 논문에 대한 언급을 보지 못했다. 엄청 중요해 보이는데.. 왜 언급을 찾질 못했을까.. 심지어 Lil log에도 본 논문이 reference에 포함되어 있지가 않다. 난 이 논문을 보고 또 보고,위에 나의 구세주 같은 「 Demystifying Variational Diffusion Models 」을 여러 번 본 후에야Classifier-free guidance, distillation, Imagen을 이해하게 되었는데.. 이거 내가 이상",
+  "source": "page"
+ },
+ "u5b4a6205ca": {
+  "text": "Diffusion models derived end to end: the Gaussian forward process and its closed-form marginal, the variational bound and the tractable posterior by completing the square, score matching and the SDE/ODE view, DDIM and higher-order solvers, classifier-free guidance, flow matching and rectified flow, DiT architectures, latent diffusion, few-step distillation, with trained models and real H100 measurements. Five years ago a practitioner could treat image generation as a niche. GANs produced sharp faces, VAEs produced blurry reconstructions, and neither mattered much outside graphics research. Diffusion models ended that. Between Ho et al.'s DDPM in 2020 and the latent-diffusion systems of 2022, likelihood-based generation caught and then passed GANs on fidelity while keeping the things GANs never had, stable training with a plain MSE loss, no discriminator collapse, mode coverage you can me",
+  "source": "page"
+ },
+ "u39bd71479f": {
+  "text": "Despite the growing interest in diffusion models, gaining a deep understanding of the model class remains an elusive endeavour, particularly for the uninitiated in non-equilibrium statistical physics. Thanks to the rapid rate of progress in the field, most existing work on diffusion models focuses on either applications or theoretical contributions. Unfortunately, the theoretical material is often inaccessible to practitioners and new researchers, leading to a risk of superficial understanding in ongoing research. Given that diffusion models are now an indispensable tool, a clear and consolidating perspective on the model class is needed to properly contextualize recent advances in generative modelling and lower the barrier to entry for new researchers. To that end, we revisit predecessors to diffusion models like hierarchical latent variable models and synthesize a holistic perspective ",
+  "source": "arxiv abstract"
  }
 }
