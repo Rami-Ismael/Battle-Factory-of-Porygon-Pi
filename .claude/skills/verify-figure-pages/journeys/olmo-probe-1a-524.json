@@ -3,6 +3,12 @@
   "viewport": "1440x900",
   "theme": "dark",
   "steps": [
+    {"id": "tldr-toggle", "expect": "#tldr-hint", "text": "Show summary", "within": 1500},
+    {"id": "tldr-toggle", "click": "#tldr-toggle"},
+    {"id": "tldr-toggle", "expect": "#tldr-hint", "text": "Hide summary", "within": 1500},
+    {"id": "tldr-toggle", "click": "#tldr-toggle"},
+    {"id": "tldr-toggle", "expect": "#tldr-hint", "text": "Show summary", "within": 1500},
+
     {"id": "hero-result-toggle", "scroll": "#hero-result"},
     {"id": "hero-result-toggle", "expect": "#hero-fig-title", "contains": "OLMo 3 7B beats OLMo 2 32B", "within": 1500},
     {"id": "hero-result-toggle", "expect": "#hero-fig-note", "contains": "0.623", "within": 1500},

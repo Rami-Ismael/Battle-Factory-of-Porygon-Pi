@@ -53,12 +53,18 @@
   .theme-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--rule-strong); background: var(--surface); color: var(--ink); font-size: 12px; font-weight: 500; cursor: pointer; }
   .theme-btn:hover { border-color: var(--muted); }
 
-  .hero { padding: 36px 0 8px; }
+  .hero { padding: 24px 0 8px; }
   .kicker { margin: 0 0 16px; font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--o3); }
   h1 { margin: 0; font-size: 38px; line-height: 1.16; letter-spacing: -0.02em; font-weight: 700; max-width: 34ch; text-wrap: balance; }
-  .tldr { margin: 12px 0 0; max-width: 64ch; background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--o3); border-radius: 10px; padding: 14px 18px; }
-  .tldr-k { margin: 0 0 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--o3); }
-  .tldr ul { margin: 0; padding-left: 18px; display: grid; gap: 8px; color: var(--ink-2); font-size: 16px; line-height: 1.5; }
+  .tldr { margin: 12px 0 0; max-width: 64ch; background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--o3); border-radius: 10px; }
+  .tldr summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px; padding: 10px 14px; font-size: 12px; user-select: none; }
+  .tldr summary::-webkit-details-marker { display: none; }
+  .tldr summary::before { content: "▸"; font-size: 12px; color: var(--o3); transition: transform 180ms ease; flex: none; }
+  .tldr[open] summary::before { transform: rotate(90deg); }
+  .tldr summary:hover { color: var(--ink); }
+  .tldr-k { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--o3); }
+  .tldr-hint { font-size: 12px; font-weight: 500; color: var(--muted); }
+  .tldr ul { margin: 0; padding: 0 18px 14px 32px; display: grid; gap: 8px; color: var(--ink-2); font-size: 16px; line-height: 1.5; }
   .tldr li { max-width: 56ch; }
   .tldr strong { color: var(--ink); font-weight: 600; }
   .hero-fig { margin: 22px 0 0; background: var(--surface-2); border: 1px solid var(--rule); border-radius: 12px; padding: 16px 16px 14px; }
@@ -637,7 +643,9 @@
   .dm-cap .c-stop { color: var(--st-ink); }
   .dm-cap.fade .dm-live p { animation: fadeIn 320ms ease-out both; }
   /* hero walkthrough: PokeAPI sprites, embedded unchanged and sized here */
-  .hero-demo { margin: 28px 0 0; padding: 22px 0 0; }
+  .hero-demo { margin: 18px 0 0; padding: 0; border-top: 0; }
+  .hero-demo h2 { margin: 0 0 8px; }
+  .hero-demo .demo { margin-top: 0; }
   .hero-demo + .hero-fig { margin-top: 28px; }
   .demo-spr, .dt-spr, .s6-art img, .itm-spr, .dt-itm, .s6-itm, .itm-inline { display: block; image-rendering: pixelated; object-fit: contain; background: transparent; }
   .vis { display: grid; grid-template-columns: 58px minmax(0, 1fr); column-gap: 10px; align-items: center; }
@@ -730,17 +738,16 @@
   <section class="hero">
     <p class="kicker" id="kicker">Probe 1A · 35 snapshots · 5 models · 3 × 250 Showdown pastes</p>
     <h1>How a newer training cutoff lets a 7B model beat a 32B model</h1>
-    <aside class="tldr" id="dek" aria-label="TL;DR summary">
-      <p class="tldr-k">TL;DR</p>
+    <details class="tldr" id="dek">
+      <summary id="tldr-toggle"><span class="tldr-k">TL;DR</span><span class="tldr-hint" id="tldr-hint">Show summary</span></summary>
       <ul>
         <li>We scored <strong>35 OLMo 2 and OLMo 3 checkpoints</strong> on 750 Pokémon Showdown team pastes in bits per byte, where lower scores mean better prediction.</li>
         <li>Because OLMo 3 trained through mid-2025 after the VGC 2024 Regulation F season, <strong>OLMo 3 7B reaches 0.623 bits per byte</strong> at the end of Stage 1 and beats <strong>OLMo 2 32B at 0.748</strong>.</li>
         <li><strong>Stage 2 annealing worsens scores</strong> on every multi-snapshot model, lifting OLMo 3 7B by +0.174 to 0.797, though it still beats OLMo 2 7B at 0.850 by 0.053.</li>
       </ul>
-    </aside>
+    </details>
     <section class="panel hero-demo" id="panel-metric-why" aria-labelledby="h-metric-why">
       <h2 id="h-metric-why">Why lower bits per byte matters on a real 6-Pokémon team</h2>
-      <p class="sub" id="demo-sub">Bits per byte measures how surprised a model is by real team text, so lower is better. High bits per byte means the model expects corrupted text instead of valid Pokémon syntax. Press play to watch OLMo 3 7B receive the same five visible Pokémon from team F385 and generate the sixth slot across training.</p>
       <div class="stage-frame demo" id="demo-stage" data-state="err">
         <div class="dm-strip">
           <div class="dm-box" id="demo-gauge">
@@ -1455,6 +1462,7 @@ const FIG = (() => {
   const v = (i, k = "regf_ev") => CK[i].c[k].bpb;
   const o3f = CK[D.p2.o3], o2f = CK[D.p2.o2], peak = CK[D.p2.peak], o32 = CK[D.p2.o2_32], o13 = CK[D.p2.o2_13];
   $("kicker").textContent = `Probe 1A · ${N} snapshots · ${D.models.length} models · 3 × ${D.source.n_pastes} Showdown pastes`;
+  $("dek").addEventListener("toggle", () => { $("tldr-hint").textContent = $("dek").open ? "Hide summary" : "Show summary"; });
   const ex = D.exposure;
   const expTerms = [["Tera Type:", "tera", "Gen 9 paste line"], ["EVs:", "evs", "paste line, every generation"], ["Stat Points + EVs:", "sp_evs", "Champions-format marker, co-occurring"]];
   const maxLog = Math.log10(Math.max(ex.o2.evs, ex.o3.evs) + 1);
