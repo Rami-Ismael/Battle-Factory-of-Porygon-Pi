@@ -371,7 +371,7 @@ class View {
       const passedBoosts = from === '[from] Baton Pass' && old ? {...old.boosts} : null;
       const passedSub = (from === '[from] Shed Tail' || (from === '[from] Baton Pass' && old && old.volatiles.substitute));
       if (old && kind !== 'replace') {
-        old.boosts = {}; old.volatiles = {}; old.protectChain = 0;
+        old.boosts = {}; old.volatiles = {}; old.protectChain = 0; old.charging = null;
         old.protoAbility = ''; old.protoStat = ''; old.protoFromBooster = false; old._boosterActivated = false;
       }
       const m = this.mon(a[1]);
@@ -487,9 +487,15 @@ class View {
     } else if (kind === '-fail' && this.lastMover && a[1].replace(/^(p\d)[ab]:/, '$1:') === `${this.lastMover.side}: ${this.lastMover.name}` &&
                PROTECT.has(this.lastMover.lastMove)) {
       this.lastMover.protectChain = 0;          // a failed Protect leaves no counter
+    } else if (kind === '-prepare') {
+      const id = toID(a[2]);
+      if (Dex.moves.get(id).flags.charge) this.mon(a[1]).charging = {id, turn: this.turn};
+    } else if (kind === '-anim') {
+      this.mon(a[1]).charging = null;           // weather or a Power Herb fired the move on the same turn
     } else if (kind === 'move') {
       const m = this.mon(a[1]);
       this.lastMover = m;
+      m.charging = null;
       const id = toID(a[2]);
       const set = m.side === this.me ? this.mySet(m.name) : this.foeSet(m.name);
       this.lastMoveUsed = {m, id, set};
@@ -822,6 +828,7 @@ function determinize(view, spreads, affinities, rng, format = null) {  // eslint
       }
     }
     const sideKey = side === b.sides[0] ? view.me : view.foe;
+    if (!isChampionsFormat(fmt)) restoreMainlineState(b, side, view, sideKey);
     if (view.megaUsed[sideKey]) for (const p of side.pokemon) p.canMegaEvo = null;
     if (view.teraUsed[sideKey]) for (const p of side.pokemon) p.canTerastallize = null;
   }
@@ -846,7 +853,7 @@ function determinize(view, spreads, affinities, rng, format = null) {  // eslint
   for (const [key, side] of Object.entries(sideFor)) {
     for (const id of Object.keys(side.sideConditions)) delete side.sideConditions[id];
     for (const sc of Object.values(view.sides[key])) {
-      if (!side.addSideCondition(sc.id, 'debug')) continue;
+      if (!addSideConditionOnly(b, side, sc.id, fmt)) continue;
       if (side.sideConditions[sc.id].duration) side.sideConditions[sc.id].duration = remaining(view, b, sc);
       if (sc.layers > 1) side.sideConditions[sc.id].layers = sc.layers;
     }
@@ -869,6 +876,54 @@ function determinize(view, spreads, affinities, rng, format = null) {  // eslint
     b.makeRequest('move');
   }
   return b;
+}
+// Battle state that only mainline Gen 9 formats have and the rebuild above does not restore.
+function restoreMainlineState(b, side, view, sideKey) {
+  for (const p of side.pokemon) {
+    const seen = view.mons.get(`${sideKey}: ${p.name}`);
+    const entered = !!(seen && seen.revealed);
+    // Intrepid Sword and Dauntless Shield fire once per battle, on the first switch-in.
+    p.swordBoost = p.shieldBoost = entered;
+    if (seen && p.isActive && !p.fainted) {
+      // 'perishN' in the log means N more ends of turn.
+      const left = [1, 2, 3].find(n => seen.volatiles[`perish${n}`]);
+      if (left && p.volatiles.perishsong) p.volatiles.perishsong.duration = left;
+      if (seen.volatiles.abilityflashfire) {
+        p.volatiles.flashfire = b.initEffectState({id: 'flashfire', name: 'Flash Fire', target: p});
+      }
+      // A move charged last turn (or earlier this turn, before a mid-turn switch) is still to be fired:
+      // the Pokémon can neither choose another move nor switch.
+      // The log hides its target, so the engine considers each foe (targetLoc 0).
+      const charging = seen.charging;
+      if (charging && charging.turn >= view.turn - 1 && p.lastMove && p.lastMove.id === charging.id) {
+        p.volatiles.twoturnmove = b.initEffectState({id: 'twoturnmove', name: 'twoturnmove', target: p, move: charging.id, duration: 1});
+        p.volatiles[charging.id] = b.initEffectState({id: charging.id, target: p, targetLoc: 0});
+      }
+    }
+    // Palafin turns into its Hero Form when it leaves the field.
+    if (entered && !p.isActive && !p.fainted && p.species.id === 'palafin') p.setSpecies(b.dex.species.get('Palafin-Hero'), null);
+  }
+  // Tatsugiri beside Dondozo sits in its mouth: it has no move to choose, and Dondozo cannot switch.
+  const up = side.active.filter(p => p && !p.fainted && p.hp > 0);
+  const rider = up.find(p => p.ability === 'commander'), dondozo = up.find(p => p.species.id === 'dondozo');
+  if (rider && dondozo) {
+    rider.volatiles.commanding = b.initEffectState({id: 'commanding', name: 'Commanding', target: rider});
+    dondozo.volatiles.commanded = b.initEffectState({id: 'commanded', name: 'Commanded', target: dondozo});
+    dondozo.trapped = true;
+  }
+}
+// Put a side condition back without the abilities that react to one starting: their effect is already in
+// the observed boosts, and Wind Power's handler reads the move being used, which a rebuild does not have.
+function addSideConditionOnly(b, side, id, fmt) {
+  if (isChampionsFormat(fmt)) return side.addSideCondition(id, 'debug');
+  const savedMove = b.activeMove, boosts = side.active.map(p => p && {...p.boosts});
+  try {
+    b.activeMove = b.dex.getActiveMove(id);
+    return side.addSideCondition(id, 'debug');
+  } finally {
+    b.activeMove = savedMove;
+    side.active.forEach((p, i) => { if (p) { p.boosts = boosts[i]; delete p.volatiles.charge; } });
+  }
 }
 // Conditions whose start handler reads the move being used (choice lock, Encore, Disable).
 function withActiveMove(b, moveId, fn) {

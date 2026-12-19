@@ -265,6 +265,19 @@ class RustRunner(unittest.TestCase):
         with self.assertRaises(ValueError):
             B.check_regf_spreads(bad_spreads)
 
+    def test_every_registered_regulation_has_its_own_files_and_unknown_formats_are_refused(self):
+        import regulations
+        seen = set()
+        for tag, entry in regulations.load().items():
+            reg, defs = regulations.by_format(entry["format"]), R.format_defaults(entry["format"])
+            self.assertEqual((defs["dex"], defs["spreads"]), (reg["dex"], reg["spreads"]))
+            self.assertIn(tag, str(reg["db"]))
+            seen |= {reg["dex"], reg["db"]}
+        self.assertEqual(len(seen), 2 * len(regulations.load()))
+        self.assertIsNone(regulations.by_format(R.REGMB_FORMAT))
+        with self.assertRaisesRegex(ValueError, "no dex or spreads"):      # never falls back to Regulation M-B files
+            R.format_defaults("gen9vgc2099regz")
+
     def test_evidence_root_creates_isolated_run_folders_without_mutating_global(self):
         orig_global = R.EVIDENCE
         root = Path(self.d.name) / "isolated_ev_root"

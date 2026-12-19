@@ -53,6 +53,19 @@ function compare(view, real, built, out) {
       for (const v of VOLATILES) {
         check(`volatile ${v}`, !!rp.volatiles[v] === !!bp.volatiles[v], {name: rName, real: !!rp.volatiles[v], built: !!bp.volatiles[v]});
       }
+      if (!String(view.format).toLowerCase().includes('champions')) {   // rebuilt for mainline formats only
+        // 4 is the count before the song's own end of turn, which a mid-turn switch search skips.
+        const perish = x => (x.volatiles.perishsong ? Math.min(3, x.volatiles.perishsong.duration) : 0);
+        // Once the move fires, its own volatile goes; 'twoturnmove' stays until the end of the turn.
+        const charging = x => {
+          const id = x.volatiles.twoturnmove && x.volatiles.twoturnmove.move;
+          return id && x.volatiles[id] ? id : '';
+        };
+        check('perish count', perish(rp) === perish(bp), {name: rName, real: perish(rp), built: perish(bp)});
+        check('charging move', charging(rp) === charging(bp), {name: rName, real: charging(rp), built: charging(bp)});
+        check('flash fire', !!rp.volatiles.flashfire === !!bp.volatiles.flashfire,
+          {name: rName, real: !!rp.volatiles.flashfire, built: !!bp.volatiles.flashfire});
+      }
       check('fake out window', (rp.activeMoveActions > 0) === (bp.activeMoveActions > 0),
         {name: rName, real: rp.activeMoveActions, built: bp.activeMoveActions});
     });

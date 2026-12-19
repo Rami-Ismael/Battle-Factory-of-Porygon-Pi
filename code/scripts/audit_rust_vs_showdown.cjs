@@ -6,6 +6,9 @@ const path = require('path');
 const {spawnSync} = require('child_process');
 const {Battle, Teams} = require(path.join(process.env.HOME, 'vgc-data/battle-evaluations/runtime/dist/sim'));
 const {slotOptions, compatible, mulberry, FORMAT} = require('../src/foul_play_doubles.cjs');
+// Pivot moves are compared with the first healthy bench Pokémon coming in on both sides (see
+// finishMidTurnSwitches); in battles the engine picks the replacement itself.
+process.env.RUST_ENGINE_PIVOT_FIRST_BENCH = '1';
 const {RustEngineClient, serializeBattle, BIN, DEX} = require('../src/rust_engine_client.cjs');
 
 function parseArgs(argv) {
@@ -38,7 +41,7 @@ function loadTeams(cfg) {
       .slice(0, cfg.teamLimit)
       .map(f => fs.readFileSync(path.join(cfg.teamsDir, f), 'utf8'));
   }
-  const teamsJson = spawnSync('/tmp/vgc-pilot/.venv/bin/python', ['-c',
+  const teamsJson = spawnSync('python3', ['-c',
     'import sqlite3,json,os;c=sqlite3.connect(os.path.expanduser("~/vgc-data/matchup_regmb.sqlite"));' +
     'print(json.dumps([r[0] for r in c.execute("SELECT t.paste FROM team t JOIN team_set s ON s.team_id=t.team_id WHERE s.set_name=\'top50\' ORDER BY t.team_id LIMIT ' + Number(cfg.teamLimit) + '")]))'
   ], {encoding: 'utf8'}).stdout;
@@ -232,7 +235,7 @@ function compareMon(sdS, rsS, maxhp) {
 }
 
 // A pivot move (U-turn, Flip Turn, Parting Shot) or an eject item stops Showdown mid-turn for a switch
-// choice. Rust pivots to the first healthy bench Pokémon and finishes the turn, so do the same here;
+// choice. Rust pivots to the first healthy bench Pokémon here and finishes the turn, so do the same;
 // without this, the compared Showdown state is a half-resolved turn.
 function finishMidTurnSwitches(battle) {
   for (let guard = 0; guard < 8 && !battle.ended && battle.queue.list.some(a => a.choice === 'residual'); guard++) {

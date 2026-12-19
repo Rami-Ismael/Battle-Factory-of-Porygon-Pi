@@ -1,0 +1,332 @@
+{
+ "regulations": {
+  "rega": {
+   "name": "Regulation A",
+   "share": 0.446,
+   "lo": 0.40749812008970854,
+   "hi": 0.4845018799102915,
+   "battles": 500,
+   "refused": 2,
+   "invalid": 1,
+   "decisions": 12898,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.21284905980000005,
+    "early-stop": 0.64637448562,
+    "original": 0.6189442629349999
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.036773976015467,
+    "lo": 2.720295837993509,
+    "hi": 3.372887714145893
+   },
+   "faster_than_original": {
+    "ratio": 2.9079022642457533,
+    "lo": 2.599130914217203,
+    "hi": 3.236095315221786
+   }
+  },
+  "regb": {
+   "name": "Regulation B",
+   "share": 0.416,
+   "lo": 0.37854210018387924,
+   "hi": 0.4534578998161207,
+   "battles": 500,
+   "refused": 65,
+   "invalid": 1,
+   "decisions": 13877,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.20127757329499998,
+    "early-stop": 0.6496903570650001,
+    "original": 0.6740171166750001
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.2278328202655215,
+    "lo": 3.0518188026505624,
+    "hi": 3.4182934819770434
+   },
+   "faster_than_original": {
+    "ratio": 3.3486945695988455,
+    "lo": 3.1650679624437337,
+    "hi": 3.5393997735372875
+   }
+  },
+  "regc": {
+   "name": "Regulation C",
+   "share": 0.456,
+   "lo": 0.4175021274045239,
+   "hi": 0.4944978725954761,
+   "battles": 500,
+   "refused": 60,
+   "invalid": 0,
+   "decisions": 11862,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.18022233336500001,
+    "early-stop": 0.6285290668800001,
+    "original": 0.5946117547849998
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.4875204151699393,
+    "lo": 3.2813386810713236,
+    "hi": 3.727779762033107
+   },
+   "faster_than_original": {
+    "ratio": 3.299323361776405,
+    "lo": 3.0976983651534282,
+    "hi": 3.5341745596628833
+   }
+  },
+  "regd": {
+   "name": "Regulation D",
+   "share": 0.438,
+   "lo": 0.3977214872075559,
+   "hi": 0.4782785127924441,
+   "battles": 500,
+   "refused": 0,
+   "invalid": 0,
+   "decisions": 10653,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.14509461267,
+    "early-stop": 0.49991496353500003,
+    "original": 0.49952460643499985
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.445441249235046,
+    "lo": 3.3057492202545715,
+    "hi": 3.587683049572685
+   },
+   "faster_than_original": {
+    "ratio": 3.442750886768674,
+    "lo": 3.3044019802690463,
+    "hi": 3.5764094393464756
+   }
+  },
+  "rege": {
+   "name": "Regulation E",
+   "share": 0.492,
+   "lo": 0.45081620500389596,
+   "hi": 0.533183794996104,
+   "battles": 500,
+   "refused": 58,
+   "invalid": 0,
+   "decisions": 10642,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.15451225163500001,
+    "early-stop": 0.5536001672399999,
+    "original": 0.53574796833
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.582888485424148,
+    "lo": 3.4079778712233524,
+    "hi": 3.7611442099773282
+   },
+   "faster_than_original": {
+    "ratio": 3.4673494345003957,
+    "lo": 3.2888942657273925,
+    "hi": 3.6429244812951445
+   }
+  },
+  "regf": {
+   "name": "Regulation F",
+   "share": 0.43,
+   "lo": 0.39070172960262883,
+   "hi": 0.46929827039737115,
+   "battles": 500,
+   "refused": 0,
+   "invalid": 0,
+   "decisions": 10921,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.16842799878,
+    "early-stop": 0.5696858010349998,
+    "original": 0.57553752103
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.3823699453861065,
+    "lo": 3.210281935814005,
+    "hi": 3.5674404308819887
+   },
+   "faster_than_original": {
+    "ratio": 3.4171130999529646,
+    "lo": 3.248424575140307,
+    "hi": 3.5938545063925704
+   }
+  },
+  "regg": {
+   "name": "Regulation G",
+   "share": 0.422,
+   "lo": 0.37916719224612605,
+   "hi": 0.4648328077538739,
+   "battles": 500,
+   "refused": 0,
+   "invalid": 0,
+   "decisions": 11146,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.17158020298500007,
+    "early-stop": 0.6077052435149999,
+    "original": 0.5938697041500001
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.5418144572781918,
+    "lo": 3.3568829330226206,
+    "hi": 3.7511021164247587
+   },
+   "faster_than_original": {
+    "ratio": 3.46117846825206,
+    "lo": 3.2552578190903176,
+    "hi": 3.6897272138073687
+   }
+  },
+  "regh": {
+   "name": "Regulation H",
+   "share": 0.436,
+   "lo": 0.3955784856681057,
+   "hi": 0.4764215143318943,
+   "battles": 500,
+   "refused": 8,
+   "invalid": 0,
+   "decisions": 11246,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.16710150690000006,
+    "early-stop": 0.575193811065,
+    "original": 0.579305024605
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.442182070860785,
+    "lo": 3.2993343629807175,
+    "hi": 3.590258154165873
+   },
+   "faster_than_original": {
+    "ratio": 3.4667851616184304,
+    "lo": 3.3256570476974825,
+    "hi": 3.613734066269773
+   }
+  },
+  "regi": {
+   "name": "Regulation I",
+   "share": 0.424,
+   "lo": 0.3871065074468263,
+   "hi": 0.4608934925531737,
+   "battles": 500,
+   "refused": 0,
+   "invalid": 0,
+   "decisions": 10514,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.15976276249000004,
+    "early-stop": 0.58270424683,
+    "original": 0.556512546925
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.6473095341379875,
+    "lo": 3.3433279853005633,
+    "hi": 3.9896184744348786
+   },
+   "faster_than_original": {
+    "ratio": 3.483368328460354,
+    "lo": 3.193227521129353,
+    "hi": 3.8063791465038403
+   }
+  },
+  "regj": {
+   "name": "Regulation J",
+   "share": 0.388,
+   "lo": 0.34804839425496864,
+   "hi": 0.4279516057450314,
+   "battles": 500,
+   "refused": 18,
+   "invalid": 11,
+   "decisions": 11550,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.16082845222000003,
+    "early-stop": 0.564149329785,
+    "original": 0.556907062285
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.507770683593288,
+    "lo": 3.323408675306659,
+    "hi": 3.690162146923251
+   },
+   "faster_than_original": {
+    "ratio": 3.462739674465045,
+    "lo": 3.282759898691573,
+    "hi": 3.6494712865982435
+   }
+  },
+  "regma": {
+   "name": "Regulation M-A",
+   "share": 0.426,
+   "lo": 0.3888356846026215,
+   "hi": 0.46316431539737846,
+   "battles": 500,
+   "refused": 12,
+   "invalid": 0,
+   "decisions": 11429,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.156232498575,
+    "early-stop": 0.516134619185,
+    "original": 0.51221818836
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.3036315996522814,
+    "lo": 3.103156822280487,
+    "hi": 3.5134987920261995
+   },
+   "faster_than_original": {
+    "ratio": 3.2785636345315683,
+    "lo": 3.0776254962653136,
+    "hi": 3.487820249172247
+   }
+  },
+  "regmb": {
+   "name": "Regulation M-B",
+   "share": 0.419,
+   "lo": 0.3897754439871485,
+   "hi": 0.4482245560128515,
+   "battles": 1000,
+   "refused": 9,
+   "invalid": 0,
+   "decisions": 23019,
+   "timed_battles": 200,
+   "seconds": {
+    "fast": 0.14848070684,
+    "early-stop": 0.48414682459999997,
+    "original": 0.4847095743500001
+   },
+   "faster_than_early-stop": {
+    "ratio": 3.260671604437521,
+    "lo": 3.0933028170445755,
+    "hi": 3.4320343970427807
+   },
+   "faster_than_original": {
+    "ratio": 3.2644616574482903,
+    "lo": 3.104644157110989,
+    "hi": 3.4206112037384835
+   }
+  }
+ },
+ "without_regmb": {
+  "share": 0.434,
+  "lo": 0.42211919670084125,
+  "hi": 0.44588080329915875,
+  "battles": 5500
+ },
+ "team_win_rates": {
+  "teams": 532,
+  "within": 0.4203410149353755,
+  "across": 0.43339236346634635,
+  "gap": 0.013051348530970841,
+  "gap_range": [
+   -0.03594351414871076,
+   0.06277723104862734
+  ]
+ }
+}

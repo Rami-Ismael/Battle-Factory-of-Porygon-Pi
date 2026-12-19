@@ -129,13 +129,130 @@ Chart: [reports/foul-play-doubles/tradeoffs.html](../reports/foul-play-doubles/t
 - **Per-iteration vs. wall-clock trade-off:** Per iteration, UCT with full random playouts beats `poke-engine`'s static heuristic (`0.570` vs. `0.430`), because 4v4 doubles games are short (~6–8 turns) and full playouts avoid singles-heuristic bias. At equal wall-clock time (200 ms), static-heuristic Foul Play runs ~3–4× more iterations and ties UCT rollout (`0.515` [0.44–0.59]), while joint-action PUCT reaches ~50k iterations and edges ahead head-to-head (`0.560` vs. UCT rollout) at the cost of much higher self-play variance (`ICC = 0.082`).
 - **Noise floor:** Scaling Rust UCT rollout from 30k to 100k iterations (or 4 × 25k determinizations) keeps within-pair variance near `0.19–0.20` (1-game SD `~0.43–0.45`), showing that 30k iterations already saturates search noise; the residual variance is inherent Pokémon RNG and open-team-sheet lead/spread uncertainty.
 
+## Every Scarlet and Violet regulation, plus Regulation M-A (2026-12-19)
+
+Rust Foul Play runs on Regulations A to J and Champions Regulations M-A and M-B. Each one uses the speed-ups built for Regulation M-B by default. Together they are called the **fast setting** here:
+
+- **10,000 search iterations a turn**, down from 30,000.
+- **Leads first at Team Preview.** The search spends 2,500 iterations choosing the two leads, then 500 on the two Pokémon behind them, instead of searching all 90 four-Pokémon choices at once.
+- **Lazy node expansion.** The search scores a new position once and stores its possible moves only if it visits that position again.
+- **Early stop.** A search ends once no other move can overtake the leading one in the iterations left. It never changes the chosen move.
+- **One sample.** Each decision draws one guess of the opponent's hidden Stat Points (EVs before Pokémon Champions) and searches it fully, instead of splitting the search over several guesses.
+- **Profile-guided engine build.** The compiler optimizes the engine using recorded M-B searches (see Build above).
+
+### Regulations since 2020
+
+| Ruleset | Dates | Foul Play |
+|---|---|---|
+| Sword and Shield Series 2 to 14 | Jan 2020 – end of 2022 | Not supported |
+| Scarlet and Violet Regulation A | Jan 2 – 31, 2023 | Runs |
+| Regulation B | Feb 1 – Mar 31, 2023 | Runs |
+| Regulation C | Apr 1 – Jun 30, 2023 | Runs |
+| Regulation D | Jul 1 – Sep 30, 2023 | Runs |
+| Regulation E | Oct 1, 2023 – Jan 3, 2024 | Runs |
+| Regulation F | Jan 4 – Apr 30, 2024; Dec 1, 2025 – Mar 31, 2026 | Runs |
+| Regulation G | May 1 – Aug 31, 2024; Jan 6 – Apr 30, 2025 | Runs |
+| Regulation H | Sep 1, 2024 – Jan 5, 2025; Sep 1 – Nov 30, 2025 | Runs |
+| Regulation I | May 1 – Aug 31, 2025; Apr 1 – May 2026 | Runs |
+| Regulation J | Sep 1, 2025 – Jan 4, 2026 | Runs |
+| Champions Regulation M-A | Apr 8 – Jun 17, 2026 | Runs |
+| Champions Regulation M-B | Jun 17 – Sep 9, 2026 | Runs |
+| Champions Regulation M-C | Sep 9 – Dec 2, 2026 | Not supported |
+| Champions Regulation M-D | Dec 2, 2026 – Mar 3, 2027 | Not supported |
+
+Dates: [Victory Road, Sword and Shield](https://victoryroad.pro/2020-season/), [Nimbasa City Post, Scarlet and Violet](https://www.nimbasacitypost.com/2023/01/scarlet-violet-vgc-rules-regulations.html), [Victory Road, Champions](https://victoryroad.pro/champions-regulations/).
+
+- **Sword and Shield.** The pinned Showdown has these rules only as three year-long formats, VGC 2020, 2021 and 2022. The engine lacks Dynamax, and the team pool below has no teams for them.
+- **M-C and M-D.** Both are missing from the pinned Showdown and from the team pool.
+
+### Files and commands
+
+- **Registry.** `code/data/regulations.json` has a row for each of the ten regulations built this way: A to E, G to J and M-A. A row holds the Showdown format id, name, team pool folder and year, and `code/src/regulations.py` turns it into file paths. Regulations F and M-B are not in it, because they keep their older committed files. `RustMatchupRunner` refuses any other format; it used to fall back to the M-B files.
+- **Build a regulation.** From `code/`, `python3 scripts/build_regf_matchup_db.py --regulation regg --pool-root <vgc-bench teams folder>` (or `--regulation all`) writes the Pokédex data, the table of known Stat Points and the opponent sample to `~/vgc-data/regulations/<tag>/`, and the database to `~/vgc-data/matchup_<tag>.sqlite`. The team pool is `cameronangliss/vgc-bench@72057ce1`.
+- **Battle on it.** `python3 src/matchup_db.py --db ~/vgc-data/matchup_regg.sqlite --format gen9vgc2024regg --labeler rust_foulplay_det ensure --rows meta50_sample --cols meta50_sample`. For two settings against each other, `python3 src/foul_play_doubles_battles.py match --format gen9vgc2024regg ...`.
+- **Opponent samples.** 50 teams each, 32 for Regulation E, whose pool is that small. The table of known Stat Points leaves these teams out, so a species seen only on them gets a default allocation: 30 of 66 species in Regulation E, 22 of 73 in J, 15 of 70 in B, 13 of 84 in F, 8 or fewer in each of the others.
+
+### Game mechanics
+
+- **Added to the engine.** Both As One abilities and Unnerve, Intrepid Sword, Dauntless Shield, Unburden, Hospitality, Commander, Zero to Hero, Terapagos's three abilities, Prism Armor, Soul-Heart, Liquid Voice, the blocking half of Magic Bounce, Wide Lens, moves whose power or damage depends on HP or weight, Sucker Punch and Thunderclap failing, Tera Starstorm, Freeze-Dry, weather accuracy, Haze, Clear Smog, Ice Spinner, Order Up, the accuracy roll on each hit of Triple Axel, Triple Kick and Population Bomb, Pollen Puff on an ally, ally healing moves and Expanding Force hitting both foes.
+- **Added after the second review.** Counts are of the 455 public Regulation F teams that carry each one.
+  - Spiky Shield, Baneful Bunker, Burning Bulwark, King's Shield, Silk Trap and Obstruct punish contact (242 teams).
+  - U-turn, Volt Switch, Parting Shot and Chilly Reception bring in the bench Pokémon that gives the best position, or a random one when they tie. They used to bring in whichever stood first (U-turn 193 teams, Parting Shot 133).
+  - Knock Off removes the item (160).
+  - Water Absorb, Storm Drain, Flash Fire and the like heal or raise a stat as well as blocking (Water Absorb 150).
+  - Blood Moon and Gigaton Hammer cannot be used twice in a row (41), and a Steel-type Ghost such as Gholdengo resists Blood Moon.
+  - Howl (39), Perish Song (31), Hydro Steam in sun (15) and Upper Hand (11) work.
+  - Electro Shot (23), Meteor Beam, Solar Beam and Solar Blade charge for a turn, then fire. They used to charge and never fire.
+  - Scale Shot and Clanging Scales change the user's stats. The Pokédex export had dropped those changes.
+  - A move aimed at a Tatsugiri that has just entered Dondozo's mouth misses instead of hitting Dondozo.
+- **Champions formats are unchanged.** These mechanics are off there, and the 117 recorded M-B searches still replay byte for byte. The engine file itself changed, and the database stores battles separately for each engine file, so new M-B battles are not pooled with older ones.
+- **Known M-B inaccuracy, left as is.** Mega Evolution moves each stat by the difference in base stats and ignores the nature, so a stat the nature raises or lowers ends up off by about a tenth of that difference. Fixing it would change M-B results.
+- **Main gaps.** Encore changing a move already chosen that turn, the binding damage of Sand Tomb and Whirlpool, Ally Switch, Eject Button, Shed Tail's Substitute, Disguise, Belly Drum, Rage Fist's hit counter, Stomping Tantrum's doubled power after a failed move, Throat Chop, Imprison, Trick, Salt Cure, Final Gambit, Dragon Darts, Magic Bounce's reflected move, Moody, Neutralizing Gas, Imposter and Transform, Air Lock, the box legendaries' signature items, Ability Shield and Mirror Herb. This list covers what was found in the team pools and may miss rarer ones. Regulation I's sample has one Ditto team, which causes most of that regulation's rebuilt-state mismatches.
+
+### One-turn agreement with Showdown
+
+Both simulators play the same turn many times from the same position. The table gives the mean gap in each Pokémon's remaining health, as a share of its full health, before any of the mechanics above were added, after the first group, and after the second.
+
+| Regulation | A | B | C | D | E | F | G | H | I | J | M-A | M-B |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Before any | 1.15% | 1.12% | 1.27% | 1.27% | 0.91% | 1.37% | 1.12% | 1.65% | 1.10% | 1.64% | 1.17% | 1.09% |
+| After the first group | 1.00% | 0.83% | 0.94% | 0.65% | 0.48% | 0.65% | 0.64% | 1.15% | 0.71% | 0.84% | 1.17% | not rerun |
+| After both groups | 0.94% | 0.81% | 0.82% | 0.64% | 0.46% | 0.50% | 0.59% | 0.79% | 0.71% | 0.80% | 1.17% | not rerun |
+
+On 149 Regulation F teams that carry the second group's moves, the mean gap fell from 0.79% to 0.45%. Gaps too large to be chance fell from 1.7% to 0.6% of Pokémon-turns. M-A was measured again and did not move, because the mechanics are off in Champions formats. M-B was not measured again; its recorded searches replay byte for byte.
+
+### Fast setting against 30,000 iterations
+
+Chart: [reports/foul-play-doubles/regulations.html](../reports/foul-play-doubles/regulations.html). Numbers: [regulations_summary.json](../reports/foul-play-doubles/regulations_summary.json). Raw runs: `~/vgc-data/foulplay_regulations_rerun_2026_12_19/`. Rebuild both from `code/` with `python3 src/foul_play_doubles_regulations_report.py <raw runs folder>`.
+
+The **older setting** uses 30,000 iterations, searches all 90 Team Preview choices at once, and has no lazy node expansion and no early stop. The **older setting with early stop** adds only early stop. The win shares are the fast setting against the older setting with early stop. These battles used the engine after the first group of mechanics, before the second. The times come from one run in which the three settings took turns on the same 100 team pairs, 200 battles each.
+
+| Regulation | Fast setting wins (95% range) | Seconds a battle: fast setting | Seconds a battle: older setting with early stop | Seconds a battle: older setting | Older with early stop ÷ fast, in time (95% range) | Older ÷ fast, in time (95% range) |
+|---|---:|---:|---:|---:|---:|---:|
+| A | 0.446 (0.407–0.485) | 0.21 | 0.65 | 0.62 | 3.0 (2.7–3.4) | 2.9 (2.6–3.2) |
+| B | 0.416 (0.379–0.453) | 0.20 | 0.65 | 0.67 | 3.2 (3.1–3.4) | 3.3 (3.2–3.5) |
+| C | 0.456 (0.418–0.494) | 0.18 | 0.63 | 0.59 | 3.5 (3.3–3.7) | 3.3 (3.1–3.5) |
+| D | 0.438 (0.398–0.478) | 0.15 | 0.50 | 0.50 | 3.4 (3.3–3.6) | 3.4 (3.3–3.6) |
+| E | 0.492 (0.451–0.533) | 0.15 | 0.55 | 0.54 | 3.6 (3.4–3.8) | 3.5 (3.3–3.6) |
+| F | 0.430 (0.391–0.469) | 0.17 | 0.57 | 0.58 | 3.4 (3.2–3.6) | 3.4 (3.2–3.6) |
+| G | 0.422 (0.379–0.465) | 0.17 | 0.61 | 0.59 | 3.5 (3.4–3.8) | 3.5 (3.3–3.7) |
+| H | 0.436 (0.396–0.476) | 0.17 | 0.58 | 0.58 | 3.4 (3.3–3.6) | 3.5 (3.3–3.6) |
+| I | 0.424 (0.387–0.461) | 0.16 | 0.58 | 0.56 | 3.6 (3.3–4.0) | 3.5 (3.2–3.8) |
+| J | 0.388 (0.348–0.428) | 0.16 | 0.56 | 0.56 | 3.5 (3.3–3.7) | 3.5 (3.3–3.6) |
+| M-A | 0.426 (0.389–0.463) | 0.16 | 0.52 | 0.51 | 3.3 (3.1–3.5) | 3.3 (3.1–3.5) |
+| M-B | 0.419 (0.390–0.448) | 0.15 | 0.48 | 0.48 | 3.3 (3.1–3.4) | 3.3 (3.1–3.4) |
+
+- **The fast setting plays worse.** It wins 0.434 (0.422–0.446) of 5,500 battles on the eleven regulations other than M-B, and 0.419 (0.390–0.448) of 1,000 on M-B. Regulation E is the only one whose range includes 0.5. An earlier M-B test, 0.450 (0.382–0.518), was too small to show this.
+- **It is about 3 times faster.** Early stop saves the older setting no measurable time. All three settings ran on the same profile-guided engine build, so the speedup leaves out what that build saves. The times move with whatever else the laptop is doing; the ranges cover only the choice of teams.
+- **No loss found in team scores.** 532 teams each played 10 opponents twice under each setting. Team win rates from one game per opponent correlate 0.43 across the two settings and 0.42 within one setting, a difference of +0.013 (-0.036 to 0.063). Ten battles a team is a noisy score, so this shows that the settings agree, not that either ranking is precise.
+- **Reliability.** No battle failed. Showdown refused 232 of about 150,000 choices in the head-to-head battles. 219 were switches by a Pokémon whose trapping Showdown reveals only when it tries to switch, and the policy chose again. 13 were invalid and took Showdown's default choice. 11 of those came from one Regulation J team pair, where Annihilape is locked into Coaching after its ally fainted; the default is the same move.
+- **Replaced run.** An earlier run the same day, `~/vgc-data/foulplay_regulations_2026_12_19/`, used the engine before the fixes to forme-change stats, Tera Shell, per-hit accuracy, Unnerve and Soul-Heart. Its result was the same: 0.432 (0.420–0.444) on the same eleven regulations.
+
+### The Regulation F standard since 2026-12-19
+
+Score Regulation F teams with the fast setting on the engine that has both groups of mechanics. Its battles are policy 7 in `~/vgc-data/matchup_regf.sqlite`: 142 teams, each playing the same 50 opponents four times, 28,400 battles.
+
+| Battles in the database | Setting | Engine | Use |
+|---|---|---|---|
+| Policy 7, 28,400 battles | Fast | `93b82d5fc06d2946`, both groups of mechanics | The standard |
+| Policy 2, 28,400 battles | Fast | `d7ec59ba4bc7b5eb`, neither group | Replaced on 2026-12-19 |
+| Policy 1, 7,400 battles | 30,000 iterations | `7c11532aaaa06d12`, neither group | Replaced on 2026-12-19 |
+| Policies 3 to 6, 890 battles each | Fast and 30,000 iterations | Two engines from the middle of this work | Test runs only |
+
+- **The new mechanics did not measurably change team win rates.** Over the same 142 teams, the mean win rate moved from 0.514 to 0.515, a change of +0.1 points (-0.7 to 0.9). Win rates before and after correlate 0.79. Chance alone, at 200 battles a team, would give about 0.78.
+- **Single teams still move.** The typical change was 5.0 points, against 4.9 expected from chance. Only 8 of the 20 highest-scoring teams were in both top 20s, so 200 battles do not settle a top 20.
+- **The fast setting still plays worse than 30,000 iterations.** With both groups of mechanics it wins 0.418 (0.378–0.458) of 500 battles against the older setting with early stop.
+- **Reliability.** No battle failed. Showdown refused 255 of 650,070 choices, against 1,270 under policy 2.
+- **Reproducing it.** A rebuilt engine can have a different hash, and then its battles get a new policy number. To add battles to policy 7, set `RUST_ENGINE_BIN` to the kept copy, `~/vgc-data/regf_gap_fixes_replay_2026_12_19/engine`. The comparison is `compare.json` in the same folder.
+- **Do not mix policies.** Compare two teams only when both were battled under the same policy.
+
 ## Multi-regulation generalization and Gen 9 VGC 2024 Regulation F (2026-12-06, #523)
 
 `code/rust/poke-engine-doubles` and the JavaScript/Python battle stack now support any Pokémon Showdown VGC regulation via format-parameterized dex tables (`code/scripts/export_regulation_dex.cjs`), starting with **Gen 9 VGC 2024 Regulation F** (`gen9vgc2024regf`):
 
 - **Regulation-parameterized dex and rules (`code/data/regf-dex.json`):** Exported from the pinned Showdown runtime (`1,417` species, `938` moves, `583` items) with explicit `rules` (`isChampions: false`, `allowMega: false`, `allowTera: true`, `maxSleepTurns: 3`, `freezeThawPct: 20`, `fullParaDenom: 4`, `statSystem: "evs"`), including Paradox species/abilities (`Protosynthesis`, `Quark Drive`), `Booster Energy`, `Clear Amulet`, `Covert Cloak`, and Ogerpon Masks (`Hearthflame`, `Wellspring`, `Cornerstone`). When loading `code/data/regmb-dex.json` (unchanged), `FormatConfig` sets `is_champions: true` (`allowMega: true`, `allowTera: false`) and gates off the newly added Regulation F mechanics so Champions Regulation M-B keeps exact parity. `Agent.rustClient()` fails fast if the Rust daemon's loaded dex format does not match the battle format.
 - **Terastallization in Rust and JavaScript:** Restored `tera_type`, `base_types`, `terastallized`, `can_tera`, `stellar_boosted_mask`, `side.tera_used`, `SlotAction::Move { ..., terastallize }`, Tera STAB (`2.0×` matching base+Tera, `1.5×` new Tera or retained base, `2.25×` Adaptability, `60` base-power floor, and Stellar `2.0×`/`1.2×` once per type), defensive type override, `Tera Blast` (physical/special category override and Stellar `100` BP `2.0×` vs Terastallized foes with `-1 Atk / -1 SpA` self-drop even through Substitute), Ogerpon Masks (`1.2×`) + `Embody Aspect` (on Tera and re-switch-in) + `Ivy Cudgel` typing, and upstream `poke-engine`'s `USED_TERA = -75.0` evaluation term (gated by `format.allow_tera`). `foul_play_doubles.cjs` tracks `-terastallize`, `stellarBoostedTypes`, `swap` (Ally Switch), `Shed Tail`, `Protosynthesis`/`Quark Drive` stat boosts (distinguishing Booster Energy vs weather/terrain activation), Grassy Glide terrain priority, Gen 9 ceiling-rounded foe HP percentages, and hidden-nature / non-31 IV EV spread sampling (`Spreads.sampleSpread`).
-- **Isolated Regulation F database and 50-team meta opponent sample (`code/scripts/build_regf_matchup_db.py`):** Seeded `~/vgc-data/matchup_regf.sqlite` (`format_id = 'gen9vgc2024regf'`) from `cameronangliss/vgc-bench@72057ce1` (`466` verified EV pastes -> `455` distinct canonical teams, `455/455` Showdown-legal with `Tera Type:` and non-31 `IVs:` preserved). Pinned a deterministic 50-team Regulation F meta opponent sample (`meta50_sample`, `code/data/regf-meta50-sample.json`: uniform without replacement over unique 6-species compositions, disjoint from the `42` source teams and exemplars in OLMo 2 / OLMo 3 Probe 2A, the 2-shot Showdown paste completion benchmark from #521) and a leak-free EV/IV/nature/Tera spreads dataset (`code/data/foul-play-doubles-regf-spreads.json`, `148` species, `1,013` spread rows with non-31 IVs preserved, excluding all `50` opponent compositions and verified before battles via `check_regf_spreads`). `matchup_db` and `RustMatchupRunner` strictly enforce `format_id` isolation and refuse Champions Regulation M-B default policies, runners, or held-out helpers on Regulation F databases.
+- **Isolated Regulation F database and 50-team meta opponent sample (`code/scripts/build_regf_matchup_db.py`):** Seeded `~/vgc-data/matchup_regf.sqlite` (`format_id = 'gen9vgc2024regf'`) from `cameronangliss/vgc-bench@72057ce1` (`466` verified EV pastes -> `455` distinct canonical teams, `455/455` Showdown-legal with `Tera Type:` and non-31 `IVs:` preserved). Pinned a deterministic 50-team Regulation F meta opponent sample (`meta50_sample`, `code/data/regf-meta50-sample.json`: uniform without replacement over unique 6-species compositions, disjoint from the `42` source teams and exemplars in OLMo 2 / OLMo 3 Probe 2A, the 2-shot Showdown paste completion benchmark from #521) and a leak-free EV/IV/nature/Tera spreads dataset (`code/data/foul-play-doubles-regf-spreads.json`, `148` species, `2,009` spread rows with non-31 IVs preserved, excluding all `50` opponent compositions and verified before battles via `check_regf_spreads`). `matchup_db` and `RustMatchupRunner` strictly enforce `format_id` isolation and refuse Champions Regulation M-B default policies, runners, or held-out helpers on Regulation F databases.
 - **Verification (2026-12-06):**
   - Showdown replay parity audit (`foul_play_doubles_audit.cjs --format gen9vgc2024regf`, `50` battles, `1,378` decisions): **`94,096 / 94,104` (`99.991%`)** exact field-by-field parity, **`4,792 / 4,792` (`100%`)** Terastallization checks and **`4,792 / 4,792` (`100%`)** `stellarBoostedTypes` checks matched, `0` errors, `0` unbuilt states.
   - Rust-vs-Showdown differential audit (`audit_rust_vs_showdown.cjs`, `50` Reg F games, `290` turns, `101` Terastallize actions, `2,320` HP checks): **`96.47%` faint agreement** and **`0.0509` mean absolute HP fraction error** (vs. **`96.45%`** and **`0.0512`** on `50` Reg M-B games; **`96.35%`** faint agreement on the standard `20`-game Reg M-B audit).

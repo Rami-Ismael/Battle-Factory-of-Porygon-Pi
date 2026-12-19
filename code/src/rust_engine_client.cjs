@@ -9,9 +9,13 @@ const CODE_DIR = path.resolve(__dirname, '..');
 const BIN = process.env.RUST_ENGINE_BIN ||
   path.join(CODE_DIR, 'rust/poke-engine-doubles/target/release/poke-engine-doubles');
 const DEX = process.env.VGC_DEX || process.env.REGMB_DEX || path.join(CODE_DIR, 'data/regmb-dex.json');
+const REGULATIONS_ROOT = process.env.REGULATIONS_ROOT || path.join(process.env.HOME, 'vgc-data/regulations');
 const FORMAT_DEX_DEFAULTS = {
   gen9championsvgc2026regmb: path.join(CODE_DIR, 'data/regmb-dex.json'),
   gen9vgc2024regf: path.join(CODE_DIR, 'data/regf-dex.json'),
+  // The other regulations (src/regulations.py), built by scripts/build_regf_matchup_db.py --regulation.
+  ...Object.fromEntries(Object.entries(require('../data/regulations.json'))
+    .map(([tag, r]) => [r.format, path.join(REGULATIONS_ROOT, tag, 'dex.json')])),
 };
 
 function defaultDexForFormat(format) {
@@ -34,6 +38,19 @@ function serializeVolatiles(p) {
   return out;
 }
 
+// Indexes in `stats` of the stats a nature raises and lowers; the engine needs them to change forme.
+const STAT_INDEX = {atk: 1, def: 2, spa: 3, spd: 4, spe: 5};
+function natureStats(b, p) {
+  const n = b.dex.natures.get(p.set.nature);
+  return n.plus ? [STAT_INDEX[n.plus], STAT_INDEX[n.minus]] : [0, 0];
+}
+
+// Where the two-turn move being charged is aimed (1 and 2 the foe's slots, -1 and -2 our own), else 0.
+function chargeTarget(p) {
+  const charging = p.volatiles && p.volatiles.twoturnmove && p.volatiles[p.volatiles.twoturnmove.move];
+  return (charging && charging.targetLoc) || 0;
+}
+
 function serializeBattle(b) {
   return {
     sides: b.sides.map(sd => ({
@@ -49,6 +66,7 @@ function serializeBattle(b) {
           p.storedStats.spd,
           p.storedStats.spe,
         ],
+        nature: natureStats(b, p),
         boosts: [
           p.boosts.atk || 0,
           p.boosts.def || 0,
@@ -57,7 +75,9 @@ function serializeBattle(b) {
           p.boosts.spe || 0,
           p.boosts.accuracy || 0,
         ],
-        ability: p.ability || '',
+        // Once Intrepid Sword or Dauntless Shield has fired it does nothing more this battle.
+        ability: (p.swordBoost && p.ability === 'intrepidsword') || (p.shieldBoost && p.ability === 'dauntlessshield')
+          ? '' : p.ability || '',
         item: p.item || '',
         status: p.status || '',
         moves: p.moveSlots.map(m => m.id),
@@ -69,6 +89,8 @@ function serializeBattle(b) {
           : 0,
         active_move_actions: p.activeMoveActions || 0,
         last_move_idx: p.lastMove ? p.moveSlots.findIndex(m => m.id === p.lastMove.id) : -1,
+        perish_turns: (p.volatiles && p.volatiles.perishsong && p.volatiles.perishsong.duration) || 0,
+        charge_target: chargeTarget(p),
         can_mega: !!p.canMegaEvo,
         tera_type: p.teraType || '',
         terastallized: !!p.terastallized,

@@ -15,6 +15,7 @@ Team strength and side cancel, so X's share of points (win 1, tie 0.5) above 0.5
 Run with the pilot environment, which has poke-env and the BC checkpoint:
   /tmp/vgc-pilot/.venv/bin/python src/foul_play_doubles_battles.py spreads
   /tmp/vgc-pilot/.venv/bin/python src/foul_play_doubles_battles.py match foulplay bc --pairs 100 --out DIR
+`match --format gen9vgc2024regg` battles another regulation's opponent sample (src/regulations.py); no bc there.
 """
 import argparse
 import asyncio
@@ -50,12 +51,23 @@ NAMES = {"p1": "Candidate", "p2": "Opponent"}
 
 
 # ---------------------------------------------------------------- data
-def top50():
-    con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+def top50(db=None, set_name="top50"):
+    con = sqlite3.connect(f"file:{db or DB}?mode=ro", uri=True)
     rows = con.execute("SELECT t.team_id, t.paste FROM team t JOIN team_set s ON s.team_id = t.team_id "
-                       "WHERE s.set_name = 'top50' ORDER BY t.team_id").fetchall()
+                       "WHERE s.set_name = ? ORDER BY t.team_id", (set_name,)).fetchall()
     con.close()
     return rows
+
+
+def format_inputs(format_id):
+    """{db, set_name, spreads, dex} a match in this format battles with; Regulation M-B by default."""
+    if format_id == FORMAT:
+        return {"db": DB, "set_name": "top50", "spreads": SPREADS, "dex": None}
+    import regulations
+    import rust_matchup_runner as R
+    defs = R.format_defaults(format_id)                       # raises on a format with no files
+    reg = regulations.by_format(format_id) or {"db": DB.with_name("matchup_regf.sqlite"), "set_name": "meta50_sample"}
+    return {"db": reg["db"], "set_name": reg["set_name"], "spreads": Path(defs["spreads"]), "dex": Path(defs["dex"])}
 
 
 def species_key(sets):
@@ -147,9 +159,9 @@ def shuffle_paste(paste, rng):
     return "\n\n".join(blocks) + "\n"
 
 
-def schedule(x, y, pairs, seed):
-    """2 * pairs battles: each ordered pair of distinct top-50 teams with the policies swapped."""
-    teams = top50()
+def schedule(x, y, pairs, seed, teams=None):
+    """2 * pairs battles: each ordered pair of distinct top-50 teams (or `teams`) with the policies swapped."""
+    teams = teams or top50()
     rng = random.Random(seed)
     chosen = set()
     while len(chosen) < pairs:
@@ -207,7 +219,11 @@ async def play(jobs, args, out_dir, w=None, policy=None):  # noqa: C901
             services["bc"] = w.Inference(policy, {**base_cfg, "deterministic": False, "per_battle_rng": True}, metrics)
         if "bc_det" in needed:
             services["bc_det"] = w.Inference(policy, {**base_cfg, "deterministic": True, "per_battle_rng": False}, metrics)
-    env = {**os.environ, "FOUL_PLAY_SPREADS": str(SPREADS), "SHOWDOWN_RUNTIME": str(RUNTIME)}
+    fmt = getattr(args, "format", FORMAT)
+    inputs = format_inputs(fmt)
+    env = {**os.environ, "FOUL_PLAY_SPREADS": str(inputs["spreads"]), "SHOWDOWN_RUNTIME": str(RUNTIME)}
+    if fmt != FORMAT:
+        env.update(VGC_FORMAT=fmt, VGC_DEX=str(inputs["dex"]))
     log = (out_dir / "runner.log").open("a")
     procs, channels, results = [], {}, {}
     done = {j["id"]: asyncio.get_running_loop().create_future() for j in jobs}
@@ -277,6 +293,8 @@ async def play(jobs, args, out_dir, w=None, policy=None):  # noqa: C901
                         await player._handle_battle_message(lines)
                 consumers.append(asyncio.create_task(consume()))
             message = {k2: job[k2] for k2 in ("id", "a", "b", "seed", "p1", "p2")}
+            if fmt != FORMAT:
+                message["format"] = fmt
             await send({"kind": "start", **message})
             try:
                 result = await asyncio.wait_for(done[job["id"]], args.timeout)
@@ -531,6 +549,7 @@ def make_parser():
     m = sub.add_parser("match", help="X vs Y on paired top-50 team schedules")
     m.add_argument("x", choices=POLICIES)
     m.add_argument("y", choices=POLICIES)
+    m.add_argument("--format", default=FORMAT, help="VGC format id; any regulation of data/regulations.json, or Regulation F")
     m.add_argument("--pairs", type=int, default=100)
     m.add_argument("--seed", type=int, default=20261123)
     m.add_argument("--workers", type=int, default=8)
@@ -619,8 +638,11 @@ def main():
                                                   "true_matchup_sd", "icc", "label_se_49", "split_half_r", "fallbacks")}),
               flush=True)
         os._exit(0)
+    if args.format != FORMAT and {args.x, args.y} & set(BC_POLICIES):
+        sys.exit("the bc policies were trained on Regulation M-B only")
+    inputs = format_inputs(args.format)
     jobs = schedule({"policy": args.x, **spec, **sides["x"]["agent"]}, {"policy": args.y, **spec, **sides["y"]["agent"]},
-                    args.pairs, args.seed)
+                    args.pairs, args.seed, teams=top50(inputs["db"], inputs["set_name"]))
     args.out.mkdir(parents=True, exist_ok=True)
     done_ids = set()
     if (args.out / "battles.jsonl").exists():   # resume: keep finished battles, play the rest
@@ -631,10 +653,10 @@ def main():
               **{f"{side}_budget": b["record"] for side, b in sides.items()},
               "engine": engine_binary(),
               "workers": args.workers, "concurrency": args.concurrency,
-              "format": FORMAT, "git_head": git_head(), "foul_play_source": "pmariglia/foul-play 8f541f8, poke-engine f7b147f",
-              "bc_checkpoint": "/tmp/bc_100.zip", "opponents": "top-50 meta teams, slots shuffled per pair",
+              "format": args.format, "git_head": git_head(), "foul_play_source": "pmariglia/foul-play 8f541f8, poke-engine f7b147f",
+              "bc_checkpoint": "/tmp/bc_100.zip", "opponents": f"{inputs['set_name']} teams, slots shuffled per pair",
               "source_sha256": {f.name: hashlib.sha256(f.read_bytes()).hexdigest()
-                                for f in (HERE / "foul_play_doubles.cjs", RUNNER, Path(__file__), SPREADS)}}
+                                for f in (HERE / "foul_play_doubles.cjs", RUNNER, Path(__file__), inputs["spreads"])}}
     (args.out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     print(f"{len(todo)} of {len(jobs)} battles to play: {args.x} vs {args.y}", flush=True)
     w = policy = None

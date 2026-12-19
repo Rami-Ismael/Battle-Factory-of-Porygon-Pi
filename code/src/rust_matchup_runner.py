@@ -30,6 +30,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CODE = HERE.parent
 sys.path.insert(0, str(HERE))
+import regulations
 from slot_order import MODE as SLOT_ORDER, POLICY_TAG, shuffle_paste
 
 POLICIES = ("rust_foulplay_det", "rust_uct_rollout")
@@ -54,6 +55,12 @@ EVIDENCE = Path(os.environ.get("RUST_MATCHUP_EVIDENCE", Path.home() / "vgc-data/
 def format_defaults(format_id):
     if format_id == REGF_FORMAT:
         return {"dex": REGF_DEX, "spreads": REGF_SPREADS, "check_spreads": True}
+    reg = regulations.by_format(format_id)
+    if reg:
+        return {"dex": reg["dex"], "spreads": reg["spreads"], "check_spreads": True}
+    if format_id != REGMB_FORMAT:
+        raise ValueError(f"no dex or spreads for {format_id!r}: add it to {regulations.REGISTRY.name} and build it with "
+                         "build_regf_matchup_db.py --regulation")
     return {"dex": DEX, "spreads": SPREADS, "check_spreads": True}
 
 
@@ -497,12 +504,16 @@ class RustMatchupRunner:
             if self.format_id == REGMB_FORMAT:
                 import foul_play_doubles_battles as F
                 F.check_spreads(merged["spreads"])
-            elif self.format_id == REGF_FORMAT:
+            else:
                 scripts_dir = str(CODE / "scripts")
                 if scripts_dir not in sys.path:
                     sys.path.insert(0, scripts_dir)
                 import build_regf_matchup_db as B
-                B.check_regf_spreads(merged["spreads"])
+                reg = regulations.by_format(self.format_id)
+                if reg:
+                    B.check_regf_spreads(merged["spreads"], reg["meta"], self.format_id, reg["set_name"])
+                else:
+                    B.check_regf_spreads(merged["spreads"])
             self._spreads_checked.add(prov["spreads"])
         return prov
 

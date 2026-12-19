@@ -19,6 +19,8 @@ struct WireMon {
     hp: u16,
     stats: [u16; 6], // hp, atk, def, spa, spd, spe
     #[serde(default)]
+    nature: [u8; 2], // index in `stats` of the raised and the lowered stat
+    #[serde(default)]
     boosts: [i8; 6],
     ability: String,
     item: String,
@@ -37,6 +39,12 @@ struct WireMon {
     active_move_actions: u8,
     #[serde(default)]
     last_move_idx: i8,
+    /// Residuals left on Perish Song (3 = 'perish3'); 0 = not sent.
+    #[serde(default)]
+    perish_turns: u8,
+    /// Target of the two-turn move being charged.
+    #[serde(default)]
+    charge_target: i8,
     #[serde(default)]
     can_mega: bool,
     #[serde(default)]
@@ -227,6 +235,7 @@ fn mon_from_wire(wm: &WireMon, dex: &Dex) -> Mon {
         max_hp: wm.max_hp.max(1),
         hp: wm.hp,
         stats: wm.stats,
+        nature: wm.nature,
         boosts: wm.boosts,
         types: active_types,
         base_types,
@@ -253,6 +262,7 @@ fn mon_from_wire(wm: &WireMon, dex: &Dex) -> Mon {
         active_move_actions: wm.active_move_actions,
         last_move_idx: wm.last_move_idx,
         locked_move_idx: -1,
+        charge_target: 0,
         taunt_turns: 0,
         encore_turns: 0,
         confuse_turns: 0,
@@ -268,7 +278,8 @@ fn mon_from_wire(wm: &WireMon, dex: &Dex) -> Mon {
             m.pp[k] = pp;
         }
         if let Some(&dis) = wm.disabled.get(k) {
-            m.disabled[k] = dis;
+            // The engine applies this rule itself from the last move, so it lapses after a turn.
+            m.disabled[k] = dis && dex.moves[m.moves[k] as usize].tag != MoveTag::CantUseTwice;
         }
     }
     for v in &wm.volatiles {
@@ -282,9 +293,16 @@ fn mon_from_wire(wm: &WireMon, dex: &Dex) -> Mon {
             "encore" => { m.volatiles |= V_ENCORE; m.encore_turns = 2; m.locked_move_idx = m.last_move_idx; }
             "yawn" => { m.volatiles |= V_YAWN; m.yawn_turns = 1; }
             "leechseed" => m.volatiles |= V_LEECHSEED,
-            "perishsong" => { m.volatiles |= V_PERISH; m.perish_turns = 2; }
+            "perishsong" => { m.volatiles |= V_PERISH; m.perish_turns = if dex.format.is_champions || wm.perish_turns == 0 { 2 } else { wm.perish_turns }; }
             "choicelock" => { m.volatiles |= V_CHOICELOCK; m.locked_move_idx = m.last_move_idx; }
             "focusenergy" => m.volatiles |= V_FOCUS_ENERGY,
+            "commanding" if !dex.format.is_champions => m.volatiles |= V_COMMANDING,
+            "flashfire" if !dex.format.is_champions => m.volatiles |= V_FLASH_FIRE,
+            "twoturnmove" if !dex.format.is_champions && m.last_move_idx >= 0 => {
+                m.volatiles |= V_CHARGING;
+                m.locked_move_idx = m.last_move_idx;
+                m.charge_target = wm.charge_target;
+            }
             "protosynthesisatk" | "quarkdriveatk" => m.volatiles |= V_PROTO_ATK,
             "protosynthesisdef" | "quarkdrivedef" => m.volatiles |= V_PROTO_DEF,
             "protosynthesisspa" | "quarkdrivespa" => m.volatiles |= V_PROTO_SPA,
@@ -349,7 +367,9 @@ fn main() {
         .nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("code/data/regmb-dex.json"));
-    let dex = Dex::load(&dex_path).expect("failed to load dex json");
+    let mut dex = Dex::load(&dex_path).expect("failed to load dex json");
+    dex.format.pivot_first_bench |= std::env::var_os("RUST_ENGINE_PIVOT_FIRST_BENCH").is_some();
+    let dex = dex;
 
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout());
@@ -912,6 +932,489 @@ mod tests {
         assert_eq!(Item::from_id_for_format("powerherb", false, rf.format.is_champions), Item::PowerHerb);
         assert_eq!(Item::from_id_for_format("throatspray", false, mb.format.is_champions), Item::Other);
         assert_eq!(Item::from_id_for_format("throatspray", false, rf.format.is_champions), Item::ThroatSpray);
+    }
+
+    fn act(p1: [&str; 2], p2: [&str; 2]) -> [[SlotAction; 2]; 2] {
+        [p1.map(parse_slot_action), p2.map(parse_slot_action)]
+    }
+
+    #[test]
+    fn mainline_only_abilities_items_and_move_tags_are_off_in_champions() {
+        for id in ["asoneglastrier", "asonespectrier", "intrepidsword", "dauntlessshield", "unburden", "hospitality",
+                   "commander", "zerotohero", "terashift", "terashell", "prismarmor", "soulheart", "liquidvoice", "magicbounce"] {
+            assert_eq!(Ability::from_id_for_format(id, true), Ability::Other, "{id}");
+            assert_ne!(Ability::from_id_for_format(id, false), Ability::Other, "{id}");
+        }
+        for id in ["widelens", "rustedsword", "rustedshield"] {
+            assert_eq!(Item::from_id_for_format(id, false, true), Item::Other, "{id}");
+            assert_ne!(Item::from_id_for_format(id, false, false), Item::Other, "{id}");
+        }
+        for id in ["waterspout", "suckerpunch", "heavyslam", "freezedry", "ruination", "terastarstorm", "haze", "hurricane"] {
+            assert_eq!(MoveTag::from_id_for_format(id, true), MoveTag::None, "{id}");
+            assert_ne!(MoveTag::from_id_for_format(id, false), MoveTag::None, "{id}");
+        }
+    }
+
+    #[test]
+    fn mainline_move_power_rules() {
+        let rf = load_regf_dex();
+        let dmg = |atk: Mon, def: Mon, mv: &str| {
+            let dummy = make_mon(&rf, "whimsicott", &["protect"], "Fairy", "other", "");
+            let st = two_mon_state(atk, dummy, def, dummy);
+            compute_damage(&st, &rf, 0, 0, 1, 0, &rf.moves[rf.move_id(mv) as usize], false, &mut Rng::new(7))
+        };
+        let wall = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+        // Water Spout scales with the user's HP.
+        let full = make_mon(&rf, "torkoal", &["eruption"], "Fire", "other", "");
+        let mut low = full;
+        low.hp = low.max_hp / 4;
+        let (a, b) = (dmg(full, wall, "eruption").0 as f32, dmg(low, wall, "eruption").0 as f32);
+        assert!((b / a - 0.25).abs() < 0.03, "{a} {b}");
+        // Ruination halves current HP whatever the stats.
+        let mut hurt = wall;
+        hurt.hp = 101;
+        assert_eq!(dmg(full, hurt, "ruination").0, 50);
+        // Heavy Slam: Iron Hands (380.7 kg) against Flutter Mane (4 kg) is 120 power, against itself 40.
+        let hands = make_mon(&rf, "ironhands", &["heavyslam"], "Steel", "other", "");
+        let mut light = wall;
+        light.species_id = rf.species_id("fluttermane");
+        let mut heavy = wall;
+        heavy.species_id = hands.species_id;
+        let r = dmg(hands, light, "heavyslam").0 as f32 / dmg(hands, heavy, "heavyslam").0 as f32;
+        assert!((r - 3.0).abs() < 0.2, "{r}");
+        // Freeze-Dry is super effective on Water, doubly so on Water/Ground.
+        let bundle = make_mon(&rf, "ironbundle", &["freezedry"], "Ice", "other", "");
+        assert_eq!(dmg(bundle, make_mon(&rf, "dondozo", &["protect"], "Water", "other", ""), "freezedry").1, 2.0);
+        assert_eq!(dmg(bundle, make_mon(&rf, "gastrodon", &["protect"], "Water", "other", ""), "freezedry").1, 4.0);
+    }
+
+    #[test]
+    fn sucker_punch_needs_a_pending_attack() {
+        let rf = load_regf_dex();
+        let king = make_mon(&rf, "kingambit", &["suckerpunch"], "Dark", "other", "");
+        let dummy = make_mon(&rf, "whimsicott", &["tailwind"], "Fairy", "other", "");
+        let foe = make_mon(&rf, "blissey", &["tackle", "softboiled"], "Normal", "other", "");
+        let run = |foe_move: &str| {
+            let mut st = two_mon_state(king, dummy, foe, dummy);
+            st.sides[1].mons[0].hp = 150;
+            step(&mut st, &rf, act(["move 1 1", "pass"], [foe_move, "pass"]), &mut Rng::new(3));
+            st.sides[1].mons[0].hp
+        };
+        assert!(run("move 1 1") < 150, "hits a target that is about to attack");
+        assert!(run("move 2") > 150, "fails against a status move, so Soft-Boiled only heals");
+        assert_eq!(run("pass"), 150, "fails against a target with no move this turn");
+    }
+
+    #[test]
+    fn mainline_switch_in_and_switch_out_abilities() {
+        let rf = load_regf_dex();
+        let dummy = make_mon(&rf, "whimsicott", &["tailwind"], "Fairy", "other", "");
+        let bench = |mon: Mon, partner: Mon| {
+            let mut st = two_mon_state(dummy, partner, dummy, dummy);
+            st.sides[0].mon_count = 3;
+            st.sides[0].mons[2] = mon;
+            st
+        };
+        // Hospitality heals the partner by a quarter.
+        let mut hurt = dummy;
+        hurt.hp = 100;
+        let mut st = bench(make_mon(&rf, "sinistcha", &["ragepowder"], "Ghost", "hospitality", ""), hurt);
+        step(&mut st, &rf, act(["switch 3", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st.sides[0].mons[1].hp, 150);
+        // Dauntless Shield fires on the first entry only.
+        let mut st = bench(make_mon(&rf, "zamazenta", &["protect"], "Fighting", "dauntlessshield", ""), dummy);
+        for (k, want) in [1, 0, 0].into_iter().enumerate() {
+            step(&mut st, &rf, act(["switch 3", "pass"], ["pass", "pass"]), &mut Rng::new(k as u64));
+            assert_eq!(st.sides[0].mons[0].boosts[1], want, "switch {k}");
+        }
+        // Palafin leaves as Zero and is stored as Hero.
+        let mut st = bench(dummy, dummy);
+        st.sides[0].mons[0] = make_mon(&rf, "palafin", &["jetpunch"], "Water", "zerotohero", "");
+        step(&mut st, &rf, act(["switch 3", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(rf.species[st.sides[0].mons[2].species_id as usize].id, "palafinhero");
+        assert_eq!(st.sides[0].mons[2].stats[1], 150 + 90);
+    }
+
+    #[test]
+    fn commander_hides_tatsugiri_and_boosts_dondozo_until_it_faints() {
+        let rf = load_regf_dex();
+        let dummy = make_mon(&rf, "whimsicott", &["moonblast"], "Fairy", "other", "");
+        let dondozo = make_mon(&rf, "dondozo", &["wavecrash"], "Water", "unaware", "");
+        let tatsu = make_mon(&rf, "tatsugiri", &["dracometeor"], "Dragon", "commander", "");
+        let mut st = two_mon_state(dondozo, dummy, dummy, dummy);
+        st.sides[0].mon_count = 3;
+        st.sides[0].mons[2] = tatsu;
+        step(&mut st, &rf, act(["pass", "switch 3"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st.sides[0].mons[0].boosts, [2, 2, 2, 2, 2, 0]);
+        assert!(st.is_commanding(0, 1) && st.sides[0].mons[0].is_trapped);
+        assert_eq!(slot_options(&st, &rf, 0)[1], vec![SlotAction::Pass]);
+        assert!(slot_options(&st, &rf, 1)[0].iter().all(|a| !matches!(a, SlotAction::Move { target: 2, .. })));
+        st.sides[0].mons[0].hp = 1;
+        step(&mut st, &rf, act(["pass", "pass"], ["move 1 1", "pass"]), &mut Rng::new(1));
+        assert!(!st.sides[0].mons[0].alive());
+        assert!(!st.is_commanding(0, 1) && st.sides[0].mons[1].volatiles & V_COMMANDING == 0);
+    }
+
+    #[test]
+    fn ally_heals_and_wide_expanding_force() {
+        let rf = load_regf_dex();
+        let mb = load_regmb_dex();
+        let st = |dex: &Dex, mv: &str| {
+            let a = make_mon(dex, "indeedeef", &[mv], "Psychic", "other", "");
+            let mut b = make_mon(dex, "garchomp", &["protect"], "Dragon", "other", "");
+            b.hp = 100;
+            let mut st = two_mon_state(a, b, b, b);
+            st.terrain = TERRAIN_PSYCHIC;
+            st.terrain_turns = 5;
+            st
+        };
+        let mut s1 = st(&rf, "pollenpuff");
+        step(&mut s1, &rf, act(["move 1 -2", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(s1.sides[0].mons[1].hp, 200);
+        let mut s2 = st(&rf, "lifedew");
+        step(&mut s2, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(s2.sides[0].mons[1].hp, 150);
+        for (dex, hits_second) in [(&rf, true), (&mb, false)] {
+            let mut s3 = st(dex, "expandingforce");
+            step(&mut s3, dex, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            assert!(s3.sides[1].mons[0].hp < 100);
+            assert_eq!(s3.sides[1].mons[1].hp < 100, hits_second);
+        }
+    }
+
+    #[test]
+    fn forme_change_keeps_the_nature() {
+        let rf = load_regf_dex();
+        // Adamant Palafin with 252 Attack EVs: Showdown gives 134 Attack, then 233 in Hero Form.
+        let mut st = two_mon_state(
+            make_mon(&rf, "palafin", &["protect"], "Normal", "zerotohero", ""),
+            make_mon(&rf, "amoonguss", &["protect"], "Normal", "", ""),
+            make_mon(&rf, "amoonguss", &["protect"], "Normal", "", ""),
+            make_mon(&rf, "amoonguss", &["protect"], "Normal", "", ""),
+        );
+        st.sides[0].mon_count = 3;
+        st.sides[0].mons[2] = make_mon(&rf, "amoonguss", &["protect"], "Normal", "", "");
+        st.sides[0].mons[0].stats = [200, 134, 92, 65, 82, 120];
+        st.sides[0].mons[0].nature = [1, 3];
+        let stay = SlotAction::Move { move_idx: 0, target: 0, mega: false, terastallize: false };
+        step(&mut st, &rf, [[SlotAction::Switch(2), stay], [stay, stay]], &mut Rng::new(1));
+        let hero = st.sides[0].mons.iter().find(|m| rf.species[m.species_id as usize].id == "palafinhero").expect("Hero Form");
+        assert_eq!(hero.stats[1], 233);
+    }
+
+    #[test]
+    fn tera_shell_resists_every_hit_of_a_move() {
+        let rf = load_regf_dex();
+        let total = |ability: &str| -> u32 {
+            (0..200).map(|seed| {
+                let mut st = two_mon_state(
+                    make_mon(&rf, "urshifurapidstrike", &["surgingstrikes"], "Water", "", ""),
+                    make_mon(&rf, "amoonguss", &["protect"], "Normal", "", ""),
+                    make_mon(&rf, "terapagosterastal", &["protect"], "Normal", ability, ""),
+                    make_mon(&rf, "amoonguss", &["protect"], "Normal", "", ""),
+                );
+                st.sides[1].mons[0].hp = 2000;
+                st.sides[1].mons[0].max_hp = 2000;
+                let hit = SlotAction::Move { move_idx: 0, target: 1, mega: false, terastallize: false };
+                step(&mut st, &rf, [[hit, SlotAction::Pass], [SlotAction::Pass, SlotAction::Pass]], &mut Rng::new(seed));
+                (2000 - st.sides[1].mons[0].hp) as u32
+            }).sum()
+        };
+        let ratio = total("terashell") as f32 / total("") as f32;
+        assert!((ratio - 0.5).abs() < 0.03, "{ratio}");
+    }
+
+    #[test]
+    fn triple_axel_rolls_accuracy_on_each_hit() {
+        let rf = load_regf_dex();
+        let mean = |item: &str| -> f32 {
+            (0..4000).map(|seed| {
+                let mut st = two_mon_state(
+                    make_mon(&rf, "ironbundle", &["tripleaxel"], "Water", "", item),
+                    make_mon(&rf, "amoonguss", &["protect"], "Normal", "", ""),
+                    make_mon(&rf, "urshifu", &["protect"], "Normal", "", ""),
+                    make_mon(&rf, "amoonguss", &["protect"], "Normal", "", ""),
+                );
+                st.sides[1].mons[0].hp = 2000;
+                st.sides[1].mons[0].max_hp = 2000;
+                let hit = SlotAction::Move { move_idx: 0, target: 1, mega: false, terastallize: false };
+                step(&mut st, &rf, [[hit, SlotAction::Pass], [SlotAction::Pass, SlotAction::Pass]], &mut Rng::new(seed));
+                (2000 - st.sides[1].mons[0].hp) as f32
+            }).sum::<f32>() / 4000.0
+        };
+        // Powers 20, 40, 60 land with chance 0.9, 0.81, 0.729; Loaded Dice rolls accuracy once for all three.
+        let want = (20.0 * 0.9 + 40.0 * 0.81 + 60.0 * 0.729) / (120.0 * 0.9);
+        let got = mean("") / mean("loadeddice");
+        assert!((got - want).abs() < 0.03, "{got} {want}");
+    }
+
+    #[test]
+    fn unnerve_blocks_berries_and_soul_heart_counts_every_faint() {
+        let rf = load_regf_dex();
+        for (ability, item) in [("asoneglastrier", Item::SitrusBerry), ("unnerve", Item::SitrusBerry), ("", Item::Consumed)] {
+            let mut st = two_mon_state(
+                make_mon(&rf, "calyrexice", &["protect"], "Normal", ability, ""),
+                make_mon(&rf, "amoonguss", &["protect"], "Normal", "", ""),
+                make_mon(&rf, "incineroar", &["protect"], "Normal", "", "sitrusberry"),
+                make_mon(&rf, "amoonguss", &["protect"], "Normal", "", ""),
+            );
+            st.sides[1].mons[0].hp = 60;
+            step(&mut st, &rf, [[SlotAction::Pass; 2]; 2], &mut Rng::new(1));
+            assert_eq!(st.sides[1].mons[0].item, item, "{ability}");
+        }
+        let mut st = two_mon_state(
+            make_mon(&rf, "magearna", &["protect"], "Normal", "soulheart", ""),
+            make_mon(&rf, "amoonguss", &["protect"], "Normal", "", ""),
+            make_mon(&rf, "incineroar", &["protect"], "Normal", "", ""),
+            make_mon(&rf, "amoonguss", &["protect"], "Normal", "", ""),
+        );
+        st.sides[1].mons[0].status = STATUS_BRN; // faints to burn damage, not to a move
+        st.sides[1].mons[0].hp = 1;
+        step(&mut st, &rf, [[SlotAction::Pass; 2]; 2], &mut Rng::new(1));
+        assert!(!st.sides[1].mons[0].alive());
+        assert_eq!(st.sides[0].mons[0].boosts[2], 1);
+    }
+
+    /// One turn of `a0` and a partner against `b0` and a partner, with nobody else acting by default.
+    fn duel(dex: &Dex, a0: Mon, b0: Mon) -> BattleState {
+        let dummy = make_mon(dex, "whimsicott", &["tailwind"], "Fairy", "other", "");
+        two_mon_state(a0, dummy, b0, dummy)
+    }
+
+    #[test]
+    fn contact_shields_punish_the_attacker_outside_champions() {
+        for (dex, on) in [(load_regf_dex(), true), (load_regmb_dex(), false)] {
+            let run = |shield: &str, mv: &str| {
+                let foe = make_mon(&dex, "incineroar", &[shield], "Fire", "other", "");
+                let mut st = duel(&dex, make_mon(&dex, "garchomp", &[mv], "Dragon", "other", ""), foe);
+                step(&mut st, &dex, act(["move 1 1", "pass"], ["move 1", "pass"]), &mut Rng::new(1));
+                assert_eq!(st.sides[1].mons[0].hp, 200, "{shield} blocks {mv}");
+                st.sides[0].mons[0]
+            };
+            assert_eq!(run("spikyshield", "dragonclaw").hp, if on { 175 } else { 200 });
+            assert_eq!(run("spikyshield", "earthpower").hp, 200, "no contact, no damage");
+            if on {
+                assert_eq!(run("banefulbunker", "dragonclaw").status, STATUS_PSN);
+                assert_eq!(run("burningbulwark", "dragonclaw").status, STATUS_BRN);
+            }
+            assert_eq!(run("protect", "dragonclaw").hp, 200);
+        }
+        // King's Shield, Silk Trap, Obstruct and Burning Bulwark let status moves through; Spiky Shield does not.
+        let rf = load_regf_dex();
+        for (shield, status) in [("burningbulwark", STATUS_PAR), ("spikyshield", STATUS_NONE)] {
+            let foe = make_mon(&rf, "incineroar", &[shield], "Fire", "other", "");
+            let mut st = duel(&rf, make_mon(&rf, "amoonguss", &["stunspore"], "Grass", "other", ""), foe);
+            for seed in 0..20 {
+                let mut s = st;
+                step(&mut s, &rf, act(["move 1 1", "pass"], ["move 1", "pass"]), &mut Rng::new(seed));
+                if s.sides[1].mons[0].status != STATUS_NONE { st = s; break; }
+            }
+            assert_eq!(st.sides[1].mons[0].status, status, "{shield}");
+        }
+    }
+
+    #[test]
+    fn knock_off_takes_the_item_and_frees_a_choice_lock() {
+        let run = |dex: &Dex, ability: &str, item: &str, sub: bool| {
+            let mut foe = make_mon(dex, "blissey", &["protect"], "Normal", ability, item);
+            foe.volatiles |= V_CHOICELOCK | if sub { V_SUBSTITUTE } else { 0 };
+            foe.sub_hp = 1;
+            let mut st = duel(dex, make_mon(dex, "incineroar", &["knockoff"], "Dark", "other", ""), foe);
+            step(&mut st, dex, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            (st.sides[1].mons[0].item, st.sides[1].mons[0].volatiles & V_CHOICELOCK != 0)
+        };
+        let (rf, mb) = (load_regf_dex(), load_regmb_dex());
+        assert_eq!(run(&rf, "other", "choicescarf", false), (Item::Consumed, false));
+        assert_eq!(run(&rf, "other", "choicescarf", true), (Item::ChoiceScarf, true), "a Substitute keeps the item");
+        assert_eq!(run(&rf, "other", "wellspringmask", false).0, Item::OgerponMask);
+        assert_eq!(run(&rf, "protosynthesis", "boosterenergy", false).0, Item::BoosterEnergy);
+        assert_eq!(run(&rf, "other", "", false).0, Item::None);
+        assert_eq!(run(&mb, "other", "choicescarf", false).0, Item::ChoiceScarf);
+    }
+
+    #[test]
+    fn absorbing_abilities_gain_from_the_move() {
+        let run = |dex: &Dex, ability: &str, mv: &str, user_ability: &str| {
+            let mut foe = make_mon(dex, "blissey", &["protect"], "Normal", ability, "");
+            foe.hp = 100;
+            let mut st = duel(dex, make_mon(dex, "blastoise", &[mv], "Water", user_ability, ""), foe);
+            step(&mut st, dex, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            st.sides[1].mons[0]
+        };
+        let (rf, mb) = (load_regf_dex(), load_regmb_dex());
+        for (ability, mv) in [("waterabsorb", "surf"), ("dryskin", "surf"), ("voltabsorb", "thunderwave"), ("eartheater", "earthquake")] {
+            let m = run(&rf, ability, mv, "other");
+            assert_eq!((m.hp, m.status), (150, STATUS_NONE), "{ability}");
+        }
+        for (ability, mv, stat, n) in [("stormdrain", "surf", 2, 1), ("lightningrod", "thunderbolt", 2, 1),
+                                       ("motordrive", "thunderbolt", 4, 1), ("sapsipper", "energyball", 0, 1),
+                                       ("wellbakedbody", "flamethrower", 1, 2)] {
+            let m = run(&rf, ability, mv, "other");
+            assert_eq!((m.hp, m.boosts[stat]), (100, n), "{ability}");
+        }
+        assert!(run(&rf, "flashfire", "willowisp", "other").volatiles & V_FLASH_FIRE != 0);
+        assert!(run(&rf, "waterabsorb", "surf", "moldbreaker").hp < 100);
+        assert_eq!(run(&mb, "waterabsorb", "surf", "other").hp, 100);
+        // Flash Fire then raises the holder's own Fire moves by half.
+        let dmg = |lit: bool| {
+            let mut atk = make_mon(&rf, "ceruledge", &["flamethrower"], "Fire", "flashfire", "");
+            atk.volatiles = if lit { V_FLASH_FIRE } else { 0 };
+            let st = duel(&rf, atk, make_mon(&rf, "blissey", &["protect"], "Normal", "other", ""));
+            compute_damage(&st, &rf, 0, 0, 1, 0, &rf.moves[rf.move_id("flamethrower") as usize], false, &mut Rng::new(7)).0 as f32
+        };
+        assert!((dmg(true) / dmg(false) - 1.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn pivot_replacement_is_chosen_not_the_first_in_line() {
+        let rf = load_regf_dex();
+        let run = |dex: &Dex, second_ability: &str, seed: u64| {
+            let mut st = duel(dex, make_mon(dex, "incineroar", &["uturn"], "Fire", "other", ""),
+                              make_mon(dex, "blissey", &["protect"], "Normal", "other", ""));
+            st.sides[0].mon_count = 4;
+            st.sides[0].mons[2] = make_mon(dex, "garchomp", &["protect"], "Dragon", "other", "");
+            st.sides[0].mons[3] = make_mon(dex, "gyarados", &["protect"], "Water", second_ability, "");
+            step(&mut st, dex, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(seed));
+            dex.species[st.sides[0].mons[0].species_id as usize].id.clone()
+        };
+        assert!((0..20).all(|s| run(&rf, "intimidate", s) == "gyarados"), "Intimidate is worth bringing in");
+        let picks: Vec<String> = (0..40).map(|s| run(&rf, "other", s)).collect();
+        let n = picks.iter().filter(|p| *p == "gyarados").count();
+        assert!((8..=32).contains(&n), "equal replacements are drawn at random: {n} of 40");
+        let mb = load_regmb_dex();
+        assert!((0..20).all(|s| run(&mb, "intimidate", s) == "garchomp"));
+        // The other side picks for itself too.
+        let mut st = duel(&rf, make_mon(&rf, "blissey", &["protect"], "Normal", "other", ""),
+                          make_mon(&rf, "incineroar", &["uturn"], "Fire", "other", ""));
+        st.sides[1].mon_count = 4;
+        st.sides[1].mons[2] = make_mon(&rf, "garchomp", &["protect"], "Dragon", "other", "");
+        st.sides[1].mons[3] = make_mon(&rf, "gyarados", &["protect"], "Water", "intimidate", "");
+        step(&mut st, &rf, act(["pass", "pass"], ["move 1 1", "pass"]), &mut Rng::new(1));
+        assert_eq!(rf.species[st.sides[1].mons[0].species_id as usize].id, "gyarados");
+    }
+
+    #[test]
+    fn blood_moon_howl_and_perish_song() {
+        let rf = load_regf_dex();
+        let foe = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+        let bear = make_mon(&rf, "ursalunabloodmoon", &["bloodmoon", "earthpower"], "Normal", "mindseye", "");
+        let mut st = duel(&rf, bear, foe);
+        let has_moon = |st: &BattleState| slot_options(st, &rf, 0)[0].iter().any(|a| matches!(a, SlotAction::Move { move_idx: 0, .. }));
+        assert!(has_moon(&st));
+        step(&mut st, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert!(!has_moon(&st));
+        step(&mut st, &rf, act(["move 2 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert!(has_moon(&st));
+
+        // Mind's Eye hits Ghosts, but Gholdengo's Steel type still resists.
+        let st = duel(&rf, bear, make_mon(&rf, "gholdengo", &["protect"], "Steel", "other", ""));
+        assert_eq!(compute_damage(&st, &rf, 0, 0, 1, 0, &rf.moves[rf.move_id("bloodmoon") as usize], false, &mut Rng::new(1)).1, 0.5);
+
+        let mut st = duel(&rf, make_mon(&rf, "arcanine", &["howl"], "Fire", "other", ""), foe);
+        step(&mut st, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!([st.sides[0].mons[0].boosts[0], st.sides[0].mons[1].boosts[0]], [1, 1]);
+
+        let mut st = duel(&rf, make_mon(&rf, "politoed", &["perishsong", "protect"], "Water", "other", ""), foe);
+        step(&mut st, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        for s in 0..2 { assert!((0..2).all(|i| st.sides[s].mons[i].perish_turns == 3)); }
+        for _ in 0..2 { step(&mut st, &rf, act(["pass", "pass"], ["pass", "pass"]), &mut Rng::new(1)); }
+        assert!(st.sides[1].mons[0].alive());
+        step(&mut st, &rf, act(["pass", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert!((0..2).all(|s| !st.sides[s].any_alive()), "everyone faints at the end of the third turn after the song");
+    }
+
+    #[test]
+    fn two_turn_moves_charge_then_fire() {
+        let rf = load_regf_dex();
+        let foe = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+        for (mv, item, weather, spa, turns) in [
+            ("electroshot", "", WEATHER_NONE, 1, 2),
+            ("electroshot", "", WEATHER_RAIN, 1, 1),
+            ("electroshot", "powerherb", WEATHER_NONE, 1, 1),
+            ("solarbeam", "", WEATHER_NONE, 0, 2),
+            ("solarbeam", "", WEATHER_SUN, 0, 1),
+        ] {
+            let mut st = duel(&rf, make_mon(&rf, "archaludon", &["flashcannon", mv], "Steel", "other", item), foe);
+            st.sides[0].mon_count = 3;
+            st.sides[0].mons[2] = foe;
+            (st.weather, st.weather_turns) = (weather, 5);
+            step(&mut st, &rf, act(["move 2 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            assert_eq!(st.sides[1].mons[0].hp < 200, turns == 1, "{mv} {item} first turn");
+            if turns == 2 {
+                assert_eq!(slot_options(&st, &rf, 0)[0], vec![parse_slot_action("move 2 1")], "{mv} can only fire");
+                // Showdown calls the locked move 'move 1'.
+                step(&mut st, &rf, act(["move 1 2", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+                assert!(st.sides[1].mons[0].hp < 200, "{mv} fires at its first target");
+                assert!(slot_options(&st, &rf, 0)[0].len() > 1);
+            }
+            assert_eq!((st.sides[0].mons[0].boosts[2], st.sides[0].mons[0].pp[1]), (spa, 15), "{mv} {item}");
+        }
+        // Flinching on the second turn wastes the charge.
+        let mut st = duel(&rf, make_mon(&rf, "archaludon", &["electroshot"], "Steel", "other", ""), foe);
+        step(&mut st, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        st.sides[0].mons[0].volatiles |= V_FLINCH;
+        step(&mut st, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!((st.sides[1].mons[0].hp, st.sides[0].mons[0].volatiles & V_CHARGING), (200, 0));
+    }
+
+    #[test]
+    fn hydro_steam_upper_hand_scale_shot_and_commander_aim() {
+        let rf = load_regf_dex();
+        let blissey = make_mon(&rf, "blissey", &["extremespeed", "tackle", "protect"], "Normal", "other", "");
+        let steam = |weather: u8| {
+            let mut st = duel(&rf, make_mon(&rf, "volcanion", &["hydrosteam"], "Water", "other", ""), blissey);
+            st.weather = weather;
+            compute_damage(&st, &rf, 0, 0, 1, 0, &rf.moves[rf.move_id("hydrosteam") as usize], false, &mut Rng::new(7)).0 as f32
+        };
+        assert!((steam(WEATHER_SUN) / steam(WEATHER_NONE) - 1.5).abs() < 0.05);
+
+        for (foe_move, hits) in [("move 1 1", true), ("move 2 1", false), ("pass", false)] {
+            let mut st = duel(&rf, make_mon(&rf, "hitmontop", &["upperhand"], "Fighting", "other", ""), blissey);
+            step(&mut st, &rf, act(["move 1 1", "pass"], [foe_move, "pass"]), &mut Rng::new(1));
+            assert_eq!(st.sides[1].mons[0].hp < 200, hits, "Upper Hand into {foe_move}");
+            assert_eq!(st.sides[0].mons[0].hp < 200, foe_move == "move 2 1", "a hit flinches");
+        }
+
+        let mut st = duel(&rf, make_mon(&rf, "garchomp", &["clangingscales"], "Dragon", "other", ""), blissey);
+        step(&mut st, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st.sides[0].mons[0].boosts[1], -1);
+
+        // A move aimed at the slot Tatsugiri vanished from misses; it does not turn to Dondozo.
+        let mut st = duel(&rf, make_mon(&rf, "garchomp", &["dragonclaw"], "Dragon", "other", ""),
+                          make_mon(&rf, "dondozo", &["protect"], "Water", "unaware", ""));
+        st.sides[1].mon_count = 3;
+        st.sides[1].mons[2] = make_mon(&rf, "tatsugiri", &["protect"], "Dragon", "commander", "");
+        step(&mut st, &rf, act(["move 1 2", "pass"], ["pass", "switch 3"]), &mut Rng::new(1));
+        assert!(st.is_commanding(1, 1));
+        assert_eq!((st.sides[1].mons[0].hp, st.sides[1].mons[1].hp), (200, 200));
+    }
+
+    #[test]
+    fn as_one_unburden_and_tera_shell() {
+        let rf = load_regf_dex();
+        let dummy = make_mon(&rf, "whimsicott", &["tailwind"], "Fairy", "other", "");
+        let rider = make_mon(&rf, "calyrexshadow", &["astralbarrage"], "Ghost", "asonespectrier", "");
+        let mut frail = make_mon(&rf, "fluttermane", &["protect"], "Ghost", "other", "");
+        frail.hp = 1;
+        let mut st = two_mon_state(rider, dummy, frail, frail);
+        st.sides[1].mon_count = 3;
+        st.sides[1].mons[2] = dummy;
+        step(&mut st, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st.sides[0].mons[0].boosts[2], 2, "one Special Attack stage per knockout");
+
+        let mut cat = make_mon(&rf, "sneasler", &["closecombat"], "Fighting", "unburden", "whiteherb");
+        let st = two_mon_state(cat, dummy, dummy, dummy);
+        let before = effective_speed(&st, 0, &cat);
+        cat.item = Item::Consumed;
+        assert_eq!(effective_speed(&st, 0, &cat), before * 2);
+
+        let shell = make_mon(&rf, "terapagosterastal", &["protect"], "Normal", "terashell", "");
+        let hands = make_mon(&rf, "ironhands", &["drainpunch"], "Fighting", "other", "");
+        let mut st = two_mon_state(hands, dummy, shell, dummy);
+        let mv = &rf.moves[rf.move_id("drainpunch") as usize];
+        assert_eq!(compute_damage(&st, &rf, 0, 0, 1, 0, mv, false, &mut Rng::new(1)).1, 0.5);
+        st.sides[1].mons[0].hp -= 1;
+        assert_eq!(compute_damage(&st, &rf, 0, 0, 1, 0, mv, false, &mut Rng::new(1)).1, 2.0);
     }
 
     #[test]

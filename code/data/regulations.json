@@ -1,0 +1,12 @@
+{
+ "rega": {"format": "gen9vgc2022rega", "name": "Regulation A", "pool": "reg_a", "year": "2023"},
+ "regb": {"format": "gen9vgc2023regb", "name": "Regulation B", "pool": "reg_b", "year": "2023"},
+ "regc": {"format": "gen9vgc2023regc", "name": "Regulation C", "pool": "reg_c", "year": "2023"},
+ "regd": {"format": "gen9vgc2023regd", "name": "Regulation D", "pool": "reg_d", "year": "2023"},
+ "rege": {"format": "gen9vgc2024rege", "name": "Regulation E", "pool": "reg_e", "year": "2023", "meta_size": 32},
+ "regg": {"format": "gen9vgc2024regg", "name": "Regulation G", "pool": "reg_g", "year": "2024"},
+ "regh": {"format": "gen9vgc2024regh", "name": "Regulation H", "pool": "reg_h", "year": "2024"},
+ "regi": {"format": "gen9vgc2025regi", "name": "Regulation I", "pool": "reg_i", "year": "2025"},
+ "regj": {"format": "gen9vgc2025regj", "name": "Regulation J", "pool": "reg_j", "year": "2025"},
+ "regma": {"format": "gen9championsvgc2026regma", "name": "Regulation M-A", "pool": "reg_ma", "year": "2026"}
+}
