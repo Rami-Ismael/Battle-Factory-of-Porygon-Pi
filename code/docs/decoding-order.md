@@ -1,3 +1,9 @@
+---
+status: superseded
+superseded_on: 2026-12-17
+superseded_reason: "Species-first order is no longer the default. Text diffusion models use single-stage orders that need no fixed field positions: confidence, left-to-right, margin and random (AGENTS.md, Unconstrained training and sampling by default)."
+---
+
 # Does the decoding order change legality, diversity, novelty and win rate?
 
 Pre-registered 2026-10-30, before any experiment sampling. Script: `src/decoding_order.py`. Sampler: `DiscreteDiffusionModel.sample(order=, steps=)` in `src/discrete_diffusion_model.py`. Results: `~/vgc-data/results/decoding_order.json`.
