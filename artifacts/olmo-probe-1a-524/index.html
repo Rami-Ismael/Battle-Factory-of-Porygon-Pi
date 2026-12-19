@@ -55,7 +55,7 @@
 
   .hero { padding: 24px 0 8px; }
   .kicker { margin: 0 0 16px; font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--o3); }
-  h1 { margin: 0; font-size: 38px; line-height: 1.16; letter-spacing: -0.02em; font-weight: 700; max-width: 34ch; text-wrap: balance; }
+  h1 { margin: 0; font-size: clamp(23px, 3.18vw, 36px); line-height: 1.16; letter-spacing: -0.02em; font-weight: 700; max-width: none; }
   .tldr { margin: 12px 0 0; max-width: 64ch; background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--o3); border-radius: 10px; }
   .tldr summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px; padding: 10px 14px; font-size: 12px; user-select: none; }
   .tldr summary::-webkit-details-marker { display: none; }
@@ -143,10 +143,10 @@
   .card { background: var(--surface-2); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 12px 6px; min-width: 0; }
   .card h3 { margin: 4px 4px 4px; font-size: 16px; font-weight: 650; }
   .card .c-sub { margin: 0 4px 8px; font-size: 16px; line-height: 1.5; color: var(--muted); max-width: 56ch; }
-  @media (max-width: 860px) { .two { grid-template-columns: 1fr; } }
+  @media (max-width: 860px) { .two { grid-template-columns: 1fr; } .panel h2 { font-size: 20px; } }
   @media (max-width: 600px) {
     .page { padding: 0 14px; }
-    h1 { font-size: 30px; }
+    h1 { font-size: 28px; }
     .hero-fig { padding: 12px 8px 12px; }
     .chart-hero { height: 360px; }
     .panel h2 { font-size: 20px; }
