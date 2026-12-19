@@ -35,6 +35,27 @@
   "id": "u4b4cfc11a3"
  },
  {
+  "title": "Predictable Confabulations: Factual Recall by LLMs Scales with Model Size and Topic Frequency",
+  "url": "https://arxiv.org/abs/2605.18732",
+  "section": "Probe 1B foundation papers",
+  "details": "2026 · 🟢 arXiv preprint · Matthew L. Smith and coauthors. Fits one S-shaped curve to recall from model size and topic frequency, using existing models only. Read Sections 3.3, 4.6, 5.3 and 7. · Added 2026-12-18. Curve to fit on the Probe 1B sweep in issue `#525`. The authors could not see any model's training corpus; OLMo's can be counted.",
+  "id": "u1ec8669e98"
+ },
+ {
+  "title": "Memory vs. Context? Influential Factors of Factual Recall in Language Models",
+  "url": "https://arxiv.org/abs/2609.24238",
+  "section": "Probe 1B foundation papers",
+  "details": "2026 · 🟢 BlackboxNLP (EMNLP 2026 workshop), Reproducibility Challenge · Guilhem Fouilhé, Nicholas Asher, and Philippe Muller. Tests 31 existing models on prompts that contradict a known fact. Read Sections 4 and 5 and Appendix K. · Added 2026-12-18. Warning for Probe 1B's single prompt wording: the question template alone moved reliance on memorized answers by up to 95 points.",
+  "id": "u51f43c11f8"
+ },
+ {
+  "title": "PolyPythias: Stability and Outliers across Fifty Language Model Pre-Training Runs",
+  "url": "https://arxiv.org/abs/2503.09543",
+  "section": "Probe 1B foundation papers",
+  "details": "2025 · 🟢 ICLR 2025 · Oskar van der Wal and coauthors. Releases 9 extra training runs per Pythia size to measure differences between random seeds. Read Sections 3 and 5. · Added 2026-12-18. Background on seed noise for Probe 1B, which has one training run per model size.",
+  "id": "ua575780130"
+ },
+ {
   "title": "Three reasons context compaction cannot replace continual learning",
   "url": "https://x.com/lateinteraction/status/2131756380302266524",
   "section": "To sort",
@@ -621,6 +642,13 @@
   "section": "Textbooks and foundations",
   "details": "A. E. Eiben and J. E. Smith. Second edition, 2015. · Purchase or institutional library access. · After Luke: chapter 3, then chapters 4 and 5. Keep chapters 10, 13, and 11 for local search, legality, and noisy evaluation when needed. · [[Introduction to Evolutionary Computing - reading guide]]",
   "id": "uf5002677ff"
+ },
+ {
+  "title": "Planning Algorithms: Low-discrepancy sampling methods",
+  "url": "https://lavalle.pl/planning/node210.html",
+  "section": "Textbooks and foundations",
+  "details": "Steven M. LaValle. · Free online.",
+  "id": "ufc8fd3f422"
  },
  {
   "title": "Deep Learning, chapter 5: Machine Learning Basics",
@@ -1356,6 +1384,41 @@
   "section": "Discrete diffusion foundations",
   "details": "2026 · 🟢 NeurIPS 2026 (poster) - Quokka: scaling laws for diffusion language models in compute- and data-constrained regimes, plus guidance on masking, schedules, objectives and regularization.",
   "id": "u54f33232f2"
+ },
+ {
+  "title": "Beyond the Words: A Continuous View of Language Generation",
+  "url": "https://continuous-lm.github.io/blog/",
+  "section": "Discrete diffusion foundations",
+  "details": "2026 · 🟢 blog, Sophia Tang, Chanhyuk Lee, Floor Eijkelboom, Jinwoo Kim",
+  "id": "u6ed52c2334"
+ },
+ {
+  "title": "Demystifying Variational Diffusion Models",
+  "url": "https://arxiv.org/abs/2401.06281",
+  "section": "Discrete diffusion foundations",
+  "details": "2024 · 🟢 arXiv preprint · Ribeiro & Glocker",
+  "id": "u39bd71479f"
+ },
+ {
+  "title": "Variational Diffusion Models",
+  "url": "https://arxiv.org/abs/2107.00630",
+  "section": "Discrete diffusion foundations",
+  "details": "2021 · 1,694 · 🟢 NeurIPS 2021 · [code](https://github.com/google-research/vdm)",
+  "id": "u3b07975ec2"
+ },
+ {
+  "title": "Variational Diffusion Models, paper notes in Korean",
+  "url": "https://letter-night.tistory.com/598",
+  "section": "Discrete diffusion foundations",
+  "details": "2025 · 🟢 blog, letter-night (in Korean)",
+  "id": "uaf0b911d5d"
+ },
+ {
+  "title": "Diffusion and large vision models, from forward process to few-step samplers",
+  "url": "https://www.stanleyjacob.dev/classes/diffusion-and-large-vision-models",
+  "section": "Discrete diffusion foundations",
+  "details": "🟢 course notes, Stanley Jacob",
+  "id": "u5b4a6205ca"
  },
  {
   "title": "Continuous diffusion language models",
