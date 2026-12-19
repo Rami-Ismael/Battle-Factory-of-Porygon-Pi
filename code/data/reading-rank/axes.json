@@ -1,6 +1,6 @@
 {
  "run_id": "axes-20261208-111529",
- "updated": "2026-12-08 11:34",
+ "updated": "2026-12-18 22:13",
  "axes": {
   "future": {
    "question": "After reading only its abstract: how much of a future does it have for the counter-team search?",
@@ -23,8 +23,8 @@
    ]
   }
  },
- "calls": 30,
- "dollars": 0.015150366000000002,
+ "calls": 33,
+ "dollars": 0.016461144000000004,
  "scores": {
   "ubcf5eb40a6": {
    "future": 2.74,
@@ -33,10 +33,6 @@
   "u80d4fb2527": {
    "future": 0.65,
    "new": 2.25
-  },
-  "ua87f32854c": {
-   "future": 1.99,
-   "new": 2.51
   },
   "ud6c44ec474": {
    "future": 1.7,
@@ -337,14 +333,6 @@
   "u2e22216e9c": {
    "future": 1.51,
    "new": 1.94
-  },
-  "ucd7f542f52": {
-   "future": 1.98,
-   "new": 1.96
-  },
-  "u409247045b": {
-   "future": 1.84,
-   "new": 2.0
   },
   "ub223ac7048": {
    "future": 2.06,
@@ -2286,10 +2274,6 @@
    "future": 1.23,
    "new": 1.44
   },
-  "ud8667e9fd9": {
-   "future": 1.71,
-   "new": 1.45
-  },
   "u926308410e": {
    "future": 1.91,
    "new": 2.04
@@ -2309,6 +2293,198 @@
   "ucb16553c41": {
    "future": 2.16,
    "new": 2.34
+  },
+  "u3898f93bbc": {
+   "future": 0.79,
+   "new": 1.74
+  },
+  "uc137121c2a": {
+   "future": 1.1,
+   "new": 0.47
+  },
+  "uae5f1ef125": {
+   "future": 1.25,
+   "new": 1.83
+  },
+  "u4b4cfc11a3": {
+   "future": 0.86,
+   "new": 1.53
+  },
+  "u5829907fc5": {
+   "future": 0.79,
+   "new": 1.89
+  },
+  "u68ecd39c82": {
+   "future": 0.76,
+   "new": 2.22
+  },
+  "u470b802ce8": {
+   "future": 1.13,
+   "new": 1.65
+  },
+  "ue3ae9a7e2d": {
+   "future": 1.22,
+   "new": 1.67
+  },
+  "u6f441ad77b": {
+   "future": 2.31,
+   "new": 1.77
+  },
+  "u8fdca2111e": {
+   "future": 1.53,
+   "new": 1.54
+  },
+  "ud7e12cac1c": {
+   "future": 0.67,
+   "new": 1.98
+  },
+  "u3aa7195ae9": {
+   "future": 1.44,
+   "new": 2.12
+  },
+  "u0511c61411": {
+   "future": 1.24,
+   "new": 1.73
+  },
+  "u5ba5d5d16d": {
+   "future": 1.14,
+   "new": 1.5
+  },
+  "ufa9215305e": {
+   "future": 0.86,
+   "new": 1.64
+  },
+  "uc4b5b7580d": {
+   "future": 0.78,
+   "new": 1.66
+  },
+  "udbc0d49a77": {
+   "future": 2.03,
+   "new": 2.15
+  },
+  "u40c2a04fcb": {
+   "future": 2.31,
+   "new": 2.59
+  },
+  "u90eb161804": {
+   "future": 2.38,
+   "new": 2.04
+  },
+  "u0f3e1bb058": {
+   "future": 1.26,
+   "new": 2.03
+  },
+  "u77f2132c23": {
+   "future": 2.12,
+   "new": 2.02
+  },
+  "u3efae89c65": {
+   "future": 1.6,
+   "new": 2.04
+  },
+  "uad6807e3e2": {
+   "future": 2.86,
+   "new": 2.11
+  },
+  "ub022d90c46": {
+   "future": 2.43,
+   "new": 2.08
+  },
+  "u704b334c92": {
+   "future": 1.72,
+   "new": 2.47
+  },
+  "ua08c5ca079": {
+   "future": 2.29,
+   "new": 2.42
+  },
+  "u53cbb6238a": {
+   "future": 1.79,
+   "new": 2.46
+  },
+  "ufdc461312c": {
+   "future": 2.07,
+   "new": 2.3
+  },
+  "u5be074bd74": {
+   "future": 2.44,
+   "new": 2.66
+  },
+  "u7abefe9569": {
+   "future": 2.57,
+   "new": 2.43
+  },
+  "uffc715cd81": {
+   "future": 2.95,
+   "new": 2.36
+  },
+  "u470c9a0531": {
+   "future": 2.6,
+   "new": 2.53
+  },
+  "u5d35041f6f": {
+   "future": 2.02,
+   "new": 2.27
+  },
+  "ud32d627677": {
+   "future": 2.37,
+   "new": 2.36
+  },
+  "u2bf0810e35": {
+   "future": 2.86,
+   "new": 2.18
+  },
+  "u039e283350": {
+   "future": 2.86,
+   "new": 2.33
+  },
+  "uf5109c69e8": {
+   "future": 2.17,
+   "new": 2.13
+  },
+  "u4a786bacbc": {
+   "future": 1.27,
+   "new": 1.97
+  },
+  "ue8b6b8559c": {
+   "future": 1.32,
+   "new": 2.18
+  },
+  "u46fc537bc5": {
+   "future": 0.54,
+   "new": 1.83
+  },
+  "ud40ae75a3a": {
+   "future": 0.37,
+   "new": 2.04
+  },
+  "ud000fd4873": {
+   "future": 1.16,
+   "new": 1.77
+  },
+  "u78b910e3e3": {
+   "future": 1.69,
+   "new": 2.41
+  },
+  "udb114d82d8": {
+   "future": 0.62,
+   "new": 1.75
+  },
+  "u7895ef1cbe": {
+   "future": 1.38,
+   "new": 2.16
+  },
+  "u79352d4f0b": {
+   "future": 0.24,
+   "new": 1.51
+  },
+  "u3c8f5ff54b": {
+   "future": 0.12,
+   "new": 2.23
+  },
+  "u87f1f2a904": {
+   "future": 1.54,
+   "new": 2.64
   }
  }
 }
