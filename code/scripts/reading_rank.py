@@ -1022,7 +1022,7 @@ def save() -> None:
 
 
 def fill() -> None:
-    """Rewrite the Rank cell of every ranked row; any other change to the file aborts the write."""
+    """Rewrite the Rank cell of every ranked row, keeping cells that hold words; any other change aborts the write."""
     rank_map = {url_key(x['url']): x['rank'] for x in json.loads((OUT / 'ranking.json').read_text())['ranking']}
     lines, col, changed = READING_LIST.read_text().split('\n'), None, 0
     for i, line in enumerate(lines):
@@ -1038,6 +1038,8 @@ def fill() -> None:
             continue
         parsed = parse_first_cell(cells[0])
         if not parsed:
+            continue
+        if not re.fullmatch(r'\s*(#\d+)?\s*', cells[col]):        # words the owner typed, such as "Owner priority", stay
             continue
         r = rank_map.get(url_key(parsed[1]))
         new = f' #{r} ' if r else '  '
