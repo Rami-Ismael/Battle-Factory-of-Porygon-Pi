@@ -644,7 +644,6 @@
   /* hero walkthrough: PokeAPI sprites, embedded unchanged and sized here */
   .hero-demo { margin: 16px 0 0; padding: 0; border-top: 0; }
   .hero-demo .demo { margin-top: 0; }
-  .hero-demo + .hero-fig { margin-top: 28px; }
   .demo-spr, .dt-spr, .s6-art img, .itm-spr, .dt-itm, .s6-itm, .itm-inline { display: block; image-rendering: pixelated; object-fit: contain; background: transparent; }
   .vis { display: grid; grid-template-columns: 58px minmax(0, 1fr); column-gap: 10px; align-items: center; }
   .vis-art { position: relative; width: 58px; height: 58px; display: grid; place-items: center; }
@@ -788,15 +787,6 @@
       </div>
       <p class="demo-note" id="demo-note">Every slot 6 output above is an exact measured completion from Probe 2A on team F385, scored by the Pokémon Showdown validator across all 40 Regulation F team-completion tasks. Probe 1A scores bits per byte on existing pastes, and Probe 2A confirms that lower bits per byte tracks cleaner, more legal team generation.</p>
     </section>
-    <figure class="hero-fig" id="hero-result" aria-labelledby="hero-fig-title">
-      <div class="hf-head">
-        <h2 class="hf-title" id="hero-fig-title">OLMo 3 7B beats OLMo 2 32B at Stage 1 end, then loses that lead in Stage 2</h2>
-        <div class="seg" id="hero-corp" role="group" aria-label="Paste set for hero comparison"><button type="button" id="hero-corp-regf_ev" data-hc="regf_ev" aria-pressed="true">2024 Reg F</button><button type="button" id="hero-corp-regf_notera" data-hc="regf_notera" aria-pressed="false">No Tera line</button><button type="button" id="hero-corp-regmb_control" data-hc="regmb_control" aria-pressed="false">2026 Reg M-B</button></div>
-      </div>
-      <div id="chart-hero" class="chart chart-hero" role="img" aria-label="Horizontal comparison of Stage 1 end and final bits per byte across all five OLMo models"></div>
-      <div class="hf-key" aria-hidden="true"><span><b class="k-s1">●</b> Stage 1 end</span><span><b class="k-arrow">→</b> Stage 2 pullback</span><span><b class="k-fin">■</b> final <code>main</code></span><span><b class="k-ref">⋯</b> OLMo 2 32B reference</span></div>
-      <figcaption class="hf-note" id="hero-fig-note"></figcaption>
-    </figure>
   </section>
 
   <section class="panel" id="panel-vocab" aria-labelledby="h-vocab">
@@ -1091,6 +1081,15 @@
   <section class="panel" id="panel-stage2" aria-labelledby="h-s2">
     <h2 id="h-s2"><span class="n">5</span>Stage 2 annealing makes every scored model worse at Pokémon pastes, OLMo 3 7B most</h2>
     <p class="sub" id="s2-sub"></p>
+    <figure class="hero-fig" id="hero-result" aria-labelledby="hero-fig-title">
+      <div class="hf-head">
+        <h3 class="hf-title" id="hero-fig-title">OLMo 3 7B beats OLMo 2 32B at Stage 1 end, then loses that lead in Stage 2</h3>
+        <div class="seg" id="hero-corp" role="group" aria-label="Paste set for hero comparison"><button type="button" id="hero-corp-regf_ev" data-hc="regf_ev" aria-pressed="true">2024 Reg F</button><button type="button" id="hero-corp-regf_notera" data-hc="regf_notera" aria-pressed="false">No Tera line</button><button type="button" id="hero-corp-regmb_control" data-hc="regmb_control" aria-pressed="false">2026 Reg M-B</button></div>
+      </div>
+      <div id="chart-hero" class="chart chart-hero" role="img" aria-label="Horizontal comparison of Stage 1 end and final bits per byte across all five OLMo models"></div>
+      <div class="hf-key" aria-hidden="true"><span><b class="k-s1">●</b> Stage 1 end</span><span><b class="k-arrow">→</b> Stage 2 pullback</span><span><b class="k-fin">■</b> final <code>main</code></span><span><b class="k-ref">⋯</b> OLMo 2 32B reference</span></div>
+      <figcaption class="hf-note" id="hero-fig-note"></figcaption>
+    </figure>
     <div class="two">
       <div class="card"><h3>Stage 1 end to final <code>main</code></h3><p class="c-sub" id="slope-sub"></p>
         <div id="chart-slope" class="chart chart-mid" role="img" aria-label="Slope chart from Stage 1 final to final main checkpoint for each model"></div></div>
@@ -1188,7 +1187,7 @@
   charts.hero = echarts.init($("chart-hero"), null, {renderer: "canvas"});
   const compact = id => $(`chart-${id}`).clientWidth < 560;
 
-  /* ---------- hero: Stage 1 end against final, every model ---------- */
+  /* ---------- Section 5 lead chart: Stage 1 end against final, every model ---------- */
   const HERO_CORP = ["regf_ev", "regf_notera", "regmb_control"];
   const hero = {corpus: pick("heroc", HERO_CORP, "regf_ev")};
   const sizeOf = m => parseFloat(MODEL[m].name.split(" ").pop());
