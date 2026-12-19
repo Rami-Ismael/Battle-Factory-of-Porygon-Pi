@@ -1,40 +1,22 @@
 ---
 created_at: 2026-10-20
-updated_at: 2026-12-11
+updated_at: 2026-12-19
 tags:
   - vocabulary
 ---
 # Glossary
 
-One meaning per word in this project.
+One meaning per word in this project. Retired terms are in `GLOSSARY-retired.md`, for reading old results only.
 
 ## Language
 
 **Elite cut**:
-The win rate a battled team must reach to be kept as training data for the next round: 0.531, the mean win rate of a top-50 meta team against the other 49.
+The win rate a battled team must reach to be kept as training data for the next round: 0.500, the mean win rate of a top-50 meta team against the other 49.
 _Avoid_: threshold, cutoff
 
 **Elite**:
-A battled team kept to train the next round. Which teams qualify depends on the run's elite rule.
+A battled team kept to train the next round because it reaches the elite cut.
 _Avoid_: winner, survivor
-
-**Cumulative elite rule**:
-Elites are the battled teams from every earlier generation, plus the anchor teams, that clear the elite cut, topped up to the elite floor.
-
-**Top-fraction elite rule**:
-Elites are the best elite fraction of the previous generation's battled teams, ranked by win rate. No anchor teams, nothing carried over.
-
-**Elite floor**:
-The smallest number of elites kept under the cumulative elite rule, 64. When fewer teams clear the elite cut, the best 64 are kept anyway, so some elites can sit below 0.531.
-_Avoid_: fallback cut
-
-**Elite fraction**:
-The share of one generation's teams, ranked by win rate, that become elites, such as the top 20%. It is a rank rule, unlike the fixed elite cut.
-_Avoid_: top x, elite cut (for this meaning)
-
-**Anchor team**:
-A top-50 meta team, with its measured win rate, that the loop can keep as an elite, so search-found teams always compete with real ones.
-_Avoid_: anchor (alone), reference team
 
 **Keeper team**:
 A search-found team that won at least 0.65 of at least 784 fresh battles against the top-50 meta teams.
@@ -47,6 +29,11 @@ _Avoid_: proposal, candidate solution, candidate team
 **Candidate proposer**:
 The part of the search that outputs candidates. Its job is that every candidate is legal.
 _Avoid_: generator (alone)
+
+**Emitter**:
+In Quality-Diversity search such as MAP-Elites, the variation mechanism that generates new candidate teams from existing archive elites — such as random legal mutation, two-parent crossover, or a frozen masked diffusion model refilling masked fields.
+_Distinguish_: Candidate proposer (the general component that outputs legal candidates in any search loop).
+_Avoid_: mutator (when the mechanism goes beyond simple mutation)
 
 **Blank candidate**:
 A candidate with every field masked. Diffusion sampling starts here.
@@ -82,7 +69,7 @@ How a Pokémon may be built in Regulation M-B, as the model's lookup tables: eac
 _Avoid_: rule tables, legality tables
 
 **Legal Pokémon construction filter**:
-Before each draw, the sampler gives zero odds to every value the legal Pokémon construction tables forbid next to the fields already on the team: abilities, items and moves the species can't have, Species Clause, Item Clause, the Stat Points budget. The loss applies it too, as a logit of −10,000.
+Before each draw, the sampler gives zero odds to every value the legal Pokémon construction tables forbid next to the fields already on the team: abilities, items and moves the species can't have, Species Clause, Item Clause, the Stat Points budget. Off by default since 2026-12-16: training, sampling and evaluation all run without it.
 _Avoid_: rule mask, rule masks on, rule-table filter
 
 **Battled candidate**:
@@ -182,6 +169,10 @@ _Avoid_: held-out meta team
 **Training opponent**:
 One of the other 39 meta teams.
 
+**Subsampled label**:
+A team's win rate re-measured on a fresh random subset of the training opponents each epoch; a form of conditioning augmentation.
+_Avoid_: subset label, bootstrap label
+
 **Held-out team**:
 One of the 50 meta teams placed 51st to 100th on the VGCPastes Reg M-B sheet. Nothing trains on it or searches against it; it scores the final selected counter once, at the end.
 _Avoid_: test team, next-50
@@ -204,11 +195,15 @@ What the search maximises: the expected win rate of a team against the meta.
 _Avoid_: fitness, oracle
 
 **Win rate**:
-The share of battles a team wins against the meta, with the behaviour-cloning policy on both sides and the Pokémon order shuffled every battle, stated with its battle count. Only shuffled-slot battles count; listed-order battles are biased (set 2026-11-07). A real meta team scores about 0.47–0.49.
+The share of battles a team wins against the meta, with the Foul Play deterministic argmax policy on both sides and the Pokémon order shuffled every battle, stated with its battle count. Only shuffled-slot battles count; listed-order battles are biased (set 2026-11-07). A top-50 meta team averages 0.500 against the other 49.
 _Avoid_: score (alone)
 
+**Foul Play deterministic argmax win rate**:
+The share of battles a team wins against the meta with the Foul Play deterministic argmax policy on both sides and the Pokémon order shuffled every battle, stated with its battle count. That policy is a tree search over the battle that always plays the move with the best searched value. This is the full name of *Win rate*.
+_Avoid_: search win rate, Rust win rate
+
 **Shuffled-slot battle**:
-A battle in which each team's six Pokémon are put in a fresh random order before the behaviour-cloning policy sees them. Every battle must be one: the policy picks by slot, bringing slots 2 to 4 and 6 more often than chance and slots 1 and 5 less, so a fixed order biases the score.
+A battle in which each team's six Pokémon are put in a fresh random order before the battle policy sees them. Every battle must be one, because a policy can favour some slots: the behaviour-cloning policy brought slots 2 to 4 and 6 more often than chance and slots 1 and 5 less, which biased its scores.
 _Avoid_: listed-order battle (never a measurement)
 
 **Good enough**:
@@ -228,6 +223,10 @@ _Distinguish_: matchup predictor, the model alone; a surrogate model is a matchu
 The program that plays each battle.
 _Avoid_: bot
 
+**Matchup ICC**:
+Matchup intraclass correlation: the share of the spread in single-battle results that comes from which two teams meet, the rest being battle luck. Measured by battling fixed team pairs many times. Example: 0.063 for the behaviour-cloning policy over all 1,176 meta × meta pairs, so 93.7% of a one-battle result is luck.
+_Avoid_: signal ratio, label quality (alone)
+
 **Monte Carlo evaluation**:
 Estimating f by running battles. The only ground truth is ladder validation.
 _Avoid_: ground truth
@@ -241,11 +240,6 @@ _Avoid_: hard-opponent weighting, adversarial weights
 Re-scoring only the few best candidates with many more battles than the search used to rank them, because a short score ranks teams poorly. In the paper, 3-game scores and 20–40-game scores of the same strategies correlated at Spearman ρ = 0.11. Here the re-battle of elite line-ups, 4 battles against each meta team, is one instance.
 _Origin_: Li et al. 2026, *Beyond Static Evaluation*, §4.6, [arXiv 2606.10389](https://arxiv.org/abs/2606.10389).
 _Distinguish_: Monte Carlo evaluation, which scores every candidate; deep evaluation spends extra battles only on the top few.
-
-**Team writer**:
-*Retired 2026-10-28 — neither model is called a writer any more. Use **From-scratch discrete diffusion model trained only on valid Pokémon teams** or **Pretrained text diffusion model fine-tuned on pastes**.*
-A model that writes whole teams. The scratch team writer learned only from this project's teams; the text team writer is a pretrained text diffusion model fine-tuned on pastes.
-_Avoid_: generator (alone)
 
 **Diffusion model**:
 One of the two kinds this project experiments with: the from-scratch discrete diffusion model trained only on valid Pokémon teams, or a pretrained text diffusion model. Always say which.
@@ -298,11 +292,6 @@ _Origin_: SEDD, [Lou, Meng and Ermon 2024](https://arxiv.org/abs/2310.16834).
 A discrete diffusion model that started from random weights, not from a pretrained model, and learned only from this project's valid Regulation M-B teams. It generates all 84 fields of a team, Stat Points included (set 2026-11-07). Later mentions in the same passage may shorten it to "the discrete diffusion model".
 _Avoid_: writer, team writer, scratch writer, scratch team writer, discrete diffusion model trained from scratch on valid Pokémon teams (the name before 2026-10-30)
 
-**48-field model**:
-*Retired 2026-11-07. The project uses only the 84-field discrete diffusion model.*
-The earlier from-scratch discrete diffusion model, which generated every field except Stat Points and copied each Pokémon's Stat Points from a random corpus team of the same species. It is never a default, an arm or a baseline.
-_Avoid_: copied mixture, deployed mixture
-
 **Default model**:
 The discrete diffusion model checkpoint that every run uses unless the run names another. Only a checkpoint trained on labels from shuffled-slot battles qualifies (owner, 2026-11-17). Among qualifying battled checkpoints, the default is the one closest to got = ask, and a qualifying challenger replaces it only when its ask-versus-got error, read from 3 sampling seeds, is lower by at least 0.001 with the interval above zero. A checkpoint that does not qualify is never the bar to beat. Validation loss still sets how long a model trains; the error only chooses among saved checkpoints. The 80-epoch labelled model, chosen 2026-11-07, no longer qualifies; its replacement is being retrained.
 _Avoid_: deployed model, best model, the 80 epoch (alone)
@@ -348,26 +337,6 @@ _Avoid_: the surrogate (alone, when scores are compared)
 **Mercury**:
 Mercury 2.5, Inception's diffusion language model, called through OpenRouter as `inception/mercury-2.5`. It writes a team as text, at reasoning off, low, medium or high.
 
-**Training-mix retrain**:
-The discrete diffusion model fine-tuned again with one change to which training teams it sees each epoch, in as many steps as its same-labels retrain. Named by its quota.
-_Avoid_: balancing, rebalanced dataset
-
-**Same-labels retrain**:
-The control for a training-mix retrain: the same model fine-tuned for the same number of steps on its unchanged training teams.
-_Avoid_: control (alone)
-
-**Quota**:
-The most training teams one group may give a training-mix retrain in one epoch. A group under its quota gives all its teams.
-_Avoid_: cap, bucket size
-
-**Win-rate quota**:
-A training-mix retrain whose groups are 0.1-wide win-rate bands. Each band's quota is the 0.5–0.6 band's size.
-_Avoid_: balanced buckets
-
-**Species quota K**:
-A training-mix retrain whose groups are species. A team is kept only while none of its six species is already in K kept teams that epoch. Example: species quota 800.
-_Avoid_: Pokémon bucket, species cap
-
 **Epoch**:
 One shuffled trip through every training team during training.
 _Avoid_: pass (a pass is a sampling step)
@@ -399,12 +368,8 @@ The win rate the model is conditioned on when it generates a team, set before an
 _Avoid_: threshold, target
 
 **Got**:
-The mean win rate of the teams generated at one ask, from battles against the top-50 meta teams with the behaviour-cloning policy on both sides.
+The mean win rate of the teams generated at one ask, from battles against the top-50 meta teams with the Foul Play deterministic argmax policy on both sides.
 _Avoid_: achieved, delivered
-
-**Ask-versus-got slope**:
-The slope of the straight line fitted to got against ask across a model's asks. At 1, got rises by as much as the ask does; got can still sit above or below the ask. Dropped 2026-11-05: never reported, not even second; the ask-versus-got error judges a model.
-_Avoid_: calibration
 
 **Ask-versus-got error**:
 Mean squared error between each ask and the got at that ask, on asks 1/24 to 17/24, with 18/24 to 23/24 reported apart. Near the line means under 0.001. It replaced the slope as the judge on 2026-11-05.
@@ -465,7 +430,7 @@ The order in which a sampler picks the next masked field to fill. It never picks
 _Avoid_: unmasking order, generation order, slot order (slot order is the order of Pokémon in a battle)
 
 **Species-first order**:
-The default decoding order: all six species, then abilities and items, then moves, then Stat Alignments.
+The archived decoding order of the 84-field model: all six species, then abilities and items, then moves, then Stat Alignments. It needs each field at a fixed position, so text diffusion models use confidence, left-to-right, margin or random order instead.
 
 **Pokémon-by-Pokémon order**:
 The decoding order that fills all of one Pokémon's fields before starting the next Pokémon.
@@ -548,7 +513,7 @@ _Origin_: DiffuCoder, [Gong et al. 2025](https://arxiv.org/abs/2506.20639), §4.
 _Avoid_: autoregressiveness (spell it AR-ness, autoregressive-ness, on first use)
 
 **Plain masking**:
-Sampling in which a filled field is never masked again, so every choice is final once drawn. The default sampler is plain masking in species-first order.
+Sampling in which a filled field is never masked again, so every choice is final once drawn. The default sampler is plain masking in random order; guided validation uses confidence order.
 _Avoid_: vanilla sampling, standard sampling
 
 **Remasking**:

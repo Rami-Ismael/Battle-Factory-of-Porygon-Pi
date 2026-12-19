@@ -1,3 +1,9 @@
+---
+status: superseded
+superseded_on: 2026-12-19
+reason: "DiBO is no longer the current team search (owner, 2026-12-19). Measured results stay as history."
+---
+
 # Full DiBO versus CEM comparison — October 12, 2026
 
 Run: `src/dibo_comparison.py run --directory results/dibo_vs_cem_full_20261012`.

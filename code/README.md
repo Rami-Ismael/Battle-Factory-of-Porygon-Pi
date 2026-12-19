@@ -7,9 +7,13 @@ legality or win rate, against the finished Ling and Mercury baselines, then
 optimizes the structured program. Built and tested offline; the paid run is
 pending. See [the protocol and headroom results](docs/dspy-structure-experiment.md).
 
-## Current team search: discrete DiBO (October 12, 2026)
+## Earlier team search: discrete DiBO (October 12, 2026)
 
-The active search now uses [DiBO posterior inference](docs/dibo-v3.md), replacing
+*No longer the current team search (owner, 2026-12-19). Search work now follows
+the [MAP-Elites map](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/497).
+The commands below still run DiBO, for reproducing its October results.*
+
+This search used [DiBO posterior inference](docs/dibo-v3.md) in place of
 the CEM elite-selection/retraining loop. A score-weighted diffusion prior and
 independent prediction ensemble define `p_prior(team) * exp(beta * UCB(team))`;
 relative trajectory balance trains a separate posterior sampler. Discrete local

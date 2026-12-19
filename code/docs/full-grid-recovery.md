@@ -1,3 +1,9 @@
+---
+status: superseded
+superseded_on: 2026-12-19
+reason: "The `code/results` folders it resumes are gone, so there is nothing left to resume."
+---
+
 # Saved outputs and restarting the full grid
 
 Run this from the repository directory after a restart or lost connection:

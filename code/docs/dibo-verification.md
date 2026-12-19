@@ -1,3 +1,9 @@
+---
+status: superseded
+superseded_on: 2026-12-19
+reason: "DiBO is no longer the current team search (owner, 2026-12-19). Measured results stay as history."
+---
+
 # DiBO replacement verification — October 12, 2026
 
 The current search is `src/search.py` → `src/dibo_v3.py`. The former executable

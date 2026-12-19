@@ -1,3 +1,9 @@
+---
+status: superseded
+superseded_on: 2026-11-30
+reason: "The project dropped the Cross-Entropy Method (notes/GLOSSARY-retired.md). Measured results below stay as history; do not run the loop again."
+---
+
 # Cross-entropy loop on the version-3 foundation (pre-registration, 2026-10-08)
 
 **Question.** The full cross-entropy loop (guidance + surrogate acquisition + re-steer) climbed

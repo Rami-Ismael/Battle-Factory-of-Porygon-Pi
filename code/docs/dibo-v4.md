@@ -1,3 +1,9 @@
+---
+status: superseded
+superseded_on: 2026-12-19
+reason: "DiBO is no longer the current team search (owner, 2026-12-19). Measured results stay as history."
+---
+
 # DiBO v4: categorical adaptation and matched-budget rerun
 
 The v4 predictor preserves each Pokémon's ownership of its moves, item, ability and nature before pooling the team. It is invariant to team-slot and move ordering. Both predictor targets and exponential training weights use standardized observed rewards. Posterior training uses 50 updates of 256 trajectories, split into memory-safe microbatches, and a growing replay buffer prioritized by standardized UCB. The buffer retains the best 1,000 observations. The proposal pool is 100 times the battle batch: 12,800 legal distinct unseen candidates for 128 evaluations. Ten categorical local-search iterations accept changes only when the exact full prior-plus-reward target increases.

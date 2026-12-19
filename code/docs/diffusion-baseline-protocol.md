@@ -1,3 +1,9 @@
+---
+status: superseded
+superseded_on: 2026-12-05
+reason: "F1 and G2 use the bespoke tokenizer that AGENTS.md closed to new runs (Standard text diffusion stack). Measured results stay as history."
+---
+
 # Reproduce the strict diffusion comparison
 
 **Selected baseline: ask (target win rate) 0.5, classifier-free guidance 2.**

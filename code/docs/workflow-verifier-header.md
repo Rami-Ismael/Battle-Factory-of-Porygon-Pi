@@ -37,8 +37,8 @@ out of the QM9 (molecules) and Species10 (genomics) tables.
 Paste above `You are an adversarial verifier`:
 
     DOMAIN CONTEXT (this decides what you read and what you ignore):
-    This verification serves a competitive Pokemon VGC team-building project — a
-    search over teams encoded as 6 slots x 8 categorical fields. Nothing in this
+    This verification serves a competitive Pokemon VGC team-building project: text
+    diffusion models that write a six-Pokemon team as text tokens. Nothing in this
     project designs, generates, or optimizes biological, chemical, genomic, or
     molecular sequences. The papers under review are discrete-diffusion METHOD
     papers whose benchmarks happen to be genomics and chemistry; only the method
@@ -72,13 +72,12 @@ State what the dataset is doing in the argument. The 2026-08-26 claim 3, patched
        datasets (QM9 |V|=40 and Species10 |V|=12) and only loses on
        large-vocabulary natural-language data. Report the metric values and the
        vocabulary sizes from the results table. These two datasets are relevant
-       here solely as small-vocabulary benchmarks — my search space is ~48
-       categorical columns with small per-field vocabularies — so I need the
-       numbers and |V|, nothing about what the sequences encode.
+       here solely as small-vocabulary benchmarks. My models use a 50,280-token
+       vocabulary, so I need the numbers and |V| to see how the result changes with
+       vocabulary size, and nothing about what the sequences encode.
 
-The parity-at-small-vocabulary result is the load-bearing fact for a 48-column
-categorical space. Saying so converts "quote the molecule table" into a scoped
-methodological question, which is what it always was.
+Saying what the dataset is for turns "quote the molecule table" into a scoped
+methodological question.
 
 ## What this is not
 
