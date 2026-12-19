@@ -41,11 +41,29 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iampharosite.png",
   "sha256": "61e7bbe1675f681adc3fe7f0bd77b93ef0d16d240a2db84d5f3ebdf7e1253ec4"
  },
+ "aspearberry": {
+  "name": "Aspear Berry",
+  "sprite": "item-sprites/item-aspearberry.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iaspear_berry.png",
+  "sha256": "ac115722d6b3603c686d980497779edd3d01ba8fb0f1ce14054f9cf511e1c748"
+ },
+ "assaultvest": {
+  "name": "Assault Vest",
+  "sprite": "item-sprites/item-assaultvest.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iassault_vest.png",
+  "sha256": "ed415dfc1880883ece04417624c1b97073b26c17f59f311e5efa36e050630a8b"
+ },
  "audinite": {
   "name": "Audinite",
   "sprite": "item-sprites/item-audinite.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iaudinite.png",
   "sha256": "727ee8a88d93e98c5b9b66c0f3c2042c762395129057ffa356bc2c552fcfdef3"
+ },
+ "babiriberry": {
+  "name": "Babiri Berry",
+  "sprite": "item-sprites/item-babiriberry.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ibabiri_berry.png",
+  "sha256": "b076681b1eaceec874889f31cddcae38d2496a9f11fa8cf76e01d1ab4e61b064"
  },
  "banettite": {
   "name": "Banettite",
@@ -65,6 +83,24 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ibeedrillite.png",
   "sha256": "f18051dbe7c6700d70f85613cb512c40110fe0edb1418dcc831c5aafd89ea4c8"
  },
+ "bigroot": {
+  "name": "Big Root",
+  "sprite": "item-sprites/item-bigroot.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ibig_root.png",
+  "sha256": "d625d28ab2a74e98b1788c6b7189f0fac4f293420fd335c49bec3d4cf3b20c42"
+ },
+ "blackbelt": {
+  "name": "Black Belt",
+  "sprite": "item-sprites/item-blackbelt.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iblack_belt.png",
+  "sha256": "259e45399f288b485cfbef39f02e75d47defea7199a1609f21a5e0ced3bfeb5e"
+ },
+ "blackglasses": {
+  "name": "Black Glasses",
+  "sprite": "item-sprites/item-blackglasses.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iblack_glasses.png",
+  "sha256": "e65c1268779ff9500a4cd42a0ba86c67dbe12b13bdafd5ce8727cba41d89de1c"
+ },
  "blastoisinite": {
   "name": "Blastoisinite",
   "sprite": "item-sprites/item-blastoisinite.png",
@@ -76,6 +112,12 @@
   "sprite": "item-sprites/item-blazikenite.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iblazikenite.png",
   "sha256": "d47cd325d396fea08f141d0e7d5b195c40fd419cb4c6b979500f25d08ee4f181"
+ },
+ "brightpowder": {
+  "name": "Bright Powder",
+  "sprite": "item-sprites/item-brightpowder.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ibright_powder.png",
+  "sha256": "3cd2c0ac4a5e2e8f46b6d6611a7e0f63d4d65c9c38981c7ef776c537173ce663"
  },
  "cameruptite": {
   "name": "Cameruptite",
@@ -89,6 +131,12 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichandelurite.png",
   "sha256": "0234e9e0ffca5c79b2cdfb4348f2f1e94cc08cdf5532cce5dfd015042c09c7f1"
  },
+ "charcoal": {
+  "name": "Charcoal",
+  "sprite": "item-sprites/item-charcoal.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icharcoal.png",
+  "sha256": "66fd82251efebc4eed6314c999b5e13f2cb1baee3ce1224799c8a47e7afec099"
+ },
  "charizarditex": {
   "name": "Charizardite X",
   "sprite": "item-sprites/item-charizarditex.png",
@@ -101,11 +149,35 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icharizardite_y.png",
   "sha256": "45244c3bee4ed20bf8fc810fc08694466e682e88462a2ff11e2b618daace6416"
  },
+ "chartiberry": {
+  "name": "Charti Berry",
+  "sprite": "item-sprites/item-chartiberry.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icharti_berry.png",
+  "sha256": "573c7154e82d6fee68465be2d97657a0801612714a00311396bdde8aff3a3205"
+ },
+ "cheriberry": {
+  "name": "Cheri Berry",
+  "sprite": "item-sprites/item-cheriberry.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icheri_berry.png",
+  "sha256": "3935af13fe7c2a05f6bfad64b3116d3e21ea14d3388f685b764b27deb0ceb62b"
+ },
  "chesnaughtite": {
   "name": "Chesnaughtite",
   "sprite": "item-sprites/item-chesnaughtite.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichesnaughtite.png",
   "sha256": "78771a2cd0bdaeec7d25c3381ff3a5fd50d3fb351e3f9f3fa7f562efccd33344"
+ },
+ "chestoberry": {
+  "name": "Chesto Berry",
+  "sprite": "item-sprites/item-chestoberry.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichesto_berry.png",
+  "sha256": "204c4bd816c6054ace8a49bd7da747dd9e2994283ca120d63d22f90b323f6678"
+ },
+ "chilanberry": {
+  "name": "Chilan Berry",
+  "sprite": "item-sprites/item-chilanberry.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichilan_berry.png",
+  "sha256": "e57be443a63b4d1a72b28c71aaa263ce1103f49b3ccabccc3cfbe6e2b4189d18"
  },
  "chimechite": {
   "name": "Chimechite",
@@ -113,17 +185,53 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichimechite.png",
   "sha256": "ad3b5ff42c5968c6a558348b0d435e042d927249e045254504ff658b07ee108a"
  },
+ "choiceband": {
+  "name": "Choice Band",
+  "sprite": "item-sprites/item-choiceband.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichoice_band.png",
+  "sha256": "85759741e54a6ca0ca098dcb9392be6692ea9051155e712dba9c9f49d480d26c"
+ },
+ "choicescarf": {
+  "name": "Choice Scarf",
+  "sprite": "item-sprites/item-choicescarf.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichoice_scarf.png",
+  "sha256": "91a3722f82415375809df3eb31e527d24a97b67d94825e5e7d713d5edb8fe4cd"
+ },
+ "chopleberry": {
+  "name": "Chople Berry",
+  "sprite": "item-sprites/item-chopleberry.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichople_berry.png",
+  "sha256": "6a647035850f6b92bffd2a3b1108b96a8b3f608efd2af17534adafd4d6efc73d"
+ },
  "clefablite": {
   "name": "Clefablite",
   "sprite": "item-sprites/item-clefablite.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iclefablite.png",
   "sha256": "aa53ac3972718ed884b826ffb6aa613c7db54ec09c1e98762a954465c0c06f0c"
  },
+ "cobaberry": {
+  "name": "Coba Berry",
+  "sprite": "item-sprites/item-cobaberry.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icoba_berry.png",
+  "sha256": "b11e2135dfa4ae9021a08cfa6a47ad8a05adbefcd83ef85537ef65f89bbdc777"
+ },
+ "colburberry": {
+  "name": "Colbur Berry",
+  "sprite": "item-sprites/item-colburberry.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icolbur_berry.png",
+  "sha256": "2476d5e0d4c6466e21e183d6ac6055382f582f4bd30d65f89918b3c387745e2c"
+ },
  "crabominite": {
   "name": "Crabominite",
   "sprite": "item-sprites/item-crabominite.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icrabominite.png",
   "sha256": "593a23ac0c088b31c65e3b9a97f8f6e0567e3a1fd6c24e4ba251ab8bb3903112"
+ },
+ "damprock": {
+  "name": "Damp Rock",
+  "sprite": "item-sprites/item-damprock.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/idamp_rock.png",
+  "sha256": "dd353d2942aa82ad6291f8e3b8ff9890fed70508f1e6ce706546e57366224a55"
  },
  "delphoxite": {
   "name": "Delphoxite",
@@ -136,6 +244,12 @@
   "sprite": "item-sprites/item-dragalgite.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/idragalgite.png",
   "sha256": "0edde405ca6d48c8eedc924172af12e330cc5ca29972f0caf679139718b11c00"
+ },
+ "dragonfang": {
+  "name": "Dragon Fang",
+  "sprite": "item-sprites/item-dragonfang.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/idragon_fang.png",
+  "sha256": "1380118477f4d512598849839560dcac9524a92ff3ec6f6f4bbc0da987620a06"
  },
  "dragoninite": {
   "name": "Dragoninite",
@@ -167,6 +281,18 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iexcadrite.png",
   "sha256": "0196bb090016239c3d51d748782dc687020a130720dadf51f6728fbce4a3eac4"
  },
+ "expertbelt": {
+  "name": "Expert Belt",
+  "sprite": "item-sprites/item-expertbelt.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iexpert_belt.png",
+  "sha256": "08aa01285ce02400c1abc86a33bc8024ca2327a7b2fc97c24de7dac4270247de"
+ },
+ "fairyfeather": {
+  "name": "Fairy Feather",
+  "sprite": "item-sprites/item-fairyfeather.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ifairy_feather.png",
+  "sha256": "b08dda12e82d8ca77fa86c6b0809ff7ab616b6dd3b6d160230caba8865cee3d2"
+ },
  "falinksite": {
   "name": "Falinksite",
   "sprite": "item-sprites/item-falinksite.png",
@@ -184,6 +310,18 @@
   "sprite": "item-sprites/item-floettite.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ifloettite.png",
   "sha256": "21de879947fe57e46a9e662bd5f65a4d740e5b43881fc0bb0b73510dd118a9ef"
+ },
+ "focusband": {
+  "name": "Focus Band",
+  "sprite": "item-sprites/item-focusband.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ifocus_band.png",
+  "sha256": "f0d960a8b3a26a7b06b08c3e5315c9d2d85d772d01826bbc19d667cd05d994f0"
+ },
+ "focussash": {
+  "name": "Focus Sash",
+  "sprite": "item-sprites/item-focussash.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ifocus_sash.png",
+  "sha256": "940fefdaa322780eac3610b847372d0dec858c33e7fef015c0d9899f04470c00"
  },
  "froslassite": {
   "name": "Froslassite",
@@ -245,11 +383,29 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/igyaradosite.png",
   "sha256": "37b7ea0d25876e73c2fdf64642177aaa412e9b0b7ef7875e3e84b21338852118"
  },
+ "habanberry": {
+  "name": "Haban Berry",
+  "sprite": "item-sprites/item-habanberry.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ihaban_berry.png",
+  "sha256": "c665a97024ebd439636f957c421326c22a91debe8122e3a7b3c35338d529c69b"
+ },
+ "hardstone": {
+  "name": "Hard Stone",
+  "sprite": "item-sprites/item-hardstone.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ihard_stone.png",
+  "sha256": "418327041bc8d5ae4f37a33a5998fedb84fe247e8f66f5ab650a3c02d9dd71d5"
+ },
  "hawluchanite": {
   "name": "Hawluchanite",
   "sprite": "item-sprites/item-hawluchanite.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ihawluchanite.png",
   "sha256": "f93ba05f9dad83725614c5463c6684aa396ab136d13356b191e8d8e9f162d208"
+ },
+ "heatrock": {
+  "name": "Heat Rock",
+  "sprite": "item-sprites/item-heatrock.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iheat_rock.png",
+  "sha256": "c888c4cb3390295d7ce89992fc9a0c627a1ddaefe466b2d31841ee33819f61df"
  },
  "heracronite": {
   "name": "Heracronite",
@@ -263,348 +419,6 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ihoundoominite.png",
   "sha256": "f3a7155be35a1371e61764d7872b00fd0edab540e48095c790f61b3676ac1f56"
  },
- "kangaskhanite": {
-  "name": "Kangaskhanite",
-  "sprite": "item-sprites/item-kangaskhanite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ikangaskhanite.png",
-  "sha256": "8a3edebeed8bff2fe65410399382b7639148761bbabdd0f7b92450fe6949a9e8"
- },
- "lopunnite": {
-  "name": "Lopunnite",
-  "sprite": "item-sprites/item-lopunnite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ilopunnite.png",
-  "sha256": "fc8a87e1512264346f0225b968af305df993a9660473f8c29b18af90eff799a1"
- },
- "lucarionite": {
-  "name": "Lucarionite",
-  "sprite": "item-sprites/item-lucarionite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ilucarionite.png",
-  "sha256": "89b580474d0206b27aa2693a590788f6397e8cb627c526ad9bfdf3654603a5d5"
- },
- "malamarite": {
-  "name": "Malamarite",
-  "sprite": "item-sprites/item-malamarite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imalamarite.png",
-  "sha256": "6eeb1117b8197340bfe7d600b14ba7fd59cb055872a3fa61602a3d36109647ba"
- },
- "manectite": {
-  "name": "Manectite",
-  "sprite": "item-sprites/item-manectite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imanectite.png",
-  "sha256": "1025f102355efd6a9fb4075778b0f37305f24f89534df538c4b5437f4680b16a"
- },
- "mawilite": {
-  "name": "Mawilite",
-  "sprite": "item-sprites/item-mawilite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imawilite.png",
-  "sha256": "ea16a9f3b9a7af3cc52a94ccc705c02efb77b1f3598b586e92dbeaac70e0a4e5"
- },
- "medichamite": {
-  "name": "Medichamite",
-  "sprite": "item-sprites/item-medichamite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imedichamite.png",
-  "sha256": "c44c49944fbf5c39668f6dfb4133ecdf6ba11bc8d76afa3010dce5f274b98d07"
- },
- "meganiumite": {
-  "name": "Meganiumite",
-  "sprite": "item-sprites/item-meganiumite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imeganiumite.png",
-  "sha256": "fb226c5d5b941f58f7345dbafc1077852f34fa31f0a52ef12ee969c6103a3e7c"
- },
- "meowsticite": {
-  "name": "Meowsticite",
-  "sprite": "item-sprites/item-meowsticite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imeowsticite.png",
-  "sha256": "1f7841482c922e56045b5f124a48b5ea793d75c4629732b938828bbd51d7bae0"
- },
- "metagrossite": {
-  "name": "Metagrossite",
-  "sprite": "item-sprites/item-metagrossite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imetagrossite.png",
-  "sha256": "f6dac6a98cbdc8e2a8ca76f9f609ceb8633332b297e233f69206752aa498086a"
- },
- "pidgeotite": {
-  "name": "Pidgeotite",
-  "sprite": "item-sprites/item-pidgeotite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ipidgeotite.png",
-  "sha256": "4101eba66f87716d5287a327c3364ba4dd31114b0668a594bb1abe5e9a65b82d"
- },
- "pinsirite": {
-  "name": "Pinsirite",
-  "sprite": "item-sprites/item-pinsirite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ipinsirite.png",
-  "sha256": "da9727fc0a6b31a4b9e625a5ca6a24853caf2184780d3ec7af58fce8de6c1f41"
- },
- "pyroarite": {
-  "name": "Pyroarite",
-  "sprite": "item-sprites/item-pyroarite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ipyroarite.png",
-  "sha256": "df04b94ee885a4da3047c449b590595bef7a51eb6bcb5f809632dfedabc8692b"
- },
- "raichunitex": {
-  "name": "Raichunite X",
-  "sprite": "item-sprites/item-raichunitex.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iraichunite_x.png",
-  "sha256": "764853dc888818ba94f0b62eee1df89da8cc90fd88fb7de7bd27368451da47a0"
- },
- "raichunitey": {
-  "name": "Raichunite Y",
-  "sprite": "item-sprites/item-raichunitey.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iraichunite_y.png",
-  "sha256": "daa24b013c1238cfb48c604de4752b96834372725c2abbbe38391815ceb387d6"
- },
- "sablenite": {
-  "name": "Sablenite",
-  "sprite": "item-sprites/item-sablenite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/isablenite.png",
-  "sha256": "0fde09055aa79ad877e27aaa1bf1dab4475199525b30c2a36d1938c29b6155ca"
- },
- "sceptilite": {
-  "name": "Sceptilite",
-  "sprite": "item-sprites/item-sceptilite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/isceptilite.png",
-  "sha256": "7f98b37ec8072b1d28dff74c673250257fdf9bfd60abd4bb92a437ac6dc8aa43"
- },
- "scizorite": {
-  "name": "Scizorite",
-  "sprite": "item-sprites/item-scizorite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iscizorite.png",
-  "sha256": "250d5768e53e02fd8756badfba09fda7e972423836676863c32a5375a8422e8f"
- },
- "scolipite": {
-  "name": "Scolipite",
-  "sprite": "item-sprites/item-scolipite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iscolipite.png",
-  "sha256": "3e5425b23cbb2dc0778b1a980854d400e9bcb9b1733ceb83c6afc338666b1a5c"
- },
- "scovillainite": {
-  "name": "Scovillainite",
-  "sprite": "item-sprites/item-scovillainite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iscovillainite.png",
-  "sha256": "8e8dfc0518f9681793f43446a82423d83cbe7348e0785e4d00a0cf26d40434c7"
- },
- "scraftinite": {
-  "name": "Scraftinite",
-  "sprite": "item-sprites/item-scraftinite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iscraftinite.png",
-  "sha256": "6c44d08b1db41275f2a7684353fd5d2b24462cec989fce88e7d2cc191536abeb"
- },
- "sharpedonite": {
-  "name": "Sharpedonite",
-  "sprite": "item-sprites/item-sharpedonite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/isharpedonite.png",
-  "sha256": "24d9cd0a3779885e60df69618690afa97cb12ce475403ca30822cdac97bfb88b"
- },
- "skarmorite": {
-  "name": "Skarmorite",
-  "sprite": "item-sprites/item-skarmorite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iskarmorite.png",
-  "sha256": "53f3fe60eb381abfc4d0d13f97b50397ed59bf3d106ec9ea1692b435425ffe36"
- },
- "slowbronite": {
-  "name": "Slowbronite",
-  "sprite": "item-sprites/item-slowbronite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/islowbronite.png",
-  "sha256": "a4ae047f88e29a0643d00ebf04f62a28f1038e86f64b48cfed7f4f6707518bf2"
- },
- "spelltag": {
-  "name": "Spell Tag",
-  "sprite": "item-sprites/item-spelltag.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ispell_tag.png",
-  "sha256": "adf26568aba3f94a6ab02cf476200a3fb7da2a12d7808a40dc5000dd8b180231"
- },
- "staraptite": {
-  "name": "Staraptite",
-  "sprite": "item-sprites/item-staraptite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/istaraptite.png",
-  "sha256": "7c2e6cf03d53d6499fbdac4f0c8513bca490ada072a3e38b8757e8a670fe615a"
- },
- "starminite": {
-  "name": "Starminite",
-  "sprite": "item-sprites/item-starminite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/istarminite.png",
-  "sha256": "a9c78330999fa0c9a025700682ae740362bc31186df41d65020c22df9ba47e21"
- },
- "steelixite": {
-  "name": "Steelixite",
-  "sprite": "item-sprites/item-steelixite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/isteelixite.png",
-  "sha256": "632dec2d6833691c1083032cdccb215b122c8f341172f8748376ffc37f7ffcc2"
- },
- "swampertite": {
-  "name": "Swampertite",
-  "sprite": "item-sprites/item-swampertite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iswampertite.png",
-  "sha256": "03c4768023b6fa7e527ace56d3143d958b26e85bf565243a7fdb9bc491f131af"
- },
- "tyranitarite": {
-  "name": "Tyranitarite",
-  "sprite": "item-sprites/item-tyranitarite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ityranitarite.png",
-  "sha256": "243de35c55f72b703ea5948e65b894635b8d5b8bf5e83e6e281a1de715cbf3d7"
- },
- "venusaurite": {
-  "name": "Venusaurite",
-  "sprite": "item-sprites/item-venusaurite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ivenusaurite.png",
-  "sha256": "532a7db1eb8e739f3fb8e9c9ea36858349b0161bd55da059be501766589f120a"
- },
- "victreebelite": {
-  "name": "Victreebelite",
-  "sprite": "item-sprites/item-victreebelite.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ivictreebelite.png",
-  "sha256": "d6cec0db42110a411be877d5bd20b5e477077a54a1bf1db371968201ee543ad8"
- },
- "whiteherb": {
-  "name": "White Herb",
-  "sprite": "item-sprites/item-whiteherb.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iwhite_herb.png",
-  "sha256": "5dacf68a9c813f082ca7640c8ed711730a5bfae0a2510efe4779703561f2012f"
- },
- "aspearberry": {
-  "name": "Aspear Berry",
-  "sprite": "item-sprites/item-aspearberry.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iaspear_berry.png",
-  "sha256": "ac115722d6b3603c686d980497779edd3d01ba8fb0f1ce14054f9cf511e1c748"
- },
- "babiriberry": {
-  "name": "Babiri Berry",
-  "sprite": "item-sprites/item-babiriberry.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ibabiri_berry.png",
-  "sha256": "b076681b1eaceec874889f31cddcae38d2496a9f11fa8cf76e01d1ab4e61b064"
- },
- "bigroot": {
-  "name": "Big Root",
-  "sprite": "item-sprites/item-bigroot.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ibig_root.png",
-  "sha256": "d625d28ab2a74e98b1788c6b7189f0fac4f293420fd335c49bec3d4cf3b20c42"
- },
- "blackbelt": {
-  "name": "Black Belt",
-  "sprite": "item-sprites/item-blackbelt.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iblack_belt.png",
-  "sha256": "259e45399f288b485cfbef39f02e75d47defea7199a1609f21a5e0ced3bfeb5e"
- },
- "blackglasses": {
-  "name": "Black Glasses",
-  "sprite": "item-sprites/item-blackglasses.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iblack_glasses.png",
-  "sha256": "e65c1268779ff9500a4cd42a0ba86c67dbe12b13bdafd5ce8727cba41d89de1c"
- },
- "brightpowder": {
-  "name": "Bright Powder",
-  "sprite": "item-sprites/item-brightpowder.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ibright_powder.png",
-  "sha256": "3cd2c0ac4a5e2e8f46b6d6611a7e0f63d4d65c9c38981c7ef776c537173ce663"
- },
- "charcoal": {
-  "name": "Charcoal",
-  "sprite": "item-sprites/item-charcoal.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icharcoal.png",
-  "sha256": "66fd82251efebc4eed6314c999b5e13f2cb1baee3ce1224799c8a47e7afec099"
- },
- "chartiberry": {
-  "name": "Charti Berry",
-  "sprite": "item-sprites/item-chartiberry.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icharti_berry.png",
-  "sha256": "573c7154e82d6fee68465be2d97657a0801612714a00311396bdde8aff3a3205"
- },
- "cheriberry": {
-  "name": "Cheri Berry",
-  "sprite": "item-sprites/item-cheriberry.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icheri_berry.png",
-  "sha256": "3935af13fe7c2a05f6bfad64b3116d3e21ea14d3388f685b764b27deb0ceb62b"
- },
- "chestoberry": {
-  "name": "Chesto Berry",
-  "sprite": "item-sprites/item-chestoberry.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichesto_berry.png",
-  "sha256": "204c4bd816c6054ace8a49bd7da747dd9e2994283ca120d63d22f90b323f6678"
- },
- "chilanberry": {
-  "name": "Chilan Berry",
-  "sprite": "item-sprites/item-chilanberry.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichilan_berry.png",
-  "sha256": "e57be443a63b4d1a72b28c71aaa263ce1103f49b3ccabccc3cfbe6e2b4189d18"
- },
- "choicescarf": {
-  "name": "Choice Scarf",
-  "sprite": "item-sprites/item-choicescarf.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichoice_scarf.png",
-  "sha256": "91a3722f82415375809df3eb31e527d24a97b67d94825e5e7d713d5edb8fe4cd"
- },
- "chopleberry": {
-  "name": "Chople Berry",
-  "sprite": "item-sprites/item-chopleberry.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ichople_berry.png",
-  "sha256": "6a647035850f6b92bffd2a3b1108b96a8b3f608efd2af17534adafd4d6efc73d"
- },
- "cobaberry": {
-  "name": "Coba Berry",
-  "sprite": "item-sprites/item-cobaberry.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icoba_berry.png",
-  "sha256": "b11e2135dfa4ae9021a08cfa6a47ad8a05adbefcd83ef85537ef65f89bbdc777"
- },
- "colburberry": {
-  "name": "Colbur Berry",
-  "sprite": "item-sprites/item-colburberry.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/icolbur_berry.png",
-  "sha256": "2476d5e0d4c6466e21e183d6ac6055382f582f4bd30d65f89918b3c387745e2c"
- },
- "damprock": {
-  "name": "Damp Rock",
-  "sprite": "item-sprites/item-damprock.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/idamp_rock.png",
-  "sha256": "dd353d2942aa82ad6291f8e3b8ff9890fed70508f1e6ce706546e57366224a55"
- },
- "dragonfang": {
-  "name": "Dragon Fang",
-  "sprite": "item-sprites/item-dragonfang.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/idragon_fang.png",
-  "sha256": "1380118477f4d512598849839560dcac9524a92ff3ec6f6f4bbc0da987620a06"
- },
- "expertbelt": {
-  "name": "Expert Belt",
-  "sprite": "item-sprites/item-expertbelt.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iexpert_belt.png",
-  "sha256": "08aa01285ce02400c1abc86a33bc8024ca2327a7b2fc97c24de7dac4270247de"
- },
- "fairyfeather": {
-  "name": "Fairy Feather",
-  "sprite": "item-sprites/item-fairyfeather.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ifairy_feather.png",
-  "sha256": "b08dda12e82d8ca77fa86c6b0809ff7ab616b6dd3b6d160230caba8865cee3d2"
- },
- "focusband": {
-  "name": "Focus Band",
-  "sprite": "item-sprites/item-focusband.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ifocus_band.png",
-  "sha256": "f0d960a8b3a26a7b06b08c3e5315c9d2d85d772d01826bbc19d667cd05d994f0"
- },
- "focussash": {
-  "name": "Focus Sash",
-  "sprite": "item-sprites/item-focussash.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ifocus_sash.png",
-  "sha256": "940fefdaa322780eac3610b847372d0dec858c33e7fef015c0d9899f04470c00"
- },
- "habanberry": {
-  "name": "Haban Berry",
-  "sprite": "item-sprites/item-habanberry.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ihaban_berry.png",
-  "sha256": "c665a97024ebd439636f957c421326c22a91debe8122e3a7b3c35338d529c69b"
- },
- "hardstone": {
-  "name": "Hard Stone",
-  "sprite": "item-sprites/item-hardstone.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ihard_stone.png",
-  "sha256": "418327041bc8d5ae4f37a33a5998fedb84fe247e8f66f5ab650a3c02d9dd71d5"
- },
- "heatrock": {
-  "name": "Heat Rock",
-  "sprite": "item-sprites/item-heatrock.png",
-  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iheat_rock.png",
-  "sha256": "c888c4cb3390295d7ce89992fc9a0c627a1ddaefe466b2d31841ee33819f61df"
- },
  "icyrock": {
   "name": "Icy Rock",
   "sprite": "item-sprites/item-icyrock.png",
@@ -616,6 +430,12 @@
   "sprite": "item-sprites/item-ironball.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iiron_ball.png",
   "sha256": "af0bb99167313653bd3877110dce4f8a2ac274d59b8043e26f469c73ecb09470"
+ },
+ "kangaskhanite": {
+  "name": "Kangaskhanite",
+  "sprite": "item-sprites/item-kangaskhanite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ikangaskhanite.png",
+  "sha256": "8a3edebeed8bff2fe65410399382b7639148761bbabdd0f7b92450fe6949a9e8"
  },
  "kasibberry": {
   "name": "Kasib Berry",
@@ -665,6 +485,18 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ilight_clay.png",
   "sha256": "72b92532297068a423e0a439381504b56e887d5e5840f4637ccb1387a634234e"
  },
+ "lopunnite": {
+  "name": "Lopunnite",
+  "sprite": "item-sprites/item-lopunnite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ilopunnite.png",
+  "sha256": "fc8a87e1512264346f0225b968af305df993a9660473f8c29b18af90eff799a1"
+ },
+ "lucarionite": {
+  "name": "Lucarionite",
+  "sprite": "item-sprites/item-lucarionite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ilucarionite.png",
+  "sha256": "89b580474d0206b27aa2693a590788f6397e8cb627c526ad9bfdf3654603a5d5"
+ },
  "lumberry": {
   "name": "Lum Berry",
   "sprite": "item-sprites/item-lumberry.png",
@@ -677,11 +509,53 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imagnet.png",
   "sha256": "dd316e5f9a2ceb008b10f1bcb05188f53fec79acbf256a3611b9243c8516fa76"
  },
+ "malamarite": {
+  "name": "Malamarite",
+  "sprite": "item-sprites/item-malamarite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imalamarite.png",
+  "sha256": "6eeb1117b8197340bfe7d600b14ba7fd59cb055872a3fa61602a3d36109647ba"
+ },
+ "manectite": {
+  "name": "Manectite",
+  "sprite": "item-sprites/item-manectite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imanectite.png",
+  "sha256": "1025f102355efd6a9fb4075778b0f37305f24f89534df538c4b5437f4680b16a"
+ },
+ "mawilite": {
+  "name": "Mawilite",
+  "sprite": "item-sprites/item-mawilite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imawilite.png",
+  "sha256": "ea16a9f3b9a7af3cc52a94ccc705c02efb77b1f3598b586e92dbeaac70e0a4e5"
+ },
+ "medichamite": {
+  "name": "Medichamite",
+  "sprite": "item-sprites/item-medichamite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imedichamite.png",
+  "sha256": "c44c49944fbf5c39668f6dfb4133ecdf6ba11bc8d76afa3010dce5f274b98d07"
+ },
+ "meganiumite": {
+  "name": "Meganiumite",
+  "sprite": "item-sprites/item-meganiumite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imeganiumite.png",
+  "sha256": "fb226c5d5b941f58f7345dbafc1077852f34fa31f0a52ef12ee969c6103a3e7c"
+ },
  "mentalherb": {
   "name": "Mental Herb",
   "sprite": "item-sprites/item-mentalherb.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imental_herb.png",
   "sha256": "c3749f4a2bcce04f440750dabcb0f9c4a329818b34c4ea2d1518c0933518fae5"
+ },
+ "meowsticite": {
+  "name": "Meowsticite",
+  "sprite": "item-sprites/item-meowsticite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imeowsticite.png",
+  "sha256": "1f7841482c922e56045b5f124a48b5ea793d75c4629732b938828bbd51d7bae0"
+ },
+ "metagrossite": {
+  "name": "Metagrossite",
+  "sprite": "item-sprites/item-metagrossite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/imetagrossite.png",
+  "sha256": "f6dac6a98cbdc8e2a8ca76f9f609ceb8633332b297e233f69206752aa498086a"
  },
  "metalcoat": {
   "name": "Metal Coat",
@@ -755,17 +629,47 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ipersim_berry.png",
   "sha256": "f1da1bf9ca36f8465adc97c80de85d18cf3da723e3e34e820089e930e3ffc289"
  },
+ "pidgeotite": {
+  "name": "Pidgeotite",
+  "sprite": "item-sprites/item-pidgeotite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ipidgeotite.png",
+  "sha256": "4101eba66f87716d5287a327c3364ba4dd31114b0668a594bb1abe5e9a65b82d"
+ },
+ "pinsirite": {
+  "name": "Pinsirite",
+  "sprite": "item-sprites/item-pinsirite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ipinsirite.png",
+  "sha256": "da9727fc0a6b31a4b9e625a5ca6a24853caf2184780d3ec7af58fce8de6c1f41"
+ },
  "poisonbarb": {
   "name": "Poison Barb",
   "sprite": "item-sprites/item-poisonbarb.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ipoison_barb.png",
   "sha256": "a1be98141dc7aee6e3fc36a68313c1740e0d239e45e984ecbb38b3c07e3965d5"
  },
+ "pyroarite": {
+  "name": "Pyroarite",
+  "sprite": "item-sprites/item-pyroarite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ipyroarite.png",
+  "sha256": "df04b94ee885a4da3047c449b590595bef7a51eb6bcb5f809632dfedabc8692b"
+ },
  "quickclaw": {
   "name": "Quick Claw",
   "sprite": "item-sprites/item-quickclaw.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iquick_claw.png",
   "sha256": "d44dd5b8845b8e847b6626ff9b9719c702d5607fcd2b82b7ba89784dceb52a3a"
+ },
+ "raichunitex": {
+  "name": "Raichunite X",
+  "sprite": "item-sprites/item-raichunitex.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iraichunite_x.png",
+  "sha256": "764853dc888818ba94f0b62eee1df89da8cc90fd88fb7de7bd27368451da47a0"
+ },
+ "raichunitey": {
+  "name": "Raichunite Y",
+  "sprite": "item-sprites/item-raichunitey.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iraichunite_y.png",
+  "sha256": "daa24b013c1238cfb48c604de4752b96834372725c2abbbe38391815ceb387d6"
  },
  "rawstberry": {
   "name": "Rawst Berry",
@@ -779,11 +683,41 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/irindo_berry.png",
   "sha256": "768b1e57fb352f60926bde986984d91884617329a627070bd4ce60cf9647e87b"
  },
+ "rockyhelmet": {
+  "name": "Rocky Helmet",
+  "sprite": "item-sprites/item-rockyhelmet.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/irocky_helmet.png",
+  "sha256": "9867caa1584c84a207366cf7e2f4f48eb26499bc2c7cc8516af6c654833e4ead"
+ },
  "roseliberry": {
   "name": "Roseli Berry",
   "sprite": "item-sprites/item-roseliberry.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iroseli_berry.png",
   "sha256": "83e0432a64df61e123f1c6d43571d5325853f66fe5bc6344a42b5a65dc2ad593"
+ },
+ "sablenite": {
+  "name": "Sablenite",
+  "sprite": "item-sprites/item-sablenite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/isablenite.png",
+  "sha256": "0fde09055aa79ad877e27aaa1bf1dab4475199525b30c2a36d1938c29b6155ca"
+ },
+ "sceptilite": {
+  "name": "Sceptilite",
+  "sprite": "item-sprites/item-sceptilite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/isceptilite.png",
+  "sha256": "7f98b37ec8072b1d28dff74c673250257fdf9bfd60abd4bb92a437ac6dc8aa43"
+ },
+ "scizorite": {
+  "name": "Scizorite",
+  "sprite": "item-sprites/item-scizorite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iscizorite.png",
+  "sha256": "250d5768e53e02fd8756badfba09fda7e972423836676863c32a5375a8422e8f"
+ },
+ "scolipite": {
+  "name": "Scolipite",
+  "sprite": "item-sprites/item-scolipite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iscolipite.png",
+  "sha256": "3e5425b23cbb2dc0778b1a980854d400e9bcb9b1733ceb83c6afc338666b1a5c"
  },
  "scopelens": {
   "name": "Scope Lens",
@@ -791,11 +725,29 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iscope_lens.png",
   "sha256": "6b80e5809e7230305c901d18e064e1bc66b6c8d9047fe23e2f9cdccd088b6995"
  },
+ "scovillainite": {
+  "name": "Scovillainite",
+  "sprite": "item-sprites/item-scovillainite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iscovillainite.png",
+  "sha256": "8e8dfc0518f9681793f43446a82423d83cbe7348e0785e4d00a0cf26d40434c7"
+ },
+ "scraftinite": {
+  "name": "Scraftinite",
+  "sprite": "item-sprites/item-scraftinite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iscraftinite.png",
+  "sha256": "6c44d08b1db41275f2a7684353fd5d2b24462cec989fce88e7d2cc191536abeb"
+ },
  "sharpbeak": {
   "name": "Sharp Beak",
   "sprite": "item-sprites/item-sharpbeak.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/isharp_beak.png",
   "sha256": "507203f056819d5636dd836b659f821e9494a51e3e208d03c34c9c1e1aa7a632"
+ },
+ "sharpedonite": {
+  "name": "Sharpedonite",
+  "sprite": "item-sprites/item-sharpedonite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/isharpedonite.png",
+  "sha256": "24d9cd0a3779885e60df69618690afa97cb12ce475403ca30822cdac97bfb88b"
  },
  "shedshell": {
   "name": "Shed Shell",
@@ -833,6 +785,18 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/isitrus_berry.png",
   "sha256": "6add55554b85520ff4532007d0e18cea042e18e8b0fe1158fa7061577a56c43f"
  },
+ "skarmorite": {
+  "name": "Skarmorite",
+  "sprite": "item-sprites/item-skarmorite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iskarmorite.png",
+  "sha256": "53f3fe60eb381abfc4d0d13f97b50397ed59bf3d106ec9ea1692b435425ffe36"
+ },
+ "slowbronite": {
+  "name": "Slowbronite",
+  "sprite": "item-sprites/item-slowbronite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/islowbronite.png",
+  "sha256": "a4ae047f88e29a0643d00ebf04f62a28f1038e86f64b48cfed7f4f6707518bf2"
+ },
  "smoothrock": {
   "name": "Smooth Rock",
   "sprite": "item-sprites/item-smoothrock.png",
@@ -844,6 +808,36 @@
   "sprite": "item-sprites/item-softsand.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/isoft_sand.png",
   "sha256": "55f1a6f56d8be3fcf15724ce61743bb08dacd7ec5f6f04e334f4b175a979f87d"
+ },
+ "spelltag": {
+  "name": "Spell Tag",
+  "sprite": "item-sprites/item-spelltag.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ispell_tag.png",
+  "sha256": "adf26568aba3f94a6ab02cf476200a3fb7da2a12d7808a40dc5000dd8b180231"
+ },
+ "staraptite": {
+  "name": "Staraptite",
+  "sprite": "item-sprites/item-staraptite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/istaraptite.png",
+  "sha256": "7c2e6cf03d53d6499fbdac4f0c8513bca490ada072a3e38b8757e8a670fe615a"
+ },
+ "starminite": {
+  "name": "Starminite",
+  "sprite": "item-sprites/item-starminite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/istarminite.png",
+  "sha256": "a9c78330999fa0c9a025700682ae740362bc31186df41d65020c22df9ba47e21"
+ },
+ "steelixite": {
+  "name": "Steelixite",
+  "sprite": "item-sprites/item-steelixite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/isteelixite.png",
+  "sha256": "632dec2d6833691c1083032cdccb215b122c8f341172f8748376ffc37f7ffcc2"
+ },
+ "swampertite": {
+  "name": "Swampertite",
+  "sprite": "item-sprites/item-swampertite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iswampertite.png",
+  "sha256": "03c4768023b6fa7e527ace56d3143d958b26e85bf565243a7fdb9bc491f131af"
  },
  "tangaberry": {
   "name": "Tanga Berry",
@@ -857,11 +851,35 @@
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/itwisted_spoon.png",
   "sha256": "9955ffebcf5ae8208d8e398e6fff84542af8f8a4f405c1a32c761a1428c3fa06"
  },
+ "tyranitarite": {
+  "name": "Tyranitarite",
+  "sprite": "item-sprites/item-tyranitarite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ityranitarite.png",
+  "sha256": "243de35c55f72b703ea5948e65b894635b8d5b8bf5e83e6e281a1de715cbf3d7"
+ },
+ "venusaurite": {
+  "name": "Venusaurite",
+  "sprite": "item-sprites/item-venusaurite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ivenusaurite.png",
+  "sha256": "532a7db1eb8e739f3fb8e9c9ea36858349b0161bd55da059be501766589f120a"
+ },
+ "victreebelite": {
+  "name": "Victreebelite",
+  "sprite": "item-sprites/item-victreebelite.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/ivictreebelite.png",
+  "sha256": "d6cec0db42110a411be877d5bd20b5e477077a54a1bf1db371968201ee543ad8"
+ },
  "wacanberry": {
   "name": "Wacan Berry",
   "sprite": "item-sprites/item-wacanberry.png",
   "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iwacan_berry.png",
   "sha256": "d35767b133935b12233ba8abff8ac7244d21080a50327fb889414743f1f25636"
+ },
+ "whiteherb": {
+  "name": "White Herb",
+  "sprite": "item-sprites/item-whiteherb.png",
+  "source": "https://raw.githubusercontent.com/smogon/sprites/master/src/minisprites/items/iwhite_herb.png",
+  "sha256": "5dacf68a9c813f082ca7640c8ed711730a5bfae0a2510efe4779703561f2012f"
  },
  "widelens": {
   "name": "Wide Lens",

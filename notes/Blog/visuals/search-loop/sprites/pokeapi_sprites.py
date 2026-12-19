@@ -29,6 +29,7 @@ OVERRIDES = {
     "basculegion": "basculegion-male",
     "basculegionf": "basculegion-female",
     "gourgeist": "gourgeist-average",
+    "landorus": "landorus-incarnate",
     "lycanroc": "lycanroc-midday",
     # Showdown's base Maushold is the family of three; PokeAPI's default (925) is the family of four.
     "maushold": "maushold-family-of-three",

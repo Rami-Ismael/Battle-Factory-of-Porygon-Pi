@@ -183,6 +183,16 @@
    "retrieved": "2026-11-09"
   },
   {
+   "file": "amoonguss.png",
+   "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/591.png",
+   "pokeapi_name": "amoonguss",
+   "sha256": "8b824d04c876fe0ea242040d0a35820201d0c410c6052eab52a7506ec0c60d27",
+   "width": 96,
+   "height": 96,
+   "alpha": true,
+   "retrieved": "2026-12-17"
+  },
+  {
    "file": "ampharos.png",
    "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/181.png",
    "pokeapi_name": "ampharos",
@@ -563,6 +573,16 @@
    "retrieved": "2026-11-09"
   },
   {
+   "file": "chienpao.png",
+   "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/1002.png",
+   "pokeapi_name": "chien-pao",
+   "sha256": "3f3b08a3b9e38a0d7bb56f745c19d40e2c076a5a88ae8ed70ee588222b0b9784",
+   "width": 96,
+   "height": 96,
+   "alpha": true,
+   "retrieved": "2026-12-17"
+  },
+  {
    "file": "chimecho.png",
    "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/358.png",
    "pokeapi_name": "chimecho",
@@ -941,6 +961,16 @@
    "height": 96,
    "alpha": true,
    "retrieved": "2026-11-09"
+  },
+  {
+   "file": "fluttermane.png",
+   "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/987.png",
+   "pokeapi_name": "flutter-mane",
+   "sha256": "64df0dde63e838b1a307d9159fc6912b99134ede5f6a678fcc3e5f04fe95b34b",
+   "width": 96,
+   "height": 96,
+   "alpha": true,
+   "retrieved": "2026-12-17"
   },
   {
    "file": "forretress.png",
@@ -1401,6 +1431,16 @@
    "height": 96,
    "alpha": true,
    "retrieved": "2026-11-09"
+  },
+  {
+   "file": "landorus.png",
+   "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/645.png",
+   "pokeapi_name": "landorus-incarnate",
+   "sha256": "9708fb769581a3ad61773f8aab1b21a01ec0994087fa6e00485ee1092d4ed5dd",
+   "width": 96,
+   "height": 96,
+   "alpha": true,
+   "retrieved": "2026-12-17"
   },
   {
    "file": "leafeon.png",
@@ -1953,6 +1993,16 @@
    "retrieved": "2026-11-09"
   },
   {
+   "file": "rhydon.png",
+   "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/112.png",
+   "pokeapi_name": "rhydon",
+   "sha256": "219f6f5e22e598def13a22180a49eba3e4dc166abb33ce92b2a5e44b7ec22c82",
+   "width": 96,
+   "height": 96,
+   "alpha": true,
+   "retrieved": "2026-12-17"
+  },
+  {
    "file": "rhyperior.png",
    "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/464.png",
    "pokeapi_name": "rhyperior",
@@ -1961,6 +2011,16 @@
    "height": 96,
    "alpha": true,
    "retrieved": "2026-11-09"
+  },
+  {
+   "file": "rillaboom.png",
+   "source": "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/812.png",
+   "pokeapi_name": "rillaboom",
+   "sha256": "9bdb80bf91149961dcdef5fa8bcd2d8f4b8b1d043e1ce29ca166d66e5b5e83ac",
+   "width": 96,
+   "height": 96,
+   "alpha": true,
+   "retrieved": "2026-12-17"
   },
   {
    "file": "roserade.png",
