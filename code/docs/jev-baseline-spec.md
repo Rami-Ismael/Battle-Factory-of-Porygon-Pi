@@ -1,6 +1,6 @@
 ---
 title: Jev decision-model baseline on the Mask Lab grids
-labels: [ready-for-agent]
+status: done (results in jev-measurements.md)
 created_at: 2026-10-26
 updated_at: 2026-10-26
 tickets: jev-baseline-tickets.md

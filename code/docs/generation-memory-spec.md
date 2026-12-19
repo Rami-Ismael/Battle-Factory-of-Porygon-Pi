@@ -65,11 +65,6 @@ Without the setting, PyTorch's default lets a run reach 30.19 GiB, about 6 GiB m
 
 A run between 17.76 and 24 GiB might finish if nothing else were running. No one has tested this. On 2026-11-06 another session's job was running on the laptop, so no probe was run. A probe would raise the fraction step by step on an idle laptop and record swap use and completion at each step. Until a probe shows otherwise, 17.76 GiB is the ceiling.
 
-## Changes this makes to the issues
-
-- #170 was rewritten on 2026-11-06. It is now "Benchmark each candidate's peak memory on the laptop", with this ceiling as its only bar. The old body ruled out models that couldn't "fit in 24 GB beside the battles" and reported hours that included battling.
-- #169's speed bar is gone. Its memory bar is this spec.
-
 ## Sources
 
 - `torch.mps.recommended_max_memory()` and `sysctl hw.memsize`, read 2026-11-06.

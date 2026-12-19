@@ -1,3 +1,9 @@
+---
+status: superseded
+superseded_on: 2026-12-19
+reason: "DiBO is no longer the current team search (owner, 2026-12-19). `src/search.py` runs the later `src/dibo_v4.py`, described in dibo-v4.md."
+---
+
 # Discrete DiBO replaces the current CEM loop
 
 The current implementation is `src/dibo_v3.py`, with independent mechanics in

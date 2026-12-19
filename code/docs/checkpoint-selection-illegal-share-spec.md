@@ -19,7 +19,7 @@ Validation loss measures token-level cross-entropy under masked-diffusion noise,
 **In scope:** Every future training run on the standard Byte-Pair Encoding (BPE) text diffusion stack (`AGENTS.md`, 2026-12-05):
 
 - `code/scripts/ettin_mdlm_train.py` (Ettin `17M` / `68M` / `150M` full fine-tuning and WSD cooldown, `#499`, `#505`, `#543`)
-- `code/scripts/net84_bpe_train.py` (from-scratch 6-layer BPE diffusion trainer; `#572` will add the WSD schedule and cooldown path on top of this selection contract)
+- `code/scripts/net84_bpe_train.py` (from-scratch 6-layer BPE diffusion trainer, which has no WSD schedule)
 - Any future text diffusion trainer once it logs per-interval rule-breaking shares (including `code/scripts/masked_lora_trainer.py` after `#467`)
 
 **Out of scope:**
@@ -75,7 +75,7 @@ where:
 - The constant-LR trunk triggers cooldown via `EarlyStopper` on deterministic validation loss (`patience = 3`, cap `80` epochs).
 - Cooldown initializes weights directly from `{trunk_run_name}.pt`, which is the trunk's **lowest unguided `illegal_share` checkpoint** (with the tie-breakers above), rather than the trunk's lowest-loss epoch. This avoids starting cooldown from a late epoch already degraded by early `[EOS]` truncation. Per owner decision (2026-12-07), adopt this directly without running a separate trunk-selection ablation experiment.
 - Cooldown itself selects its final deliverable `{cooldown_run_name}.pt` using the same lowest unguided `illegal_share` rule.
-- *Note:* `ettin_mdlm_train.py` already implements `wsd_constant`, `wsd_sqrt`, and `--init-from-checkpoint`; `#572` will add WSD schedule + cooldown initialization to `net84_bpe_train.py` on top of this selection contract.
+- `ettin_mdlm_train.py` implements `wsd_constant`, `wsd_sqrt` and `--init-from-checkpoint`. `net84_bpe_train.py` has none of them.
 
 ## Implementation Decisions
 
@@ -134,14 +134,3 @@ All tests run on CPU without network access and are registered in `code/scripts/
    - Under `'random'`, a `[PAD]`-biased synthetic model no longer commits `[PAD]` systematically ahead of content, emits zero `[MASK]` tokens, never overwrites already-visible tokens (including an unmasked `[CLS]` anchor at position `0` with `commit_rank[:, 0] == -1`), and rejects invalid `decoding_order` values with `ValueError`.
    - Batch-size invariance (`legality_batch = 1` vs. `4`) and interrupt/resume parity hold under `'random'`; mismatched `--unguided-decoding-order` raises `ValueError`, while legacy checkpoints/resume files omitting decoding-order provenance default safely to `'confidence'`.
    - Ettin Stage 2 evaluation defaults `unguided_256` to `'random'` and `unconstrained_256` to `'confidence'`, honoring explicit CLI overrides, and both Colab supervisors omit decoding-order flags by default and forward explicit overrides.
-
-## Changes to Repository Rules and Open Issues
-
-- **`AGENTS.md`:** Added the owner rule `# Checkpoint selection by lowest unguided illegal share` (2026-12-07).
-- **`#572`:** Updated trunk best-checkpoint selection and cooldown best-checkpoint selection to lowest unguided `illegal_share` (tie-broken by `errors_per_team`, then `val_loss`), while keeping the trunk's WSD cooldown trigger on deterministic validation-loss early stopping.
-- **`#505`:** Added the checkpoint-selection requirement for all future Ettin `68M`/`150M` runs (default `--best-metric unguided_illegal_share`, `--unguided-legality-teams 64`).
-- **`#499`:** Updated settled design choices and the `#572` active-focus note to record decoupled unguided illegal-share checkpoint selection.
-
-## Implementation Status
-
-Implemented and verified with Ruff (`0.17.2`) and CPU CI unit tests on branch `t3/checkpoint-selection-illegal-share` (`2026-12-07`), ready for the `#572` Google Colab L4 Warmup–Stable–Decay run.

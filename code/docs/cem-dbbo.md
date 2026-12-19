@@ -1,3 +1,9 @@
+---
+status: superseded
+superseded_on: 2026-11-30
+reason: "The project dropped the Cross-Entropy Method (notes/GLOSSARY-retired.md). Measured results below stay as history; do not run the loop again."
+---
+
 # Cross-entropy loop with Diffusion-BBO's learning rule (pre-registration, 2026-10-16)
 
 **Question.** Diffusion-BBO (arXiv 2407.00610) retrains its conditional diffusion model on all data

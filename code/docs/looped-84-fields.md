@@ -1,3 +1,9 @@
+---
+status: superseded
+superseded_on: 2026-12-05
+reason: "Plan for new 84-field trainings, which AGENTS.md closed (Standard text diffusion stack). No training or battle result was recorded here."
+---
+
 # Looped 84-field model: a repeated block and a carried state, each at equal compute and at equal epochs
 
 Pre-registration, written 2026-11-12 before any loop training or grid. Map: [Loop map: does a repeated block or a carried state move the 84-field model's trade-offs?](https://github.com/Rami-Ismael/Battle-Factory-of-Porygon-Pi/issues/306). The owner chose the scope on 2026-11-12 in answer to the loop explainer's questions (`notes/Blog/visuals/looped-diffusion-teach/`): quality is judged as a trade-off, both ways of matching the control are trained, and the two loops that change training are tested. Early exit is left out as an inference-time saving. Every row uses the linear masking schedule, where every field is hidden with chance t, and no row has a separate rate per field (owner, 2026-11-12).

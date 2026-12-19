@@ -1,3 +1,9 @@
+---
+status: superseded
+superseded_on: 2026-12-05
+reason: "A handoff between two October runs of the bespoke-tokenizer models, which AGENTS.md closed to new runs."
+---
+
 # V3 handoff during the meta-starter experiment
 
 The user requested that the current diffusion generation finish before retraining,
