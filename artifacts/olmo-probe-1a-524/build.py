@@ -359,7 +359,7 @@ def main():
         f"at {fmt_b(o3_peak['tokens'])}, below even OLMo 2 32B's final {v(o2_32f):.3f}. The OLMo 2 models have finished "
         f"Stage 2, and each final sits above its Stage 1 end."),
         (f"After Stage 2 annealing OLMo 3 7B rises to {v(o3_7f):.3f} (+{s2['olmo3_7b']['delta']['regf_ev']:.3f}). It still "
-        f"beats OLMo 2 7B's final {v(o2_7f):.3f} by {-p2['delta']:.3f} bits per byte, so P2 holds, and lands within "
+        f"beats OLMo 2 7B's final {v(o2_7f):.3f} by {-p2['delta']:.3f} bits per byte, as we predicted, and lands within "
         f"{abs(v(o3_7f) - v(o2_13f)):.3f} of OLMo 2 13B's final ({v(o2_13f):.3f})."),
     ]
     for m, text in zip(milestones, narr):

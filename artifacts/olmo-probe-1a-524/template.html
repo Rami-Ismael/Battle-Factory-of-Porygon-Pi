@@ -762,7 +762,7 @@
             <div class="dm-pol"><span class="l">← Lower BPB = cleaner, legal Pokémon</span><span class="r">Higher BPB = corrupted or illegal output →</span></div>
           </div>
           <div class="dm-box" id="demo-legal-box">
-            <p class="dm-k">Legal Reg F teams · Probe 2A</p>
+            <p class="dm-k">Legal Reg F teams</p>
             <div class="dm-val"><b id="demo-legal">0 / 40 (0%)</b></div>
             <div class="dm-cells" id="demo-cells" role="img" aria-label="Legal teams out of 40 completion tasks"></div>
             <div class="dm-cells-k" aria-hidden="true"><span>■ legal team</span><span>40 tasks</span></div>
@@ -793,13 +793,12 @@
           <div class="dm-live"><span class="c-stop" id="demo-cap-stop">Step 0 · random weights</span><p id="demo-caption" aria-live="polite"></p></div>
         </div>
       </div>
-      <p class="demo-note" id="demo-note">Every slot 6 output above is an exact measured completion from Probe 2A on team F385, scored by the Pokémon Showdown validator across all 40 Regulation F team-completion tasks. Probe 1A scores bits per byte on existing pastes, and Probe 2A confirms that lower bits per byte tracks cleaner, more legal team generation.</p>
+      <p class="demo-note" id="demo-note">Every slot 6 output is real OLMo 3 7B text, checked by Pokémon Showdown's validator.</p>
     </section>
   </section>
 
   <section class="panel" id="panel-vocab" aria-labelledby="h-vocab">
-    <h2 id="h-vocab"><span class="n">1</span>Visual vocabulary for every metric and unit on this page</h2>
-    <p class="sub" id="vocab-intro">Every chart below builds on eight measurements. Each card pairs a plain definition with a diagram wired to team F385, paste file <code>F385.txt</code> from the <code>vgc-bench</code> dataset. In these IDs, <code>F</code> stands for Regulation F, <code>MB</code> stands for Champions Regulation M-B, and the number is that team's file number in <code>vgc-bench</code>. Team F385 holds Metagross, Chien-Pao, Dragonite, Flutter Mane, Amoonguss, and Ogerpon-Wellspring.</p>
+    <h2 id="h-vocab"><span class="n">1</span>Eight terms you need to read the charts</h2>
     <div class="vocab-grid">
       <article class="vc" id="vocab-byte" aria-labelledby="h-vocab-byte">
         <div class="vc-head"><span class="vc-i">1</span><h3 id="h-vocab-byte">Byte</h3><span class="vc-unit">B</span></div>
@@ -884,7 +883,7 @@
 
   <section class="panel" id="panel-how" aria-labelledby="h-how">
     <h2 id="h-how"><span class="n">2</span>How the scorer calculates bits per byte on a team paste</h2>
-    <p class="sub">No prompt, no question, and no generation happen here. The evaluation script feeds a plain Pokémon Showdown <a class="cite" href="#ref-showdown" aria-label="Reference 3">[3]</a> team paste straight into each model snapshot, one subword token at a time. At every token, the model assigns a probability to the real next token in the paste, and the scorer turns those probabilities into bits per byte.</p>
+    <p class="sub">The model only reads a real Pokémon Showdown <a class="cite" href="#ref-showdown" aria-label="Reference 3">[3]</a> team paste here. It writes nothing.</p>
 
     <div class="how-block" id="how-read">
       <h3><span class="tag">A</span>What text the model reads</h3>
@@ -1014,7 +1013,8 @@
 
     <div class="how-block" id="how-samples">
       <h3><span class="tag">C</span>How bytes, nats, bits, and token perplexity vary across real texts</h3>
-      <p>Almost identical byte lengths can cost very different totals of bits and token perplexity depending on how familiar the species, items, and spreads are to the model. Select any real paste below to inspect its exact text, raw UTF-8 bytes, token count, nats, bits, bits per byte, and token perplexity at the chosen snapshot.</p>
+      <p>Almost identical byte lengths can cost very different totals of bits and token perplexity depending on how familiar the species, items, and spreads are to the model.</p>
+      <p id="how-id-key">In the team IDs, F = Regulation F, MB = Regulation M-B, and the number is the file in VGC-Bench.</p>
       <div class="samp-ctl"><div class="ctl"><span>Snapshot scored on every paste</span><div class="snap-pills" id="how-samp-snaps" role="group" aria-label="Snapshot for the real-text comparison"></div></div></div>
       <div class="samp-contrast" id="how-sample-contrast" aria-live="polite"></div>
       <div class="samp-grid" id="how-sample-grid"></div>
@@ -1028,7 +1028,7 @@
 
   <section class="panel" id="panel-trajectory" aria-labelledby="h-traj">
     <h2 id="h-traj"><span class="n">3</span>OLMo 3 7B pulls away from OLMo 2 7B early in pretraining, then gives part of the lead back in Stage 2</h2>
-    <p class="sub">OLMo 2 trained on data through December 2023 <a class="cite" href="#ref-olmo2" aria-label="Reference 5">[5]</a> and OLMo 3 through December 2024 <a class="cite" href="#ref-olmo3" aria-label="Reference 6">[6]</a>. The chart shows every model and snapshot over training. Ribbons are 95% bootstrap intervals over the 250 pastes. Press play to step through the seven token stops, or drag the scrubber through all 35 snapshots.</p>
+    <p class="sub">OLMo 2 trained on data through December 2023 <a class="cite" href="#ref-olmo2" aria-label="Reference 5">[5]</a> and OLMo 3 through December 2024 <a class="cite" href="#ref-olmo3" aria-label="Reference 6">[6]</a>. The chart shows every model and snapshot over training. Ribbons are 95% bootstrap intervals over the 250 pastes.</p>
     <div class="controls" role="group" aria-label="Chart settings">
       <div class="ctl"><span>Measure</span><div class="seg" data-key="metric">
         <button type="button" id="ctl-metric-bpb" data-v="bpb">Bits per byte</button><button type="button" id="ctl-metric-ppl" data-v="ppl">Perplexity (log)</button></div></div>
@@ -1088,7 +1088,6 @@
 
   <section class="panel" id="panel-stage2" aria-labelledby="h-s2">
     <h2 id="h-s2"><span class="n">5</span>Stage 2 annealing makes every scored model worse at Pokémon pastes, OLMo 3 7B most</h2>
-    <p class="sub" id="s2-sub"></p>
     <figure class="hero-fig" id="hero-result" aria-labelledby="hero-fig-title">
       <div class="hf-head">
         <h3 class="hf-title" id="hero-fig-title">OLMo 3 7B beats OLMo 2 32B at Stage 1 end, then loses that lead in Stage 2</h3>
@@ -1117,7 +1116,6 @@
 
   <section class="panel" id="panel-refs" aria-labelledby="h-refs">
     <h2 id="h-refs"><span class="n">7</span>References</h2>
-    <p class="sub">The second line of each entry says what this page uses it for.</p>
     <ol class="refs">
       <li id="ref-pile"><span class="ref-who">Gao, L., Biderman, S., Black, S., et al.</span> <a href="https://arxiv.org/abs/2101.00027">The Pile: An 800GB Dataset of Diverse Text for Language Modeling</a>. arXiv:2101.00027, 2020.<span class="ref-use">Bits per byte as the score that compares models with different tokenizers.</span></li>
       <li id="ref-bootstrap"><span class="ref-who">Efron, B.</span> <a href="https://doi.org/10.1214/aos/1176344552">Bootstrap Methods: Another Look at the Jackknife</a>. The Annals of Statistics 7(1), 1–26, 1979.<span class="ref-use">The 95% intervals.</span></li>
@@ -1172,10 +1170,7 @@
     [["o2", "olmo2_7b", "OLMo 2 Stage 1 mix"], ["o3", "olmo3_7b", "Dolma 3.5 (later stand-in corpus)"]].map(([side, m, nm]) =>
       `<div class="exp-bar"><i data-model="${m}" style="width:${Math.max(0.4, 100 * Math.log10(ex[side][key] + 1) / maxLog) * 0.62}%"></i><span><b>${ex[side][key].toLocaleString("en-US")}</b> · ${nm}</span></div>`).join("") + `</div></div>`).join("");
   $("exp-note").innerHTML = `Exact Infini-gram <a class="cite" href="#ref-infinigram" aria-label="Reference 7">[7]</a> counts. Bar length is log-scaled. OLMo 3's own corpus index (${ex.o3_primary_name}) returned "${ex.o3_primary_status}", so OLMo 3.5's later Dolma 3.5 corpus stands in. OLMo 3 was not trained on that exact corpus. Source: ${D.source.trace}.`;
-  const crossTxt = D.inverted.map(i => `${FIG.fmtTokens(CK[i].tokens)} (${FIG.signed(CK[i].gap_mb)})`).join(", ");
-  $("cross-sub").textContent = `In every OLMo 2 snapshot the shorter Regulation M-B control pastes cost fewer bits per byte than Regulation F EV pastes. OLMo 3 7B inverts that at ${crossTxt}, then Stage 2 puts it back above (${FIG.f3(v(o3f.i))} vs ${FIG.f3(v(o3f.i, "regmb_control"))}). The right chart compares all three paste sets at the scrubber's snapshot.`;
-  const s2txt = ORDER.filter(m => S2[m].delta).map(m => `${MODEL[m].name} ${FIG.signed(S2[m].delta.regf_ev)}`).join(", ");
-  $("s2-sub").textContent = `Final minus Stage 1 end on Regulation F EV pastes: ${s2txt} bits per byte. OLMo 2 32B was scored at its final checkpoint only.`;
+  $("cross-sub").textContent = `Every OLMo 2 snapshot finds Regulation M-B easier. OLMo 3 7B flips that from ${FIG.fmtTokens(CK[D.inverted[0]].tokens)} tokens until Stage 2.`;
   $("method").innerHTML = [
     `Bits per byte (BPB) is the summed negative log₂-likelihood of a paste set divided by its UTF-8 bytes, so models with different tokenizers compare directly. Perplexity is per token. Every snapshot reads the paste after an explicit <code>&lt;|endoftext|&gt;</code> prefix.`,
     `Paste sets, ${D.source.n_pastes} each: ${D.corpora.map(c => `<b>${c.name}</b>, ${c.about}`).join("; ")}.`,
