@@ -18,8 +18,8 @@ Most figures and blog pages carry their sprites inside the file as base64 PNGs, 
 
 Preconditions: the page under test is tracked or staged.
 
-- **Scan every tracked file.** Run `python3 .claude/skills/verify-sprites/check_sprites.py --out "$RUN"`. `embedded-stale` and `embedded-known` read `PASS` and the line states how many embedded images were scanned (4,419 on 2026-11-09).
-- **Render the changed page.** Run `node .claude/skills/verify-sprites/render_pages.cjs "$RUN/render" <page.html>`. The line reports `embedded` above 0 and `broken 0`.
+- **Scan every tracked file.** Run `python3 .agents/skills/verify-sprites/check_sprites.py --out "$RUN"`. `embedded-stale` and `embedded-known` read `PASS` and the line states how many embedded images were scanned (4,419 on 2026-11-09).
+- **Render the changed page.** Run `node .agents/skills/verify-sprites/render_pages.cjs "$RUN/render" <page.html>`. The line reports `embedded` above 0 and `broken 0`.
 - **Look.** Open the light and dark screenshots. Sprites sit inside their slots with hard pixel edges and no visible box.
 - **Proof.** `$RUN/report.json`, `$RUN/render/render.json`, and the screenshots.
 

@@ -16,8 +16,8 @@ Three pages hold no sprite bytes. They build a PokeAPI URL in the browser from a
 
 Preconditions: network access to `raw.githubusercontent.com`.
 
-- **Search for Showdown URLs.** Run `python3 .claude/skills/verify-sprites/check_sprites.py --out "$RUN"`. `hotlink-urls` reads `PASS`.
-- **Load the pages.** Run `node .claude/skills/verify-sprites/render_pages.cjs "$RUN/render" artifacts/jev-request-anatomy.html notes/Blog/visuals/looped-diffusion/index.html notes/Blog/visuals/team-lineage/team-lineage.html`. Each line reports `PokeAPI requests` above 0 (6, 6 and 17 on 2026-11-09), `failed requests 0` and `broken 0`.
+- **Search for Showdown URLs.** Run `python3 .agents/skills/verify-sprites/check_sprites.py --out "$RUN"`. `hotlink-urls` reads `PASS`.
+- **Load the pages.** Run `node .agents/skills/verify-sprites/render_pages.cjs "$RUN/render" artifacts/jev-request-anatomy.html notes/Blog/visuals/looped-diffusion/index.html notes/Blog/visuals/team-lineage/team-lineage.html`. Each line reports `PokeAPI requests` above 0 (6, 6 and 17 on 2026-11-09), `failed requests 0` and `broken 0`.
 - **Look.** Open the screenshots: every team slot shows a Pokémon.
 - **Proof.** `$RUN/render/render.json` records the request counts; the screenshots show the result.
 

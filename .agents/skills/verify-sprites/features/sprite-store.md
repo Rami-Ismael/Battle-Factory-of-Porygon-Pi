@@ -18,8 +18,8 @@
 
 Preconditions: network access to `raw.githubusercontent.com` for `store-live`.
 
-- **Check the folder.** Run `python3 .claude/skills/verify-sprites/check_sprites.py --out "$RUN"`. The three `store-*` lines read `PASS`.
-- **Load it in a page.** Run `node .claude/skills/verify-sprites/render_pages.cjs "$RUN/render" notes/Blog/visuals/search-loop/index.html notes/Blog/visuals/teams-differ-prototype/index.html`. Each line reports `loaded as files` above 0 and `broken 0`.
+- **Check the folder.** Run `python3 .agents/skills/verify-sprites/check_sprites.py --out "$RUN"`. The three `store-*` lines read `PASS`.
+- **Load it in a page.** Run `node .agents/skills/verify-sprites/render_pages.cjs "$RUN/render" notes/Blog/visuals/search-loop/index.html notes/Blog/visuals/teams-differ-prototype/index.html`. Each line reports `loaded as files` above 0 and `broken 0`.
 - **Proof.** `$RUN/report.json` and the four screenshots in `$RUN/render/`, with the six sprites visible in the search-loop team cards.
 
 ## Gotchas

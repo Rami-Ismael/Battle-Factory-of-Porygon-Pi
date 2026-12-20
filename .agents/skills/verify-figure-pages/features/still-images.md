@@ -22,7 +22,7 @@ Preconditions:
 - **Render again.** Run `uv run artifacts/wrong-mega-stone-validation-loss/render_storyboard.py`. It prints one line per theme with `760 x` the board's height, `broken images 0` and `page errors []`.
 - **Compare with the commit.** Run `git status --porcelain -- artifacts/wrong-mega-stone-validation-loss/storyboard-light.png artifacts/wrong-mega-stone-validation-loss/storyboard-dark.png`. No output is `PASS still-fresh`.
 - **Find the published copies.** Run `gh issue view 258 --repo Rami-Ismael/Battle-Factory-of-Porygon-Pi --json body --jq .body | grep -oE 'https://gist[^"]+02_one_wrong_mega_stone[^"]*\.png' | sort -u`. It prints two addresses: one ending `02_one_wrong_mega_stone.png`, one ending `02_one_wrong_mega_stone_dark.png`.
-- **Compare with the published copies.** Run `uv run .claude/skills/verify-figure-pages/check_page.py same "<light address>=artifacts/wrong-mega-stone-validation-loss/storyboard-light.png" "<dark address>=artifacts/wrong-mega-stone-validation-loss/storyboard-dark.png"`. Two `PASS still-published` lines, then `RESULT pass`.
+- **Compare with the published copies.** Run `uv run .agents/skills/verify-figure-pages/check_page.py same "<light address>=artifacts/wrong-mega-stone-validation-loss/storyboard-light.png" "<dark address>=artifacts/wrong-mega-stone-validation-loss/storyboard-dark.png"`. Two `PASS still-published` lines, then `RESULT pass`.
 - **Look.** Open both PNGs. Each shows six frames ending with the eight teams and three bars.
 
 ## Gotchas

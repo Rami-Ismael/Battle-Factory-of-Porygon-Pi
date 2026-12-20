@@ -5,10 +5,10 @@
 # ///
 """Drive figure pages in headless Chrome and report named checks. Run from anywhere inside the repo.
 
-  uv run .claude/skills/verify-figure-pages/check_page.py --doctor
-  uv run .claude/skills/verify-figure-pages/check_page.py load PAGE.html [PAGE2.html ...] [--state "item=sash"] [--viewport 800x900] --out DIR
-  uv run .claude/skills/verify-figure-pages/check_page.py journey JOURNEY.json --out DIR
-  uv run .claude/skills/verify-figure-pages/check_page.py same URL=FILE [URL=FILE ...]
+  uv run .agents/skills/verify-figure-pages/check_page.py --doctor
+  uv run .agents/skills/verify-figure-pages/check_page.py load PAGE.html [PAGE2.html ...] [--state "item=sash"] [--viewport 800x900] --out DIR
+  uv run .agents/skills/verify-figure-pages/check_page.py journey JOURNEY.json --out DIR
+  uv run .agents/skills/verify-figure-pages/check_page.py same URL=FILE [URL=FILE ...]
 
 load     Opens each page in every state, at 1440x900 and 390x844, light and dark. It scrolls the whole page first, so
          content that appears on scroll is in its final state, then checks load-errors, load-overflow, load-images

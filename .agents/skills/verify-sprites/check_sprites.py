@@ -2,8 +2,8 @@
 """Byte-level check that every Pokémon sprite in the repo comes from PokeAPI.
 
 Run from the repo root:
-    python3 .claude/skills/verify-sprites/check_sprites.py --out verify-evidence/sprites/<run-id>
-    python3 .claude/skills/verify-sprites/check_sprites.py --offline --out ...   (no network)
+    python3 .agents/skills/verify-sprites/check_sprites.py --out verify-evidence/sprites/<run-id>
+    python3 .agents/skills/verify-sprites/check_sprites.py --offline --out ...   (no network)
 
 Prints one PASS/FAIL line per check, writes <out>/report.json, exits 1 on any FAIL.
 Reads only; never changes a tracked file.
@@ -145,7 +145,13 @@ def main() -> int:
 
     # hotlink-urls: no Showdown Pokémon sprite URL in tracked text
     grep = subprocess.run(["git", "grep", "-n", "-I", "-i", SHOWDOWN_SPRITE_URL], capture_output=True, text=True).stdout
-    failures = [line[:160] for line in grep.splitlines() if ALLOWED_SHOWDOWN_FOLDER not in line and ".claude/skills/verify-sprites/" not in line]
+    failures = [
+        line[:160]
+        for line in grep.splitlines()
+        if ALLOWED_SHOWDOWN_FOLDER not in line
+        and ".agents/skills/verify-sprites/" not in line
+        and ".claude/skills/verify-sprites/" not in line
+    ]
     record("hotlink-urls", "no Showdown Pokémon sprite URL in tracked files (trainer sprites excepted)", failures)
 
     passed = all(check["passed"] for check in checks)
