@@ -32,15 +32,22 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 from olmo_sweep_521_benchmark import checkpoint_key, to_id
-from vllm_inference import EngineSettings, Sampling, VllmEngine, outputs_path
+from vllm_inference import EngineSettings, Sampling, VllmEngine, _positive_int, outputs_path
 
 # OLMo 2's native limit. The longest benchmark prompt plus its answer fits well inside it.
 CONTEXT_TOKENS = 4096
 
 
-def _load_engine(hf_repo: str, revision: str, save_to: Path) -> VllmEngine:
+def _load_engine(
+    hf_repo: str, revision: str, save_to: Path, *, max_num_batched_tokens: int = 4096
+) -> VllmEngine:
     return VllmEngine(
-        EngineSettings(model=hf_repo, revision=revision, max_model_len=CONTEXT_TOKENS, max_num_batched_tokens=4096),
+        EngineSettings(
+            model=hf_repo,
+            revision=revision,
+            max_model_len=CONTEXT_TOKENS,
+            max_num_batched_tokens=max_num_batched_tokens,
+        ),
         save_to=save_to,
     )
 
@@ -56,6 +63,7 @@ def _model_meta(engine: VllmEngine) -> dict[str, Any]:
         "vocab_size": int(config.vocab_size),
         "max_position_embeddings": int(config.max_position_embeddings),
         "max_model_len": engine.settings.max_model_len,
+        "max_num_batched_tokens": engine.settings.max_num_batched_tokens,
         "eos_token_id": tokenizer.eos_token_id,
         "pad_token_id": tokenizer.pad_token_id,
         "dtype": engine.settings.dtype,
@@ -291,6 +299,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--revision", required=True)
     ap.add_argument("--model-id", required=True)
     ap.add_argument("--out-json", type=Path, required=True)
+    ap.add_argument(
+        "--max-num-batched-tokens",
+        type=_positive_int,
+        default=4096,
+        help="Max tokens per vLLM scheduler step.",
+    )
     ap.add_argument("--smoke", action="store_true", help="Run 3 items per probe and print eye-read decodes.")
     ap.add_argument("--cleanup-cache", action="store_true", help="Delete HF_HOME after evaluation.")
     args = ap.parse_args(argv)
@@ -299,7 +313,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     bench = json.loads(args.benchmark.read_text())
     print(f"[eval] Loading {args.hf_repo}@{args.revision}...", flush=True)
     limit = 3 if args.smoke else None
-    with _load_engine(args.hf_repo, args.revision, outputs_path(args.out_json)) as engine:
+    with _load_engine(
+        args.hf_repo,
+        args.revision,
+        outputs_path(args.out_json),
+        max_num_batched_tokens=args.max_num_batched_tokens,
+    ) as engine:
         meta = _model_meta(engine)
         t_load = time.perf_counter() - t0
         print(f"[eval] Loaded {meta['architecture']} in {t_load:.1f}s (device={meta['device']})", flush=True)

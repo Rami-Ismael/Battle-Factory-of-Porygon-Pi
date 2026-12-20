@@ -468,6 +468,35 @@ class TestColabDownloads(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(self._run(Path(folder), stdout="out of memory"), {"raw_eval.outputs.jsonl"})
 
+    def test_max_num_batched_tokens_forwards_to_eval_and_records_in_meta(self) -> None:
+        import eval_olmo_checkpoint_521 as eval521
+
+        with mock.patch.object(eval521, "VllmEngine") as engine_cls:
+            eval521._load_engine("allenai/OLMo-3-7B", "main", Path("/tmp/o.jsonl"), max_num_batched_tokens=8192)
+        settings = engine_cls.call_args.args[0]
+        self.assertEqual(settings.max_num_batched_tokens, 8192)
+        fake_engine = SimpleNamespace(
+            settings=settings,
+            version="0.35.0",
+            config=SimpleNamespace(
+                hf_config=SimpleNamespace(architectures=["Olmo3ForCausalLM"], vocab_size=100, max_position_embeddings=4096)
+            ),
+            tokenizer=SimpleNamespace(eos_token_id=1, pad_token_id=0),
+            memory=SimpleNamespace(gpu_name="A100"),
+        )
+        self.assertEqual(eval521._model_meta(fake_engine)["max_num_batched_tokens"], 8192)
+
+        vm = mock.Mock()
+        vm.exec_python.return_value = SimpleNamespace(stdout="CKPT_DONE", stderr="")
+        vm.download.side_effect = lambda _remote, local, **_: (local.write_text("{}"), True)[1]
+        ckpt = {"key": "k", "hf_repo": "r", "revision": "main", "model_id": "m"}
+        with tempfile.TemporaryDirectory() as folder:
+            run_olmo_sweep_521_colab.run_one_remote_checkpoint(
+                vm, ckpt, local_out_json=Path(folder) / "raw_eval.json", max_num_batched_tokens=16384
+            )
+        launched_src = vm.exec_python.call_args.args[0]
+        self.assertIn("'--max-num-batched-tokens', '16384'", launched_src)
+
 
 if __name__ == "__main__":
     unittest.main()

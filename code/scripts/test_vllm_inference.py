@@ -112,7 +112,11 @@ class FakeLLM:
 
 
 def open_engine(
-    test: unittest.TestCase, save_to: Path | None = None, hybrid: bool = False, **settings
+    test: unittest.TestCase,
+    save_to: Path | None = None,
+    hybrid: bool = False,
+    supports_replayssm: bool = False,
+    **settings,
 ) -> tuple[V.VllmEngine, FakeLLM]:
     fake = types.ModuleType("vllm")
     sampling_params = SimpleNamespace(RepetitionDetectionParams=dict)
@@ -120,7 +124,9 @@ def open_engine(
     for patch in (
         mock.patch.dict(sys.modules, {"vllm": fake}),
         mock.patch.object(V.sys, "platform", "linux"),
-        mock.patch.object(V, "model_properties", return_value={"is_hybrid": hybrid}),
+        mock.patch.object(
+            V, "model_properties", return_value={"is_hybrid": hybrid, "supports_replayssm": supports_replayssm}
+        ),
         mock.patch.object(V.subprocess, "check_output", side_effect=FileNotFoundError("no nvidia-smi")),
     ):
         patch.start()
@@ -138,14 +144,38 @@ class TestEngine(unittest.TestCase):
 
     def test_engine_arguments_only_name_what_was_asked(self) -> None:
         _, plain = open_engine(self)
-        unset = {"quantization", "kv_cache_dtype", "language_model_only", "text_only", "gpu_memory_utilization"}
+        unset = {
+            "quantization",
+            "kv_cache_dtype",
+            "language_model_only",
+            "text_only",
+            "use_replayssm",
+            "mamba_backend",
+            "gdn_prefill_backend",
+            "max_num_batched_tokens",
+            "gpu_memory_utilization",
+        }
         self.assertFalse(unset & set(plain.kwargs))
-        _, shared = open_engine(self, gpu_memory_utilization=0.5)
-        self.assertEqual(shared.kwargs["gpu_memory_utilization"], 0.5)
-        _, special = open_engine(self, quantization="fp8", kv_cache_dtype="fp8", text_only=True)
+        _, shared = open_engine(self, gpu_memory_utilization=0.5, max_num_batched_tokens=16384)
+        self.assertEqual((shared.kwargs["gpu_memory_utilization"], shared.kwargs["max_num_batched_tokens"]), (0.5, 16384))
+        _, special = open_engine(
+            self,
+            quantization="fp8",
+            kv_cache_dtype="fp8",
+            text_only=True,
+            use_replayssm=True,
+            gdn_prefill_backend="flashinfer",
+        )
         self.assertEqual(
-            (special.kwargs["quantization"], special.kwargs["kv_cache_dtype"], special.kwargs["language_model_only"]),
-            ("fp8", "fp8", True),
+            (
+                special.kwargs["quantization"],
+                special.kwargs["kv_cache_dtype"],
+                special.kwargs["language_model_only"],
+                special.kwargs["use_replayssm"],
+                special.kwargs["mamba_backend"],
+                special.kwargs["gdn_prefill_backend"],
+            ),
+            ("fp8", "fp8", True, True, "triton", "flashinfer"),
         )
 
     def test_only_hybrid_models_match_inside_a_cache_block(self) -> None:
@@ -156,6 +186,113 @@ class TestEngine(unittest.TestCase):
         _, one_kind = open_engine(self)
         _, uncached = open_engine(self, hybrid=True, enable_prefix_caching=False)
         self.assertFalse(wanted.keys() & (one_kind.kwargs.keys() | uncached.kwargs.keys()))
+
+    def test_replayssm_defaults_to_auto_only_for_supported_architectures(self) -> None:
+        replay = {"mamba_backend": "triton", "use_replayssm": True}
+        qwen_engine, qwen_auto = open_engine(self, hybrid=True, supports_replayssm=True)
+        self.assertTrue(qwen_engine.use_replayssm)
+        self.assertEqual({k: qwen_auto.kwargs.get(k) for k in replay}, replay)
+        qwen_nocache, qwen_nocache_llm = open_engine(
+            self, hybrid=True, supports_replayssm=True, enable_prefix_caching=False
+        )
+        self.assertTrue(qwen_nocache.use_replayssm)
+        self.assertEqual({k: qwen_nocache_llm.kwargs.get(k) for k in replay}, replay)
+        qwen_off, qwen_off_llm = open_engine(self, hybrid=True, supports_replayssm=True, use_replayssm=False)
+        self.assertFalse(qwen_off.use_replayssm)
+        self.assertFalse(replay.keys() & qwen_off_llm.kwargs.keys())
+        # A hybrid architecture without ReplaySSM support (e.g. Olmo-Hybrid) keeps prefix caching but skips ReplaySSM.
+        olmo_hybrid, olmo_hybrid_llm = open_engine(self, hybrid=True, supports_replayssm=False)
+        self.assertFalse(olmo_hybrid.use_replayssm)
+        self.assertFalse(replay.keys() & olmo_hybrid_llm.kwargs.keys())
+        plain_engine, plain_auto = open_engine(self)
+        self.assertFalse(plain_engine.use_replayssm)
+        self.assertFalse(replay.keys() & plain_auto.kwargs.keys())
+
+    def test_engine_settings_rejects_bad_batch_size_and_gdn_backend(self) -> None:
+        for bad in (0, -5):
+            with self.assertRaises(ValueError):
+                V.EngineSettings(model="m", max_model_len=4096, max_num_batched_tokens=bad)
+        with self.assertRaises(ValueError):
+            V.EngineSettings.model_validate({"model": "m", "max_model_len": 4096, "gdn_prefill_backend": "flashinfr"})
+        with self.assertRaises(SystemExit):
+            V.build_arg_parser().parse_args(["--model", "m", "--tasks", "t", "--out-json", "o", "--max-num-batched-tokens", "0"])
+
+    def test_model_properties_separates_hybrid_from_replayssm_support(self) -> None:
+        configs = {
+            "Qwen/Qwen3.5-9B": SimpleNamespace(
+                architectures=["Qwen3_5ForConditionalGeneration"],
+                model_type="qwen3_5",
+                vision_config=object(),
+                text_config=SimpleNamespace(max_position_embeddings=262144, layer_types=["linear_attention", "full_attention"]),
+            ),
+            "allenai/Olmo-Hybrid-7B": SimpleNamespace(
+                architectures=["OlmoHybridForCausalLM"],
+                model_type="olmo_hybrid",
+                max_position_embeddings=65536,
+                layer_types=["linear_attention", "full_attention"],
+            ),
+            "allenai/Olmo-3-7B-Instruct": SimpleNamespace(
+                architectures=["Olmo3ForCausalLM"],
+                model_type="olmo3",
+                max_position_embeddings=65536,
+                layer_types=["sliding_attention", "full_attention"],
+            ),
+        }
+        fake_cfg_mod = types.ModuleType("vllm.transformers_utils.config")
+        fake_cfg_mod.__dict__["get_config"] = lambda model, **_: configs[model]
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "vllm": types.ModuleType("vllm"),
+                "vllm.transformers_utils": types.ModuleType("vllm.transformers_utils"),
+                "vllm.transformers_utils.config": fake_cfg_mod,
+            },
+        ):
+            qwen = V.model_properties("Qwen/Qwen3.5-9B")
+            olmo_hybrid = V.model_properties("allenai/Olmo-Hybrid-7B")
+            olmo3 = V.model_properties("allenai/Olmo-3-7B-Instruct")
+        self.assertEqual((qwen["is_hybrid"], qwen["supports_replayssm"], qwen["is_multimodal"]), (True, True, True))
+        self.assertEqual((olmo_hybrid["is_hybrid"], olmo_hybrid["supports_replayssm"], olmo_hybrid["is_multimodal"]), (True, False, False))
+        self.assertEqual((olmo3["is_hybrid"], olmo3["supports_replayssm"], olmo3["is_multimodal"]), (False, False, False))
+
+    def test_run_tasks_resolves_use_replayssm_to_explicit_bool(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            tasks_file = Path(folder) / "tasks.json"
+            tasks_file.write_text(json.dumps({"tasks": [{"task_id": "t1", "user_prompt": "Hi"}]}), encoding="utf-8")
+            out_json = Path(folder) / "out.json"
+            for mode, supported, expected in (("auto", True, True), ("auto", False, False), ("off", True, False), ("on", False, True)):
+                args = V.build_arg_parser().parse_args([
+                    "--model", "m", "--tasks", str(tasks_file), "--out-json", str(out_json),
+                    "--raw-prompt", "--use-replayssm", mode,
+                ])
+                fake = types.ModuleType("vllm")
+                fake.__dict__.update(
+                    __version__="fake",
+                    LLM=FakeLLM,
+                    SamplingParams=dict,
+                    sampling_params=SimpleNamespace(RepetitionDetectionParams=dict),
+                )
+                props = {
+                    "architectures": ["Qwen3_5ForConditionalGeneration"] if supported else ["Olmo3ForCausalLM"],
+                    "model_type": "qwen3_5" if supported else "olmo3",
+                    "max_position_embeddings": 8192,
+                    "official_quant_method": None,
+                    "is_hybrid": supported,
+                    "supports_replayssm": supported,
+                    "is_multimodal": False,
+                }
+                tok = FakeTokenizer()
+                tok.all_special_tokens = []
+                with (
+                    mock.patch.dict(sys.modules, {"vllm": fake}),
+                    mock.patch.object(V.sys, "platform", "linux"),
+                    mock.patch.object(V, "model_properties", return_value=props),
+                    mock.patch.object(V, "load_tokenizer", return_value=tok),
+                    mock.patch.object(V.subprocess, "check_output", side_effect=FileNotFoundError("no nvidia-smi")),
+                    mock.patch.object(FakeLLM, "_reply", return_value=SimpleNamespace(text="ok", token_ids=[1], finish_reason="stop")),
+                ):
+                    payload = V.run_tasks(args)
+                self.assertIs(payload["engine_settings"]["use_replayssm"], expected)
 
     def test_generate_returns_samples_in_prompt_order(self) -> None:
         engine, llm = open_engine(self)

@@ -27,7 +27,7 @@ if _SRC_DIR not in sys.path:
 
 from bundle_archive import write_bundle
 from colab_transport import ColabSession, SubprocessColabCli, log, resolve_lock_file
-from vllm_inference import VLLM_VERSION, outputs_path
+from vllm_inference import VLLM_VERSION, _positive_int, outputs_path
 
 ROOT = Path(__file__).resolve().parents[2]
 CODE_DIR = ROOT / "code"
@@ -118,12 +118,17 @@ def run_one_remote_checkpoint(
     local_out_json: Path,
     smoke: bool = False,
     exec_timeout: int = 1800,
+    max_num_batched_tokens: int | None = None,
 ) -> Path:
     """Launch one checkpoint inside a fresh remote subprocess, wait, download result, clean up."""
     ckey = ckpt["key"]
     remote_out = f"{REMOTE_WORK}/out/{ckey}/raw_eval.json"
     remote_log = f"{REMOTE_WORK}/out/{ckey}/eval.log"
-    smoke_flag = ", '--smoke'" if smoke else ""
+    extra_flags = ""
+    if max_num_batched_tokens is not None:
+        extra_flags += f", '--max-num-batched-tokens', {str(max_num_batched_tokens)!r}"
+    if smoke:
+        extra_flags += ", '--smoke'"
     launch_py = f"""
 import os, shutil, subprocess, sys
 from pathlib import Path
@@ -146,7 +151,7 @@ cmd = [
     '--revision', {ckpt['revision']!r},
     '--model-id', {ckpt['model_id']!r},
     '--out-json', {remote_out!r},
-    '--cleanup-cache'{smoke_flag}
+    '--cleanup-cache'{extra_flags}
 ]
 with open({remote_log!r}, 'w') as lf:
     proc = subprocess.run(cmd, env=env, stdout=lf, stderr=subprocess.STDOUT, text=True)
@@ -205,11 +210,20 @@ def _run_checkpoint_with_retries(
     ckpt: dict[str, Any],
     local_json: Path,
     label: str,
+    *,
+    max_num_batched_tokens: int | None = None,
 ) -> None:
     timeout = 1800 if ckpt["params_b"] < 15.0 else 2400
     for attempt in range(1, 4):
         try:
-            run_one_remote_checkpoint(vm, ckpt, local_out_json=local_json, smoke=False, exec_timeout=timeout)
+            run_one_remote_checkpoint(
+                vm,
+                ckpt,
+                local_out_json=local_json,
+                smoke=False,
+                exec_timeout=timeout,
+                max_num_batched_tokens=max_num_batched_tokens,
+            )
             return
         except Exception as exc:
             log(f"{label} Attempt {attempt}/3 failed for {ckpt['key']}: {str(exc)[-240:]}")
@@ -227,6 +241,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--models", default="", help="Comma-separated model_ids to run (default: all).")
     ap.add_argument("--keys", default="", help="Comma-separated checkpoint keys to run.")
     ap.add_argument("--smoke", action="store_true", help="Run 3-item eye-read smoke on OLMo-2-1B@main & OLMo-3-7B@main.")
+    ap.add_argument("--max-num-batched-tokens", type=_positive_int, help="Override eval_olmo_checkpoint_521.py batch token cap.")
     ap.add_argument("--keep-session", action="store_true", help="Do not stop Colab session on exit.")
     ap.add_argument("--out-dir", type=Path, default=OUT_DIR)
     args = ap.parse_args(argv)
@@ -245,7 +260,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             smoke_keys = {"olmo2_1b__main", "olmo3_7b__main"}
             for ckpt in [c for c in bench["checkpoint_ladder"] if c["key"] in smoke_keys]:
                 out_json = args.out_dir / "smoke" / ckpt["key"] / "raw_eval.json"
-                run_one_remote_checkpoint(vm, ckpt, local_out_json=out_json, smoke=True, exec_timeout=600)
+                run_one_remote_checkpoint(
+                    vm,
+                    ckpt,
+                    local_out_json=out_json,
+                    smoke=True,
+                    exec_timeout=600,
+                    max_num_batched_tokens=args.max_num_batched_tokens,
+                )
             return 0
 
         models = {m.strip() for m in args.models.split(",") if m.strip()} or None
@@ -261,7 +283,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             if local_json.exists():
                 log(f"[{idx}/{len(selected)}] Already done: {ckpt['key']} (resuming)")
                 continue
-            _run_checkpoint_with_retries(vm, args.gpu, bundle, ckpt, local_json, f"[{idx}/{len(selected)}]")
+            _run_checkpoint_with_retries(
+                vm,
+                args.gpu,
+                bundle,
+                ckpt,
+                local_json,
+                f"[{idx}/{len(selected)}]",
+                max_num_batched_tokens=args.max_num_batched_tokens,
+            )
             log(f"[{idx}/{len(selected)}] Completed {ckpt['key']}")
     finally:
         if not args.keep_session:

@@ -38,7 +38,7 @@ import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -48,6 +48,8 @@ VLLM_VERSION = "0.35.0"
 
 # bitsandbytes is left out: vLLM 0.35 moved it to a separate plugin. fp8 also runs on an A100, as 8-bit weights.
 QUANTIZATION_CHOICES = ("auto", "none", "fp8", "awq", "gptq", "compressed-tensors")
+GdnPrefillBackend = Literal["auto", "flashinfer", "triton", "cutedsl"]
+GDN_PREFILL_BACKENDS = ("auto", "flashinfer", "triton", "cutedsl")
 CLOSE_THINK = "</think>"
 FORCED_CLOSE = f"\n{CLOSE_THINK}\n"
 
@@ -92,11 +94,15 @@ class EngineSettings(BaseModel):
     # and shrinks as answers finish. A fixed share only makes the batch smaller.
     gpu_memory_utilization: float | None = Field(default=None, ge=0.1, le=1.0)
     tensor_parallel_size: int = Field(default=1, ge=1)
-    # Prompt scoring holds one vocabulary-wide row per prompt token in a step. Lower this if it runs out of memory.
-    max_num_batched_tokens: int | None = None
+    # Caps tokens per scheduler step (lower if a small GPU runs out of memory during prefill).
+    max_num_batched_tokens: int | None = Field(default=None, ge=1)
+    # auto picks FlashInfer on H100/Blackwell and Triton/FLA on A100/L4 for Qwen3.5 Gated DeltaNet prefill.
+    gdn_prefill_backend: GdnPrefillBackend = "auto"
     quantization: str = "auto"
     kv_cache_dtype: str = "auto"
     text_only: bool = False
+    # None turns Triton ReplaySSM on for architectures that support it (Qwen3.5) and leaves other models untouched.
+    use_replayssm: bool | None = None
     # None lets vLLM decide: on for attention and hybrid models, off for attention-free ones.
     enable_prefix_caching: bool | None = None
     # The cache reuses whole blocks only, so a smaller block leaves fewer prompt tokens to recompute.
@@ -273,10 +279,15 @@ class VllmEngine:
         started = time.perf_counter()
         try:
             arguments = self._engine_arguments(settings)
-            hybrid = model_properties(settings.model, settings.revision)["is_hybrid"]
+            props = model_properties(settings.model, settings.revision)
+            hybrid = bool(props["is_hybrid"])
+            supports_replayssm = bool(props.get("supports_replayssm", False))
             self._hybrid_cache = hybrid and settings.enable_prefix_caching is not False
             if self._hybrid_cache:
                 arguments |= self._hybrid_cache_arguments(settings)
+            self.use_replayssm = bool(settings.use_replayssm or (settings.use_replayssm is None and supports_replayssm))
+            if self.use_replayssm:
+                arguments |= {"mamba_backend": "triton", "use_replayssm": True}
             self._llm = vllm.LLM(**arguments)
         except BaseException:
             self.memory.stop()
@@ -288,13 +299,23 @@ class VllmEngine:
 
     @staticmethod
     def _engine_arguments(settings: EngineSettings) -> dict[str, Any]:
-        special = {"quantization", "kv_cache_dtype", "text_only", "max_num_batched_tokens", "gpu_memory_utilization"}
+        special = {
+            "quantization",
+            "kv_cache_dtype",
+            "text_only",
+            "use_replayssm",
+            "gdn_prefill_backend",
+            "max_num_batched_tokens",
+            "gpu_memory_utilization",
+        }
         kwargs = settings.model_dump(exclude=special)
         # vLLM counts prefix cache hits only with its stats on.
         kwargs["disable_log_stats"] = False
         for name in ("max_num_batched_tokens", "gpu_memory_utilization"):
             if getattr(settings, name) is not None:
                 kwargs[name] = getattr(settings, name)
+        if settings.gdn_prefill_backend != "auto":
+            kwargs["gdn_prefill_backend"] = settings.gdn_prefill_backend
         if settings.kv_cache_dtype != "auto":
             kwargs["kv_cache_dtype"] = settings.kv_cache_dtype
         if settings.quantization not in ("auto", "none"):
@@ -590,6 +611,7 @@ def model_properties(model: str, revision: str | None = None) -> dict[str, Any]:
         "max_position_embeddings": getattr(text_config, "max_position_embeddings", None),
         "official_quant_method": None if method is None else str(getattr(method, "value", method)),
         "is_hybrid": "linear_attention" in (getattr(text_config, "layer_types", None) or ()),
+        "supports_replayssm": any(name.startswith("Qwen3_5") for name in architectures),
         "is_multimodal": getattr(config, "vision_config", None) is not None
         or any("ConditionalGeneration" in name for name in architectures),
     }
@@ -673,6 +695,13 @@ def extract_answer(raw_text: str, is_think: bool, special_tokens: Sequence[str] 
     return thought, (fence.group(1) if fence else body).strip(), bool(tag) and is_think
 
 
+def _positive_int(raw: str) -> int:
+    value = int(raw)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {raw!r}")
+    return value
+
+
 def add_inference_arguments(ap: argparse.ArgumentParser) -> None:
     """Flags shared by this script and by launchers that pass them on to it."""
     ap.add_argument("--sampling-preset", default="custom", choices=tuple(SAMPLING_PRESETS),
@@ -701,8 +730,14 @@ def add_inference_arguments(ap: argparse.ArgumentParser) -> None:
                     help="Share of GPU memory vLLM may use. Leave it out: vLLM then fits the biggest batch it can.")
     ap.add_argument("--tensor-parallel-size", type=int, default=1)
     ap.add_argument("--max-model-len", type=int, default=0, help="0 picks it from the prompts and budgets.")
+    ap.add_argument("--max-num-batched-tokens", type=_positive_int,
+                    help="Max tokens per scheduler step. Leave unset for vLLM's GPU default (8192 on A100/L4, 16384 on H100).")
+    ap.add_argument("--gdn-prefill-backend", default="auto", choices=GDN_PREFILL_BACKENDS,
+                    help="Gated DeltaNet prefill kernel for Qwen3.5. auto picks flashinfer on H100 and triton on A100/L4; cutedsl is Blackwell-only.")
     ap.add_argument("--no-prefix-caching", action="store_true",
                     help="Recompute shared prompt starts every time, to time a run without the cache.")
+    ap.add_argument("--use-replayssm", default="auto", choices=("auto", "on", "off"),
+                    help="Triton ReplaySSM decode kernels. auto turns them on for supported architectures (Qwen3.5).")
     ap.add_argument("--raw-prompt", action="store_true", help="Send prompts without a chat template (base models).")
     ap.add_argument("--smoke", action="store_true", help="Run one task per arm and print the decodes.")
 
@@ -779,12 +814,16 @@ def run_tasks(args: argparse.Namespace) -> dict[str, Any]:
         model=args.model,
         revision=args.revision,
         max_model_len=max_model_len,
+        max_num_batched_tokens=args.max_num_batched_tokens,
+        gdn_prefill_backend=args.gdn_prefill_backend,
         gpu_memory_utilization=args.gpu_memory_utilization,
         tensor_parallel_size=args.tensor_parallel_size,
         quantization=resolve_quantization(args.quantization, properties["official_quant_method"]),
         kv_cache_dtype=args.kv_cache_dtype,
         enable_prefix_caching=False if args.no_prefix_caching else None,
         text_only=only == "on" or (only == "auto" and properties["is_multimodal"]),
+        use_replayssm=args.use_replayssm == "on"
+        or (args.use_replayssm == "auto" and properties["supports_replayssm"]),
         seed=args.seed,
     )
     with VllmEngine(settings, save_to=outputs_path(args.out_json)) as engine:

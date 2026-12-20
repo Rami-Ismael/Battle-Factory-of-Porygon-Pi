@@ -138,6 +138,12 @@ class TestEvalChatColab(unittest.TestCase):
             "auto",
             "--think-budget",
             "32768",
+            "--max-num-batched-tokens",
+            "16384",
+            "--gdn-prefill-backend",
+            "triton",
+            "--use-replayssm",
+            "off",
             "--out-name",
             "o'clock_test.json",
         ])
@@ -145,7 +151,19 @@ class TestEvalChatColab(unittest.TestCase):
         # The vLLM command line must read back every flag the launcher was given.
         remote = vllm_inference.build_arg_parser().parse_args(argv[1:])
         self.assertEqual(vllm_inference.build_sampling(remote), mod.build_sampling(args))
-        self.assertEqual((remote.model, remote.think_budget), ("Qwen/Qwen3.5-9B", 32768))
+        self.assertEqual(
+            (remote.model, remote.think_budget, remote.max_num_batched_tokens, remote.gdn_prefill_backend, remote.use_replayssm),
+            ("Qwen/Qwen3.5-9B", 32768, 16384, "triton", "off"),
+        )
+        # Default flags also round-trip without adding an unset batch size.
+        default_args, _ = self._parse([])
+        default_argv = mod.build_worker_argv(default_args, "/content/olmo3_chat_eval/default.json")
+        self.assertNotIn("--max-num-batched-tokens", default_argv)
+        default_remote = vllm_inference.build_arg_parser().parse_args(default_argv[1:])
+        self.assertEqual(
+            (default_remote.max_num_batched_tokens, default_remote.gdn_prefill_backend, default_remote.use_replayssm),
+            (None, "auto", "auto"),
+        )
         launch_src = mod.build_detached_launch_script(
             argv,
             "/content/olmo3_chat_eval/o'clock_test.json",
