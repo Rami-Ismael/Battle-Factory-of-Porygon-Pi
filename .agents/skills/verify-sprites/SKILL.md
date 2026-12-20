@@ -14,7 +14,7 @@ Run every command from the repo root. [`features/README.md`](features/README.md)
 ## 1. Doctor
 
 ```
-node .claude/skills/verify-sprites/render_pages.cjs --doctor
+node .agents/skills/verify-sprites/render_pages.cjs --doctor
 ```
 
 Done when both lines read `PASS`: the repo root holds the sprite folder, and Playwright loads. On a Playwright `FAIL`, set `PLAYWRIGHT_DIR` to a folder containing the `playwright` package and rerun. The render uses the system Chrome (`channel: 'chrome'`).
@@ -30,7 +30,7 @@ RUN="verify-evidence/sprites/$(date +%Y-%m-%d-%H%M)"
 ## 3. Check the bytes
 
 ```
-python3 .claude/skills/verify-sprites/check_sprites.py --out "$RUN"
+python3 .agents/skills/verify-sprites/check_sprites.py --out "$RUN"
 ```
 
 Downloads each store sprite from PokeAPI (285 small files, about 10 seconds) and scans every tracked file. Done when it prints `RESULT pass` with no `skipped` list. `--offline` skips the downloads and prints them as skipped; a run with skips is reported as partial, with the skipped check ids named.
@@ -40,7 +40,7 @@ Each `FAIL` line names its check id and the offending files. The check ids are e
 ## 4. Render the pages
 
 ```
-node .claude/skills/verify-sprites/render_pages.cjs "$RUN/render"
+node .agents/skills/verify-sprites/render_pages.cjs "$RUN/render"
 ```
 
 Renders eight pages that between them cover all three ways of reaching sprites, in light and dark. To render other pages, append their repo-relative paths; always append a page this task changed or built. Done when it prints `RESULT pass` and you have opened at least one light and one dark screenshot from `$RUN/render/` for each changed page and seen the sprites drawn in their slots.

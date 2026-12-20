@@ -12,7 +12,7 @@ The surface is a command-line pipeline, `code/src/ask_grid84.py`: `gen` samples 
 ## 1. Doctor
 
 ```
-.claude/skills/verify-ask-grid84/verify.sh doctor
+.agents/skills/verify-ask-grid84/verify.sh doctor
 ```
 
 Done when it prints `DOCTOR PASS`. A `FAIL` names the missing piece: after a restart `/tmp/vgc-pilot` needs its symlinks rebuilt, and a leftover `stat_points_84_<model>_smoke.json` in `~/vgc-data/results` means another run owns the smoke slot or a run skipped cleanup. Read the `INFO` job list: battles share the CPU with any running queue, so a busy laptop makes the run slower, not wrong.
@@ -20,7 +20,7 @@ Done when it prints `DOCTOR PASS`. A `FAIL` names the missing piece: after a res
 ## 2. Launch
 
 ```
-.claude/skills/verify-ask-grid84/verify.sh launch
+.agents/skills/verify-ask-grid84/verify.sh launch
 ```
 
 It makes `~/vgc-data/verify/ask-grid84/<time>-<model>/` (the run folder, `RUN`), seeds a private database there with the VGCPastes pool and the top-50 set, and prints `RUN=<folder>`. Done when it prints that line; `seed.log` ends with `top50 opponents: 49`.
@@ -30,7 +30,7 @@ It makes `~/vgc-data/verify/ask-grid84/<time>-<model>/` (the run folder, `RUN`),
 Pick the journey from [`features/README.md`](features/README.md) and follow its file. Run drives detached, because an app restart kills child processes:
 
 ```
-nohup .claude/skills/verify-ask-grid84/verify.sh drive smoke "$RUN" > "$RUN/drive.out" 2>&1 &
+nohup .agents/skills/verify-ask-grid84/verify.sh drive smoke "$RUN" > "$RUN/drive.out" 2>&1 &
 ```
 
 Done when `drive.out` ends with the journey's PASS or FAIL line. A FAIL is a finding to report with its log; leave the checks as they are.
@@ -42,7 +42,7 @@ Everything stays in `RUN`: one `<step>.log` and `<step>.exit` per `ask_grid84.py
 ## 5. Cleanup
 
 ```
-.claude/skills/verify-ask-grid84/verify.sh cleanup "$RUN"
+.agents/skills/verify-ask-grid84/verify.sh cleanup "$RUN"
 ```
 
 It stops only the processes this run started (by the PIDs in `RUN`), moves the shared smoke results file into `RUN`, and deletes the private database. Done when it lists `RUN` and the evidence files are still there. Run it after every attempt, failed ones too.

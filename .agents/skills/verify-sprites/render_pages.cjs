@@ -2,8 +2,8 @@
 // Render sprite pages in headless Chrome, light and dark, and count broken images.
 //
 // Run from the repo root:
-//   node .claude/skills/verify-sprites/render_pages.cjs <out-dir> [page.html ...]
-//   node .claude/skills/verify-sprites/render_pages.cjs --doctor
+//   node .agents/skills/verify-sprites/render_pages.cjs <out-dir> [page.html ...]
+//   node .agents/skills/verify-sprites/render_pages.cjs --doctor
 //
 // With no pages, renders DEFAULT_PAGES. Serves the repo from its own throwaway
 // local server (random port, closed on exit). Writes <out-dir>/render.json and one

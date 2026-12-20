@@ -14,7 +14,7 @@ Run every command from the repo root. [`features/README.md`](features/README.md)
 ## 1. Doctor
 
 ```
-uv run .claude/skills/verify-figure-pages/check_page.py --doctor
+uv run .agents/skills/verify-figure-pages/check_page.py --doctor
 ```
 
 Done when both lines read `PASS`: the command runs inside the repo, and the installed Google Chrome starts headless. Note the commit and the count of uncommitted paths it prints: that is the tree being verified.
@@ -40,7 +40,7 @@ Done when the build prints its summary line. [`features/built-pages.md`](feature
 ## 4. Load it in every state
 
 ```
-uv run .claude/skills/verify-figure-pages/check_page.py load PAGE.html --state "" --state "item=sash" --out "$RUN/load"
+uv run .agents/skills/verify-figure-pages/check_page.py load PAGE.html --state "" --state "item=sash" --out "$RUN/load"
 ```
 
 One capture per page, state, width and theme: 1440x900 and 390x844, light and dark. `--state` is a query string the page reads. Leave it out for a page with one state.
@@ -50,7 +50,7 @@ Done when it prints `RESULT pass` and you have opened one light and one dark scr
 ## 5. Replay the reader's actions
 
 ```
-uv run .claude/skills/verify-figure-pages/check_page.py journey .claude/skills/verify-figure-pages/journeys/wrong-mega-stone-validation-loss.json --out "$RUN/journey"
+uv run .agents/skills/verify-figure-pages/check_page.py journey .agents/skills/verify-figure-pages/journeys/wrong-mega-stone-validation-loss.json --out "$RUN/journey"
 ```
 
 A journey file lists a reader's actions on one page and what the page must show after each. A page whose controls or scroll-triggered steps changed needs its journey run, and a page with none needs one written: [`features/reader-controls.md`](features/reader-controls.md) gives the step format.

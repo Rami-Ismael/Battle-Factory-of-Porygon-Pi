@@ -25,7 +25,7 @@ Preconditions:
 
 - The doctor passes and the page has been built.
 
-- **Replay.** Run the journey. Run `uv run .claude/skills/verify-figure-pages/check_page.py journey .claude/skills/verify-figure-pages/journeys/wrong-mega-stone-validation-loss.json --out "$RUN/journey"`. It prints 20 `PASS` lines for the five ids above, `PASS journey-errors`, then `RESULT pass | 20 expectations, 0 failed`.
+- **Replay.** Run the journey. Run `uv run .agents/skills/verify-figure-pages/check_page.py journey .agents/skills/verify-figure-pages/journeys/wrong-mega-stone-validation-loss.json --out "$RUN/journey"`. It prints 20 `PASS` lines for the five ids above, `PASS journey-errors`, then `RESULT pass | 20 expectations, 0 failed`.
 - **Look.** Open `step3-model-alone.png`, `step3-after-tables.png`, `focus-sash.png` and `definition-open.png` in `$RUN/journey/`. The first shows cost 0.32 and no hatched row; the second shows nine hatched rows and 9,997.
 - **Write a journey for another page.** Copy the file and replace its steps. A step is one of:
   - `{"scroll": "#css"}` brings an element to the middle of the screen.

@@ -22,8 +22,8 @@ Preconditions:
 - The doctor passes.
 - A page with a `build.py` has been built.
 
-- **Open and scroll.** Load the page in every state. Run `uv run .claude/skills/verify-figure-pages/check_page.py load artifacts/wrong-mega-stone-validation-loss/index.html --state "" --state "item=sash" --out "$RUN/load"`. It prints one `PASS` line per capture, 8 for two states, each reading `errors 0, sideways scroll 0, broken images 0, charts 1/1`, then `RESULT pass`.
-- **Open a still source.** Load a storyboard at its design width. Run `uv run .claude/skills/verify-figure-pages/check_page.py load artifacts/wrong-mega-stone-validation-loss/storyboard.html --viewport 800x900 --out "$RUN/load-still"`. Two `PASS` lines with `charts 0/0`, then `RESULT pass`.
+- **Open and scroll.** Load the page in every state. Run `uv run .agents/skills/verify-figure-pages/check_page.py load artifacts/wrong-mega-stone-validation-loss/index.html --state "" --state "item=sash" --out "$RUN/load"`. It prints one `PASS` line per capture, 8 for two states, each reading `errors 0, sideways scroll 0, broken images 0, charts 1/1`, then `RESULT pass`.
+- **Open a still source.** Load a storyboard at its design width. Run `uv run .agents/skills/verify-figure-pages/check_page.py load artifacts/wrong-mega-stone-validation-loss/storyboard.html --viewport 800x900 --out "$RUN/load-still"`. Two `PASS` lines with `charts 0/0`, then `RESULT pass`.
 - **Look.** Open one light and one dark screenshot per page from the `--out` folder. The page shows its last step with bars and numbers filled in, since the check scrolls the whole page before it captures.
 
 ## Gotchas
