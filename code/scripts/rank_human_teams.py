@@ -265,13 +265,13 @@ def win_matrix(con, ids, pass_numbers, policy_id=None):
 
 def alpha_rank(payoff):
     """Each team's Alpha-Rank score from OpenSpiel: one population, infinite-alpha."""
-    from open_spiel.python.egt import alpharank
+    from open_spiel.python.egt import alpharank  # ty: ignore[import-not-found]
     return alpharank.compute([payoff], use_inf_alpha=True, inf_alpha_eps=INF_ALPHA_EPS)[2]
 
 
 def glicko_2(periods, tau=0.5):
     """Glicko-2 rating and rating deviation when each round-robin pass is one simultaneous rating period."""
-    import pyglicko2 as G
+    import pyglicko2 as G  # ty: ignore[import-not-found]
     players = [G.Player() for _ in range(len(periods[0][0]))]
     with G.system(tau):
         for points, battles in periods:
@@ -292,7 +292,7 @@ def glicko_2(periods, tau=0.5):
 
 
 def measures(periods):
-    import choix
+    import choix  # ty: ignore[import-not-found]
     points, battles = sum(p for p, _ in periods), sum(b for _, b in periods)
     off = ~np.eye(len(points), dtype=bool)
     payoff = np.full(points.shape, 0.5)

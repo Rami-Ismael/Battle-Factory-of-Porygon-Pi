@@ -49,7 +49,7 @@ def _finite_grid(arr):
 
 
 def analyse(db, n_species, redraws, seed):
-    import choix
+    import choix  # ty: ignore[import-not-found]
     con = sqlite3.connect(f"{Path(db).resolve().as_uri()}?mode=ro", uri=True)
     ids = human_team_ids(con)
     key = dict(con.execute("SELECT team_id, species_key FROM team"))
