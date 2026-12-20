@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
+import importlib
 import json
 import os
 import re
@@ -36,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import OrderedDict, defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -49,7 +52,18 @@ VLLM_VERSION = "0.35.0"
 # bitsandbytes is left out: vLLM 0.35 moved it to a separate plugin. fp8 also runs on an A100, as 8-bit weights.
 QUANTIZATION_CHOICES = ("auto", "none", "fp8", "awq", "gptq", "compressed-tensors")
 GdnPrefillBackend = Literal["auto", "flashinfer", "triton", "cutedsl"]
+TokenIds = Sequence[int] | np.ndarray
 GDN_PREFILL_BACKENDS = ("auto", "flashinfer", "triton", "cutedsl")
+MAX_LOGPROB_TOKEN_IDS = 256
+# Number of prompts warmed together and interleaved option-outer on hybrid models so every prompt's
+# prefix blocks stay recently touched in the shared Mamba/KV LRU block pool across steps.
+HYBRID_OPTION_WINDOW = 8
+# Single-pass Triton trie scoring thresholds and dense-table safety caps.
+TRIE_MIN_OPTION_WORK = 64
+TRIE_MAX_NODES = 16_384
+TRIE_MAX_ANCESTOR_ELEMS = 4_000_000
+TRIE_MAX_QUERY_ELEMS = 4_000_000
+TRIE_CACHE_CAPACITY = 8
 CLOSE_THINK = "</think>"
 FORCED_CLOSE = f"\n{CLOSE_THINK}\n"
 
@@ -96,6 +110,9 @@ class EngineSettings(BaseModel):
     tensor_parallel_size: int = Field(default=1, ge=1)
     # Caps tokens per scheduler step (lower if a small GPU runs out of memory during prefill).
     max_num_batched_tokens: int | None = Field(default=None, ge=1)
+    # Caps concurrent sequences per scheduler step. Leave unset for vLLM's GPU default (256 on A100/L4,
+    # 1024 on H100); hybrid models (Qwen3.5 9B) should keep default 256 when 16-aligned prompts need full reuse.
+    max_num_seqs: int | None = Field(default=None, ge=1)
     # auto picks FlashInfer on H100/Blackwell and Triton/FLA on A100/L4 for Qwen3.5 Gated DeltaNet prefill.
     gdn_prefill_backend: GdnPrefillBackend = "auto"
     quantization: str = "auto"
@@ -277,14 +294,21 @@ class VllmEngine:
         self.memory = GpuMemoryMonitor()
         self.memory.start()
         started = time.perf_counter()
+        self._trie_extension_registered = False
         try:
             arguments = self._engine_arguments(settings)
             props = model_properties(settings.model, settings.revision)
             hybrid = bool(props["is_hybrid"])
             supports_replayssm = bool(props.get("supports_replayssm", False))
+            self._is_hybrid = hybrid
             self._hybrid_cache = hybrid and settings.enable_prefix_caching is not False
             if self._hybrid_cache:
                 arguments |= self._hybrid_cache_arguments(settings)
+            elif not hybrid and settings.tensor_parallel_size == 1 and _vllm_version_matches(self.version):
+                module_name = Path(__file__).stem if __name__ == "__main__" else __name__
+                _ensure_module_importable(module_name)
+                arguments["worker_extension_cls"] = f"{module_name}.VllmScoringExtension"
+                self._trie_extension_registered = True
             self.use_replayssm = bool(settings.use_replayssm or (settings.use_replayssm is None and supports_replayssm))
             if self.use_replayssm:
                 arguments |= {"mamba_backend": "triton", "use_replayssm": True}
@@ -296,6 +320,21 @@ class VllmEngine:
         self.tokenizer: Any = self._llm.get_tokenizer()
         self.config: Any = self._llm.llm_engine.model_config
         self.eos_ids = self._read_eos_ids()
+        self._scoring_caps = self._init_scoring_extension()
+        self._trie_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._trie_sent_keys: OrderedDict[str, None] = OrderedDict()
+
+    def _init_scoring_extension(self) -> dict[str, Any]:
+        """Probe single-pass Triton trie scoring support on the worker when registered."""
+        if not self._trie_extension_registered or not hasattr(self._llm, "collective_rpc"):
+            return {"supports_trie": False}
+        try:
+            results = self._llm.collective_rpc("vllm_inf_init_scoring")
+        except Exception:
+            return {"supports_trie": False}
+        if not results or not isinstance(results[0], dict):
+            return {"supports_trie": False}
+        return dict(results[0])
 
     @staticmethod
     def _engine_arguments(settings: EngineSettings) -> dict[str, Any]:
@@ -306,12 +345,15 @@ class VllmEngine:
             "use_replayssm",
             "gdn_prefill_backend",
             "max_num_batched_tokens",
+            "max_num_seqs",
             "gpu_memory_utilization",
         }
         kwargs = settings.model_dump(exclude=special)
         # vLLM counts prefix cache hits only with its stats on.
         kwargs["disable_log_stats"] = False
-        for name in ("max_num_batched_tokens", "gpu_memory_utilization"):
+        if settings.enable_prefix_caching is not False and _has_xxhash():
+            kwargs["prefix_caching_hash_algo"] = "xxhash"
+        for name in ("max_num_batched_tokens", "max_num_seqs", "gpu_memory_utilization"):
             if getattr(settings, name) is not None:
                 kwargs[name] = getattr(settings, name)
         if settings.gdn_prefill_backend != "auto":
@@ -356,20 +398,26 @@ class VllmEngine:
         """Token ids of exactly this text, with no begin or end token added."""
         return list(self.tokenizer.encode(text, add_special_tokens=False))
 
+    def _run_with_params(self, kind: str, prompts: Sequence[Sequence[int]], params: Any) -> list[Any]:
+        """Run one batch with pre-built `SamplingParams` (one shared instance or one per prompt)."""
+        if not prompts:
+            return []
+        batch = [{"prompt_token_ids": [int(t) for t in ids]} for ids in prompts]
+        started = time.perf_counter()
+        outputs = self._llm.generate(batch, params, use_tqdm=False)
+        self._throughput[kind].add(outputs, time.perf_counter() - started)
+        return outputs
+
     def _run(
         self, kind: str, prompts: Sequence[Sequence[int]], per_prompt: Sequence[dict[str, Any]] = (), **shared: Any
     ) -> list[Any]:
         """Run one batch with `shared` sampling parameters, plus one dict per prompt where they differ."""
         if not prompts:
             return []
-        batch = [{"prompt_token_ids": list(ids)} for ids in prompts]
         # vLLM deep-copies the parameters of every request unless told that each request has its own.
         params: Any = [self._sampling_params(**shared, **own, skip_clone=True) for own in per_prompt]
         params = params or self._sampling_params(**shared)
-        started = time.perf_counter()
-        outputs = self._llm.generate(batch, params, use_tqdm=False)
-        self._throughput[kind].add(outputs, time.perf_counter() - started)
-        return outputs
+        return self._run_with_params(kind, prompts, params)
 
     def throughput(self) -> dict[str, dict[str, Any]]:
         """Tokens per second so far. Read output tokens for `generate` and prompt tokens for `score`."""
@@ -468,84 +516,331 @@ class VllmEngine:
             completion.hit_eos = answer.finish_reason == "stop"
             completion.budget_forced = True
 
-    def score_continuations(self, pairs: Sequence[tuple[Sequence[int], Sequence[int]]]) -> list[tuple[float, int]]:
+    def score_continuations(self, pairs: Sequence[tuple[TokenIds, TokenIds]]) -> list[tuple[float, int]]:
         """`(sum of log P, token count)` in nats for each `(prompt ids, continuation ids)` pair.
 
-        vLLM skips its prefix cache when scoring, unless told which row scoring starts at. The last
-        prompt token predicts the first continuation token, so everything before it can be reused.
+        Deduplicates pairs, collapses 1-token continuations sharing a prompt into batched
+        `logprob_token_ids` calls (up to 256 tokens per request), and prefix-sorts multi-token
+        continuations with `prompt_logprob_start = len(prompt) - 1` so prefix-cache hits stay hot.
         """
-        if any(not prompt for prompt, _ in pairs):
+        if any(len(prompt) == 0 for prompt, _ in pairs):
             raise ValueError("every pair needs at least one prompt token to condition on")
-        scored = [(prompt, [*prompt, *continuation]) for prompt, continuation in pairs if continuation]
-        outputs = self._run(
-            "score",
-            [ids for _, ids in scored],
-            [{"prompt_logprob_start": len(prompt) - 1} for prompt, _ in scored],
-            skip_reading_prefix_cache=False,
-            max_tokens=1,
-            temperature=0.0,
-            prompt_logprobs=0,
-            detokenize=False,
-            flat_logprobs=True,
-        )
-        totals = iter(
-            _sum_continuation_logprobs(output.prompt_logprobs, ids, len(prompt))
-            for (prompt, ids), output in zip(scored, outputs, strict=True)
-        )
-        return [(next(totals), len(continuation)) if continuation else (0.0, 0) for _, continuation in pairs]
+        one_tok_by_prompt, multi_keys = _partition_continuations(pairs)
+        req_seqs, req_params, req_meta = self._build_continuation_requests(one_tok_by_prompt, multi_keys)
+        results: dict[tuple[tuple[int, ...], tuple[int, ...]], tuple[float, int]] = {}
+        if req_seqs:
+            outputs = self._run_with_params("score", req_seqs, req_params)
+            for meta, seq, output in zip(req_meta, req_seqs, outputs, strict=True):
+                if meta[0] == "one":
+                    _, pk, chunk = meta
+                    vals = _read_next_token_logprobs(output.outputs[0].logprobs, chunk)
+                    for tid, lp in zip(chunk, vals, strict=True):
+                        results[(pk, (tid,))] = (lp, 1)
+                else:
+                    _, pk, ck, prompt_len = meta
+                    results[(pk, ck)] = (_sum_continuation_logprobs(output.prompt_logprobs, seq, prompt_len), len(ck))
+        return [
+            results[(tuple(int(t) for t in prompt), tuple(int(t) for t in cont))] if len(cont) > 0 else (0.0, 0)
+            for prompt, cont in pairs
+        ]
+
+    def _build_continuation_requests(
+        self,
+        one_tok_by_prompt: dict[tuple[int, ...], list[int]],
+        multi_keys: list[tuple[tuple[int, ...], tuple[int, ...]]],
+    ) -> tuple[list[list[int]], list[Any], list[tuple[Any, ...]]]:
+        req_seqs: list[list[int]] = []
+        req_params: list[Any] = []
+        req_meta: list[tuple[Any, ...]] = []
+        sp_one_cache: dict[tuple[int, ...], Any] = {}
+        sp_multi_cache: dict[tuple[int, bool], Any] = {}
+
+        for pk, tids in sorted(one_tok_by_prompt.items()):
+            prompt_list = list(pk)
+            for start_i in range(0, len(tids), MAX_LOGPROB_TOKEN_IDS):
+                chunk = tids[start_i : start_i + MAX_LOGPROB_TOKEN_IDS]
+                chunk_key = tuple(chunk)
+                sp = sp_one_cache.get(chunk_key)
+                if sp is None:
+                    sp = self._sampling_params(
+                        max_tokens=1,
+                        temperature=0.0,
+                        logprob_token_ids=chunk,
+                        detokenize=False,
+                        flat_logprobs=len(chunk) >= 32,
+                        skip_clone=True,
+                    )
+                    sp_one_cache[chunk_key] = sp
+                req_seqs.append(prompt_list)
+                req_params.append(sp)
+                req_meta.append(("one", pk, chunk))
+
+        for pk, ck in sorted(multi_keys):
+            prompt_len = len(pk)
+            start = prompt_len - 1
+            # Use flat_logprobs only when scored tokens exceed skipped prefix tokens: in vLLM 0.35.0
+            # LogprobsProcessor.from_new_request appends None `prompt_logprob_start` times, which is
+            # ~123x slower on FlatLogprobs than on a plain Python list.
+            use_flat = len(ck) > start
+            sp_key = (start, use_flat)
+            sp = sp_multi_cache.get(sp_key)
+            if sp is None:
+                sp = self._sampling_params(
+                    prompt_logprob_start=start,
+                    skip_reading_prefix_cache=False,
+                    max_tokens=1,
+                    temperature=0.0,
+                    prompt_logprobs=0,
+                    detokenize=False,
+                    flat_logprobs=use_flat,
+                    skip_clone=True,
+                )
+                sp_multi_cache[sp_key] = sp
+            req_seqs.append([*pk, *ck])
+            req_params.append(sp)
+            req_meta.append(("multi", pk, ck, prompt_len))
+
+        return req_seqs, req_params, req_meta
 
     def option_logprobs(
-        self, prompts: Sequence[Sequence[int]], options: Sequence[Sequence[int]], end_ids: Sequence[int]
+        self, prompts: Sequence[TokenIds], options: Sequence[TokenIds], end_ids: TokenIds
     ) -> list[list[float]]:
         """log P of each option, followed by any one of `end_ids`, after each prompt. One row per prompt.
 
-        For a fixed list of answers, such as every legal Pokemon name. It sends fewer requests than
-        `score_continuations`: one covers every ending, and every option that begins a longer option.
-        vLLM reads 20 tokens per position at most, so `end_ids` can hold 19. On a hybrid model such as
-        Qwen3.5 it is also the only scoring call that makes sure every prompt length is reused.
+        For a fixed list of answers, such as every legal Pokemon name. On eligible single-GPU FlashAttention
+        models, scores the shared option prefix trie in one packed forward pass per micro-batch via a worker
+        RPC (Split FlashAttention-2 + fused Triton trie-ancestor attention). Otherwise falls back automatically
+        to stock batched `prompt_logprobs=0` + `logprob_token_ids=end_ids` (up to 256 endings), warming and
+        interleaving 8-prompt windows on hybrid models such as Qwen3.5.
         """
-        if not all(options) or not end_ids or len(set(end_ids)) != len(end_ids):
-            raise ValueError("options need at least one token each, and end_ids must be distinct and not empty")
-        if any(not prompt for prompt in prompts):
-            raise ValueError("every prompt needs at least one token to condition on")
+        prompt_lists, option_tuples, end_list = _validate_option_logprobs_inputs(
+            prompts, options, end_ids, _model_vocab_size(self.config)
+        )
+        if not prompt_lists or not option_tuples:
+            return [[] for _ in prompt_lists]
+        if not self._is_hybrid and not self._hybrid_cache:
+            trie_rows = self._try_trie_option_logprobs(prompt_lists, option_tuples, end_list)
+            if trie_rows is not None:
+                return trie_rows
+        return self._score_options_fallback(prompt_lists, option_tuples, end_list)
+
+    def _score_options_fallback(
+        self,
+        prompt_lists: Sequence[list[int]],
+        option_tuples: Sequence[tuple[int, ...]],
+        end_list: list[int],
+    ) -> list[list[float]]:
+        unique_opts: list[tuple[int, ...]] = []
+        opt_idx_map: dict[tuple[int, ...], int] = {}
+        opt_indices: list[int] = []
+        for opt in option_tuples:
+            idx = opt_idx_map.get(opt)
+            if idx is None:
+                idx = len(unique_opts)
+                opt_idx_map[opt] = idx
+                unique_opts.append(opt)
+            opt_indices.append(idx)
+
         if not self._hybrid_cache:
-            return self._score_options(prompts, options, end_ids)
-        rows = []
-        for prompt in prompts:
-            # The prompt goes alone first, so its state is stored before the options ask for it. Without this,
-            # prompts of 400 and 560 tokens, both multiples of the 16-token match unit, were never reused.
-            # One prompt at a time: nine prompts took 61 s this way and 145 s stored and scored together.
-            self._run("score", [prompt], max_tokens=1, temperature=0.0, detokenize=False)
-            rows += self._score_options([prompt], options, end_ids)
+            return self._score_options(prompt_lists, unique_opts, opt_indices, end_list, interleave=False)
+        rows: list[list[float]] = []
+        for first in range(0, len(prompt_lists), HYBRID_OPTION_WINDOW):
+            window = prompt_lists[first : first + HYBRID_OPTION_WINDOW]
+            # Warm every prompt in the window together so its partial-tail Mamba/KV state is stored before
+            # options ask for it; option-outer interleaving keeps all window prompts recently touched in LRU.
+            self._run("score", window, max_tokens=1, temperature=0.0, detokenize=False)
+            rows.extend(self._score_options(window, unique_opts, opt_indices, end_list, interleave=True))
         return rows
 
-    def _score_options(
-        self, prompts: Sequence[Sequence[int]], options: Sequence[Sequence[int]], end_ids: Sequence[int]
-    ) -> list[list[float]]:
-        paths, path_of = option_paths(options)
-        # Row k asks for the path's next token and for every ending. The last row has no next token, and -1 skips it.
-        wanted = [np.array([[token, *end_ids] for token in (*path, -1)], dtype=np.int32) for path in paths]
-        outputs = self._run(
-            "score",
-            [[*prompt, *path, end_ids[0]] for prompt in prompts for path in paths],
-            [
-                {"prompt_logprob_start": len(prompt) - 1, "prompt_logprob_token_ids": ids}
-                for prompt in prompts
-                for ids in wanted
-            ],
-            skip_reading_prefix_cache=False,
-            max_tokens=1,
-            temperature=0.0,
-            detokenize=False,
+    def _get_option_trie(
+        self, options: Sequence[tuple[int, ...]], end_ids: Sequence[int]
+    ) -> dict[str, Any] | None:
+        key = _option_trie_key(options, end_ids)
+        cached = self._trie_cache.get(key)
+        if cached is not None:
+            self._trie_cache.move_to_end(key)
+            return cached
+        trie = build_option_trie(options, end_ids, key=key)
+        if trie is None:
+            return None
+        self._trie_cache[key] = trie
+        if len(self._trie_cache) > TRIE_CACHE_CAPACITY:
+            self._trie_cache.popitem(last=False)
+        return trie
+
+    def _try_trie_option_logprobs(
+        self,
+        prompts: Sequence[list[int]],
+        options: Sequence[tuple[int, ...]],
+        end_ids: list[int],
+        *,
+        skip_compiled: bool = False,
+        max_batch_tokens: int | None = None,
+    ) -> list[list[float]] | None:
+        """Attempt single-pass Triton trie scoring via worker RPC; return `None` to fall back cleanly."""
+        if not self._trie_eligible_for_call(prompts, options):
+            return None
+        trie = self._get_option_trie(options, end_ids)
+        if trie is None:
+            return None
+        max_compiled = int(self._scoring_caps.get("max_num_batched_tokens") or 8192)
+        token_budget = max_batch_tokens or max_compiled
+        n_nodes = int(trie["n_nodes"])
+        if max(len(p) for p in prompts) + n_nodes > token_budget:
+            return None
+        return self._run_trie_rpc_batches(
+            prompts, trie, n_options=len(options), token_budget=token_budget, max_compiled=max_compiled, skip_compiled=skip_compiled
         )
-        rows = []
-        for first in range(0, len(outputs), len(paths) or 1):
-            tables = [o.prompt_token_id_logprobs.astype(np.float64) for o in outputs[first : first + len(paths)]]
-            rows.append([
-                float(tables[i][: len(option), 0].sum() + np.logaddexp.reduce(tables[i][len(option), 1:]))
-                for i, option in zip(path_of, options, strict=True)
-            ])
-        return rows
+
+    def _trie_eligible_for_call(
+        self, prompts: Sequence[list[int]], options: Sequence[tuple[int, ...]]
+    ) -> bool:
+        if (
+            self.settings.tensor_parallel_size > 1
+            or not self._scoring_caps.get("supports_trie")
+            or not hasattr(self._llm, "collective_rpc")
+            or len(prompts) * len(options) < TRIE_MIN_OPTION_WORK
+        ):
+            return False
+        max_prompt = max(len(p) for p in prompts)
+        max_depth = max(len(o) for o in options)
+        max_model_len = int(self._scoring_caps.get("max_model_len") or self.settings.max_model_len)
+        if max_prompt + max_depth + 2 > max_model_len:
+            return False
+        min_window = self._scoring_caps.get("min_sliding_window")
+        return min_window is None or (max_prompt + max_depth <= int(min_window))
+
+    def _dispatch_trie_batch(
+        self, trie: dict[str, Any], batch_prompts: list[list[int]], *, skip_compiled: bool
+    ) -> dict[str, Any] | None:
+        trie_key = str(trie["key"])
+        send_trie = trie_key not in self._trie_sent_keys
+        for _ in range(2):
+            payload: dict[str, Any] = {
+                "trie_key": trie_key,
+                "prompts": batch_prompts,
+                "skip_compiled": skip_compiled,
+            }
+            if send_trie:
+                payload["trie"] = trie
+            results = self._llm.collective_rpc("vllm_inf_score_option_trie", args=(payload,))
+            reply = results[0] if results and isinstance(results[0], dict) else None
+            if reply is None:
+                return None
+            if reply.get("cache_miss") and not send_trie:
+                self._trie_sent_keys.pop(trie_key, None)
+                send_trie = True
+                continue
+            if "scores_f64" in reply:
+                self._trie_sent_keys[trie_key] = None
+                self._trie_sent_keys.move_to_end(trie_key)
+                if len(self._trie_sent_keys) > TRIE_CACHE_CAPACITY:
+                    self._trie_sent_keys.popitem(last=False)
+            return reply
+        return None
+
+    def _run_trie_rpc_batches(
+        self,
+        prompts: Sequence[list[int]],
+        trie: dict[str, Any],
+        *,
+        n_options: int,
+        token_budget: int,
+        max_compiled: int,
+        skip_compiled: bool,
+    ) -> list[list[float]] | None:
+        n_nodes = int(trie["n_nodes"])
+        order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
+        out_rows: list[list[float] | None] = [None] * len(prompts)
+        cur_budget = token_budget
+        started = time.perf_counter()
+        total_tokens = 0
+        idx = 0
+        while idx < len(order):
+            batch_idxs, batch_tokens = _pack_trie_batch(order, idx, prompts, n_nodes, cur_budget)
+            batch_prompts = [prompts[i] for i in batch_idxs]
+            try:
+                reply = self._dispatch_trie_batch(
+                    trie, batch_prompts, skip_compiled=skip_compiled or batch_tokens > max_compiled
+                )
+            except ValueError:
+                raise
+            except Exception:
+                return None
+            if reply is None or reply.get("cache_miss"):
+                return None
+            if reply.get("validation_error"):
+                raise ValueError(str(reply["validation_error"]))
+            if reply.get("oom"):
+                if len(batch_idxs) <= 1:
+                    return None
+                cur_budget = max(len(prompts[batch_idxs[0]]) + n_nodes, min(cur_budget - 1, batch_tokens // 2))
+                continue
+            arr = _decode_trie_reply(reply, len(batch_idxs), n_options)
+            if arr is None:
+                return None
+            for orig_i, row in zip(batch_idxs, arr.tolist(), strict=True):
+                out_rows[orig_i] = row
+            total_tokens += batch_tokens
+            idx += len(batch_idxs)
+
+        elapsed = time.perf_counter() - started
+        meter = self._throughput["score"]
+        meter.requests += len(prompts)
+        meter.prompt_tokens += total_tokens
+        meter.seconds += elapsed
+        return [row for row in out_rows if row is not None]
+
+    def _score_options(
+        self,
+        prompts: Sequence[Sequence[int]],
+        unique_opts: Sequence[tuple[int, ...]],
+        opt_indices: Sequence[int],
+        end_list: list[int],
+        *,
+        interleave: bool,
+    ) -> list[list[float]]:
+        n_p, n_u = len(prompts), len(unique_opts)
+        order = (
+            [(pi, oi) for oi in range(n_u) for pi in range(n_p)]
+            if interleave
+            else [(pi, oi) for pi in range(n_p) for oi in range(n_u)]
+        )
+        sp_by_start: dict[int, Any] = {}
+        req_seqs: list[list[int]] = []
+        req_params: list[Any] = []
+        req_prompt_lens: list[int] = []
+        for pi, oi in order:
+            prompt = prompts[pi]
+            prompt_len = len(prompt)
+            start = prompt_len - 1
+            sp = sp_by_start.get(start)
+            if sp is None:
+                # flat_logprobs=False avoids vLLM 0.35.0's O(prompt_logprob_start) FlatLogprobs.append(None) loop.
+                sp = self._sampling_params(
+                    prompt_logprob_start=start,
+                    skip_reading_prefix_cache=False,
+                    max_tokens=1,
+                    temperature=0.0,
+                    prompt_logprobs=0,
+                    logprob_token_ids=end_list,
+                    detokenize=False,
+                    flat_logprobs=False,
+                    skip_clone=True,
+                )
+                sp_by_start[start] = sp
+            req_seqs.append([*prompt, *unique_opts[oi]])
+            req_params.append(sp)
+            req_prompt_lens.append(prompt_len)
+
+        outputs = self._run_with_params("score", req_seqs, req_params)
+        unique_scores = [[0.0] * n_u for _ in range(n_p)]
+        for (pi, oi), seq, prompt_len, output in zip(order, req_seqs, req_prompt_lens, outputs, strict=True):
+            opt_lp = _sum_continuation_logprobs(output.prompt_logprobs, seq, prompt_len)
+            end_vals = _read_next_token_logprobs(output.outputs[0].logprobs, end_list)
+            end_lse = end_vals[0] if len(end_vals) == 1 else float(np.logaddexp.reduce(end_vals))
+            unique_scores[pi][oi] = opt_lp + end_lse
+        return [[unique_scores[pi][idx] for idx in opt_indices] for pi in range(n_p)]
 
     def next_token_logprobs(
         self, prompts: Sequence[Sequence[int]], token_ids: Sequence[int] | np.ndarray
@@ -588,11 +883,45 @@ class VllmEngine:
         }
 
 
+def _has_xxhash() -> bool:
+    """True when the optional `xxhash` package imports and provides vLLM's required 128-bit digest."""
+    try:
+        mod = importlib.import_module("xxhash")
+    except Exception:
+        return False
+    return callable(getattr(mod, "xxh3_128_digest", None))
+
+
+def _partition_continuations(
+    pairs: Sequence[tuple[TokenIds, TokenIds]],
+) -> tuple[dict[tuple[int, ...], list[int]], list[tuple[tuple[int, ...], tuple[int, ...]]]]:
+    """Deduplicate non-empty continuation pairs and split 1-token continuations from multi-token ones."""
+    one_tok_by_prompt: dict[tuple[int, ...], list[int]] = defaultdict(list)
+    one_tok_seen: dict[tuple[int, ...], set[int]] = defaultdict(set)
+    multi_keys: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
+    multi_seen: set[tuple[tuple[int, ...], tuple[int, ...]]] = set()
+    for prompt, continuation in pairs:
+        if len(continuation) == 0:
+            continue
+        pk = tuple(int(t) for t in prompt)
+        ck = tuple(int(t) for t in continuation)
+        if len(ck) == 1:
+            if ck[0] not in one_tok_seen[pk]:
+                one_tok_seen[pk].add(ck[0])
+                one_tok_by_prompt[pk].append(ck[0])
+        elif (pk, ck) not in multi_seen:
+            multi_seen.add((pk, ck))
+            multi_keys.append((pk, ck))
+    return one_tok_by_prompt, multi_keys
+
+
 def _sum_continuation_logprobs(prompt_logprobs: Any, ids: Sequence[int], start: int) -> float:
     """Sum log P over `[start, len(ids))`, reading FlatLogprobs column views without building dicts."""
     # With prompt_logprobs=0 and prompt_logprob_start=start-1, positions 0..start-1 hold 0 entries and
     # each continuation position holds 1 entry; checking start_indices[start:] == range(n) verifies that layout.
     n = len(ids) - start
+    if n <= 0:
+        return 0.0
     if (
         getattr(prompt_logprobs, "num_entries", None) == n
         and len(prompt_logprobs) == len(ids)
@@ -620,16 +949,808 @@ def _read_next_token_logprobs(sample_logprobs: Any, token_ids: list[int]) -> lis
     return [float(row[t].logprob) for t in token_ids]
 
 
-def option_paths(options: Sequence[Sequence[int]]) -> tuple[list[tuple[int, ...]], list[int]]:
-    """The options that begin no longer option, and for each option the index of one that starts with it."""
-    paths: list[tuple[int, ...]] = []
-    path_at: dict[tuple[int, ...], int] = {}
-    for option in sorted({tuple(option) for option in options}, key=len, reverse=True):
-        if option not in path_at:
-            for length in range(1, len(option) + 1):
-                path_at.setdefault(option[:length], len(paths))
-            paths.append(option)
-    return paths, [path_at[tuple(option)] for option in options]
+def _model_vocab_size(model_config: Any) -> int | None:
+    """Read vocabulary size from a vLLM `ModelConfig` (or a test stub) when available."""
+    getter = getattr(model_config, "get_vocab_size", None)
+    if callable(getter):
+        val = getter()
+        if isinstance(val, int) and val > 0:
+            return val
+    hf_cfg = getattr(model_config, "hf_config", None)
+    text_cfg = getattr(hf_cfg, "text_config", None) or hf_cfg
+    val = getattr(text_cfg, "vocab_size", None)
+    return int(val) if isinstance(val, int) and val > 0 else None
+
+
+def _vllm_version_matches(version: str) -> bool:
+    """True when the installed vLLM release matches `VLLM_VERSION` (allowing PEP-440 `+cu...` local suffixes)."""
+    return version.split("+", 1)[0] == VLLM_VERSION
+
+
+def _validate_token_id(token: Any, vocab_size: int | None, label: str) -> int:
+    if isinstance(token, (bool, np.bool_)) or not isinstance(token, (int, np.integer)):
+        raise ValueError(f"{label} token id must be an integer, got {type(token).__name__} {token!r}")
+    tid = int(token)
+    if tid < 0 or (vocab_size is not None and tid >= vocab_size):
+        raise ValueError(f"{label} token id {tid} is outside [0, {vocab_size})")
+    return tid
+
+
+def _validate_option_logprobs_inputs(
+    prompts: Sequence[TokenIds],
+    options: Sequence[TokenIds],
+    end_ids: TokenIds,
+    vocab_size: int | None,
+) -> tuple[list[list[int]], list[tuple[int, ...]], list[int]]:
+    """Validate shapes, uniqueness, and vocabulary bounds once up front for both trie and stock paths."""
+    if any(len(opt) == 0 for opt in options) or len(end_ids) == 0:
+        raise ValueError("options need at least one token each, and end_ids must be distinct and not empty")
+    end_list = [_validate_token_id(e, vocab_size, "end") for e in end_ids]
+    if len(set(end_list)) != len(end_list):
+        raise ValueError("options need at least one token each, and end_ids must be distinct and not empty")
+    if len(end_list) > MAX_LOGPROB_TOKEN_IDS:
+        raise ValueError(f"end_ids holds at most {MAX_LOGPROB_TOKEN_IDS} tokens, got {len(end_list)}")
+    if any(len(prompt) == 0 for prompt in prompts):
+        raise ValueError("every prompt needs at least one token to condition on")
+    prompt_lists = [[_validate_token_id(t, vocab_size, "prompt") for t in prompt] for prompt in prompts]
+    option_tuples = [tuple(_validate_token_id(t, vocab_size, "option") for t in opt) for opt in options]
+    return prompt_lists, option_tuples, end_list
+
+
+def _ensure_module_importable(module_name: str = "vllm_inference") -> None:
+    """Keep this module's import root on sys.path and PYTHONPATH so spawned vLLM workers import it."""
+    depth = module_name.count(".")
+    root = Path(__file__).resolve().parent
+    for _ in range(depth):
+        root = root.parent
+    src_dir = str(root)
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+    existing = os.environ.get("PYTHONPATH", "")
+    parts = [p for p in existing.split(os.pathsep) if p]
+    if src_dir not in parts:
+        os.environ["PYTHONPATH"] = os.pathsep.join([src_dir, *parts])
+
+
+def _option_trie_key(options: Sequence[Sequence[int]], end_ids: Sequence[int]) -> str:
+    h = hashlib.sha256()
+    h.update(json.dumps([[int(e) for e in end_ids], [[int(t) for t in o] for o in options]]).encode("utf-8"))
+    return h.hexdigest()[:24]
+
+
+def _pack_trie_batch(
+    order: Sequence[int], start_idx: int, prompts: Sequence[list[int]], n_nodes: int, token_budget: int
+) -> tuple[list[int], int]:
+    batch_idxs: list[int] = []
+    batch_tokens = 0
+    idx = start_idx
+    while idx < len(order):
+        need = len(prompts[order[idx]]) + n_nodes
+        if batch_idxs and batch_tokens + need > token_budget:
+            break
+        batch_idxs.append(order[idx])
+        batch_tokens += need
+        idx += 1
+    return batch_idxs, batch_tokens
+
+
+def _decode_trie_reply(reply: dict[str, Any], expected_rows: int, expected_cols: int) -> np.ndarray | None:
+    raw = reply.get("scores_f64")
+    shape = reply.get("shape")
+    if not isinstance(raw, (bytes, bytearray, memoryview)) or not isinstance(shape, (list, tuple)):
+        return None
+    if len(shape) != 2 or not all(type(x) is int for x in shape) or (shape[0], shape[1]) != (expected_rows, expected_cols):
+        return None
+    if len(raw) != expected_rows * expected_cols * 8:
+        return None
+    arr = np.frombuffer(raw, dtype=np.float64).reshape(expected_rows, expected_cols)
+    if not np.isfinite(arr).all():
+        return None
+    return arr
+
+
+def _trie_ancestors_and_queries(
+    tokens: list[int], parent: list[int], opt_term: list[int], end_list: list[int], d_max: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[int], int] | None:
+    n_nodes, n_ends = len(tokens), len(end_list)
+    children: list[list[int]] = [[] for _ in range(n_nodes)]
+    for u, p in enumerate(parent):
+        if p >= 0:
+            children[p].append(u)
+    k_max = max((n_ends + len(c) for c in children), default=n_ends)
+    if n_nodes * d_max > TRIE_MAX_ANCESTOR_ELEMS or n_nodes * k_max > TRIE_MAX_QUERY_ELEMS:
+        return None
+
+    anc_idx = np.zeros((n_nodes, d_max), dtype=np.int32)
+    anc_valid = np.zeros((n_nodes, d_max), dtype=np.uint8)
+    for u in range(n_nodes):
+        cur, col = u, 0
+        while cur >= 0:
+            anc_idx[u, col], anc_valid[u, col] = cur, 1
+            cur, col = parent[cur], col + 1
+
+    is_terminal = set(opt_term)
+    node_query_ids = np.zeros((n_nodes, k_max), dtype=np.int32)
+    child_col = [0] * n_nodes
+    for u, kids in enumerate(children):
+        if u in is_terminal:
+            node_query_ids[u, :n_ends] = end_list
+        for idx_c, v in enumerate(kids):
+            col = n_ends + idx_c
+            node_query_ids[u, col] = tokens[v]
+            child_col[v] = col
+    return anc_idx, anc_valid, node_query_ids, child_col, k_max
+
+
+def _insert_trie_nodes(
+    opt_tuples: Sequence[tuple[int, ...]],
+) -> tuple[list[dict[int, int]], list[int]] | None:
+    """Insert options into an integer-indexed trie in O(total tokens) space; return None if over TRIE_MAX_NODES."""
+    children: list[dict[int, int]] = [{}]
+    opt_raw_term: list[int] = []
+    for opt in opt_tuples:
+        if not opt:
+            raise ValueError("every option needs at least one token")
+        cur = 0
+        for tok in opt:
+            nxt = children[cur].get(tok)
+            if nxt is None:
+                if len(children) - 1 >= TRIE_MAX_NODES:
+                    return None
+                nxt = len(children)
+                children[cur][tok] = nxt
+                children.append({})
+            cur = nxt
+        opt_raw_term.append(cur)
+    return children, opt_raw_term
+
+
+def build_option_trie(
+    options: Sequence[Sequence[int]], end_ids: Sequence[int], *, key: str | None = None
+) -> dict[str, Any] | None:
+    """Pack an option list into a depth-ordered prefix trie using only msgpack-safe wire types.
+
+    Returns `None` if the trie exceeds the dense-table memory caps so callers fall back to stock scoring.
+    """
+    end_list = [int(e) for e in end_ids]
+    opt_tuples = [tuple(int(t) for t in opt) for opt in options]
+    if len(opt_tuples) == 0 or len(end_list) == 0:
+        raise ValueError("options and end_ids must not be empty")
+    inserted = _insert_trie_nodes(opt_tuples)
+    if inserted is None:
+        return None
+    children, opt_raw_term = inserted
+
+    # BFS level-by-level (sorted by token id per parent) gives deterministic depth-ordered node indices.
+    tokens: list[int] = []
+    parent: list[int] = []
+    depths: list[int] = []
+    depth_starts: list[int] = []
+    raw_to_bfs: dict[int, int] = {}
+    frontier: list[tuple[int, int]] = [(0, -1)]
+    depth = 1
+    while frontier:
+        next_frontier: list[tuple[int, int]] = []
+        depth_starts.append(len(tokens))
+        for raw_p, bfs_p in frontier:
+            for tok in sorted(children[raw_p]):
+                raw_c = children[raw_p][tok]
+                bfs_c = len(tokens)
+                raw_to_bfs[raw_c] = bfs_c
+                tokens.append(tok)
+                parent.append(bfs_p)
+                depths.append(depth)
+                if children[raw_c]:
+                    next_frontier.append((raw_c, bfs_c))
+        frontier = next_frontier
+        depth += 1
+    depth_starts.append(len(tokens))
+
+    d_max = max(depths)
+    opt_term = [raw_to_bfs[u] for u in opt_raw_term]
+    tables = _trie_ancestors_and_queries(tokens, parent, opt_term, end_list, d_max)
+    if tables is None:
+        return None
+    anc_idx, anc_valid, node_query_ids, child_col, k_max = tables
+    return {
+        "key": key or _option_trie_key(opt_tuples, end_list),
+        "n_nodes": len(tokens),
+        "n_root": depth_starts[1] if len(depth_starts) > 1 else len(tokens),
+        "n_ends": len(end_list),
+        "d_max": d_max,
+        "k_max": k_max,
+        "tokens": tokens,
+        "parent": parent,
+        "depths": depths,
+        "depth_starts": depth_starts,
+        "child_col": child_col,
+        "opt_term": opt_term,
+        "anc_idx_i32": anc_idx.tobytes(),
+        "anc_valid_u8": anc_valid.tobytes(),
+        "node_query_ids_i32": node_query_ids.tobytes(),
+    }
+
+
+def _attn_attr(mod: Any, name: str, default: Any = None) -> Any:
+    """Read an attention attribute from `mod` or fall back to `mod.impl` when `mod.<name>` is unset or None."""
+    val = getattr(mod, name, None)
+    if val is not None:
+        return val
+    impl = getattr(mod, "impl", None)
+    if impl is not None:
+        val = getattr(impl, name, None)
+        if val is not None:
+            return val
+    return default
+
+
+def _normalize_sliding_window(raw: Any) -> int | None:
+    """Convert an int or FlashAttention `(left, right)` tuple into a causal window size, or `None`."""
+    if raw is None:
+        return None
+    if isinstance(raw, tuple):
+        if len(raw) != 2:
+            raise ValueError(f"Unsupported sliding window tuple: {raw!r}")
+        left, right = int(raw[0]), int(raw[1])
+        if left < 0:
+            if right not in (-1, 0):
+                raise ValueError(f"Unsupported non-causal sliding window: {raw!r}")
+            return None
+        if right != 0:
+            raise ValueError(f"Unsupported non-causal sliding window: {raw!r}")
+        return left + 1
+    window = int(raw)
+    return window if window > 0 else None
+
+
+def _trie_row_chunk_limit(vllm_config: Any, requested: int) -> int:
+    """Cap `lm_head` row chunks so float32 logits stay bounded even on 248k-vocab models."""
+    vocab_size = _model_vocab_size(getattr(vllm_config, "model_config", None)) or 100_000
+    vocab_cap = max(256, int(1024 * 100_000 / max(vocab_size, 1)))
+    return max(1, min(requested, vocab_cap))
+
+
+def _check_trie_layer(
+    layer: Any,
+    *,
+    attn_cls: type,
+    fa_impl_cls: type,
+    decoder_attn_type: Any,
+    allowed_dtypes: tuple[Any, ...],
+) -> tuple[bool, int | None]:
+    """Validate one attention layer in `static_forward_context` for Split FlashAttention-2 + Triton trie scoring."""
+    impl = getattr(layer, "impl", None)
+    if type(layer) is not attn_cls or type(impl) is not fa_impl_cls:
+        return False, None
+    if getattr(impl, "vllm_flash_attn_version", None) not in (2, 3, 4):
+        return False, None
+    act_dtype = getattr(layer, "act_dtype", None)
+    if act_dtype is not None and act_dtype not in allowed_dtypes:
+        return False, None
+    head_size = int(getattr(layer, "head_size", 0) or 0)
+    num_heads = int(getattr(layer, "num_heads", 0) or 0)
+    num_kv_heads = int(getattr(layer, "num_kv_heads", 0) or 0)
+    unsupported = (
+        getattr(layer, "attn_type", decoder_attn_type) != decoder_attn_type
+        or head_size <= 0
+        or head_size != int(getattr(layer, "head_size_v", 0) or 0)
+        or num_kv_heads <= 0
+        or num_heads <= 0
+        or (num_heads % num_kv_heads) != 0
+        or _attn_attr(layer, "kv_sharing_target_layer_name") is not None
+        or getattr(layer, "kv_cache_update_bypass", False)
+        or getattr(layer, "query_quant", None) is not None
+        or getattr(layer, "query_pre_quantized", False)
+        or str(_attn_attr(layer, "kv_cache_dtype", "auto")) != "auto"
+        or getattr(layer, "has_sink", False)
+        or _attn_attr(layer, "sinks") is not None
+        or _attn_attr(layer, "alibi_slopes") is not None
+        or getattr(layer, "use_alibi_sqrt", False)
+        or int(_attn_attr(layer, "chunk_lookback", -1)) != -1
+        or getattr(layer, "use_mm_prefix", False)
+    )
+    if unsupported:
+        return False, None
+    try:
+        window = _normalize_sliding_window(_attn_attr(layer, "sliding_window"))
+    except (TypeError, ValueError):
+        return False, None
+    return True, window
+
+
+def _check_trie_config(vllm_config: Any, model: Any, model_runner: Any, allowed_dtypes: tuple[Any, ...]) -> bool:
+    p_cfg, m_cfg = vllm_config.parallel_config, vllm_config.model_config
+    static_ctx = vllm_config.compilation_config.static_forward_context
+    model_dtype = getattr(m_cfg, "dtype", None)
+    return bool(
+        static_ctx
+        and hasattr(model, "compute_logits")
+        and p_cfg.tensor_parallel_size == 1
+        and p_cfg.pipeline_parallel_size == 1
+        and p_cfg.data_parallel_size == 1
+        and getattr(p_cfg, "decode_context_parallel_size", 1) == 1
+        and getattr(p_cfg, "prefill_context_parallel_size", 1) == 1
+        and getattr(vllm_config, "lora_config", None) is None
+        and getattr(vllm_config, "speculative_config", None) is None
+        and not getattr(model_runner, "use_aux_hidden_state_outputs", False)
+        and (model_dtype is None or model_dtype in allowed_dtypes)
+        and not getattr(m_cfg, "is_hybrid", False)
+        and not getattr(m_cfg, "uses_mrope", False)
+        and not getattr(m_cfg, "is_mm_prefix_lm", False)
+        and not getattr(m_cfg, "is_diffusion", False)
+        and not getattr(m_cfg, "is_encoder_decoder", False)
+        and getattr(m_cfg, "rswa_window", None) is None
+        and not getattr(m_cfg, "masked_token_ids", None)
+    )
+
+
+def _load_vllm_trie_types() -> tuple[type, type, type, Any, bool, int, tuple[Any, ...]]:
+    import torch
+    from vllm.model_executor.layers.attention import Attention  # ty: ignore[import-not-found]
+    from vllm.model_executor.layers.attention_layer_base import AttentionLayerBase  # ty: ignore[import-not-found]
+    from vllm.v1.attention.backend import AttentionType  # ty: ignore[import-not-found]
+    from vllm.v1.attention.backends.fa_utils import (  # ty: ignore[import-not-found]
+        is_flash_attn_varlen_func_available,
+    )
+    from vllm.v1.attention.backends.flash_attn import FlashAttentionImpl  # ty: ignore[import-not-found]
+
+    sm_major = torch.cuda.get_device_capability()[0] if torch.cuda.is_available() else 0
+    return (
+        Attention,
+        AttentionLayerBase,
+        FlashAttentionImpl,
+        AttentionType.DECODER,
+        bool(is_flash_attn_varlen_func_available()),
+        sm_major,
+        (torch.float16, torch.bfloat16),
+    )
+
+
+def _check_trie_support(
+    vllm_config: Any,
+    model: Any,
+    model_runner: Any = None,
+    *,
+    runtime: tuple[type, type, type, Any, bool, int, tuple[Any, ...]] | None = None,
+) -> tuple[bool, int | None]:
+    """Check whether all attention layers and runtime configs support packed Split-FA2 + Triton trie scoring."""
+    attn_cls, attn_base_cls, fa_impl_cls, decoder_attn_type, fa_available, sm_major, allowed_dtypes = (
+        runtime if runtime is not None else _load_vllm_trie_types()
+    )
+    if not fa_available or sm_major < 8 or not _check_trie_config(vllm_config, model, model_runner, allowed_dtypes):
+        return False, None
+    static_ctx = vllm_config.compilation_config.static_forward_context
+    for mod in model.modules():
+        if isinstance(mod, attn_base_cls) and type(mod) is not attn_cls:
+            return False, None
+    min_window: int | None = None
+    for layer in static_ctx.values():
+        ok, w = _check_trie_layer(
+            layer,
+            attn_cls=attn_cls,
+            fa_impl_cls=fa_impl_cls,
+            decoder_attn_type=decoder_attn_type,
+            allowed_dtypes=allowed_dtypes,
+        )
+        if not ok:
+            return False, None
+        if w is not None:
+            min_window = w if min_window is None else min(min_window, w)
+    return True, min_window
+
+
+_TRITON_TRIE_ATTN_KERNEL: Any = None
+
+
+def _get_triton_trie_attn_kernel() -> Any:
+    """Lazily compile the fused SRAM trie-ancestor attention Triton kernel (eliminates K/V gather copies)."""
+    global _TRITON_TRIE_ATTN_KERNEL
+    if _TRITON_TRIE_ATTN_KERNEL is not None:
+        return _TRITON_TRIE_ATTN_KERNEL
+    from vllm.triton_utils import tl, triton  # ty: ignore[import-not-found]
+
+    @triton.jit
+    def _trie_ancestor_attn_kernel(
+        q_ptr, k_ptr, v_ptr, anc_idx_ptr, anc_valid_ptr, o_ptr, lse_ptr,
+        stride_qb, stride_qn, stride_qh,
+        stride_kb, stride_kn, stride_kh,
+        stride_vb, stride_vn, stride_vh,
+        stride_on, stride_oh,
+        stride_anc_n,
+        scale, softcap,
+        n_nodes, d_max, gqa_group,
+        HEAD_DIM: tl.constexpr,
+        BLOCK_D: tl.constexpr,
+    ):
+        pid_bn = tl.program_id(0).to(tl.int64)
+        pid_h = tl.program_id(1).to(tl.int64)
+        total_bn = tl.num_programs(0).to(tl.int64)
+        b = pid_bn // n_nodes
+        u = pid_bn % n_nodes
+        kv_h = pid_h // gqa_group
+
+        offs_d = tl.arange(0, BLOCK_D)
+        d_mask = offs_d < HEAD_DIM
+        q = tl.load(q_ptr + b * stride_qb + u * stride_qn + pid_h * stride_qh + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+
+        m_i = float("-inf")
+        l_i = 0.0
+        acc = tl.zeros((BLOCK_D,), dtype=tl.float32)
+
+        for step in range(d_max):
+            valid = tl.load(anc_valid_ptr + u * stride_anc_n + step)
+            if valid != 0:
+                anc = tl.load(anc_idx_ptr + u * stride_anc_n + step).to(tl.int64)
+                k = tl.load(k_ptr + b * stride_kb + anc * stride_kn + kv_h * stride_kh + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+                score = tl.sum(q * k, axis=0) * scale
+                if softcap > 0.0:
+                    x = score / softcap
+                    e2 = tl.exp(-2.0 * tl.abs(x))
+                    t = (1.0 - e2) / (1.0 + e2)
+                    score = softcap * tl.where(x >= 0.0, t, -t)
+                m_new = tl.maximum(m_i, score)
+                alpha = tl.exp(m_i - m_new)
+                p = tl.exp(score - m_new)
+                v = tl.load(v_ptr + b * stride_vb + anc * stride_vn + kv_h * stride_vh + offs_d, mask=d_mask, other=0.0).to(tl.float32)
+                acc = acc * alpha + p * v
+                l_i = l_i * alpha + p
+                m_i = m_new
+
+        out = acc / l_i
+        lse = m_i + tl.log(l_i)
+        tl.store(o_ptr + pid_bn * stride_on + pid_h * stride_oh + offs_d, out.to(o_ptr.dtype.element_ty), mask=d_mask)
+        tl.store(lse_ptr + pid_h * total_bn + pid_bn, lse)
+
+    _TRITON_TRIE_ATTN_KERNEL = _trie_ancestor_attn_kernel
+    return _TRITON_TRIE_ATTN_KERNEL
+
+
+def _run_trie_ancestor_attn(
+    q_t: Any,
+    k_t: Any,
+    v_t: Any,
+    anc_idx: Any,
+    anc_valid: Any,
+    *,
+    b_size: int,
+    n_nodes: int,
+    h_q: int,
+    h_kv: int,
+    head_d: int,
+    scale: float,
+    softcap: float,
+) -> tuple[Any, Any]:
+    """Compute exact Trie x Trie ancestor attention in SRAM via Triton, returning (O_tt [B*N, H, D], LSE_tt [H, B*N])."""
+    import torch
+    from vllm.triton_utils import triton  # ty: ignore[import-not-found]
+
+    q_b = (q_t if q_t.stride(-1) == 1 else q_t.contiguous()).view(b_size, n_nodes, h_q, head_d)
+    k_b = (k_t if k_t.stride(-1) == 1 else k_t.contiguous()).view(b_size, n_nodes, h_kv, head_d)
+    v_b = (v_t if v_t.stride(-1) == 1 else v_t.contiguous()).view(b_size, n_nodes, h_kv, head_d)
+    total_bn = b_size * n_nodes
+    o_tt_flat = torch.empty((total_bn, h_q, head_d), dtype=q_t.dtype, device=q_t.device)
+    lse_tt_flat = torch.empty((h_q, total_bn), dtype=torch.float32, device=q_t.device)
+    kernel = _get_triton_trie_attn_kernel()
+    block_d = int(triton.next_power_of_2(head_d))
+    kernel[(total_bn, h_q)](
+        q_b, k_b, v_b, anc_idx, anc_valid, o_tt_flat, lse_tt_flat,
+        q_b.stride(0), q_b.stride(1), q_b.stride(2),
+        k_b.stride(0), k_b.stride(1), k_b.stride(2),
+        v_b.stride(0), v_b.stride(1), v_b.stride(2),
+        o_tt_flat.stride(0), o_tt_flat.stride(1),
+        anc_idx.stride(0),
+        scale, softcap,
+        n_nodes, int(anc_idx.shape[1]), h_q // h_kv,
+        HEAD_DIM=head_d,
+        BLOCK_D=block_d,
+    )
+    return o_tt_flat, lse_tt_flat
+
+
+def _make_trie_attention_proxy(
+    real_attn: Any,
+    *,
+    t_prompt: int,
+    max_p: int,
+    cu_p: Any,
+    cu_t: Any,
+    b_size: int,
+    n_nodes: int,
+    anc_idx: Any,
+    anc_valid: Any,
+) -> Any:
+    """Wrap one vLLM Attention layer with Split FA2 varlen + fused Triton trie-ancestor attn + merge_attn_states."""
+    from vllm.v1.attention.backends.fa_utils import flash_attn_varlen_func  # ty: ignore[import-not-found]
+    from vllm.v1.attention.ops.merge_attn_states import merge_attn_states  # ty: ignore[import-not-found]
+
+    impl = real_attn.impl
+    h_q, h_kv, head_d = int(real_attn.num_heads), int(real_attn.num_kv_heads), int(real_attn.head_size)
+    scale = float(getattr(impl, "scale", head_d**-0.5))
+    softcap = float(getattr(impl, "logits_soft_cap", 0.0) or 0.0)
+    sw = _normalize_sliding_window(_attn_attr(real_attn, "sliding_window"))
+    window_size = (sw - 1, 0) if sw is not None else (-1, -1)
+    fa_version = int(impl.vllm_flash_attn_version)
+
+    class _TrieAttentionImpl:
+        def forward(
+            self,
+            layer: Any,
+            query: Any,
+            key: Any,
+            value: Any,
+            kv_cache: Any,
+            attn_metadata: Any,
+            output: Any,
+            output_scale: Any = None,
+            output_block_scale: Any = None,
+        ) -> Any:
+            del layer, kv_cache, attn_metadata
+            if key is None or value is None or output_scale is not None or output_block_scale is not None:
+                raise RuntimeError("Trie attention proxy requires unquantized non-null Q/K/V and output")
+            q_p, k_p, v_p, o_p = query[:t_prompt], key[:t_prompt], value[:t_prompt], output[:t_prompt]
+            q_t, k_t, v_t, o_t = query[t_prompt:], key[t_prompt:], value[t_prompt:], output[t_prompt:]
+
+            flash_attn_varlen_func(
+                q=q_p, k=k_p, v=v_p, out=o_p,
+                cu_seqlens_q=cu_p, max_seqlen_q=max_p,
+                cu_seqlens_k=cu_p, max_seqlen_k=max_p,
+                softmax_scale=scale, causal=True,
+                window_size=window_size, softcap=softcap, fa_version=fa_version,
+            )
+            o_tp, lse_tp = flash_attn_varlen_func(
+                q=q_t, k=k_p, v=v_p, out=o_t,
+                cu_seqlens_q=cu_t, max_seqlen_q=n_nodes,
+                cu_seqlens_k=cu_p, max_seqlen_k=max_p,
+                softmax_scale=scale, causal=False,
+                window_size=(-1, -1), softcap=softcap,
+                return_softmax_lse=True, fa_version=fa_version,
+            )
+            o_tt_flat, lse_tt_flat = _run_trie_ancestor_attn(
+                q_t, k_t, v_t, anc_idx, anc_valid,
+                b_size=b_size, n_nodes=n_nodes, h_q=h_q, h_kv=h_kv,
+                head_d=head_d, scale=scale, softcap=softcap,
+            )
+            merge_attn_states(o_t, o_tp, lse_tp, o_tt_flat, lse_tt_flat)
+            return output
+
+    class _TrieAttentionProxy:
+        __slots__ = ("impl", "kv_cache")
+
+        def __init__(self) -> None:
+            self.impl = _TrieAttentionImpl()
+            self.kv_cache = None
+
+    return _TrieAttentionProxy()
+
+
+def _reduce_trie_logprobs(
+    model: Any,
+    hidden: Any,
+    trie: dict[str, Any],
+    cu_p: Any,
+    t_prompt: int,
+    b_size: int,
+    dev: Any,
+    *,
+    chunk_size: int = 1024,
+    token_logprobs_fn: Any = None,
+) -> dict[str, Any] | None:
+    """Project scored root and trie rows through lm_head in bounded chunks and sum option log-probabilities."""
+    import torch
+
+    if token_logprobs_fn is None:
+        from vllm.v1.worker.gpu.sample.logprob import compute_token_logprobs  # ty: ignore[import-not-found]
+
+        token_logprobs_fn = compute_token_logprobs
+
+    n_nodes, n_root, n_ends, d_max = trie["n_nodes"], trie["n_root"], trie["n_ends"], trie["d_max"]
+    h_root = hidden.index_select(0, (cu_p[1:] - 1).to(torch.int64))
+    root_lp = torch.empty((b_size, n_root), dtype=torch.float32, device=dev)
+    for a in range(0, b_size, chunk_size):
+        b = min(a + chunk_size, b_size)
+        logits_r = model.compute_logits(h_root[a:b])
+        if logits_r is None:
+            return None
+        root_lp[a:b] = token_logprobs_fn(logits_r, trie["root_tokens"].unsqueeze(0).expand(b - a, n_root))
+        del logits_r
+    del h_root
+
+    h_trie = hidden[t_prompt:]
+    total_trie = b_size * n_nodes
+    nq_base = trie["node_query_ids"]
+    trie_lp_flat = torch.empty((total_trie, trie["k_max"]), dtype=torch.float32, device=dev)
+    for a in range(0, total_trie, chunk_size):
+        b = min(a + chunk_size, total_trie)
+        logits_c = model.compute_logits(h_trie[a:b])
+        if logits_c is None:
+            return None
+        nq_chunk = nq_base.index_select(0, torch.arange(a, b, device=dev) % n_nodes)
+        trie_lp_flat[a:b] = token_logprobs_fn(logits_c, nq_chunk)
+        del logits_c, nq_chunk
+
+    trie_lp_f32 = trie_lp_flat.view(b_size, n_nodes, trie["k_max"])
+    edge_lp = torch.empty((b_size, n_nodes), dtype=torch.float64, device=dev)
+    edge_lp[:, :n_root] = root_lp.to(torch.float64)
+    del root_lp
+    if n_nodes > n_root:
+        edge_lp[:, n_root:] = trie_lp_f32[:, trie["parent"][n_root:], trie["child_col"][n_root:]].to(torch.float64)
+
+    depth_starts, parent = trie["depth_starts"], trie["parent"]
+    for d_idx in range(1, d_max):
+        s_d, e_d = depth_starts[d_idx], depth_starts[d_idx + 1]
+        if e_d > s_d:
+            edge_lp[:, s_d:e_d] += edge_lp[:, parent[s_d:e_d]]
+
+    opt_term = trie["opt_term"]
+    total = edge_lp[:, opt_term] + torch.logsumexp(trie_lp_f32[:, opt_term, :n_ends].to(torch.float64), dim=-1)
+    arr = total.cpu().numpy()
+    if not np.isfinite(arr).all():
+        return None
+    return {"shape": [int(arr.shape[0]), int(arr.shape[1])], "scores_f64": arr.tobytes()}
+
+
+def _validate_worker_trie_payload(
+    prompts: Sequence[Sequence[int]], trie_data: dict[str, Any] | None, vocab_size: int | None
+) -> list[list[int]]:
+    """Validate prompt and trie token IDs inside the worker before touching GPU embeddings or logprobs."""
+    if len(prompts) == 0 or any(len(p) == 0 for p in prompts):
+        raise ValueError("every prompt needs at least one token to condition on")
+    clean_prompts = [[_validate_token_id(t, vocab_size, "prompt") for t in p] for p in prompts]
+    if trie_data is not None:
+        for tok in trie_data["tokens"]:
+            _validate_token_id(tok, vocab_size, "option")
+        n_nodes, k_max = int(trie_data["n_nodes"]), int(trie_data["k_max"])
+        nq = np.frombuffer(trie_data["node_query_ids_i32"], dtype=np.int32).reshape(n_nodes, k_max)
+        if nq.size and (int(nq.min()) < 0 or (vocab_size is not None and int(nq.max()) >= vocab_size)):
+            raise ValueError(f"trie query token id outside [0, {vocab_size})")
+    return clean_prompts
+
+
+class VllmScoringExtension:
+    """vLLM worker extension for single-pass Split-FA2 + Triton trie option scoring."""
+
+    def vllm_inf_init_scoring(self) -> dict[str, Any]:
+        """Report whether single-pass trie scoring is supported on this worker."""
+        model_runner = getattr(self, "model_runner", None)
+        vllm_config = getattr(self, "vllm_config", None)
+        self._vllm_inf_trie_gpu_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        if model_runner is None or vllm_config is None:
+            return {"supports_trie": False}
+        supports, min_window = _check_trie_support(vllm_config, model_runner.get_model(), model_runner)
+        return {
+            "supports_trie": supports,
+            "min_sliding_window": min_window,
+            "max_model_len": int(vllm_config.model_config.max_model_len),
+            "max_num_batched_tokens": int(vllm_config.scheduler_config.max_num_batched_tokens),
+        }
+
+    def _vllm_inf_get_gpu_trie(self, trie_key: str, trie_data: dict[str, Any] | None) -> dict[str, Any] | None:
+        import torch
+
+        cache = getattr(self, "_vllm_inf_trie_gpu_cache", None)
+        if not isinstance(cache, OrderedDict):
+            cache = OrderedDict()
+            self._vllm_inf_trie_gpu_cache = cache
+        cached = cache.get(trie_key)
+        if cached is not None:
+            cache.move_to_end(trie_key)
+            return cached
+        if trie_data is None:
+            return None
+        dev = getattr(self, "device")
+        n_nodes, d_max, k_max = int(trie_data["n_nodes"]), int(trie_data["d_max"]), int(trie_data["k_max"])
+        anc_idx_np = np.frombuffer(trie_data["anc_idx_i32"], dtype=np.int32).reshape(n_nodes, d_max).copy()
+        anc_valid_np = np.frombuffer(trie_data["anc_valid_u8"], dtype=np.uint8).reshape(n_nodes, d_max).copy()
+        nq_np = np.frombuffer(trie_data["node_query_ids_i32"], dtype=np.int32).reshape(n_nodes, k_max).copy()
+        cached = {
+            "n_nodes": n_nodes,
+            "n_root": int(trie_data["n_root"]),
+            "n_ends": int(trie_data["n_ends"]),
+            "d_max": d_max,
+            "k_max": k_max,
+            "depth_starts": [int(x) for x in trie_data["depth_starts"]],
+            "tokens": torch.tensor(trie_data["tokens"], dtype=torch.int32, device=dev),
+            "depths": torch.tensor(trie_data["depths"], dtype=torch.int64, device=dev),
+            "parent": torch.tensor(trie_data["parent"], dtype=torch.int64, device=dev),
+            "child_col": torch.tensor(trie_data["child_col"], dtype=torch.int64, device=dev),
+            "opt_term": torch.tensor(trie_data["opt_term"], dtype=torch.int64, device=dev),
+            "root_tokens": torch.tensor(trie_data["tokens"][: int(trie_data["n_root"])], dtype=torch.int64, device=dev),
+            "anc_idx": torch.from_numpy(anc_idx_np).to(device=dev, dtype=torch.int32),
+            "anc_valid": torch.from_numpy(anc_valid_np).to(device=dev, dtype=torch.uint8),
+            "node_query_ids": torch.from_numpy(nq_np).to(device=dev, dtype=torch.int64),
+        }
+        cache[trie_key] = cached
+        if len(cache) > TRIE_CACHE_CAPACITY:
+            cache.popitem(last=False)
+        return cached
+
+    def _vllm_inf_run_trie_forward(
+        self,
+        vllm_config: Any,
+        prompts: list[list[int]],
+        trie: dict[str, Any],
+        *,
+        skip_compiled: bool,
+        dev: Any,
+    ) -> dict[str, Any] | None:
+        import torch
+        from vllm.config.compilation import CUDAGraphMode  # ty: ignore[import-not-found]
+        from vllm.forward_context import ForwardContext, override_forward_context  # ty: ignore[import-not-found]
+        from vllm.v1.worker.gpu.sample.prompt_logprob import CHUNK_SIZE  # ty: ignore[import-not-found]
+
+        b_size, n_nodes = len(prompts), trie["n_nodes"]
+        p_lens = [len(p) for p in prompts]
+        t_prompt, max_p = sum(p_lens), max(p_lens)
+        cu_p_list = [0]
+        for length in p_lens:
+            cu_p_list.append(cu_p_list[-1] + length)
+        cu_p = torch.tensor(cu_p_list, dtype=torch.int32, device=dev)
+        cu_t = torch.arange(0, (b_size + 1) * n_nodes, n_nodes, dtype=torch.int32, device=dev)
+
+        p_ids = torch.tensor([tok for p in prompts for tok in p], dtype=torch.int32, device=dev)
+        p_pos = torch.tensor([pos for length in p_lens for pos in range(length)], dtype=torch.int64, device=dev)
+        t_pos = (
+            torch.tensor([length - 1 for length in p_lens], dtype=torch.int64, device=dev)[:, None]
+            + trie["depths"][None, :]
+        ).reshape(-1)
+        input_ids = torch.cat([p_ids, trie["tokens"].repeat(b_size)], dim=0)
+        positions = torch.cat([p_pos, t_pos], dim=0)
+
+        static_ctx = vllm_config.compilation_config.static_forward_context
+        proxy_layers = {
+            name: _make_trie_attention_proxy(
+                layer, t_prompt=t_prompt, max_p=max_p, cu_p=cu_p, cu_t=cu_t,
+                b_size=b_size, n_nodes=n_nodes, anc_idx=trie["anc_idx"], anc_valid=trie["anc_valid"],
+            )
+            for name, layer in static_ctx.items()
+        }
+        fwd_ctx = ForwardContext(
+            no_compile_layers=proxy_layers,
+            attn_metadata=None,
+            slot_mapping={},
+            cudagraph_runtime_mode=CUDAGraphMode.NONE,
+            skip_compiled=skip_compiled,
+        )
+        model = getattr(self, "model_runner").get_model()
+        row_chunk = _trie_row_chunk_limit(vllm_config, CHUNK_SIZE)
+        with torch.inference_mode():
+            with override_forward_context(fwd_ctx):
+                hidden = model(input_ids=input_ids, positions=positions)
+            if isinstance(hidden, tuple):
+                hidden = hidden[0]
+            return _reduce_trie_logprobs(
+                model, hidden, trie, cu_p, t_prompt, b_size, dev, chunk_size=row_chunk
+            )
+
+    def vllm_inf_score_option_trie(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """Score a micro-batch of prompts against a shared option prefix trie in one packed model forward."""
+        import torch
+
+        vllm_config = getattr(self, "vllm_config")
+        vocab_size = _model_vocab_size(vllm_config.model_config)
+        try:
+            prompts = _validate_worker_trie_payload(payload["prompts"], payload.get("trie"), vocab_size)
+        except ValueError as exc:
+            return {"validation_error": str(exc)}
+        dev = getattr(self, "device")
+        oom = False
+        try:
+            trie = self._vllm_inf_get_gpu_trie(str(payload["trie_key"]), payload.get("trie"))
+            if trie is None:
+                return {"cache_miss": True}
+            max_model_len = int(vllm_config.model_config.max_model_len)
+            if max(len(p) for p in prompts) + trie["d_max"] + 2 > max_model_len:
+                return None
+            return self._vllm_inf_run_trie_forward(
+                vllm_config, prompts, trie, skip_compiled=bool(payload.get("skip_compiled", True)), dev=dev
+            )
+        except torch.cuda.OutOfMemoryError:
+            oom = True
+        if oom:
+            # Clear allocator cache only after exiting the except block so traceback frames release GPU tensors.
+            torch.cuda.empty_cache()
+            return {"oom": True}
+        return None
 
 
 def outputs_path(results_json: Path) -> Path:
@@ -782,6 +1903,8 @@ def add_inference_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--max-model-len", type=int, default=0, help="0 picks it from the prompts and budgets.")
     ap.add_argument("--max-num-batched-tokens", type=_positive_int,
                     help="Max tokens per scheduler step. Leave unset for vLLM's GPU default (8192 on A100/L4, 16384 on H100).")
+    ap.add_argument("--max-num-seqs", type=_positive_int,
+                    help="Max concurrent sequences per scheduler step. Leave unset for vLLM's GPU default (256 on A100/L4, 1024 on H100); 1024 speeds up dense A100-80GB scoring.")
     ap.add_argument("--gdn-prefill-backend", default="auto", choices=GDN_PREFILL_BACKENDS,
                     help="Gated DeltaNet prefill kernel for Qwen3.5. auto picks flashinfer on H100 and triton on A100/L4; cutedsl is Blackwell-only.")
     ap.add_argument("--no-prefix-caching", action="store_true",
@@ -865,6 +1988,7 @@ def run_tasks(args: argparse.Namespace) -> dict[str, Any]:
         revision=args.revision,
         max_model_len=max_model_len,
         max_num_batched_tokens=args.max_num_batched_tokens,
+        max_num_seqs=args.max_num_seqs,
         gdn_prefill_backend=args.gdn_prefill_backend,
         gpu_memory_utilization=args.gpu_memory_utilization,
         tensor_parallel_size=args.tensor_parallel_size,
