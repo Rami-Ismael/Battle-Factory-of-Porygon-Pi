@@ -237,6 +237,23 @@ pub enum Ability {
     WaterBubble,
     SupremeOverlord,
     MirrorArmor,
+    AsOneGlastrier,
+    AsOneSpectrier,
+    ChillingNeigh,
+    GrimNeigh,
+    Unnerve,
+    IntrepidSword,
+    DauntlessShield,
+    Unburden,
+    Hospitality,
+    Commander,
+    ZeroToHero,
+    TeraShift,
+    TeraShell,
+    PrismArmor,
+    SoulHeart,
+    LiquidVoice,
+    MagicBounce,
 }
 
 impl Ability {
@@ -363,6 +380,23 @@ impl Ability {
             "waterbubble" => Self::WaterBubble,
             "supremeoverlord" => Self::SupremeOverlord,
             "mirrorarmor" => Self::MirrorArmor,
+            "asoneglastrier" => Self::AsOneGlastrier,
+            "asonespectrier" => Self::AsOneSpectrier,
+            "chillingneigh" => Self::ChillingNeigh,
+            "grimneigh" => Self::GrimNeigh,
+            "unnerve" => Self::Unnerve,
+            "intrepidsword" => Self::IntrepidSword,
+            "dauntlessshield" => Self::DauntlessShield,
+            "unburden" => Self::Unburden,
+            "hospitality" => Self::Hospitality,
+            "commander" => Self::Commander,
+            "zerotohero" => Self::ZeroToHero,
+            "terashift" => Self::TeraShift,
+            "terashell" => Self::TeraShell,
+            "prismarmor" => Self::PrismArmor,
+            "soulheart" => Self::SoulHeart,
+            "liquidvoice" => Self::LiquidVoice,
+            "magicbounce" => Self::MagicBounce,
             _ => Self::Other,
         }
     }
@@ -386,6 +420,23 @@ impl Ability {
                     | Self::WaterBubble
                     | Self::SupremeOverlord
                     | Self::MirrorArmor
+                    | Self::AsOneGlastrier
+                    | Self::AsOneSpectrier
+                    | Self::ChillingNeigh
+                    | Self::GrimNeigh
+                    | Self::Unnerve
+                    | Self::IntrepidSword
+                    | Self::DauntlessShield
+                    | Self::Unburden
+                    | Self::Hospitality
+                    | Self::Commander
+                    | Self::ZeroToHero
+                    | Self::TeraShift
+                    | Self::TeraShell
+                    | Self::PrismArmor
+                    | Self::SoulHeart
+                    | Self::LiquidVoice
+                    | Self::MagicBounce
             )
         {
             Self::Other
@@ -445,6 +496,9 @@ pub enum Item {
     ChilanBerry,
     Consumed,
     MegaStone,
+    WideLens,
+    /// Rusted Sword / Rusted Shield: no effect here except that Knock Off gets no power bonus from it.
+    Unremovable,
 }
 
 impl Item {
@@ -499,6 +553,8 @@ impl Item {
             "psychicseed" => Self::TerrainSeed(TERRAIN_PSYCHIC),
             "mistyseed" => Self::TerrainSeed(TERRAIN_MISTY),
             "powerherb" => Self::PowerHerb,
+            "widelens" => Self::WideLens,
+            "rustedsword" | "rustedshield" => Self::Unremovable,
             "silkscarf" => Self::TypeBoost(TYPE_NORMAL),
             "charcoal" | "flameplate" => Self::TypeBoost(TYPE_FIRE),
             "mysticwater" | "splashplate" | "waveincense" | "seaincense" => Self::TypeBoost(TYPE_WATER),
@@ -554,6 +610,8 @@ impl Item {
                     | Self::ThroatSpray
                     | Self::TerrainSeed(_)
                     | Self::PowerHerb
+                    | Self::WideLens
+                    | Self::Unremovable
             )
         {
             Self::Other
@@ -573,6 +631,7 @@ pub const FLAG_SLICING: u16 = 1 << 6;
 pub const FLAG_POWDER: u16 = 1 << 7;
 pub const FLAG_HEAL: u16 = 1 << 8;
 pub const FLAG_BYPASS_SUB: u16 = 1 << 9;
+pub const FLAG_REFLECTABLE: u16 = 1 << 10;
 
 #[derive(Clone, Debug)]
 pub struct SpeciesData {
@@ -618,6 +677,40 @@ pub enum MoveTag {
     SolarBlade,
     ElectroShot,
     MeteorBeam,
+    // Mainline Gen 9 only (see from_id_for_format).
+    HpScaled,
+    SuckerPunch,
+    WeightRatio,
+    SuperEffectiveBoost,
+    HalveHp,
+    LevelDamage,
+    TeraStarstorm,
+    FreezeDry,
+    RainAccurateSunInaccurate,
+    RainAccurate,
+    SnowAccurate,
+    Haze,
+    ClearSmog,
+    IceSpinner,
+    OrderUp,
+    /// Triple Axel and Triple Kick: power rises with each hit, and each hit rolls accuracy.
+    TripleAxel,
+    PopulationBomb,
+    PollenPuff,
+    TeamHeal,
+    Judgment,
+    SpikyShield,
+    BanefulBunker,
+    BurningBulwark,
+    KingsShield,
+    SilkTrap,
+    Obstruct,
+    /// Blood Moon and Gigaton Hammer: not selectable right after being used.
+    CantUseTwice,
+    Howl,
+    PerishSong,
+    HydroSteam,
+    UpperHand,
 }
 
 impl MoveTag {
@@ -637,6 +730,48 @@ impl MoveTag {
             "solarblade" => MoveTag::SolarBlade,
             "electroshot" => MoveTag::ElectroShot,
             "meteorbeam" => MoveTag::MeteorBeam,
+            _ => MoveTag::None,
+        }
+    }
+
+    /// Champions formats keep the tags above only, so their recorded search output cannot move.
+    pub fn from_id_for_format(id: &str, is_champions: bool) -> Self {
+        let tag = Self::from_id(id);
+        if tag != MoveTag::None || is_champions {
+            return tag;
+        }
+        match id {
+            "waterspout" | "eruption" | "dragonenergy" => MoveTag::HpScaled,
+            "suckerpunch" | "thunderclap" => MoveTag::SuckerPunch,
+            "heavyslam" | "heatcrash" => MoveTag::WeightRatio,
+            "electrodrift" | "collisioncourse" => MoveTag::SuperEffectiveBoost,
+            "ruination" | "superfang" | "naturesmadness" => MoveTag::HalveHp,
+            "nightshade" | "seismictoss" => MoveTag::LevelDamage,
+            "terastarstorm" => MoveTag::TeraStarstorm,
+            "freezedry" => MoveTag::FreezeDry,
+            "thunder" | "hurricane" => MoveTag::RainAccurateSunInaccurate,
+            "bleakwindstorm" | "wildboltstorm" | "sandsearstorm" => MoveTag::RainAccurate,
+            "blizzard" => MoveTag::SnowAccurate,
+            "haze" => MoveTag::Haze,
+            "clearsmog" => MoveTag::ClearSmog,
+            "icespinner" => MoveTag::IceSpinner,
+            "orderup" => MoveTag::OrderUp,
+            "tripleaxel" | "triplekick" => MoveTag::TripleAxel,
+            "populationbomb" => MoveTag::PopulationBomb,
+            "pollenpuff" => MoveTag::PollenPuff,
+            "lifedew" | "lunarblessing" | "junglehealing" => MoveTag::TeamHeal,
+            "judgment" => MoveTag::Judgment,
+            "spikyshield" => MoveTag::SpikyShield,
+            "banefulbunker" => MoveTag::BanefulBunker,
+            "burningbulwark" => MoveTag::BurningBulwark,
+            "kingsshield" => MoveTag::KingsShield,
+            "silktrap" => MoveTag::SilkTrap,
+            "obstruct" => MoveTag::Obstruct,
+            "bloodmoon" | "gigatonhammer" => MoveTag::CantUseTwice,
+            "howl" => MoveTag::Howl,
+            "perishsong" => MoveTag::PerishSong,
+            "hydrosteam" => MoveTag::HydroSteam,
+            "upperhand" => MoveTag::UpperHand,
             _ => MoveTag::None,
         }
     }
@@ -794,6 +929,9 @@ pub struct FormatConfig {
     pub max_sleep_turns: u8,
     pub freeze_thaw_pct: u8,
     pub full_para_denom: usize,
+    /// U-turn and the like always bring in the first healthy bench Pokémon. On in Champions formats;
+    /// elsewhere only when the one-turn audit asks for it (RUST_ENGINE_PIVOT_FIRST_BENCH).
+    pub pivot_first_bench: bool,
 }
 
 impl FormatConfig {
@@ -808,6 +946,7 @@ impl FormatConfig {
                 max_sleep_turns: 2,
                 freeze_thaw_pct: 25,
                 full_para_denom: 8,
+                pivot_first_bench: true,
             }
         } else if fid.starts_with("gen9") {
             Self {
@@ -817,6 +956,7 @@ impl FormatConfig {
                 max_sleep_turns: 3,
                 freeze_thaw_pct: 20,
                 full_para_denom: 4,
+                pivot_first_bench: false,
             }
         } else {
             Self {
@@ -826,10 +966,12 @@ impl FormatConfig {
                 max_sleep_turns: 3,
                 freeze_thaw_pct: 20,
                 full_para_denom: 4,
+                pivot_first_bench: false,
             }
         };
         if let Some(r) = raw_rules {
             Self {
+                pivot_first_bench: r.is_champions.unwrap_or(default.is_champions),
                 is_champions: r.is_champions.unwrap_or(default.is_champions),
                 allow_mega: r.allow_mega.unwrap_or(default.allow_mega),
                 allow_tera: r.allow_tera.unwrap_or(default.allow_tera),
@@ -1152,6 +1294,7 @@ impl Dex {
                     "powder" => flags |= FLAG_POWDER,
                     "heal" => flags |= FLAG_HEAL,
                     "bypasssub" => flags |= FLAG_BYPASS_SUB,
+                    "reflectable" => flags |= FLAG_REFLECTABLE,
                     _ => {}
                 }
             }
@@ -1278,7 +1421,7 @@ impl Dex {
             let idx = moves.len() as u16;
             moves.push(MoveData {
                 id: k.clone(),
-                tag: MoveTag::from_id(&k),
+                tag: MoveTag::from_id_for_format(&k, format.is_champions),
                 move_type: parse_type(&rm.move_type),
                 category,
                 base_power: rm.base_power,
@@ -1342,11 +1485,13 @@ impl Dex {
                 || m.side_condition != SC_NONE
                 || (m.volatile == VOL_SUBSTITUTE && m.category == Category::Status)
                 || (m.heal_num > 0 && m.target == TargetKind::SelfTarget)
-                || matches!(m.id.as_str(), "solarbeam" | "solarblade" | "electroshot" | "meteorbeam");
+                || matches!(m.id.as_str(), "solarbeam" | "solarblade" | "electroshot" | "meteorbeam")
+                || matches!(m.tag, MoveTag::Haze | MoveTag::TeamHeal | MoveTag::Howl | MoveTag::PerishSong);
             m.has_dynamic_type = m.is_tera_blast
                 || m.is_ivy_cudgel
                 || m.tag == MoveTag::WeatherBall
-                || m.move_type == TYPE_NORMAL;
+                || m.move_type == TYPE_NORMAL
+                || (!format.is_champions && (m.flags & FLAG_SOUND) != 0); // Liquid Voice
             m.is_stall_move = m.is_protect
                 || m.volatile == VOL_ENDURE
                 || m.is_wide_guard

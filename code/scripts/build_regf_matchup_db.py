@@ -9,8 +9,13 @@ paste completion benchmark from #521) prompts and exemplars, exports the leak-fr
 Tera spreads dataset (excluding all 50 opponent compositions), and populates
 `~/vgc-data/matchup_regf.sqlite` without touching `matchup_regmb.sqlite`.
 
+`--regulation TAG` (repeatable, or `all`) does the same for any regulation in
+`code/data/regulations.json` from its folder of the same pinned commit: it also exports the regulation's
+dex, and writes everything under `~/vgc-data/regulations/TAG/` plus `~/vgc-data/matchup_TAG.sqlite`.
+
 Usage:
-  /tmp/vgc-pilot/.venv/bin/python code/scripts/build_regf_matchup_db.py
+  python3 code/scripts/build_regf_matchup_db.py                     # Regulation F
+  python3 code/scripts/build_regf_matchup_db.py --regulation regg   # Regulation G
 """
 import argparse
 import json
@@ -28,6 +33,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 import matchup_db as M
+import regulations
 from showdown_validator import Validator
 
 REGF_FORMAT = "gen9vgc2024regf"
@@ -35,6 +41,7 @@ META_SET_NAME = "meta50_sample"
 SOURCE_REPO = "cameronangliss/vgc-bench"
 SOURCE_COMMIT = "72057ce14bf28e88dd7250bd26a8bc520a4098d3"
 DEFAULT_POOL = Path.home() / "vgc-data" / "olmo_trace_520" / "reg_f_teams"
+DEFAULT_POOL_ROOT = Path.home() / "vgc-data" / "vgc_bench_teams_72057ce1" / "teams"
 DEFAULT_BENCHMARK = Path.home() / "vgc-data" / "olmo_sweep_521" / "benchmark_521.json"
 DEFAULT_DB = Path.home() / "vgc-data" / "matchup_regf.sqlite"
 DEFAULT_META_JSON = CODE / "data" / "regf-meta50-sample.json"
@@ -128,9 +135,11 @@ def _spread_row(s):
     return row
 
 
-def build_regf_spreads_table(records, excluded_meta_records, runtime=RUNTIME):
-    """EV + non-31 IV + nature + Tera Type spread table for Foul Play Reg F, excluding every
-    opponent composition in `meta50_sample` so a foe's exact spread is never looked up."""
+def build_regf_spreads_table(records, excluded_meta_records, runtime=RUNTIME, format_id=REGF_FORMAT,
+                             label="Gen 9 VGC 2024 Regulation F", set_name=META_SET_NAME):
+    """EV + non-31 IV + nature + Tera Type spread table for Foul Play, excluding every opponent
+    composition in the meta sample so a foe's exact spread is never looked up. In Champions formats
+    `evs` holds Stat Points."""
     excluded_keys = {r["species_key"] for r in excluded_meta_records}
     excluded_ids = sorted(r["id"] for r in excluded_meta_records)
     kept_records = [r for r in records if r["species_key"] not in excluded_keys]
@@ -163,45 +172,52 @@ def build_regf_spreads_table(records, excluded_meta_records, runtime=RUNTIME):
                 rows.append({**row, "count": 1})
     return {
         "_source": (
-            f"{kept} verified Gen 9 VGC 2024 Regulation F EV teams from {SOURCE_REPO}@{SOURCE_COMMIT[:8]}, "
-            f"{len(excluded_ids)} {META_SET_NAME} opponent compositions left out"
+            f"{kept} verified {label} {'Stat Points' if 'champions' in format_id else 'EV'} teams from {SOURCE_REPO}@{SOURCE_COMMIT[:8]}, "
+            f"{len(excluded_ids)} {set_name} opponent compositions left out"
         ),
-        "_format": REGF_FORMAT,
+        "_format": format_id,
         "_excluded": {
-            META_SET_NAME: excluded_ids,
-            "rule": f"pool teams whose six species match any Regulation F {META_SET_NAME} opponent team",
+            set_name: excluded_ids,
+            "rule": f"pool teams whose six species match any {label.replace('Gen 9 VGC 2024 ', '')} {set_name} opponent team",
         },
         **dict(sorted(table.items())),
     }
 
 
-def check_regf_spreads(spreads_path=DEFAULT_SPREADS_JSON, meta_path=DEFAULT_META_JSON):
-    """Verify the Regulation F spreads JSON matches `gen9vgc2024regf` and excludes every
-    opponent in the 50-team Regulation F meta opponent sample (`meta50_sample`)."""
+def check_regf_spreads(spreads_path=DEFAULT_SPREADS_JSON, meta_path=DEFAULT_META_JSON, format_id=REGF_FORMAT,
+                       set_name=META_SET_NAME):
+    """Verify a regulation's spreads JSON (default: Regulation F) matches its format and excludes
+    every opponent in its meta opponent sample."""
     spreads = json.loads(Path(spreads_path).read_text())
-    if spreads.get("_format") != REGF_FORMAT:
-        raise ValueError(f"spreads {spreads_path} has _format={spreads.get('_format')!r}, expected {REGF_FORMAT!r}")
+    if spreads.get("_format") != format_id:
+        raise ValueError(f"spreads {spreads_path} has _format={spreads.get('_format')!r}, expected {format_id!r}")
     meta_path = Path(meta_path)
     if not meta_path.exists():
-        raise FileNotFoundError(f"Regulation F opponent sample JSON not found: {meta_path}")
+        raise FileNotFoundError(f"{format_id} opponent sample JSON not found: {meta_path}")
     meta = json.loads(meta_path.read_text())
     want_ids = {t["id"] for t in meta.get("teams", [])}
-    excluded = set((spreads.get("_excluded") or {}).get(META_SET_NAME) or [])
+    excluded = set((spreads.get("_excluded") or {}).get(set_name) or [])
     missing = sorted(want_ids - excluded)
     if missing:
         raise ValueError(
-            f"spreads {spreads_path} did not exclude {len(missing)} {META_SET_NAME} opponent(s): {missing[:5]}"
+            f"spreads {spreads_path} did not exclude {len(missing)} {set_name} opponent(s): {missing[:5]}"
         )
     return True
 
 
 def _load_pool_records(pool_dir):
-    files = sorted(Path(pool_dir).glob("*.txt"), key=_team_sort_key)
+    files = sorted(Path(pool_dir).rglob("*.txt"), key=_team_sort_key)
     if not files:
-        raise FileNotFoundError(f"no Reg F team pastes found in {pool_dir}")
+        raise FileNotFoundError(f"no team pastes found in {pool_dir}")
     records = []
+    seen = {}
     for f in files:
         raw = f.read_text()
+        if f.stem in seen:  # a pool folder repeats some of its teams under featured/
+            if seen[f.stem] != raw:
+                raise ValueError(f"two different teams in {pool_dir} are both named {f.stem}; team ids must be unique")
+            continue
+        seen[f.stem] = raw
         canon = M.canonical_paste(raw)
         full_key, base_key = M.species_keys(canon)
         slots = M.canonical_slots(canon)
@@ -218,33 +234,34 @@ def _load_pool_records(pool_dir):
     return records
 
 
-def _seed_regf_db(db_path, records, meta_selected, validate=True):
+def _seed_regf_db(db_path, records, meta_selected, validate=True, format_id=REGF_FORMAT, set_name=META_SET_NAME,
+                  source_label="VGC 2024 Reg F", year="2024"):
     db_path = Path(db_path)
     if db_path.name == "matchup_regmb.sqlite":
-        raise ValueError("Refusing to write Regulation F data into matchup_regmb.sqlite")
-    con = M.connect(db_path, format_id=REGF_FORMAT)
+        raise ValueError(f"Refusing to write {format_id} data into matchup_regmb.sqlite")
+    con = M.connect(db_path, format_id=format_id)
     val = Validator() if validate else None
     new_teams = dup_files = 0
     try:
         with con:
-            con.execute("DELETE FROM team_set WHERE set_name IN ('top50', ?)", (META_SET_NAME,))
+            con.execute("DELETE FROM team_set WHERE set_name IN ('top50', ?)", (set_name,))
             id_to_tid = {}
             for r in records:
                 tid, created = M.add_team(
-                    con, r["paste"], f"{SOURCE_REPO}@{SOURCE_COMMIT[:8]}", val, format_id=REGF_FORMAT
+                    con, r["paste"], f"{SOURCE_REPO}@{SOURCE_COMMIT[:8]}", val, format_id=format_id
                 )
                 new_teams += int(created)
                 dup_files += int(not created)
                 id_to_tid[r["id"]] = tid
                 con.execute(
                     "INSERT OR REPLACE INTO team_source VALUES (?,?,?,?,?,?,?)",
-                    ("vgc-bench", r["id"], tid, r["path"], "VGC 2024 Reg F", None, "2024"),
+                    ("vgc-bench", r["id"], tid, r["path"], source_label, None, year),
                 )
             for r in meta_selected:
                 con.execute(
                     "INSERT INTO team_set VALUES (?, ?, 1) "
                     "ON CONFLICT (set_name, team_id) DO UPDATE SET weight = weight + 1",
-                    (META_SET_NAME, id_to_tid[r["id"]]),
+                    (set_name, id_to_tid[r["id"]]),
                 )
         invalid = con.execute("SELECT COUNT(*) FROM team WHERE legal=0").fetchone()[0]
         db_stats = M.stats(con)
@@ -323,8 +340,45 @@ def build_all(
     }
 
 
+def build_regulation(tag, pool_root=DEFAULT_POOL_ROOT, seed=SEED, validate=True):
+    """Dex, opponent sample, spreads and matchup database for one regulation of `code/data/regulations.json`."""
+    entry = regulations.load()[tag]
+    reg = regulations.by_format(entry["format"])
+    fmt, set_name = reg["format"], reg["set_name"]
+    reg["dex"].parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["node", str(HERE / "export_regulation_dex.cjs"), "--format", fmt, "--out", str(reg["dex"])],
+                   env={**os.environ, "SHOWDOWN_RUNTIME": str(RUNTIME)}, check=True, capture_output=True, text=True)
+    records = _load_pool_records(Path(pool_root) / reg["pool"])
+    selected = select_regf_meta_opponents(records, set(), n=reg["meta_size"], seed=seed)
+    reg["meta"].write_text(json.dumps({
+        "format": fmt, "set_name": set_name, "source_repo": SOURCE_REPO, "source_commit": SOURCE_COMMIT,
+        "pool_team_count": len(records), "meta_team_count": len(selected), "seed": seed,
+        "selection_rule": f"Uniform deterministic sample without replacement over unique 6-species compositions in "
+                          f"vgc-bench@{SOURCE_COMMIT[:8]} teams/{reg['pool']} (unranked and unweighted)",
+        "teams": [{k: r[k] for k in ("id", "canon_hash", "species_key", "species")} for r in selected],
+    }, indent=2) + "\n")
+    table = build_regf_spreads_table(records, selected, format_id=fmt, label=reg["name"], set_name=set_name)
+    reg["spreads"].write_text(json.dumps(table, indent=0) + "\n")
+    new, dup, invalid, _ = _seed_regf_db(reg["db"], records, selected, validate=validate, format_id=fmt,
+                                         set_name=set_name, source_label=reg["name"], year=reg["year"])
+    con = M.connect(reg["db"], format_id=fmt)
+    sampled_illegal = con.execute("SELECT COUNT(*) FROM team JOIN team_set USING (team_id) WHERE set_name = ? "
+                                  "AND legal = 0", (set_name,)).fetchone()[0]
+    con.close()
+    if sampled_illegal:
+        raise ValueError(f"{reg['name']}: {sampled_illegal} sampled opponent(s) are illegal in {fmt}")
+    foe_species = {_norm(s) for r in selected for s in r["species"]}
+    return {"regulation": reg["name"], "format": fmt, "db": str(reg["db"]), "pool_files": len(records),
+            "new_teams": new, "duplicate_files": dup, "illegal_teams": invalid, "set_name": set_name, "meta_opponents": len(selected),
+            "spread_species": len(table) - 3, "opponent_species": len(foe_species),
+            "opponent_species_without_spreads": len(foe_species - set(table))}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--regulation", action="append", choices=[*regulations.load(), "all"],
+                    help="build this regulation of code/data/regulations.json instead of Regulation F (repeatable)")
+    ap.add_argument("--pool-root", type=Path, default=DEFAULT_POOL_ROOT, help="vgc-bench teams/ folder, for --regulation")
     ap.add_argument("--pool", type=Path, default=DEFAULT_POOL)
     ap.add_argument("--db", type=Path, default=DEFAULT_DB)
     ap.add_argument("--meta-out", type=Path, default=DEFAULT_META_JSON)
@@ -334,6 +388,11 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=SEED)
     ap.add_argument("--no-validate", action="store_true")
     args = ap.parse_args(argv)
+    if args.regulation:
+        tags = list(regulations.load()) if "all" in args.regulation else args.regulation
+        for tag in tags:
+            print(json.dumps(build_regulation(tag, args.pool_root, seed=args.seed, validate=not args.no_validate)), flush=True)
+        return
     summary = build_all(
         pool_dir=args.pool,
         db_path=args.db,

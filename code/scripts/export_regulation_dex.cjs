@@ -123,7 +123,7 @@ function exportDex(formatId) {
       weather: mv.weather || '',
       terrain: mv.terrain || '',
       boosts: cleanBoosts(mv.boosts),
-      selfBoost: cleanBoosts((mv.self && mv.self.boosts) || mv.selfBoost),
+      selfBoost: cleanBoosts((mv.self && mv.self.boosts) || (mv.selfBoost && mv.selfBoost.boosts)),
       selfSwitch: !!mv.selfSwitch,
       secondary,
       drain: Array.isArray(mv.drain) ? mv.drain : null,

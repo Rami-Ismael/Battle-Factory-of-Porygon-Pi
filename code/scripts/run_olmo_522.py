@@ -549,8 +549,6 @@ def run_battle_command(args: argparse.Namespace) -> None:
             format_id=fmt,
             workers=args.workers,
             concurrency=1,
-            iterations=30000,
-            samples=1,
             evidence_root=out_dir / "evidence" / fmt,
         )
         pf = runner.preflight()

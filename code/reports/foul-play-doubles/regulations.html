@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Foul Play&#x27;s fast setting (10,000 iterations) against its 30,000-iteration setting, by regulation</title>
+<style>
+:root{--bg:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--ink:#f2f1ee;--ink2:#a9a8a2;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px}
+h1{font-size:20px;line-height:1.25;margin:0}
+h1,.sub,.note{white-space:pre-line}
+.sub,.note{color:var(--ink2);margin:4px 0 12px}
+.note{font-size:12.5px;margin-top:10px}
+#chart{width:100%;height:440px}
+</style>
+</head>
+<body>
+<main>
+<h1>Foul Play&#x27;s fast setting (10,000 iterations) against its 30,000-iteration setting, by regulation</h1>
+<p class="sub">Left of the dashed 50% line, the fast setting loses more than it wins.</p>
+<div id="chart"></div>
+<p class="note">Dots are averages and lines are 95% ranges.
+Fast setting: 10,000 search iterations a turn, Team Preview picks the two leads first, new positions store their moves only when revisited, and a search stops once no other move can overtake the leader.
+30,000-iteration setting: all 90 Team Preview choices searched at once, and neither of the other two shortcuts.
+Left: battles between the two, with the 30,000-iteration setting also allowed to stop early. 1,000 battles on M-B, 500 on each other regulation, each team pair played from both sides.
+Right: average seconds a battle under the 30,000-iteration setting divided by the fast setting&#x27;s, over 200 battles each. Both ran on the same optimized engine.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<script>
+const revive = o => typeof o === "string" && o.startsWith("js:") ? (0, eval)("(" + o.slice(3) + ")")
+  : Array.isArray(o) ? o.map(revive) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, revive(v)])) : o;
+const option = revive({"tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "confine": true, "formatter": "js:p => ([\"<b>Regulation A<\/b><br>Fast setting wins 44.6% (40.7% to 48.5%) of 500 battles<br>0.21 s a battle; 30,000-iteration setting 0.62 s: 2.9× faster (2.6 to 3.2)\", \"<b>Regulation B<\/b><br>Fast setting wins 41.6% (37.9% to 45.3%) of 500 battles<br>0.20 s a battle; 30,000-iteration setting 0.67 s: 3.3× faster (3.2 to 3.5)\", \"<b>Regulation C<\/b><br>Fast setting wins 45.6% (41.8% to 49.4%) of 500 battles<br>0.18 s a battle; 30,000-iteration setting 0.59 s: 3.3× faster (3.1 to 3.5)\", \"<b>Regulation D<\/b><br>Fast setting wins 43.8% (39.8% to 47.8%) of 500 battles<br>0.15 s a battle; 30,000-iteration setting 0.50 s: 3.4× faster (3.3 to 3.6)\", \"<b>Regulation E<\/b><br>Fast setting wins 49.2% (45.1% to 53.3%) of 500 battles<br>0.15 s a battle; 30,000-iteration setting 0.54 s: 3.5× faster (3.3 to 3.6)\", \"<b>Regulation F<\/b><br>Fast setting wins 43.0% (39.1% to 46.9%) of 500 battles<br>0.17 s a battle; 30,000-iteration setting 0.58 s: 3.4× faster (3.2 to 3.6)\", \"<b>Regulation G<\/b><br>Fast setting wins 42.2% (37.9% to 46.5%) of 500 battles<br>0.17 s a battle; 30,000-iteration setting 0.59 s: 3.5× faster (3.3 to 3.7)\", \"<b>Regulation H<\/b><br>Fast setting wins 43.6% (39.6% to 47.6%) of 500 battles<br>0.17 s a battle; 30,000-iteration setting 0.58 s: 3.5× faster (3.3 to 3.6)\", \"<b>Regulation I<\/b><br>Fast setting wins 42.4% (38.7% to 46.1%) of 500 battles<br>0.16 s a battle; 30,000-iteration setting 0.56 s: 3.5× faster (3.2 to 3.8)\", \"<b>Regulation J<\/b><br>Fast setting wins 38.8% (34.8% to 42.8%) of 500 battles<br>0.16 s a battle; 30,000-iteration setting 0.56 s: 3.5× faster (3.3 to 3.6)\", \"<b>Regulation M-A<\/b><br>Fast setting wins 42.6% (38.9% to 46.3%) of 500 battles<br>0.16 s a battle; 30,000-iteration setting 0.51 s: 3.3× faster (3.1 to 3.5)\", \"<b>Regulation M-B<\/b><br>Fast setting wins 41.9% (39.0% to 44.8%) of 1,000 battles<br>0.15 s a battle; 30,000-iteration setting 0.48 s: 3.3× faster (3.1 to 3.4)\"])[p[0].dataIndex]"}, "axisPointer": {"link": [{"yAxisIndex": "all"}]}, "title": [{"top": 0, "textStyle": {"fontSize": 13, "color": "#0b0b0b"}, "text": "Battles won by the fast setting", "left": "9%"}, {"top": 0, "textStyle": {"fontSize": 13, "color": "#0b0b0b"}, "text": "Times slower at 30,000 iterations", "left": "65%"}], "grid": [{"left": "9%", "width": "50%", "top": 30, "bottom": 28}, {"left": "65%", "width": "30%", "top": 30, "bottom": 28}], "xAxis": [{"type": "value", "splitLine": {"lineStyle": {"color": "#8a8984", "opacity": 0.22}}, "gridIndex": 0, "min": 30, "max": 60, "interval": 10, "axisLabel": {"color": "#52514e", "fontSize": 12, "formatter": "{value}%"}}, {"type": "value", "splitLine": {"lineStyle": {"color": "#8a8984", "opacity": 0.22}}, "gridIndex": 1, "min": 1, "max": 4, "interval": 1, "axisLabel": {"color": "#52514e", "fontSize": 12, "formatter": "{value}×"}}], "yAxis": [{"type": "category", "data": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "M-A", "M-B"], "inverse": true, "axisLine": {"show": false}, "axisTick": {"show": false}, "gridIndex": 0, "axisLabel": {"color": "#52514e", "fontSize": 13}}, {"type": "category", "data": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "M-A", "M-B"], "inverse": true, "axisLine": {"show": false}, "axisTick": {"show": false}, "gridIndex": 1, "axisLabel": {"show": false}}], "series": [{"type": "custom", "name": "95% range", "xAxisIndex": 0, "yAxisIndex": 0, "encode": {"x": [0, 1], "y": 2}, "renderItem": "js:(p,a)=>{const s=a.coord([a.value(0),a.value(2)]),e=a.coord([a.value(1),a.value(2)]);return {type:'line',shape:{x1:s[0],y1:s[1],x2:e[0],y2:e[1]},style:{stroke:'#257de0',lineWidth:3,opacity:.55,lineCap:'round'}}}", "data": [[40.7, 48.5, 0], [37.9, 45.3, 1], [41.8, 49.4, 2], [39.8, 47.8, 3], [45.1, 53.3, 4], [39.1, 46.9, 5], [37.9, 46.5, 6], [39.6, 47.6, 7], [38.7, 46.1, 8], [34.8, 42.8, 9], [38.9, 46.3, 10], [39.0, 44.8, 11]]}, {"type": "scatter", "name": "Share of battles won", "xAxisIndex": 0, "yAxisIndex": 0, "symbolSize": 10, "itemStyle": {"color": "#257de0"}, "data": [[44.6, 0], [41.6, 1], [45.6, 2], [43.8, 3], [49.2, 4], [43.0, 5], [42.2, 6], [43.6, 7], [42.4, 8], [38.8, 9], [42.6, 10], [41.9, 11]], "markLine": {"silent": true, "symbol": "none", "lineStyle": {"color": "#52514e", "type": "dashed", "width": 1}, "data": [{"xAxis": 50}], "label": {"show": false}}}, {"type": "custom", "name": "95% range", "xAxisIndex": 1, "yAxisIndex": 1, "encode": {"x": [0, 1], "y": 2}, "renderItem": "js:(p,a)=>{const s=a.coord([a.value(0),a.value(2)]),e=a.coord([a.value(1),a.value(2)]);return {type:'line',shape:{x1:s[0],y1:s[1],x2:e[0],y2:e[1]},style:{stroke:'#257de0',lineWidth:3,opacity:.55,lineCap:'round'}}}", "data": [[2.6, 3.24, 0], [3.17, 3.54, 1], [3.1, 3.53, 2], [3.3, 3.58, 3], [3.29, 3.64, 4], [3.25, 3.59, 5], [3.26, 3.69, 6], [3.33, 3.61, 7], [3.19, 3.81, 8], [3.28, 3.65, 9], [3.08, 3.49, 10], [3.1, 3.42, 11]]}, {"type": "scatter", "name": "Times faster", "xAxisIndex": 1, "yAxisIndex": 1, "symbolSize": 10, "itemStyle": {"color": "#257de0"}, "data": [[2.91, 0], [3.35, 1], [3.3, 2], [3.44, 3], [3.47, 4], [3.42, 5], [3.46, 6], [3.47, 7], [3.48, 8], [3.46, 9], [3.28, 10], [3.26, 11]], "markLine": {"silent": true, "symbol": "none", "lineStyle": {"color": "#52514e", "type": "dashed", "width": 1}, "data": [{"xAxis": 1}], "label": {"show": false}}}]}), darkMap = {"#0b0b0b": "#f2f1ee", "#1f1f1e": "#f2f1ee", "#52514e": "#c3c2b7", "#5f5e5a": "#c3c2b7", "#6f6e69": "#a9a8a2", "#fff": "#161615", "#ffffff": "#161615", "#257de0": "#338ced"};
+const swap = o => typeof o === "string" ? (darkMap[o.toLowerCase()] || o) : Array.isArray(o) ? o.map(swap)
+  : o && typeof o === "object" && typeof o !== "function" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, swap(v)])) : o;
+const el = document.getElementById("chart"), dark = matchMedia("(prefers-color-scheme: dark)");
+let chart;
+function draw() {
+  if (chart) chart.dispose();
+  chart = echarts.init(el, dark.matches ? "dark" : null, {renderer: "svg"});
+  chart.setOption({backgroundColor: "transparent", ...(dark.matches ? swap(option) : option)});
+}
+dark.addEventListener("change", draw);
+addEventListener("resize", () => chart.resize());
+draw();
+</script>
+</body>
+</html>

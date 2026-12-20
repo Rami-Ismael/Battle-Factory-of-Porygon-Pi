@@ -23,6 +23,16 @@ pub const V_PROTO_SPA: u32 = 1 << 19;
 pub const V_PROTO_SPD: u32 = 1 << 20;
 pub const V_PROTO_SPE: u32 = 1 << 21;
 pub const V_PROTO_BOOSTER: u32 = 1 << 22;
+/// Tatsugiri inside Dondozo's mouth (Commander): it cannot act, switch or be hit while Dondozo is up.
+pub const V_COMMANDING: u32 = 1 << 23;
+/// Set during a turn on a Pokémon whose attacking move has not resolved yet (Sucker Punch, Thunderclap).
+pub const V_WILL_ATTACK: u32 = 1 << 24;
+/// Charging a two-turn move: next turn it can only release `locked_move_idx` at `charge_target`.
+pub const V_CHARGING: u32 = 1 << 25;
+/// Set during a turn on a Pokémon whose damaging priority move has not resolved yet (Upper Hand).
+pub const V_WILL_PRIORITY: u32 = 1 << 26;
+/// Active Unburden volatile: added when the holder loses/consumes its item and cleared on switch-out.
+pub const V_UNBURDEN: u32 = 1 << 27;
 pub const V_PROTO_MASK: u32 =
     V_PROTO_ATK | V_PROTO_DEF | V_PROTO_SPA | V_PROTO_SPD | V_PROTO_SPE | V_PROTO_BOOSTER;
 
@@ -77,6 +87,7 @@ pub struct Mon {
     pub max_hp: u16,
     pub hp: u16,
     pub stats: [u16; 6],  // 0:hp, 1:atk, 2:def, 3:spa, 4:spd, 5:spe
+    pub nature: [u8; 2],  // index in `stats` of the raised and the lowered stat; 0 = neutral or unknown
     pub boosts: [i8; 6],  // 0:atk, 1:def, 2:spa, 3:spd, 4:spe, 5:acc
     pub types: [u8; 2],
     pub base_types: [u8; 2],
@@ -99,6 +110,7 @@ pub struct Mon {
     pub active_move_actions: u8,
     pub last_move_idx: i8, // 0..3 or -1
     pub locked_move_idx: i8,
+    pub charge_target: i8, // target of the move being charged (V_CHARGING)
     pub taunt_turns: u8,
     pub encore_turns: u8,
     pub confuse_turns: u8,
@@ -117,6 +129,7 @@ impl Default for Mon {
             max_hp: 100,
             hp: 100,
             stats: [100; 6],
+            nature: [0; 2],
             boosts: [0; 6],
             types: [0, TYPE_NONE],
             base_types: [0, TYPE_NONE],
@@ -139,6 +152,7 @@ impl Default for Mon {
             active_move_actions: 0,
             last_move_idx: -1,
             locked_move_idx: -1,
+            charge_target: 0,
             taunt_turns: 0,
             encore_turns: 0,
             confuse_turns: 0,
@@ -173,6 +187,14 @@ impl Mon {
             return true;
         }
         !self.has_type(TYPE_FLYING) && self.ability != Ability::Levitate
+    }
+
+    #[inline]
+    pub fn consume_item(&mut self) {
+        self.item = Item::Consumed;
+        if self.ability == Ability::Unburden {
+            self.volatiles |= V_UNBURDEN;
+        }
     }
 
     #[inline]
@@ -304,6 +326,15 @@ impl BattleState {
         } else {
             Some(0.5)
         }
+    }
+
+    /// Is this side's slot a commanding Tatsugiri whose Dondozo is still up?
+    #[inline]
+    pub fn is_commanding(&self, side: usize, slot: usize) -> bool {
+        let sd = &self.sides[side];
+        let (i, ally) = (sd.active[slot], sd.active[1 - slot]);
+        i >= 0 && (sd.mons[i as usize].volatiles & V_COMMANDING) != 0
+            && ally >= 0 && sd.mons[ally as usize].alive()
     }
 
     #[inline]
