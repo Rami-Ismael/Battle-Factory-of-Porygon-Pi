@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Storyboard: OLMo 3 7B learned to write Pokémon teams, then partly forgot</title>
+<script>
+  (function () {
+    var t = new URLSearchParams(location.search).get("theme");
+    if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<style>
+  :root {
+    --paper: #0f172a; --surface: #1e293b; --surface-2: #172033; --ink: #f1f5f9; --ink-2: #cbd5e1; --muted: #94a3b8;
+    --rule: #334155; --rule-strong: #475569; --accent: #fbbf24; --o3: #2dd4bf; --invert-tint: rgba(45, 212, 191, 0.10);
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --paper: #ffffff; --surface: #f8fafc; --surface-2: #f1f5f9; --ink: #0f172a; --ink-2: #334155; --muted: #526176;
+      --rule: #e2e8f0; --rule-strong: #cbd5e1; --accent: #b45309; --o3: #0f766e; --invert-tint: rgba(15, 118, 110, 0.08); color-scheme: light;
+    }
+  }
+  :root[data-theme="light"] {
+    --paper: #ffffff; --surface: #f8fafc; --surface-2: #f1f5f9; --ink: #0f172a; --ink-2: #334155; --muted: #526176;
+    --rule: #e2e8f0; --rule-strong: #cbd5e1; --accent: #b45309; --o3: #0f766e; --invert-tint: rgba(15, 118, 110, 0.08); color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 400 14px/1.45 var(--sans); -webkit-font-smoothing: antialiased; }
+  #board { width: 920px; padding: 22px 24px 18px; background: var(--paper); }
+  .kicker { margin: 0; font-size: 11.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--o3); }
+  h1 { margin: 6px 0 0; font-size: 23px; line-height: 1.2; letter-spacing: -0.015em; font-weight: 700; max-width: 52ch; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 12px 0 0; font-size: 12px; color: var(--ink-2); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 14px; height: 4px; border-radius: 2px; display: inline-block; }
+  .legend .key { color: var(--muted); }
+  .pnl { background: var(--surface-2); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px 4px; }
+  .pnl h2 { margin: 0 2px; font-size: 14px; line-height: 1.3; font-weight: 650; }
+  .pnl h2 .n { color: var(--muted); margin-right: 5px; }
+  .pnl .s { margin: 2px 2px 0; font-size: 12px; color: var(--muted); }
+  .top { margin-top: 12px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+  #c-traj { height: 318px; } #c-gap { height: 262px; } #c-slope { height: 206px; }
+  .verdict { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 4px 0 8px; }
+  .vd { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 10px; border-left: 3px solid var(--c); }
+  .vd .l { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .vd .b { font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .vd .m { font-size: 11.5px; color: var(--ink-2); }
+  .s2g { display: grid; grid-template-columns: auto auto; gap: 1px 10px; margin-top: 3px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .s2g b { text-align: right; color: var(--ink); }
+  .foot { margin: 10px 2px 0; font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; }
+  .foot code { font-family: var(--mono); font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="board">
+  <p class="kicker" id="kicker"></p>
+  <h1>OLMo 3 7B learned to write Pokémon teams, then partly forgot</h1>
+  <div class="legend" id="legend"></div>
+  <div class="pnl top">
+    <h2><span class="n">1</span><span id="t1"></span></h2>
+    <p class="s" id="s1"></p>
+    <div id="c-traj"></div>
+  </div>
+  <div class="row">
+    <div class="pnl">
+      <h2><span class="n">2</span><span id="t2"></span></h2>
+      <p class="s">Regulation F EV minus Regulation M-B control, bits per byte. Below zero: Reg F EV is easier.</p>
+      <div id="c-gap"></div>
+    </div>
+    <div class="pnl">
+      <h2><span class="n">3</span><span id="t3"></span></h2>
+      <p class="s">Regulation F EV bits per byte, Stage 1 end → final <code>main</code>, 95% intervals.</p>
+      <div id="c-slope"></div>
+      <div class="verdict" id="verdict"></div>
+    </div>
+  </div>
+  <div class="foot"><span id="foot-l"></span><span id="foot-r"></span></div>
+</div>
+<script>window.PROBE_DATA = /*DATA*/null;</script>
+<script>
+/*FIGURE_JS*/
+</script>
+<script>
+(() => {
+  const {D, MODEL, ORDER, CK, S2} = FIG;
+  const $ = id => document.getElementById(id);
+  const k = FIG.colors();
+  const v = (i, c = "regf_ev") => CK[i].c[c].bpb;
+  const peak = CK[D.p2.peak], o3f = CK[D.p2.o3], o2f = CK[D.p2.o2], o32 = CK[D.p2.o2_32];
+  const low = D.inverted.map(i => CK[i]).reduce((a, b) => (b.gap_mb < a.gap_mb ? b : a));
+  $("kicker").textContent = `Probe 1A · issue #524 · ${CK.length} snapshots · 3 × ${D.source.n_pastes} Showdown pastes · lower is better`;
+  $("legend").innerHTML = D.models.map(m => `<span><i style="background:${k.model[m.id]}"></i>${m.name} (${m.cutoff})</span>`).join("") +
+    `<span class="key">● Stage 1 · ◆ mid-anneal · ■ final · dashed = Stage 2 · ribbons = 95% bootstrap CI</span>`;
+  $("t1").textContent = `OLMo 3 7B reaches ${FIG.f3(v(peak.i))} bits per byte by the end of Stage 1, below OLMo 2 32B's final ${FIG.f3(v(o32.i))}`;
+  $("s1").textContent = `Regulation F EV pastes over cumulative training tokens, post-warmup window. Stage 2 then lifts OLMo 3 7B to ${FIG.f3(v(o3f.i))}.`;
+  $("t2").textContent = `Only OLMo 3 7B's late Stage 1 dips below zero (${FIG.signed(low.gap_mb)} at ${FIG.fmtTokens(low.tokens)})`;
+  $("t3").textContent = `Stage 2 annealing costs OLMo 3 7B ${FIG.signed(S2.olmo3_7b.delta.regf_ev)}`;
+  $("verdict").innerHTML =
+    `<div class="vd" style="--c:${k.model.olmo3_7b}"><div class="l">P2 · final 7B models</div><div class="b">${FIG.f3(v(o3f.i))} vs ${FIG.f3(v(o2f.i))}</div><div class="m">OLMo 3 7B beats OLMo 2 7B by ${FIG.f3(-D.p2.delta)} BPB</div></div>` +
+    `<div class="vd" style="--c:${k.accent}"><div class="l">Stage 2 change, Reg F EV</div><div class="s2g">${ORDER.filter(m => S2[m].delta).map(m => `<span style="color:${k.model[m]}">${MODEL[m].name}</span><b>${FIG.signed(S2[m].delta.regf_ev)}</b>`).join("")}</div></div>`;
+  $("foot-l").innerHTML = `Source: <code>${D.source.sweep}</code>`;
+  $("foot-r").textContent = "Bits per byte = summed −log₂ p over UTF-8 bytes";
+
+  const opt = {renderer: "svg"};
+  const traj = echarts.init($("c-traj"), null, opt);
+  traj.setOption(FIG.trajectory({corpus: "regf_ev", metric: "bpb", xaxis: "tokens", zoom: "detail", ci: true, reveal: CK.length,
+                                 colors: k, static: true, storyboard: true, legend: false,
+                                 grid: {left: 56, right: 110, top: 14, bottom: 40}}));
+  const gap = echarts.init($("c-gap"), null, opt);
+  gap.setOption(FIG.gap({gap: "mb", xaxis: "tokens", zoom: "detail", reveal: CK.length, colors: k, static: true, legend: false, compact: true,
+                         noYName: true, grid: {left: 46, right: 14, top: 12, bottom: 40}}));
+  const slope = echarts.init($("c-slope"), null, opt);
+  slope.setOption(FIG.slope({corpus: "regf_ev", metric: "bpb", colors: k, static: true, legend: false, compact: true, noYName: true,
+                             grid: {left: 42, right: 120, top: 12, bottom: 26}}));
+})();
+</script>
+</body>
+</html>

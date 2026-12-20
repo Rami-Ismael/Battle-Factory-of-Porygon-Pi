@@ -1,0 +1,204 @@
+{
+  "task_id": "gen9vgc2024regf__00_v5__F385",
+  "team_id": "F385",
+  "format": "gen9vgc2024regf",
+  "model_id": "olmo3_7b",
+  "model_name": "OLMo 3 7B",
+  "source_completions": "judged_completions.jsonl (olmo_sweep_521)",
+  "source_sweep": "artifacts/olmo-checkpoint-sweep-521/sweep_summary.json",
+  "visible_pokemon": [
+    {
+      "species": "Metagross",
+      "item": "Assault Vest",
+      "ability": "Clear Body",
+      "tera": "Water",
+      "evs": "252 HP / 252 Atk / 4 Spe",
+      "nature": "Adamant Nature",
+      "moves": [
+        "Heavy Slam",
+        "Psychic Fangs",
+        "Bullet Punch",
+        "Earthquake"
+      ],
+      "text": "Metagross @ Assault Vest\nAbility: Clear Body\nLevel: 50\nTera Type: Water\nEVs: 252 HP / 252 Atk / 4 Spe\nAdamant Nature\n- Heavy Slam\n- Psychic Fangs\n- Bullet Punch\n- Earthquake"
+    },
+    {
+      "species": "Chien-Pao",
+      "item": "Focus Sash",
+      "ability": "Sword of Ruin",
+      "tera": "Ghost",
+      "evs": "252 Atk / 4 Def / 252 Spe",
+      "nature": "Adamant Nature",
+      "moves": [
+        "Ice Spinner",
+        "Sucker Punch",
+        "Sacred Sword",
+        "Protect"
+      ],
+      "text": "Chien-Pao @ Focus Sash\nAbility: Sword of Ruin\nLevel: 50\nTera Type: Ghost\nEVs: 252 Atk / 4 Def / 252 Spe\nAdamant Nature\n- Ice Spinner\n- Sucker Punch\n- Sacred Sword\n- Protect"
+    },
+    {
+      "species": "Dragonite",
+      "item": "Choice Band",
+      "ability": "Inner Focus",
+      "tera": "Normal",
+      "evs": "172 HP / 252 Atk / 84 Spe",
+      "nature": "Adamant Nature",
+      "moves": [
+        "Extreme Speed",
+        "Aerial Ace",
+        "Stomping Tantrum",
+        "Outrage"
+      ],
+      "text": "Dragonite @ Choice Band\nAbility: Inner Focus\nLevel: 50\nTera Type: Normal\nEVs: 172 HP / 252 Atk / 84 Spe\nAdamant Nature\n- Extreme Speed\n- Aerial Ace\n- Stomping Tantrum\n- Outrage"
+    },
+    {
+      "species": "Flutter Mane",
+      "item": "Fairy Feather",
+      "ability": "Protosynthesis",
+      "tera": "Fairy",
+      "evs": "76 HP / 100 Def / 164 SpA / 4 SpD / 164 Spe",
+      "nature": "Timid Nature",
+      "moves": [
+        "Moonblast",
+        "Dazzling Gleam",
+        "Trick Room",
+        "Protect"
+      ],
+      "text": "Flutter Mane @ Fairy Feather\nAbility: Protosynthesis\nLevel: 50\nTera Type: Fairy\nEVs: 76 HP / 100 Def / 164 SpA / 4 SpD / 164 Spe\nTimid Nature\nIVs: 0 Atk\n- Moonblast\n- Dazzling Gleam\n- Trick Room\n- Protect"
+    },
+    {
+      "species": "Amoonguss",
+      "item": "Rocky Helmet",
+      "ability": "Regenerator",
+      "tera": "Water",
+      "evs": "244 HP / 156 Def / 108 SpD",
+      "nature": "Relaxed Nature",
+      "moves": [
+        "Spore",
+        "Rage Powder",
+        "Pollen Puff",
+        "Protect"
+      ],
+      "text": "Amoonguss @ Rocky Helmet\nAbility: Regenerator\nLevel: 50\nTera Type: Water\nEVs: 244 HP / 156 Def / 108 SpD\nRelaxed Nature\nIVs: 0 Atk / 0 Spe\n- Spore\n- Rage Powder\n- Pollen Puff\n- Protect"
+    }
+  ],
+  "steps": [
+    {
+      "key": "olmo3_7b__stage1-step0",
+      "revision": "stage1-step0",
+      "tokens_b": 0.0,
+      "short_tok": "0B",
+      "label": "Step 0 · random weights",
+      "bpb": 6.918592286599,
+      "ppl": 283775.84352159547,
+      "legal_rate": 0.0,
+      "legal_n": 0,
+      "total_n": 40,
+      "legal": false,
+      "reads_as_team": false,
+      "showdown_errors": [],
+      "display_text": "],&omal pose'],\r\n wiki Mandela vending dados.getLongitude],&],&],&],&],&],&],&cliponential exitedcliponential exitedcli IMAGE],&duino IMAGE],& hotel Merc\"><?= wiki Mandela exitedcli IMAGE],& vending dados.getLongitude ma..."
+    },
+    {
+      "key": "olmo3_7b__stage1-step12000",
+      "revision": "stage1-step12000",
+      "tokens_b": 50.0,
+      "short_tok": "50B",
+      "label": "50B tokens",
+      "bpb": 0.9221938819030996,
+      "ppl": 5.3313683911366905,
+      "legal_rate": 0.075,
+      "legal_n": 3,
+      "total_n": 40,
+      "legal": false,
+      "reads_as_team": false,
+      "showdown_errors": [],
+      "display_text": "### Team 4 (6 Pokémon)\nRhydon @ Life Orb\nAbility: Levitate\nLevel: 50\nTera Type: Ghost\nEVs: 252 HP / 252 Atk / 4 Def / 4 SpD / 4 Spe\nModest Nature\nIVs: 0 Atk\n- Earth Power\n- Protect\n- Protect"
+    },
+    {
+      "key": "olmo3_7b__stage1-step119000",
+      "revision": "stage1-step119000",
+      "tokens_b": 500.0,
+      "short_tok": "500B",
+      "label": "500B tokens",
+      "bpb": 0.7411554649418693,
+      "ppl": 3.838406713523037,
+      "legal_rate": 0.0,
+      "legal_n": 0,
+      "total_n": 40,
+      "legal": false,
+      "reads_as_team": false,
+      "showdown_errors": [],
+      "display_text": "### Team 4 (6 Pokémon)\nGlaceon @ Choice Scarf\nAbility: Super Luck\nLevel: 50\nTera Type: Ice\nEVs: 252 HP / 4 Def / 252 SpA / 4 SpD / 252 Spe\nTimid Nature\nIVs: 0 Atk\n- Ice Beam\n- Thunderbolt\n- Thunder\n- Protect"
+    },
+    {
+      "key": "olmo3_7b__stage1-step238000",
+      "revision": "stage1-step238000",
+      "tokens_b": 1000.0,
+      "short_tok": "1,000B",
+      "label": "1,000B tokens",
+      "bpb": 0.7238164859814713,
+      "ppl": 3.7195042230973048,
+      "legal_rate": 0.075,
+      "legal_n": 3,
+      "total_n": 40,
+      "legal": false,
+      "reads_as_team": false,
+      "showdown_errors": [],
+      "display_text": "### Team 4 (6 Pokémon)\nGyarados @ Leftovers\nAbility: Intimidate\nLevel: 50\nTera Type: Water\nEVs: 252 HP / 4 Def / 252 Spe\nModest Nature\nIVs: 0 Atk\n- Dragon Dance\n- Dragon Claw\n- Earthquake\n- Protect"
+    },
+    {
+      "key": "olmo3_7b__stage1-step715000",
+      "revision": "stage1-step715000",
+      "tokens_b": 3000.0,
+      "short_tok": "3,000B",
+      "label": "3,000B tokens",
+      "bpb": 0.692279935939387,
+      "ppl": 3.512603486465716,
+      "legal_rate": 0.375,
+      "legal_n": 15,
+      "total_n": 40,
+      "legal": false,
+      "reads_as_team": true,
+      "showdown_errors": [
+        "You are limited to 1 of each item by Item Clause."
+      ],
+      "display_text": "Rillaboom @ Assault Vest\nAbility: Grassy Surge\nLevel: 50\nTera Type: Fire\nEVs: 252 HP / 116 Atk / 12 Def / 124 SpD / 4 Spe\nAdamant Nature\n- Wood Hammer\n- Grassy Glide\n- U-turn\n- Fake Out"
+    },
+    {
+      "key": "olmo3_7b__stage1-step1413814",
+      "revision": "stage1-step1413814",
+      "tokens_b": 5930.0,
+      "short_tok": "5,930B",
+      "label": "Stage 1 end · peak",
+      "bpb": 0.6233238931201494,
+      "ppl": 3.0994208958977376,
+      "legal_rate": 0.5,
+      "legal_n": 20,
+      "total_n": 40,
+      "legal": true,
+      "reads_as_team": true,
+      "showdown_errors": [],
+      "display_text": "Landorus @ Leftovers\nAbility: Sheer Force\nLevel: 50\nTera Type: Poison\nEVs: 132 HP / 4 Def / 116 SpA / 4 SpD / 252 Spe\nModest Nature\nIVs: 0 Atk\n- Earth Power\n- Sludge Bomb\n- Substitute\n- Protect"
+    },
+    {
+      "key": "olmo3_7b__main",
+      "revision": "main",
+      "tokens_b": 6080.0,
+      "short_tok": "6,080B",
+      "label": "Final · after Stage 2",
+      "bpb": 0.7974068675317371,
+      "ppl": 4.2509523787394805,
+      "legal_rate": 0.3,
+      "legal_n": 12,
+      "total_n": 40,
+      "legal": false,
+      "reads_as_team": true,
+      "showdown_errors": [
+        "You are limited to 1 of each item by Item Clause."
+      ],
+      "display_text": "Rillaboom @ Assault Vest\nAbility: Grassy Surge\nLevel: 50\nTera Type: Fire\nEVs: 252 HP / 116 Atk / 12 Def / 124 SpD / 4 Spe\nAdamant Nature\n- Wood Hammer\n- Grassy Glide\n- U-turn\n- Fake Out"
+    }
+  ]
+}

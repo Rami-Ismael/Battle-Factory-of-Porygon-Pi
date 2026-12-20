@@ -101,6 +101,11 @@
    "id": 10067,
    "sprite": "10067"
   },
+  "amoonguss": {
+   "name": "amoonguss",
+   "id": 591,
+   "sprite": "591"
+  },
   "ampharos": {
    "name": "ampharos",
    "id": 181,
@@ -291,6 +296,11 @@
    "id": 652,
    "sprite": "652"
   },
+  "chienpao": {
+   "name": "chien-pao",
+   "id": 1002,
+   "sprite": "1002"
+  },
   "chimecho": {
    "name": "chimecho",
    "id": 358,
@@ -480,6 +490,11 @@
    "name": "florges",
    "id": 671,
    "sprite": "671"
+  },
+  "fluttermane": {
+   "name": "flutter-mane",
+   "id": 987,
+   "sprite": "987"
   },
   "forretress": {
    "name": "forretress",
@@ -710,6 +725,11 @@
    "name": "krookodile",
    "id": 553,
    "sprite": "553"
+  },
+  "landorus": {
+   "name": "landorus-incarnate",
+   "id": 645,
+   "sprite": "645"
   },
   "leafeon": {
    "name": "leafeon",
@@ -991,10 +1011,20 @@
    "id": 579,
    "sprite": "579"
   },
+  "rhydon": {
+   "name": "rhydon",
+   "id": 112,
+   "sprite": "112"
+  },
   "rhyperior": {
    "name": "rhyperior",
    "id": 464,
    "sprite": "464"
+  },
+  "rillaboom": {
+   "name": "rillaboom",
+   "id": 812,
+   "sprite": "812"
   },
   "roserade": {
    "name": "roserade",
