@@ -97,3 +97,4 @@ test_bpe_decoding_orders.py
 test_eval_olmo3_chat_colab.py
 test_vllm_inference.py
 test_gpu_telemetry_guards.py
+test_run_on_colab.py
