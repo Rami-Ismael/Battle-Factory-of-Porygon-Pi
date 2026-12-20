@@ -1,4 +1,4 @@
-"""Build the Probe 1A figure for issue #524: index.html, the animated page, and storyboard.html, its still for the issue.
+"""Build the Probe 1A figures for issue #524: ai_generated_rough_draft_with_ai.html, human_rough_draft.html, and storyboard.html.
 
     python3 artifacts/olmo-probe-1a-524/build.py
 
@@ -10,8 +10,10 @@ F385's five visible Pokémon and OLMo 3 7B's real Probe 2A slot 6 at seven check
 walkthrough's Pokémon sprites are the unmodified PokeAPI PNGs from notes/Blog/visuals/search-loop/sprites/, embedded as data
 URIs and sized in CSS. Every
 number on either page comes from those four files or is arithmetic on them, done here; the narrative sentences are formatted from the same values. figure.js holds the chart builders both pages share
-and is inlined into each, so the built pages are self-contained. The output is deterministic: running the build twice
-writes byte-identical files. render_preview.py then turns the built pages into the issue's PNGs and GIF.
+and is inlined into each, so the built pages are self-contained. human_rough_draft.html keeps every chart, sprite, table,
+and interactive control while replacing every AI-written text slot (H01..H42) with the human authorship placeholder.
+The output is deterministic: running the build twice writes byte-identical files. render_preview.py then turns the built
+pages into the issue's PNGs and GIF.
 """
 import base64
 import json
@@ -249,6 +251,185 @@ def team_demo(demo, sweep):
                        "item_sprite": step_items[st["short_tok"]]} for st in demo["steps"]]}
 
 
+HUMAN_PLACEHOLDER = "[future human text needed people deserve human authorship not ai_slop]"
+HUMAN_SLOT_IDS = tuple(f"H{i:02d}" for i in range(1, 43))
+
+
+def hslot_html(slot_id):
+    return f'<span class="hslot" data-human-slot="{slot_id}">{HUMAN_PLACEHOLDER}</span>'
+
+
+def make_human_draft(template_html):
+    """Replace every AI-authored prose slot in template.html with the human-authorship marker."""
+    h = hslot_html
+    replacements = [
+        ("H01-title", "<title>OLMo 3 7B learned to write Pokémon teams, then partly forgot</title>",
+         f"<title>{HUMAN_PLACEHOLDER}</title>"),
+        ("H01-meta",
+         '<meta name="description" content="How well 35 OLMo 2 and OLMo 3 checkpoints predict 750 Pokémon Showdown team pastes, in bits per byte, across pretraining and Stage 2 annealing.">',
+         f'<meta name="description" content="{HUMAN_PLACEHOLDER}">'),
+        ("H01", "<h1>OLMo 3 7B learned to write Pokémon teams, then partly forgot</h1>",
+         f"<h1>{h('H01')}</h1>"),
+        ("H02",
+         "<li>We scored <strong>35 OLMo 2 and OLMo 3 checkpoints</strong> on 750 Pokémon Showdown team pastes in bits per byte, where lower scores mean better prediction.</li>",
+         f"<li>{h('H02')}</li>"),
+        ("H03",
+         "<li>Because OLMo 3 trained on data through December 2024, after the VGC 2024 Regulation F season, <strong>OLMo 3 7B reaches 0.623 bits per byte</strong> at the end of Stage 1 and beats <strong>OLMo 2 32B at 0.748</strong>.</li>",
+         f"<li>{h('H03')}</li>"),
+        ("H04",
+         "<li><strong>Stage 2 annealing worsens scores</strong> on every multi-snapshot model, lifting OLMo 3 7B by +0.174 to 0.797, though it still beats OLMo 2 7B at 0.850 by 0.053.</li>",
+         f"<li>{h('H04')}</li>"),
+        ("H13",
+         '<p class="demo-note" id="demo-note">Every slot 6 output is real OLMo 3 7B text, checked by Pokémon Showdown\'s validator.</p>',
+         f'<p class="demo-note" id="demo-note">{h("H13")}</p>'),
+        ("H14", '<h2 id="h-vocab"><span class="n">1</span>Eight terms you need to read the charts</h2>',
+         f'<h2 id="h-vocab"><span class="n">1</span>{h("H14")}</h2>'),
+        ("H15",
+         "<p>One byte is eight stored binary digits of raw UTF-8 text. Each standard English letter, digit, space, or newline takes one byte, so Metagross starts with three bytes for Met. Dividing by bytes puts every model on the same ruler regardless of tokenizer.</p>",
+         f"<p>{h('H15')}</p>"),
+        ("H16",
+         "<p>A token is one text chunk from the model vocabulary. Byte-pair encoding merges common strings like Assault into one eight-byte token while keeping punctuation at one byte. Across team F385, 1,104 bytes divided by 406 tokens averages 2.72 bytes per token.</p>",
+         f"<p>{h('H16')}</p>"),
+        ("H17",
+         "<p>One bit is the surprise of a fair coin flip at 50% probability. Each time the probability cuts in half, the cost climbs by exactly one bit via −log₂ p. A model that predicts the exact next token with 100% certainty pays zero bits.</p>",
+         f"<p>{h('H17')}</p>"),
+        ("H18",
+         "<p>One nat is the natural-logarithm twin of a bit, built on Euler's number e near 2.718 instead of 2. An event with probability 1/e, roughly 36.8%, costs exactly 1.00 nat. PyTorch computes loss in nats, and dividing by ln 2 converts each nat into 1.443 bits.</p>",
+         f"<p>{h('H18')}</p>"),
+        ("H19",
+         "<p>Token perplexity turns average bits per token into an effective number of equally likely guesses. A perplexity of 3.89 means the model is about as uncertain as rolling a four-sided die on each token. Lower perplexity means fewer candidates and higher average probability on the right token.</p>",
+         f"<p>{h('H19')}</p>"),
+        ("H20",
+         "<p>Bits per byte divides the total bits of surprise across a paste by its raw UTF-8 byte count. On team F385, OLMo 3 7B final needs 795.89 bits across 1,104 bytes, or 0.721 bits per byte. Because every raw ASCII byte holds eight stored bits, 0.721 bits per byte compresses the paste to 9.0% of its raw size.</p>",
+         f"<p>{h('H20')}</p>"),
+        ("H21",
+         "<p>A snapshot is one saved copy of model weights frozen partway through pretraining. Scoring 35 snapshots from 0B to 6,357B cumulative tokens traces when Pokémon paste syntax emerges and when Stage 2 annealing shifts it.</p>",
+         f"<p>{h('H21')}</p>"),
+        ("H22",
+         "<p>A bootstrap interval measures how much the average score wobbles across the 250 pastes in a panel. The scorer resamples 250 pastes with replacement many times and shades the middle 95% of those averages. On OLMo 3 7B final, the Regulation F interval runs from 0.790 to 0.805 bits per byte around 0.797.</p>",
+         f"<p>{h('H22')}</p>"),
+        ("H23-h", '<h2 id="h-how"><span class="n">2</span>How the scorer calculates bits per byte on a team paste</h2>',
+         f'<h2 id="h-how"><span class="n">2</span>{h("H23")}</h2>'),
+        ("H23-sub",
+         '<p class="sub">The model only reads a real Pokémon Showdown <a class="cite" href="#ref-showdown" aria-label="Reference 3">[3]</a> team paste here. It writes nothing.</p>',
+         f'<p class="sub">{h("H23")}</p>'),
+        ("H24-h", '<h3><span class="tag">A</span>What text the model reads</h3>',
+         f'<h3><span class="tag">A</span>{h("H24")}</h3>'),
+        ("H24-p",
+         '<p>Each benchmark panel holds 250 full six-Pokémon Showdown pastes drawn from VGC-Bench <a class="cite" href="#ref-vgcbench" aria-label="Reference 4">[4]</a>. The three panels isolate format rules from pretraining cutoff:</p>',
+         f"<p>{h('H24')}</p>"),
+        ("H24-regf",
+         '<span>Regulation F EV pastes hold 250 deduplicated VGC 2024 teams with Effort Value spreads and Tera Type lines. Together they span <span class="num" data-total="regf_ev">–</span> UTF-8 bytes.</span>',
+         f'<span>{h("H24")} (<span class="num" data-total="regf_ev">–</span> UTF-8 bytes)</span>'),
+        ("H24-notera",
+         '<span>Tera-stripped Regulation F pastes use the exact same 250 teams with every Tera Type line deleted. Removing those lines cuts the panel to <span class="num" data-total="regf_notera">–</span> UTF-8 bytes.</span>',
+         f'<span>{h("H24")} (<span class="num" data-total="regf_notera">–</span> UTF-8 bytes)</span>'),
+        ("H24-regmb",
+         '<span>Regulation M-B control pastes hold 250 deduplicated Champions teams released after both cutoffs. They omit Tera Type lines and use Stat Point spreads capped at 32 per stat and 66 per Pokémon, totaling <span class="num" data-total="regmb_control">–</span> UTF-8 bytes.</span>',
+         f'<span>{h("H24")} (<span class="num" data-total="regmb_control">–</span> UTF-8 bytes)</span>'),
+        ("H24-prompt",
+         '<p class="how-prompt">Select a paste set below to inspect one real team from <code>benchmark_521.json</code> and its exact dolma2 BPE tokens.</p>',
+         f'<p class="how-prompt">{h("H24")}</p>'),
+        ("H25-note",
+         '<p class="how-note">The sweep stores summed paste-level negative log-likelihood rather than individual per-token probabilities, so the token stepper shows the real context window while the equation cards show exact measured paste totals.</p>',
+         f'<p class="how-note">{h("H25")}</p>'),
+        ("H26-h", '<h3><span class="tag">B</span>From next-token probabilities to bits per byte</h3>',
+         f'<h3><span class="tag">B</span>{h("H26")}</h3>'),
+        ("H26-s1",
+         '<li data-step="1"><b class="lead">Start with a document boundary and slice into tokens.</b> <code>eval_olmo_checkpoint_521.py</code> prepends one <code>&lt;|endoftext|&gt;</code> token, ID <span data-f="eos_id">100257</span>, to the raw paste text. The dolma2 tokenizer splits team paste <span class="live" data-f="id"></span> into <span class="live" data-f="n_tokens"></span> tokens across <span class="live" data-f="utf8_bytes"></span> UTF-8 bytes, so <span class="live" data-f="utf8_bytes"></span> divided by <span class="live" data-f="n_tokens"></span> averages <span class="live" data-f="bytes_per_token"></span> bytes per token.</li>',
+         f'<li data-step="1">{h("H26")}</li>'),
+        ("H26-s2",
+         '<li data-step="2"><b class="lead">Predict every next token from the text before it.</b> In one forward pass, the model reads all prior tokens and outputs a probability <var>p</var><sub>t</sub> for the true next token at each position <var>t</var> from 1 to <span class="live" data-f="n_tokens"></span>. Because every true prefix token stays fixed, the model never drifts off format.</li>',
+         f'<li data-step="2">{h("H26")}</li>'),
+        ("H26-s3",
+         '<li data-step="3"><b class="lead">Turn each probability into bits of surprise.</b> The scorer converts every probability <var>p</var><sub>t</sub> into bits with −log₂(<var>p</var><sub>t</sub>). A confident 50% guess costs 1.00 bit, a 90% guess costs 0.15 bits, and a 1% guess costs 6.64 bits. PyTorch computes negative log-likelihood in nats, so the scorer divides by ln(2) to get bits.</li>',
+         f'<li data-step="3">{h("H26")}</li>'),
+        ("H26-s4",
+         '<li data-step="4"><b class="lead">Divide total bits by UTF-8 bytes.</b> Summing across all <span class="live" data-f="n_tokens"></span> tokens of paste <span class="live" data-f="id"></span> gives <span class="live" data-f="bits"></span> total bits for <span class="live" data-f="model_name"></span> at <span class="live" data-f="snapshot_label"></span>. Dividing <span class="live" data-f="bits"></span> bits by <span class="live" data-f="utf8_bytes"></span> UTF-8 bytes yields <span class="live" data-f="bpb"></span> bits per byte. Dividing by <span class="live" data-f="n_tokens"></span> tokens instead and taking 2 to that power gives token perplexity <span class="live" data-f="ppl"></span>, which corresponds to a geometric-mean probability of <span class="live"><span data-f="avg_p"></span>%</span> on each true next token.</li>',
+         f'<li data-step="4">{h("H26")}</li>'),
+        ("H27-h", '<h4 id="h-nat">What a nat is</h4>', f'<h4 id="h-nat">{h("H27")}</h4>'),
+        ("H27-p",
+         "<p>A nat is one natural unit of information. A bit measures surprise using base 2, so a 50% guess costs 1.00 bit. A nat measures the exact same surprise using Euler's number e, roughly 2.718, so a 1/e guess of 36.8% costs 1.00 nat. PyTorch returns negative log-likelihood in nats because base e keeps gradient math simple, and the scorer divides nats by ln 2, roughly 0.6931, to convert them into bits at 1.4427 bits per nat.</p>",
+         f"<p>{h('H27')}</p>"),
+        ("H28-u",
+         '<p class="bits-units" id="how-bits-units">The left axis reads bits from −log₂ p and the right axis reads nats from −ln p on the exact same curve. One nat always equals 1.4427 bits.</p>',
+         f'<p class="bits-units" id="how-bits-units">{h("H28")}</p>'),
+        ("H29-h", '<h3><span class="tag">C</span>How bytes, nats, bits, and token perplexity vary across real texts</h3>',
+         f'<h3><span class="tag">C</span>{h("H29")}</h3>'),
+        ("H29-p",
+         "<p>Almost identical byte lengths can cost very different totals of bits and token perplexity depending on how familiar the species, items, and spreads are to the model.</p>",
+         f"<p>{h('H29')}</p>"),
+        ("H29-key",
+         '<p id="how-id-key">In the team IDs, F = Regulation F, MB = Regulation M-B, and the number is the file in VGC-Bench.</p>',
+         f'<p id="how-id-key">{h("H29")}</p>'),
+        ("H30-h", "<h3>Why divide by bytes instead of tokens</h3>", f"<h3>{h('H30')}</h3>"),
+        ("H30-p",
+         "<p>Two models with different tokenizers split the same Showdown paste into different numbers of tokens, so per-token perplexity cannot compare them fairly. Dividing total bits by raw UTF-8 bytes puts every model and every paste length on the same compression scale, following Gao et al., 2024.</p>",
+         f"<p>{h('H30')}</p>"),
+        ("H31-h",
+         '<h2 id="h-traj"><span class="n">3</span>OLMo 3 7B pulls away from OLMo 2 7B early in pretraining, then gives part of the lead back in Stage 2</h2>',
+         f'<h2 id="h-traj"><span class="n">3</span>{h("H31")}</h2>'),
+        ("H31-sub",
+         '<p class="sub">OLMo 2 trained on data through December 2023 <a class="cite" href="#ref-olmo2" aria-label="Reference 5">[5]</a> and OLMo 3 through December 2024 <a class="cite" href="#ref-olmo3" aria-label="Reference 6">[6]</a>. The chart shows every model and snapshot over training. Ribbons are 95% bootstrap intervals over the 250 pastes.</p>',
+         f'<p class="sub">{h("H31")}</p>'),
+        ("H31-scope", '<p class="scope-note">These settings drive all three panels.</p>',
+         f'<p class="scope-note">{h("H31")}</p>'),
+        ("H33-h",
+         '<h2 id="h-cross"><span class="n">4</span>Only OLMo 3 7B\'s late Stage 1 finds Regulation F EV pastes easier than the post-cutoff Regulation M-B control</h2>',
+         f'<h2 id="h-cross"><span class="n">4</span>{h("H33")}</h2>'),
+        ("H35-gt", '<h3 id="gap-title">Gap between paste sets over training</h3>',
+         f'<h3 id="gap-title">{h("H35")}</h3>'),
+        ("H35-gs",
+         '<p class="c-sub" id="gap-sub">Below zero, Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.</p>',
+         f'<p class="c-sub" id="gap-sub">{h("H35")}</p>'),
+        ("H35-dt", "<h3>All three paste sets at the active snapshot</h3>",
+         f"<h3>{h('H35')}</h3>"),
+        ("H35-ds",
+         '<p class="c-sub" id="dots-sub">Each model\'s latest snapshot at the scrubber position, with 95% intervals.</p>',
+         f'<p class="c-sub" id="dots-sub">{h("H35")}</p>'),
+        ("H36-h", "<h3>Why only OLMo 3 7B flips the order</h3>", f"<h3>{h('H36')}</h3>"),
+        ("H37-h",
+         '<h2 id="h-s2"><span class="n">5</span>Stage 2 annealing makes every scored model worse at Pokémon pastes, OLMo 3 7B most</h2>',
+         f'<h2 id="h-s2"><span class="n">5</span>{h("H37")}</h2>'),
+        ("H38-ht",
+         '<h3 class="hf-title" id="hero-fig-title">OLMo 3 7B beats OLMo 2 32B at Stage 1 end, then loses that lead in Stage 2</h3>',
+         f'<h3 class="hf-title" id="hero-fig-title">{h("H38")}</h3>'),
+        ("H39-bars", '<p class="c-sub">Above zero is worse. Three paste sets per model.</p>',
+         f'<p class="c-sub">{h("H39")}</p>'),
+        ("H40-h", '<h2 id="h-table"><span class="n">6</span>Every measured snapshot</h2>',
+         f'<h2 id="h-table"><span class="n">6</span>{h("H40")}</h2>'),
+        ("H40-sum",
+         "<summary>Show all 35 snapshots: bits per byte with 95% interval and perplexity for each paste set</summary>",
+         f"<summary>{h('H40')}</summary>"),
+        ("H41-1", '<span class="ref-use">Bits per byte as the score that compares models with different tokenizers.</span>',
+         f'<span class="ref-use">{h("H41")}</span>'),
+        ("H41-2", '<span class="ref-use">The 95% intervals.</span>', f'<span class="ref-use">{h("H41")}</span>'),
+        ("H41-3", '<span class="ref-use">The team paste format and the validator that decides whether a team is legal.</span>',
+         f'<span class="ref-use">{h("H41")}</span>'),
+        ("H41-4", '<span class="ref-use">The Regulation F and Regulation M-B team pastes, from its public repository.</span>',
+         f'<span class="ref-use">{h("H41")}</span>'),
+        ("H41-5",
+         '<span class="ref-use">The four OLMo 2 models. The December 2023 data cutoff is from the <a href="https://huggingface.co/allenai/OLMo-2-1124-7B">model card</a>.</span>',
+         f'<span class="ref-use">{h("H41")}</span>'),
+        ("H41-6",
+         '<span class="ref-use">OLMo 3 7B. The December 2024 data cutoff is from the <a href="https://huggingface.co/allenai/Olmo-3-1025-7B">model card</a>.</span>',
+         f'<span class="ref-use">{h("H41")}</span>'),
+        ("H41-7", '<span class="ref-use">The paste-marker counts in each pretraining corpus.</span>',
+         f'<span class="ref-use">{h("H41")}</span>'),
+        ("H41-8", '<span class="ref-use">Comparing one model across its training snapshots, and the compute axis.</span>',
+         f'<span class="ref-use">{h("H41")}</span>'),
+    ]
+    out = template_html.replace("/*HUMAN_DRAFT*/false", "/*HUMAN_DRAFT*/true", 1)
+    assert "/*HUMAN_DRAFT*/true" in out, "HUMAN_DRAFT marker missing from template.html"
+    for tag, old, new in replacements:
+        cnt = out.count(old)
+        assert cnt == 1, f"human draft slot {tag}: expected 1 match, found {cnt}"
+        out = out.replace(old, new, 1)
+    for sid in HUMAN_SLOT_IDS:
+        assert f'data-human-slot="{sid}"' in out or f'"{sid}"' in out, f"missing human slot {sid}"
+    return out
+
+
 def main():
     sweep = json.loads(SWEEP.read_text())
     trace = json.loads(TRACE.read_text())
@@ -380,14 +561,18 @@ def main():
     }
     blob = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     shared = (HERE / "figure.js").read_text()
-    for template, out in (("template.html", "index.html"), ("storyboard.template.html", "storyboard.html")):
-        page = (HERE / template).read_text().replace("/*FIGURE_JS*/", shared).replace("/*DATA*/null", blob)
-        (HERE / out).write_text(page)
+    tpl = (HERE / "template.html").read_text()
+    ai_page = tpl.replace("/*FIGURE_JS*/", shared).replace("/*DATA*/null", blob)
+    (HERE / "ai_generated_rough_draft_with_ai.html").write_text(ai_page)
+    human_page = make_human_draft(tpl).replace("/*FIGURE_JS*/", shared).replace("/*DATA*/null", blob)
+    (HERE / "human_rough_draft.html").write_text(human_page)
+    story_page = (HERE / "storyboard.template.html").read_text().replace("/*FIGURE_JS*/", shared).replace("/*DATA*/null", blob)
+    (HERE / "storyboard.html").write_text(story_page)
 
     inv = ", ".join(f"{name[c['model']]} {fmt_b(c['tokens'])} ({c['gap_mb']:+.4f})" for c in inverted)
-    print(f"wrote index.html and storyboard.html: {len(cks)} snapshots, {len(milestones)} milestones "
-          f"(reveal {[m['reveal'] for m in milestones]}); P2 {v(o3_7f):.4f} vs {v(o2_7f):.4f} ({p2['delta']:+.4f}); "
-          f"OLMo 3 7B Stage 1 peak {v(o3_peak):.4f}; Reg F EV below Reg M-B only at: {inv}")
+    print(f"wrote ai_generated_rough_draft_with_ai.html, human_rough_draft.html, and storyboard.html: {len(cks)} snapshots, "
+          f"{len(milestones)} milestones (reveal {[m['reveal'] for m in milestones]}); P2 {v(o3_7f):.4f} vs {v(o2_7f):.4f} "
+          f"({p2['delta']:+.4f}); OLMo 3 7B Stage 1 peak {v(o3_peak):.4f}; Reg F EV below Reg M-B only at: {inv}")
 
 
 if __name__ == "__main__":

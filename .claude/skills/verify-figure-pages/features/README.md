@@ -39,6 +39,6 @@ Each feature file starts with an H1 and one paragraph on what the reader does, t
 | Page | Journey file |
 |---|---|
 | `artifacts/wrong-mega-stone-validation-loss/index.html` | `../journeys/wrong-mega-stone-validation-loss.json` |
-| `artifacts/olmo-probe-1a-524/index.html` | `../journeys/olmo-probe-1a-524.json` |
+| `artifacts/olmo-probe-1a-524/ai_generated_rough_draft_with_ai.html` | `../journeys/olmo-probe-1a-524.json` |
 
 A figure page missing from this table has load proof only. Add its journey and its row when its controls are next changed.

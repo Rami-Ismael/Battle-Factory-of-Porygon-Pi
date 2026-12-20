@@ -8,7 +8,7 @@
 
 Run build.py first. Writes, in images/:
 - probe-1a-storyboard-dark.png and probe-1a-storyboard-light.png: storyboard.html's 920 px #board at twice the pixel density;
-- probe-1a-animation-dark.gif: the main panel (#stage of index.html) at the full-range step-0 frame, then the post-warmup
+- probe-1a-animation-dark.gif: the main panel (#stage of ai_generated_rough_draft_with_ai.html) at the full-range step-0 frame, then the post-warmup
   view at each of the seven token stops, stitched by ffmpeg with a generated palette and looped.
 
 Uses the installed Google Chrome, headless, with reduced motion on so each frame is the settled chart. Prints each image's
@@ -78,7 +78,7 @@ def main():
         frames, pages = [], []
         for state in states:
             errors = []
-            page = open_page(browser, f"{base}/index.html?theme=dark&{state}", "dark", GIF_WIDTH + 40, FRAME_HEIGHT, 1, errors)
+            page = open_page(browser, f"{base}/ai_generated_rough_draft_with_ai.html?theme=dark&{state}", "dark", GIF_WIDTH + 40, FRAME_HEIGHT, 1, errors)
             page.add_style_tag(content=".topbar{display:none!important}")
             pages.append((state, page, errors))
         # every frame gets the tallest frame's height, so the panel's border sits still while the callout rewraps

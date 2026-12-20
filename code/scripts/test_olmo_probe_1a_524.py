@@ -2,7 +2,7 @@
 
 Verifies:
 1. Deterministic build output (running build.py twice produces byte-identical HTML).
-2. Committed index.html and storyboard.html match a fresh build.
+2. Committed ai_generated_rough_draft_with_ai.html, human_rough_draft.html, and storyboard.html match a fresh build.
 3. Exact numeric parity of all 35 checkpoints x 3 paste corpora (BPB, PPL, 95% CIs,
    cumulative tokens, 6ND compute) against artifacts/olmo-checkpoint-sweep-521/sweep_summary.json.
 4. Exact pretraining corpus marker counts against artifacts/olmo-infinigram-trace-520/trace_summary.json.
@@ -39,12 +39,15 @@ class TestOlmoProbe1A524(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.sweep = json.loads(SWEEP_PATH.read_text())
         cls.trace = json.loads(TRACE_PATH.read_text())
-        cls.index_html = (ARTIFACT_DIR / "index.html").read_text()
+        cls.ai_draft_html = (ARTIFACT_DIR / "ai_generated_rough_draft_with_ai.html").read_text()
+        cls.human_draft_html = (ARTIFACT_DIR / "human_rough_draft.html").read_text()
         cls.storyboard_html = (ARTIFACT_DIR / "storyboard.html").read_text()
-        cls.data = _extract_probe_data(cls.index_html)
+        cls.data = _extract_probe_data(cls.ai_draft_html)
 
     def test_build_is_deterministic_and_fresh(self) -> None:
-        before_index = (ARTIFACT_DIR / "index.html").read_bytes()
+        self.assertFalse((ARTIFACT_DIR / "index.html").exists(), "old index.html should be removed")
+        before_ai = (ARTIFACT_DIR / "ai_generated_rough_draft_with_ai.html").read_bytes()
+        before_human = (ARTIFACT_DIR / "human_rough_draft.html").read_bytes()
         before_story = (ARTIFACT_DIR / "storyboard.html").read_bytes()
 
         res1 = subprocess.run(
@@ -55,7 +58,8 @@ class TestOlmoProbe1A524(unittest.TestCase):
             check=True,
         )
         self.assertIn("35 snapshots", res1.stdout)
-        after1_index = (ARTIFACT_DIR / "index.html").read_bytes()
+        after1_ai = (ARTIFACT_DIR / "ai_generated_rough_draft_with_ai.html").read_bytes()
+        after1_human = (ARTIFACT_DIR / "human_rough_draft.html").read_bytes()
         after1_story = (ARTIFACT_DIR / "storyboard.html").read_bytes()
 
         subprocess.run(
@@ -65,17 +69,43 @@ class TestOlmoProbe1A524(unittest.TestCase):
             text=True,
             check=True,
         )
-        after2_index = (ARTIFACT_DIR / "index.html").read_bytes()
+        after2_ai = (ARTIFACT_DIR / "ai_generated_rough_draft_with_ai.html").read_bytes()
+        after2_human = (ARTIFACT_DIR / "human_rough_draft.html").read_bytes()
         after2_story = (ARTIFACT_DIR / "storyboard.html").read_bytes()
 
-        self.assertEqual(after1_index, after2_index)
+        self.assertEqual(after1_ai, after2_ai)
+        self.assertEqual(after1_human, after2_human)
         self.assertEqual(after1_story, after2_story)
-        self.assertEqual(before_index, after1_index, "index.html is stale relative to build.py")
+        self.assertEqual(before_ai, after1_ai, "ai_generated_rough_draft_with_ai.html is stale relative to build.py")
+        self.assertEqual(before_human, after1_human, "human_rough_draft.html is stale relative to build.py")
         self.assertEqual(before_story, after1_story, "storyboard.html is stale relative to build.py")
 
-    def test_storyboard_and_index_share_exact_payload(self) -> None:
+    def test_all_outputs_share_exact_payload(self) -> None:
         story_data = _extract_probe_data(self.storyboard_html)
+        human_data = _extract_probe_data(self.human_draft_html)
         self.assertEqual(self.data, story_data)
+        self.assertEqual(self.data, human_data)
+
+    def test_human_rough_draft_placeholders(self) -> None:
+        placeholder = "[future human text needed people deserve human authorship not ai_slop]"
+        self.assertIn("const HUMAN_DRAFT = /*HUMAN_DRAFT*/true;", self.human_draft_html)
+        self.assertIn("const HUMAN_DRAFT = /*HUMAN_DRAFT*/false;", self.ai_draft_html)
+        self.assertIn(placeholder, self.human_draft_html)
+        self.assertNotIn(placeholder, self.ai_draft_html.split("const HPH", 1)[0])
+        for idx in range(1, 43):
+            slot_id = f"H{idx:02d}"
+            self.assertIn(slot_id, self.human_draft_html, f"missing human placeholder slot {slot_id}")
+        # Verify removed AI prose does not leak into the static HTML body of human_rough_draft.html
+        body_only = self.human_draft_html.split("<body>", 1)[1].split("<script>", 1)[0]
+        for leaked in (
+            "OLMo 3 7B learned to write Pokémon teams, then partly forgot",
+            "Why this matters: what 0.623 bits per byte looks like on a real Pokémon team",
+            "How the scorer turns a team paste into a number",
+            "Same model family, different training cutoffs",
+            "Why divide by bytes instead of tokens?",
+            "OLMo 3 7B beats OLMo 2 32B at Stage 1 end, then loses that lead in Stage 2",
+        ):
+            self.assertNotIn(leaked, body_only)
 
     def test_all_35_checkpoints_match_sweep_summary(self) -> None:
         by_key = {c["key"]: c for c in self.sweep["checkpoints"]}
@@ -197,7 +227,8 @@ class TestOlmoProbe1A524(unittest.TestCase):
             )
 
     def test_echarts_and_no_banned_libraries(self) -> None:
-        self.assertIn("echarts@6.1.0", self.index_html)
+        self.assertIn("echarts@6.1.0", self.ai_draft_html)
+        self.assertIn("echarts@6.1.0", self.human_draft_html)
         self.assertIn("echarts@6.1.0", self.storyboard_html)
         for py_path in ARTIFACT_DIR.glob("*.py"):
             src = py_path.read_text()
