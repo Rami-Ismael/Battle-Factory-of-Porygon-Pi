@@ -43,6 +43,52 @@ class FakeTokenizer:
         return f"[{messages[0]['content']}|{enable_thinking}]"
 
 
+class FakeFlatLogprobs:
+    """Minimal replica of vllm.logprobs.FlatLogprobs for testing zero-object column-view readback."""
+
+    def __init__(self, positions: list[tuple[list[int], list[float]] | None]) -> None:
+        self._positions = positions
+        self._starts: list[int] = []
+        self._token_ids: list[int] = []
+        self._logprobs: list[float] = []
+        for pos in positions:
+            self._starts.append(len(self._token_ids))
+            if pos is not None:
+                self._token_ids.extend(pos[0])
+                self._logprobs.extend(float(lp) for lp in pos[1])
+        self.dict_reads = 0
+
+    @property
+    def num_entries(self) -> int:
+        return len(self._token_ids)
+
+    @property
+    def start_indices(self) -> list[int]:
+        return list(self._starts)
+
+    @property
+    def token_ids(self) -> list[int]:
+        return list(self._token_ids)
+
+    @property
+    def logprobs(self) -> list[float]:
+        return list(self._logprobs)
+
+    def __len__(self) -> int:
+        return len(self._positions)
+
+    def __getitem__(self, index: int | slice):
+        if isinstance(index, slice):
+            return FakeFlatLogprobs(self._positions[index])
+        self.dict_reads += 1
+        pos = self._positions[index]
+        # Real FlatLogprobs returns {} (empty dict) when indexing a width-0 / skipped position.
+        if pos is None:
+            return {}
+        ids, lps = pos
+        return {t: SimpleNamespace(logprob=lp) for t, lp in zip(ids, lps, strict=True)}
+
+
 class FakeLLM:
     """Replays `replies` in order and records every request."""
 
@@ -50,6 +96,7 @@ class FakeLLM:
         self.kwargs = kwargs
         self.replies: list[tuple[str, str]] = []
         self.requests: list[tuple[list[list[int]], dict]] = []
+        self.returned_logprobs: list[FakeFlatLogprobs] = []
         self.shut_down = False
         self.cached_tokens: int | None = None
         self.llm_engine = SimpleNamespace(
@@ -78,19 +125,37 @@ class FakeLLM:
         if isinstance(params, list):
             # Like vLLM, return nothing for the positions scoring was told to skip.
             # log P of a token is minus its position, so a sum shows which positions were counted.
-            return [
-                SimpleNamespace(
-                    prompt_logprobs=[
+            outputs = []
+            for p, own in zip(prompts, params, strict=True):
+                if own.get("flat_logprobs"):
+                    plp: object = FakeFlatLogprobs(
+                        [([t], [float(-i)]) if i > own["prompt_logprob_start"] else None for i, t in enumerate(p)]
+                    )
+                    self.returned_logprobs.append(plp)  # type: ignore[arg-type]
+                else:
+                    plp = [
                         {t: SimpleNamespace(logprob=-i)} if i > own["prompt_logprob_start"] else None
                         for i, t in enumerate(p)
-                    ],
-                    outputs=[SimpleNamespace(token_ids=[9])],
-                )
-                for p, own in zip(prompts, params, strict=True)
-            ]
+                    ]
+                outputs.append(SimpleNamespace(prompt_logprobs=plp, outputs=[SimpleNamespace(token_ids=[9])]))
+            return outputs
         if "logprob_token_ids" in params:
-            row = {t: SimpleNamespace(logprob=-t / 10) for t in params["logprob_token_ids"]}
-            return [SimpleNamespace(outputs=[SimpleNamespace(token_ids=[9], logprobs=[row])]) for _ in prompts]
+            asked = params["logprob_token_ids"]
+            sampled = 9
+            outputs = []
+            for _ in prompts:
+                if not asked:
+                    slp: object = None
+                elif params.get("flat_logprobs"):
+                    # Column 0 is the sampled token (matching outputs[0].token_ids); columns 1: match asked in order.
+                    slp = FakeFlatLogprobs([([sampled, *asked], [-sampled / 10, *(-t / 10 for t in asked)])])
+                    self.returned_logprobs.append(slp)  # type: ignore[arg-type]
+                else:
+                    row = {sampled: SimpleNamespace(logprob=-sampled / 10)}
+                    row |= {t: SimpleNamespace(logprob=-t / 10) for t in asked}
+                    slp = [row]
+                outputs.append(SimpleNamespace(outputs=[SimpleNamespace(token_ids=[sampled], logprobs=slp)]))
+            return outputs
         if "n" not in params:  # a prompt sent alone, only to store it in the prefix cache
             return [SimpleNamespace(outputs=[SimpleNamespace(token_ids=[9])]) for _ in prompts]
         return [SimpleNamespace(outputs=[self._reply() for _ in range(params["n"])]) for _ in prompts]
@@ -400,10 +465,35 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(len(llm.requests), 1)
 
     def test_score_counts_continuation_tokens_only(self) -> None:
-        engine, _ = open_engine(self)
+        engine, llm = open_engine(self)
         self.assertEqual(engine.score_continuations([([9, 9], [4, 5, 6]), ([9], [])]), [(-9.0, 3), (0.0, 0)])
+        # Reading FlatLogprobs column views directly avoids allocating any per-position dicts.
+        self.assertEqual(len(llm.returned_logprobs), 1)
+        self.assertEqual(llm.returned_logprobs[0].num_entries, 3)
+        self.assertEqual(llm.returned_logprobs[0].dict_reads, 0)
         with self.assertRaises(ValueError):
             engine.score_continuations([([], [4])])
+
+    def test_score_continuations_validates_flat_tokens_and_falls_back_when_widths_differ(self) -> None:
+        # Extra top-k candidates per position (num_entries != continuation length) fall back to dict lookup.
+        with_topk = FakeFlatLogprobs([None, ([4, 99], [-2.5, -0.1]), ([5, 98], [-3.5, -0.2])])
+        self.assertEqual(V._sum_continuation_logprobs(with_topk, [9, 4, 5], 1), -6.0)
+        self.assertEqual(with_topk.dict_reads, 2)
+        plain = [None, {4: SimpleNamespace(logprob=-1.25)}, {5: SimpleNamespace(logprob=-0.75)}]
+        self.assertEqual(V._sum_continuation_logprobs(plain, [9, 4, 5], 1), -2.0)
+        wrong = FakeFlatLogprobs([None, ([99], [-1.0])])
+        with self.assertRaisesRegex(ValueError, "token ids do not match"):
+            V._sum_continuation_logprobs(wrong, [9, 4], 1)
+        # Malformed or shifted per-position widths must not silently pass the flat fast path.
+        uneven = FakeFlatLogprobs([None, ([4, 5], [-1.0, -2.0]), None])
+        with self.assertRaises(KeyError):
+            V._sum_continuation_logprobs(uneven, [9, 4, 5], 1)
+        shifted = FakeFlatLogprobs([([4], [-1.0]), None])
+        with self.assertRaises(KeyError):
+            V._sum_continuation_logprobs(shifted, [4, 4], 1)
+        short_len = FakeFlatLogprobs([([4], [-1.0])])
+        with self.assertRaises(IndexError):
+            V._sum_continuation_logprobs(short_len, [9, 4], 1)
 
     def test_scoring_reads_the_prefix_cache_up_to_the_continuation(self) -> None:
         engine, llm = open_engine(self)
@@ -455,8 +545,38 @@ class TestEngine(unittest.TestCase):
         self.assertEqual((llm.kwargs["enable_prefix_caching"], llm.kwargs["disable_log_stats"]), (False, False))
 
     def test_next_token_logprobs_keep_the_asked_order(self) -> None:
-        engine, _ = open_engine(self)
+        engine, llm = open_engine(self)
+        # Tiny token lists stay on dicts; width 31 stays on dicts, width 32 and 256 switch to FlatLogprobs.
         self.assertEqual(engine.next_token_logprobs([[9]], [30, 20]), [[-3.0, -2.0]])
+        self.assertFalse(llm.requests[0][1]["flat_logprobs"])
+        w31 = list(range(50, 19, -1))  # distinct from sampled token 9
+        self.assertEqual(engine.next_token_logprobs([[9]], w31), [[-t / 10 for t in w31]])
+        self.assertFalse(llm.requests[1][1]["flat_logprobs"])
+        w32 = [9, 30, 30, *range(40, 11, -1)]  # includes sampled token overlap and a duplicate token id
+        self.assertEqual(engine.next_token_logprobs([[9]], w32), [[-t / 10 for t in w32]])
+        self.assertTrue(llm.requests[2][1]["flat_logprobs"])
+        self.assertEqual(llm.returned_logprobs[0].dict_reads, 0)
+        w256 = list(range(300, 44, -1))
+        self.assertEqual(engine.next_token_logprobs([[9]], w256), [[-t / 10 for t in w256]])
+        self.assertTrue(llm.requests[3][1]["flat_logprobs"])
+        self.assertEqual(llm.returned_logprobs[1].dict_reads, 0)
+        # NumPy integer arrays work (including single [0] and multi-element) and pass native Python ints.
+        self.assertEqual(engine.next_token_logprobs([[9]], np.array([0], dtype=np.int64)), [[0.0]])
+        self.assertEqual(engine.next_token_logprobs([[9]], np.array([30, 20], dtype=np.int64)), [[-3.0, -2.0]])
+        self.assertTrue(all(type(t) is int for t in llm.requests[4][1]["logprob_token_ids"]))
+        self.assertTrue(all(type(t) is int for t in llm.requests[5][1]["logprob_token_ids"]))
+        # Empty token_ids short-circuits without hitting the engine, while empty prompts are still rejected.
+        reqs_before = len(llm.requests)
+        self.assertEqual(engine.next_token_logprobs([[9], [8]], []), [[], []])
+        self.assertEqual(len(llm.requests), reqs_before)
+        for bad_ids in ([], [30, 20]):
+            with self.assertRaises(ValueError):
+                engine.next_token_logprobs([[]], bad_ids)
+        # Fallback hoists sample_logprobs[0] to a single dict read and handles empty token_ids safely.
+        self.assertEqual(V._read_next_token_logprobs(None, []), [])
+        reordered = FakeFlatLogprobs([([9, 20, 30], [-0.9, -2.0, -3.0])])
+        self.assertEqual(V._read_next_token_logprobs(reordered, [30, 20]), [-3.0, -2.0])
+        self.assertEqual(reordered.dict_reads, 1)
 
     def test_throughput_counts_both_passes_and_skips_cached_prompt_tokens(self) -> None:
         engine, llm = open_engine(self)
