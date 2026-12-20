@@ -1843,14 +1843,6 @@
         "lineCount": 1
       }
     ],
-    "code/scripts/eval_olmo_checkpoint_521.py": [
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 17,
-        "lineCount": 1
-      }
-    ],
     "code/scripts/gpu_speed_probe_modal.py": [
       {
         "rule": "invalid-argument-type",

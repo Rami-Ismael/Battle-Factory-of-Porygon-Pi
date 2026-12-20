@@ -95,4 +95,5 @@ test_net84_bpe.py
 test_shape_checks.py
 test_bpe_decoding_orders.py
 test_eval_olmo3_chat_colab.py
+test_vllm_inference.py
 test_gpu_telemetry_guards.py

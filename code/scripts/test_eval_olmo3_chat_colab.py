@@ -1,15 +1,20 @@
 """Unit tests for code/scripts/eval_olmo3_chat_colab.py."""
 from __future__ import annotations
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 import eval_olmo3_chat_colab as mod
+import vllm_inference
 
 
 class TestEvalChatColab(unittest.TestCase):
@@ -26,7 +31,7 @@ class TestEvalChatColab(unittest.TestCase):
             *extra,
         ]
         args = mod.build_arg_parser().parse_args(base)
-        sampling = mod.resolve_sampling_config(args)
+        sampling = vllm_inference.resolve_sampling_config(args)
         return args, sampling
 
     def test_qwen35_three_official_presets(self) -> None:
@@ -62,66 +67,69 @@ class TestEvalChatColab(unittest.TestCase):
             "--presence-penalty",
             "0.5",
         ])
-        mod.validate_runtime_args(args, sampling)
+        mod.build_sampling(args)
         self.assertEqual(sampling["temperature"], 0.8)
         self.assertEqual(sampling["presence_penalty"], 0.5)
         self.assertEqual(sampling["top_k"], 20)
         self.assertEqual(sampling["thinking_mode"], "on")
 
-    def test_fail_fast_validation(self) -> None:
-        args, sampling = self._parse(["--engine", "vllm", "--n-samples", "16", "--temperature", "0.0"])
+    def test_bad_sampling_fails_before_a_gpu_starts(self) -> None:
+        args, _ = self._parse(["--n-samples", "16", "--temperature", "0.0"])
         with self.assertRaises(ValueError):
-            mod.validate_runtime_args(args, sampling)
+            mod.build_sampling(args)
 
-        args2, sampling2 = self._parse(["--engine", "transformers", "--quantization", "fp8"])
-        with self.assertRaises(ValueError):
-            mod.validate_runtime_args(args2, sampling2)
+    def test_strip_no_copy_edits_the_uploaded_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            tasks = Path(folder) / "tasks.json"
+            tasks.write_text(json.dumps({"tasks": [{"user_prompt": f"Build.{mod.NO_COPY_SENTENCE} Go."}]}))
+            out = mod.write_remote_tasks(tasks, Path(folder) / "out", strip_no_copy=True)
+            self.assertEqual(json.loads(out.read_text())["tasks"][0]["user_prompt"], "Build. Go.")
+            self.assertEqual(mod.write_remote_tasks(tasks, Path(folder), strip_no_copy=False), tasks)
+            with self.assertRaises(RuntimeError):
+                mod.write_remote_tasks(out, Path(folder), strip_no_copy=True)
 
-        args3, sampling3 = self._parse(["--engine", "transformers", "--n-samples", "4"])
-        with self.assertRaises(ValueError):
-            mod.validate_runtime_args(args3, sampling3)
+    def _run_main(self, folder: Path, *, missing: str = "", setup_error: bool = False) -> tuple[mock.Mock, Path]:
+        """Run the launcher on a fake Colab session that cannot download files ending in `missing`."""
+        vm = mock.Mock()
+        vm.name = "s"
+        vm.exec_python.return_value = SimpleNamespace(returncode=0, stdout="LAUNCHED_PID=1", stderr="")
 
-    def test_extract_answer_prefilled_and_full_think_and_special_tokens(self) -> None:
-        specials = ["<|im_end|>", "<|endoftext|>", "<think>", "</think>"]
-        # Qwen3.5 / OLMo 3 Think style: prompt pre-filled <think>\n
-        thought, ans, hit = mod.extract_answer(
-            "Let us pick Rillaboom.\n</think>\n\n```text\nRillaboom @ Assault Vest\n```<|im_end|>",
-            is_think=True,
-            special_tokens=specials,
-        )
-        self.assertTrue(hit)
-        self.assertEqual(thought, "Let us pick Rillaboom.")
-        self.assertEqual(ans, "Rillaboom @ Assault Vest")
+        def download(remote: str, local: Path, *, required: bool, **_: object) -> bool:
+            if missing and remote.endswith(missing):
+                if required:
+                    raise RuntimeError(remote)
+                return False
+            local.write_text("{}")
+            return True
 
-        # Qwen3 style: completion emits both <think> and </think>
-        thought2, ans2, hit2 = mod.extract_answer(
-            "<think>\nCheck clauses.\n</think>\nGarchomp @ Life Orb<|endoftext|>",
-            is_think=True,
-            special_tokens=specials,
-        )
-        self.assertTrue(hit2)
-        self.assertEqual(thought2, "Check clauses.")
-        self.assertEqual(ans2, "Garchomp @ Life Orb")
+        vm.download.side_effect = download
+        tasks = folder / "tasks.json"
+        tasks.write_text('{"tasks": []}')
+        argv = ["--hf-repo", "m", "--session", "s", "--tasks", str(tasks), "--out-dir", str(folder)]
+        setup = mock.Mock(side_effect=RuntimeError("install failed") if setup_error else None)
+        with (
+            mock.patch.object(mod, "ColabSession", return_value=vm),
+            mock.patch.object(mod, "provision_and_setup", setup),
+            mock.patch.object(mod, "_poll_detached_worker", return_value=0),
+            self.assertRaises(RuntimeError),
+        ):
+            mod.main(argv)
+        return vm, folder / "raw_chat_eval.json"
 
-        # Unclosed thinking
-        thought3, ans3, hit3 = mod.extract_answer("Still thinking...", is_think=True, special_tokens=specials)
-        self.assertFalse(hit3)
-        self.assertEqual(thought3, "Still thinking...")
-        self.assertEqual(ans3, "")
+    def test_a_lost_outputs_file_does_not_cost_the_results(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            vm, results = self._run_main(Path(folder), missing=".outputs.jsonl")
+            self.assertTrue(results.exists())
+            vm.stop.assert_called_once()
 
-        # Non-thinking with residual empty think tag
-        thought4, ans4, hit4 = mod.extract_answer(
-            "<think>\n\n</think>\n\nIncineroar @ Sitrus Berry<|im_end|>",
-            is_think=False,
-            special_tokens=specials,
-        )
-        self.assertFalse(hit4)
-        self.assertEqual(thought4, "")
-        self.assertEqual(ans4, "Incineroar @ Sitrus Berry")
+    def test_a_failed_setup_stops_the_gpu(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            vm, _ = self._run_main(Path(folder), setup_error=True)
+            vm.stop.assert_called_once()
 
     def test_worker_and_launch_scripts_compile_and_forward_flags(self) -> None:
-        compile(mod.REMOTE_WORKER_SCRIPT, "<remote_worker>", "exec")
-        args, sampling = self._parse([
+        compile(mod.build_setup_script(), "<setup>", "exec")
+        args, _ = self._parse([
             "--sampling-preset",
             "qwen35_think_precise",
             "--quantization",
@@ -133,13 +141,11 @@ class TestEvalChatColab(unittest.TestCase):
             "--out-name",
             "o'clock_test.json",
         ])
-        argv = mod.build_worker_argv(args, sampling, "/content/olmo3_chat_eval/o'clock_test.json")
-        self.assertIn("--quantization", argv)
-        self.assertIn("auto", argv)
-        self.assertIn("--language-model-only", argv)
-        self.assertIn("--top-k", argv)
-        self.assertIn("20", argv)
-        self.assertIn("--presence-penalty", argv)
+        argv = mod.build_worker_argv(args, "/content/olmo3_chat_eval/o'clock_test.json")
+        # The vLLM command line must read back every flag the launcher was given.
+        remote = vllm_inference.build_arg_parser().parse_args(argv[1:])
+        self.assertEqual(vllm_inference.build_sampling(remote), mod.build_sampling(args))
+        self.assertEqual((remote.model, remote.think_budget), ("Qwen/Qwen3.5-9B", 32768))
         launch_src = mod.build_detached_launch_script(
             argv,
             "/content/olmo3_chat_eval/o'clock_test.json",
@@ -151,47 +157,6 @@ class TestEvalChatColab(unittest.TestCase):
         self.assertIn("already_running", launch_src)
         self.assertIn("already_running_ps", launch_src)
         self.assertIn("State:\\tZ", launch_src)
-
-
-    def test_nvml_peak_monitor_tracks_real_peak_and_never_fabricates(self) -> None:
-        # Execute just the _NvmlPeakMonitor class definition from REMOTE_WORKER_SCRIPT in isolation
-        import ast
-        from unittest import mock
-
-        tree = ast.parse(mod.REMOTE_WORKER_SCRIPT)
-        cls_node = next(
-            n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_NvmlPeakMonitor"
-        )
-        ns: dict = {}
-        exec(
-            "import os, subprocess, threading\n" + ast.unparse(cls_node),
-            ns,
-        )
-        mon_cls = ns["_NvmlPeakMonitor"]
-
-        # 1. Rising peak across samples, honoring CUDA_VISIBLE_DEVICES=1
-        samples = iter(["1000, 24576\n12000, 81920\n", "1000, 24576\n68000, 81920\n", "1000, 24576\n54000, 81920\n"])
-        with (
-            mock.patch.dict(ns["os"].environ, {"CUDA_VISIBLE_DEVICES": "1"}),
-            mock.patch.object(ns["subprocess"], "check_output", side_effect=lambda *a, **kw: next(samples)),
-        ):
-            mon = mon_cls(interval_sec=10.0)
-            mon._sample_once()
-            mon._sample_once()
-            mon._sample_once()
-            self.assertEqual(mon.peak_used_mb, 68000.0)
-            self.assertEqual(mon.total_mb, 81920.0)
-            self.assertEqual(mon.n_samples, 3)
-
-        # 2. When nvidia-smi fails, peak stays None (never fabricated)
-        with mock.patch.object(ns["subprocess"], "check_output", side_effect=FileNotFoundError("no nvidia-smi")):
-            mon2 = mon_cls(interval_sec=10.0)
-            mon2._sample_once()
-            self.assertIsNone(mon2.peak_used_mb)
-            self.assertEqual(mon2.n_samples, 0)
-
-        # 3. Ensure no hardcoded 0.82 VRAM fabrication remains in REMOTE_WORKER_SCRIPT
-        self.assertNotIn("* 0.82", mod.REMOTE_WORKER_SCRIPT)
 
 
 if __name__ == "__main__":

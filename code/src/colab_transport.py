@@ -530,15 +530,17 @@ class ColabSession:
         *,
         required: bool = True,
         timeout: float = 300,
+        tries: int = 1,
     ) -> bool:
         """Download `remote` atomically through `<local>.part` so an existing file is never truncated."""
         local.parent.mkdir(parents=True, exist_ok=True)
         part = local.parent / (local.name + '.part')
-        part.unlink(missing_ok=True)
-        res = self.cli.run(['download', '-s', self.name, remote, str(part)], timeout=timeout)
-        if res.ok and part.exists() and part.stat().st_size > 0:
-            os.replace(part, local)
-            return True
+        for _ in range(max(tries, 1)):
+            part.unlink(missing_ok=True)
+            res = self.cli.run(['download', '-s', self.name, remote, str(part)], timeout=timeout)
+            if res.ok and part.exists() and part.stat().st_size > 0:
+                os.replace(part, local)
+                return True
         part.unlink(missing_ok=True)
         if required:
             raise ColabTransferError(

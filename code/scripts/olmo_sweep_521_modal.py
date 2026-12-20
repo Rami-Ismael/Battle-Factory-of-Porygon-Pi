@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -26,16 +27,8 @@ CODE_DIR = ROOT / "code"
 OUT_DIR = Path.home() / "vgc-data" / "olmo_sweep_521"
 BENCHMARK_LOCAL = OUT_DIR / "benchmark_521.json"
 REMOTE_CODE = "/root/olmo521"
-IMAGE_PACKAGES = (
-    "torch==2.15.0",
-    "transformers==4.57.3",
-    "accelerate==1.15.0",
-    "safetensors==0.8.0",
-    "numpy==2.4.6",
-    "huggingface_hub==0.36.2",
-    "hf_xet",
-    "pydantic>=2.0",
-)
+# The same pin as VLLM_VERSION in code/src/vllm_inference.py, which is not importable in the container's entry file.
+IMAGE_PACKAGES = ("vllm==0.35.0", "hf_xet")
 
 
 def _modal_app():
@@ -55,6 +48,10 @@ def _modal_app():
             .add_local_file(
                 CODE_DIR / "src" / "olmo_sweep_521_benchmark.py",
                 f"{REMOTE_CODE}/code/src/olmo_sweep_521_benchmark.py",
+            )
+            .add_local_file(
+                CODE_DIR / "src" / "vllm_inference.py",
+                f"{REMOTE_CODE}/code/src/vllm_inference.py",
             )
             .add_local_file(
                 CODE_DIR / "data" / "pokedex.json",
@@ -100,9 +97,9 @@ if os.environ.get("MODAL_IS_REMOTE") or "modal" in sys.argv[0]:
     app, image = _modal_app()
 
     @app.function(image=image, gpu="A100-80GB", memory=32768, timeout=3600, max_containers=2)
-    def eval_checkpoint_a100_80gb(ckpt: dict[str, Any], bench_json: str, smoke: bool = False) -> tuple[str, str]:
-        work = Path("/tmp/olmo521_run")
-        work.mkdir(parents=True, exist_ok=True)
+    def eval_checkpoint_a100_80gb(ckpt: dict[str, Any], bench_json: str, smoke: bool = False) -> tuple[str, str, str]:
+        # Modal reuses a container for the next checkpoint, and the outputs file only ever grows.
+        work = Path(tempfile.mkdtemp(prefix="olmo521_"))
         bpath = work / "benchmark_521.json"
         bpath.write_text(bench_json)
         out_json = work / "raw_eval.json"
@@ -120,14 +117,16 @@ if os.environ.get("MODAL_IS_REMOTE") or "modal" in sys.argv[0]:
             "--hf-repo", ckpt["hf_repo"],
             "--revision", ckpt["revision"],
             "--model-id", ckpt["model_id"],
-            "--params-b", str(ckpt["params_b"]),
             "--out-json", str(out_json),
             "--cleanup-cache",
         ]
         if smoke:
             cmd.append("--smoke")
-        subprocess.run(cmd, env=env, check=True)
-        return ckpt["key"], out_json.read_text()
+        failed = subprocess.run(cmd, env=env, check=False).returncode != 0
+        # The same name as outputs_path() in code/src/vllm_inference.py, which this entry file cannot import.
+        outputs = work / "raw_eval.outputs.jsonl"
+        # A failed checkpoint returns no results, only the text it had written.
+        return ckpt["key"], "" if failed else out_json.read_text(), outputs.read_text() if outputs.exists() else ""
 
     @app.local_entrypoint()
     def main(key: str = "", models: str = "", smoke: bool = False) -> None:
@@ -141,7 +140,8 @@ if os.environ.get("MODAL_IS_REMOTE") or "modal" in sys.argv[0]:
             return
         print(f"[modal] Dispatching {len(pending)} checkpoints on A100-80GB (max 4 parallel)...", flush=True)
         sub = "smoke" if smoke else "checkpoints"
-        for ckey, raw_text in eval_checkpoint_a100_80gb.map(
+        failed = []
+        for ckey, raw_text, outputs_text in eval_checkpoint_a100_80gb.map(
             pending,
             [bench_text] * len(pending),
             [smoke] * len(pending),
@@ -150,6 +150,13 @@ if os.environ.get("MODAL_IS_REMOTE") or "modal" in sys.argv[0]:
             dst = OUT_DIR / sub / ckey / "raw_eval.json"
             dst.parent.mkdir(parents=True, exist_ok=True)
             tmp = dst.with_suffix(".json.tmp")
+            (dst.parent / "raw_eval.outputs.jsonl").write_text(outputs_text)
+            if not raw_text:
+                failed.append(ckey)
+                print(f"[modal] FAILED {ckey}; its log is above, and any text it wrote is in {dst.parent}", flush=True)
+                continue
             tmp.write_text(raw_text)
             tmp.replace(dst)
             print(f"[modal] Saved {dst} ({dst.stat().st_size / 1e6:.2f} MB)", flush=True)
+        if failed:
+            raise SystemExit(f"[modal] {len(failed)} checkpoints failed: {failed}")

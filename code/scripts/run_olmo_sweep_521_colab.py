@@ -27,6 +27,7 @@ if _SRC_DIR not in sys.path:
 
 from bundle_archive import write_bundle
 from colab_transport import ColabSession, SubprocessColabCli, log, resolve_lock_file
+from vllm_inference import VLLM_VERSION, outputs_path
 
 ROOT = Path(__file__).resolve().parents[2]
 CODE_DIR = ROOT / "code"
@@ -44,6 +45,7 @@ def build_bundle(benchmark_path: Path = BENCHMARK_LOCAL, out_path: Path = BUNDLE
         (CODE_DIR / "src" / "pokemon_trace_catalog.py", "code/src/pokemon_trace_catalog.py"),
         (CODE_DIR / "src" / "team_codec.py", "code/src/team_codec.py"),
         (CODE_DIR / "src" / "olmo_sweep_521_benchmark.py", "code/src/olmo_sweep_521_benchmark.py"),
+        (CODE_DIR / "src" / "vllm_inference.py", "code/src/vllm_inference.py"),
         (CODE_DIR / "data" / "pokedex.json", "code/data/pokedex.json"),
         (CODE_DIR / "scripts" / "eval_olmo_checkpoint_521.py", "code/scripts/eval_olmo_checkpoint_521.py"),
         (benchmark_path, "benchmark_521.json"),
@@ -66,11 +68,12 @@ def provision_session(vm: ColabSession, gpu: str) -> str:
 
 
 def setup_remote(vm: ColabSession, bundle_path: Path) -> dict[str, Any]:
-    """Upload bundle, unpack, ensure transformers>=4.57.3 (for Olmo3ForCausalLM), and probe hardware."""
+    """Upload bundle, unpack, install the pinned vLLM, and probe hardware."""
     log("Uploading bundle to Colab VM...")
     vm.upload(bundle_path, "/content/olmo_sweep_521_bundle.tar.gz")
     setup_py = f"""
-import json, os, shutil, subprocess, sys, tarfile, torch
+import json, os, shutil, subprocess, sys, tarfile
+from importlib.metadata import PackageNotFoundError, version
 
 work = {REMOTE_WORK!r}
 shutil.rmtree(work, ignore_errors=True)
@@ -78,40 +81,28 @@ os.makedirs(work, exist_ok=True)
 with tarfile.open('/content/olmo_sweep_521_bundle.tar.gz', 'r:gz') as tf:
     tf.extractall(work)
 
-need_install = False
 try:
-    import transformers
-    if not (hasattr(transformers, 'Olmo2ForCausalLM') and hasattr(transformers, 'Olmo3ForCausalLM')):
-        need_install = True
-except Exception:
-    need_install = True
+    installed = version('vllm')
+except PackageNotFoundError:
+    installed = None
+if installed != {VLLM_VERSION!r}:
+    subprocess.check_call([sys.executable, '-m', 'pip', 'install', '-q', 'vllm=={VLLM_VERSION}', 'hf_xet'])
 
-if need_install:
-    subprocess.check_call([
-        sys.executable, '-m', 'pip', 'install', '-q', '--upgrade',
-        'transformers>=4.57.3', 'accelerate>=1.5.0', 'huggingface_hub>=0.30.0', 'hf_xet'
-    ])
-    import importlib
-    import transformers
-    importlib.reload(transformers)
-
-assert torch.cuda.is_available(), 'CUDA not available on Colab VM'
-props = torch.cuda.get_device_properties(0)
+name, total_mb = subprocess.check_output(
+    ['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noheader,nounits'], text=True
+).splitlines()[0].split(',')
 disk_tmp = shutil.disk_usage('/tmp')
 disk_content = shutil.disk_usage('/content')
 info = {{
-    'gpu_name': torch.cuda.get_device_name(0),
-    'vram_gb': round(props.total_memory / (1024**3), 2),
-    'torch': torch.__version__,
-    'transformers': transformers.__version__,
-    'has_olmo2': hasattr(transformers, 'Olmo2ForCausalLM'),
-    'has_olmo3': hasattr(transformers, 'Olmo3ForCausalLM'),
+    'gpu_name': name.strip(),
+    'vram_gb': round(float(total_mb) / 1024, 2),
+    'vllm': version('vllm'),
     'tmp_free_gb': round(disk_tmp.free / (1024**3), 1),
     'content_free_gb': round(disk_content.free / (1024**3), 1),
 }}
 print('SETUP_JSON:' + json.dumps(info), flush=True)
 """
-    res = vm.exec_python(setup_py, remote_timeout=300, timeout=330, check=True)
+    res = vm.exec_python(setup_py, remote_timeout=900, timeout=930, check=True)
     for line in res.stdout.splitlines():
         if line.startswith("SETUP_JSON:"):
             info = json.loads(line.split("SETUP_JSON:", 1)[1])
@@ -154,7 +145,6 @@ cmd = [
     '--hf-repo', {ckpt['hf_repo']!r},
     '--revision', {ckpt['revision']!r},
     '--model-id', {ckpt['model_id']!r},
-    '--params-b', str({ckpt['params_b']!r}),
     '--out-json', {remote_out!r},
     '--cleanup-cache'{smoke_flag}
 ]
@@ -167,13 +157,19 @@ if proc.returncode != 0:
 print('CKPT_DONE', {ckey!r}, flush=True)
 """
     log(f"Running remote checkpoint {ckey} ({ckpt['hf_repo']}@{ckpt['revision']}, smoke={smoke})...")
-    res = vm.exec_python(launch_py, remote_timeout=exec_timeout, timeout=exec_timeout + 60, check=True)
+    res = vm.exec_python(launch_py, remote_timeout=exec_timeout, timeout=exec_timeout + 60, check=False)
+    # The text comes first, even from a checkpoint that failed: a retry clears the remote folder, and
+    # raw_eval.json on the laptop marks the checkpoint as done.
+    remote_outputs, local_outputs = str(outputs_path(Path(remote_out))), outputs_path(local_out_json)
+    saved = vm.download(remote_outputs, local_outputs, required=False, timeout=180, tries=3)
     if smoke:
         print(res.stdout, flush=True)
     if "CKPT_DONE" not in res.stdout:
         raise RuntimeError(f"Checkpoint {ckey} did not finish cleanly:\n{res.stdout[-1200:]}\n{res.stderr[-800:]}")
 
-    vm.download(remote_out, local_out_json, required=True, timeout=180)
+    if not saved:
+        raise RuntimeError(f"Checkpoint {ckey} finished, but its full outputs did not download")
+    vm.download(remote_out, local_out_json, required=True, timeout=180, tries=3)
     log(f"Downloaded {local_out_json} ({local_out_json.stat().st_size / 1e6:.2f} MB)")
     return local_out_json
 

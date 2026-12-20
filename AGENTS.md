@@ -32,9 +32,17 @@ Before inference, prompting, or evaluation on any pretrained or fine-tuned check
 2. **Chat template and thinking mode.** Inspect `tokenizer.chat_template` and `tokenizer_config.json`. Use the chat template of a chat- or instruction-tuned checkpoint, or justify leaving it out and compare against it as an arm. If the model emits `<think>` blocks, verify how thinking is disabled or budgeted before paid compute.
 3. **Smoke decode.** Decode 2–3 representative masks with the exact prompt and sampler settings and read the raw text and end tokens by eye before the full run. On a template mismatch, an exhausted thinking budget, or zero end tokens, stop and fix the setup.
 
+# LLM inference goes through vLLM
+
+vLLM is the project's inference engine for every autoregressive LLM (OLMo, Qwen, a fine-tune), both for generating text and for scoring tokens, owner decision 2026-12-19. It replaces `transformers` model loading and `.generate`. The vLLM code is in `code/src/vllm_inference.py`: call `VllmEngine` from Python, or the file's own CLI for a tasks JSON, and add a missing feature there. Give `VllmEngine` a `save_to` file under the run's results folder: it stores every prompt and full output, and the launcher copies it to `~/vgc-data` before the GPU machine stops. Run vLLM on Google Colab or Modal only; on the laptop, test callers with the fake engine in `code/scripts/test_vllm_inference.py`. Masked diffusion models keep their own samplers, which vLLM cannot run.
+
+Leave vLLM's memory share unset, owner decision 2026-12-19: it measures the memory left after loading the model and fits the biggest batch it can. For a model too big for the GPU at 16-bit, use `--quantization fp8`, which an A100 also runs.
+
+One job may use `transformers` instead, owner decision 2026-12-19: scoring a full list of names, such as all 820 legal Pokémon, over thousands of prompts. Its single pass over every name is about 2.6 times faster there (OLMo 2 7B on an A100). For a shorter name-list job, call `VllmEngine.option_logprobs`.
+
 # Google Colab GPU memory utilization
 
-Tune the non-semantic batch sizes of every Colab GPU training or evaluation run to **~80% GPU Memory Allocated** (ceiling 85%), owner decisions 2026-12-02 and 2026-12-03. Keep `global_batch` and all optimization hyperparameters unchanged. The exception is the small 84-field model (`code/src/train84.py`), whose `batch = 256` is locked. Before launching or writing a Colab run, read `code/docs/colab-gpu-memory.md` for the flags, the allocator setting and the VRAM record each run keeps.
+Tune the non-semantic batch sizes of every Colab GPU training or evaluation run to **~80% GPU Memory Allocated** (ceiling 85%), owner decisions 2026-12-02 and 2026-12-03. Keep `global_batch` and all optimization hyperparameters unchanged. Two exceptions: the small 84-field model (`code/src/train84.py`), whose `batch = 256` is locked, and vLLM, which sizes its own batch. Before launching or writing a Colab run, read `code/docs/colab-gpu-memory.md` for the flags, the allocator setting and the VRAM record each run keeps.
 
 # Standard text diffusion stack
 
