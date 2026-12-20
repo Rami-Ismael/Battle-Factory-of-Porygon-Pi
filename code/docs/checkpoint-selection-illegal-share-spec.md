@@ -16,7 +16,7 @@ Validation loss measures token-level cross-entropy under masked-diffusion noise,
 
 ## Scope
 
-**In scope:** Every future training run on the standard Byte-Pair Encoding (BPE) text diffusion stack (`AGENTS.md`, 2026-12-05):
+**In scope:** Every future training run on the standard Byte-Pair Encoding (BPE) text diffusion stack (`code/AGENTS.md`, 2026-12-05):
 
 - `code/scripts/ettin_mdlm_train.py` (Ettin `17M` / `68M` / `150M` full fine-tuning and WSD cooldown, `#499`, `#505`, `#543`)
 - `code/scripts/net84_bpe_train.py` (from-scratch 6-layer BPE diffusion trainer, which has no WSD schedule)
