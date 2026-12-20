@@ -97,7 +97,12 @@ if os.environ.get("MODAL_IS_REMOTE") or "modal" in sys.argv[0]:
     app, image = _modal_app()
 
     @app.function(image=image, gpu="A100-80GB", memory=32768, timeout=3600, max_containers=2)
-    def eval_checkpoint_a100_80gb(ckpt: dict[str, Any], bench_json: str, smoke: bool = False) -> tuple[str, str, str]:
+    def eval_checkpoint_a100_80gb(
+        ckpt: dict[str, Any],
+        bench_json: str,
+        smoke: bool = False,
+        max_num_batched_tokens: int = 0,
+    ) -> tuple[str, str, str]:
         # Modal reuses a container for the next checkpoint, and the outputs file only ever grows.
         work = Path(tempfile.mkdtemp(prefix="olmo521_"))
         bpath = work / "benchmark_521.json"
@@ -120,6 +125,8 @@ if os.environ.get("MODAL_IS_REMOTE") or "modal" in sys.argv[0]:
             "--out-json", str(out_json),
             "--cleanup-cache",
         ]
+        if max_num_batched_tokens > 0:
+            cmd += ["--max-num-batched-tokens", str(max_num_batched_tokens)]
         if smoke:
             cmd.append("--smoke")
         failed = subprocess.run(cmd, env=env, check=False).returncode != 0
@@ -129,7 +136,9 @@ if os.environ.get("MODAL_IS_REMOTE") or "modal" in sys.argv[0]:
         return ckpt["key"], "" if failed else out_json.read_text(), outputs.read_text() if outputs.exists() else ""
 
     @app.local_entrypoint()
-    def main(key: str = "", models: str = "", smoke: bool = False) -> None:
+    def main(key: str = "", models: str = "", smoke: bool = False, max_num_batched_tokens: int = 0) -> None:
+        if max_num_batched_tokens < 0:
+            raise ValueError(f"max_num_batched_tokens must be >= 0, got {max_num_batched_tokens}")
         bench_text = BENCHMARK_LOCAL.read_text()
         bench = json.loads(bench_text)
         pending = _select_pending(
@@ -145,6 +154,7 @@ if os.environ.get("MODAL_IS_REMOTE") or "modal" in sys.argv[0]:
             pending,
             [bench_text] * len(pending),
             [smoke] * len(pending),
+            [max_num_batched_tokens] * len(pending),
             order_outputs=False,
         ):
             dst = OUT_DIR / sub / ckey / "raw_eval.json"
