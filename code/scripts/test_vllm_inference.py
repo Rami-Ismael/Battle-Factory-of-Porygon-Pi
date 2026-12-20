@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 import sys
 import tempfile
 import types
 import unittest
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 CODE = Path(__file__).resolve().parents[1]
@@ -117,28 +118,43 @@ class FakeLLM:
         values = {"vllm:prefix_cache_queries": 200, "vllm:prefix_cache_hits": 150}
         return [SimpleNamespace(name=n, value=v) for n, v in values.items()] + [SimpleNamespace(name="vllm:other")]
 
-    def _answer(self, batch, params):
-        prompts = [b["prompt_token_ids"] for b in batch]
-        self.requests.append((prompts, params))
-        if isinstance(params, list) and "prompt_logprob_token_ids" in params[0]:
-            return [self._token_table(p, **own) for p, own in zip(prompts, params, strict=True)]
-        if isinstance(params, list):
-            # Like vLLM, return nothing for the positions scoring was told to skip.
-            # log P of a token is minus its position, so a sum shows which positions were counted.
-            outputs = []
-            for p, own in zip(prompts, params, strict=True):
+    def _answer_per_prompt(self, prompts, params):
+        outputs = []
+        for p, own in zip(prompts, params, strict=True):
+            plp: object = None
+            if "prompt_logprob_start" in own:
+                start = own["prompt_logprob_start"]
                 if own.get("flat_logprobs"):
-                    plp: object = FakeFlatLogprobs(
-                        [([t], [float(-i)]) if i > own["prompt_logprob_start"] else None for i, t in enumerate(p)]
+                    plp = FakeFlatLogprobs(
+                        [([t], [token_logprob(p[:i], t)]) if i > start else None for i, t in enumerate(p)]
                     )
                     self.returned_logprobs.append(plp)  # type: ignore[arg-type]
                 else:
                     plp = [
-                        {t: SimpleNamespace(logprob=-i)} if i > own["prompt_logprob_start"] else None
+                        {t: SimpleNamespace(logprob=token_logprob(p[:i], t))} if i > start else None
                         for i, t in enumerate(p)
                     ]
-                outputs.append(SimpleNamespace(prompt_logprobs=plp, outputs=[SimpleNamespace(token_ids=[9])]))
-            return outputs
+            slp: object = None
+            if "logprob_token_ids" in own:
+                asked = own["logprob_token_ids"]
+                sampled = asked[0] if asked else 9
+                if own.get("flat_logprobs"):
+                    slp = FakeFlatLogprobs(
+                        [([sampled, *asked], [token_logprob(p, sampled), *(token_logprob(p, t) for t in asked)])]
+                    )
+                    self.returned_logprobs.append(slp)  # type: ignore[arg-type]
+                else:
+                    row = {sampled: SimpleNamespace(logprob=token_logprob(p, sampled))}
+                    row |= {t: SimpleNamespace(logprob=token_logprob(p, t)) for t in asked}
+                    slp = [row]
+            outputs.append(SimpleNamespace(prompt_logprobs=plp, outputs=[SimpleNamespace(token_ids=[9], logprobs=slp)]))
+        return outputs
+
+    def _answer(self, batch, params):
+        prompts = [b["prompt_token_ids"] for b in batch]
+        self.requests.append((prompts, params))
+        if isinstance(params, list):
+            return self._answer_per_prompt(prompts, params)
         if "logprob_token_ids" in params:
             asked = params["logprob_token_ids"]
             sampled = 9
@@ -160,17 +176,6 @@ class FakeLLM:
             return [SimpleNamespace(outputs=[SimpleNamespace(token_ids=[9])]) for _ in prompts]
         return [SimpleNamespace(outputs=[self._reply() for _ in range(params["n"])]) for _ in prompts]
 
-    def _token_table(self, prompt, prompt_logprob_start, prompt_logprob_token_ids, **_):
-        # vLLM refuses a table whose row count differs from the number of positions it scores.
-        assert len(prompt_logprob_token_ids) == len(prompt) - 1 - prompt_logprob_start
-        table = [
-            [token_logprob(prompt[:at], int(t)) if t >= 0 else -math.inf for t in row]
-            for at, row in enumerate(prompt_logprob_token_ids, start=prompt_logprob_start + 1)
-        ]
-        return SimpleNamespace(
-            prompt_token_id_logprobs=np.array(table, dtype=np.float32), outputs=[SimpleNamespace(token_ids=[9])]
-        )
-
     def _reply(self):
         text, reason = self.replies.pop(0)
         ids = [ord(c) for c in text] + ([EOS] if reason == "stop" else [])
@@ -182,11 +187,12 @@ def open_engine(
     save_to: Path | None = None,
     hybrid: bool = False,
     supports_replayssm: bool = False,
+    vllm_version: str = V.VLLM_VERSION,
     **settings,
 ) -> tuple[V.VllmEngine, FakeLLM]:
     fake = types.ModuleType("vllm")
     sampling_params = SimpleNamespace(RepetitionDetectionParams=dict)
-    fake.__dict__.update(__version__="fake", LLM=FakeLLM, SamplingParams=dict, sampling_params=sampling_params)
+    fake.__dict__.update(__version__=vllm_version, LLM=FakeLLM, SamplingParams=dict, sampling_params=sampling_params)
     for patch in (
         mock.patch.dict(sys.modules, {"vllm": fake}),
         mock.patch.object(V.sys, "platform", "linux"),
@@ -219,11 +225,23 @@ class TestEngine(unittest.TestCase):
             "mamba_backend",
             "gdn_prefill_backend",
             "max_num_batched_tokens",
+            "max_num_seqs",
             "gpu_memory_utilization",
         }
         self.assertFalse(unset & set(plain.kwargs))
-        _, shared = open_engine(self, gpu_memory_utilization=0.5, max_num_batched_tokens=16384)
-        self.assertEqual((shared.kwargs["gpu_memory_utilization"], shared.kwargs["max_num_batched_tokens"]), (0.5, 16384))
+        self.assertEqual(plain.kwargs["worker_extension_cls"], "vllm_inference.VllmScoringExtension")
+        _, cu_suffix = open_engine(self, vllm_version=f"{V.VLLM_VERSION}+cu130")
+        self.assertEqual(cu_suffix.kwargs["worker_extension_cls"], "vllm_inference.VllmScoringExtension")
+        for wrong_ver in ("0.35.1", "0.36.0", f"{V.VLLM_VERSION}rc1", "fake"):
+            _, mismatch = open_engine(self, vllm_version=wrong_ver)
+            self.assertNotIn("worker_extension_cls", mismatch.kwargs)
+        _, tp2 = open_engine(self, tensor_parallel_size=2)
+        self.assertNotIn("worker_extension_cls", tp2.kwargs)
+        _, shared = open_engine(self, gpu_memory_utilization=0.5, max_num_batched_tokens=16384, max_num_seqs=1024)
+        self.assertEqual(
+            (shared.kwargs["gpu_memory_utilization"], shared.kwargs["max_num_batched_tokens"], shared.kwargs["max_num_seqs"]),
+            (0.5, 16384, 1024),
+        )
         _, special = open_engine(
             self,
             quantization="fp8",
@@ -249,9 +267,28 @@ class TestEngine(unittest.TestCase):
         wanted = {"prefix_match_unit": 16, "enable_mamba_shared_prefix_checkpoint": True}
         _, hybrid = open_engine(self, hybrid=True)
         self.assertEqual({k: hybrid.kwargs.get(k) for k in wanted}, wanted)
+        self.assertNotIn("worker_extension_cls", hybrid.kwargs)
         _, one_kind = open_engine(self)
         _, uncached = open_engine(self, hybrid=True, enable_prefix_caching=False)
         self.assertFalse(wanted.keys() & (one_kind.kwargs.keys() | uncached.kwargs.keys()))
+        self.assertNotIn("worker_extension_cls", uncached.kwargs)
+
+    def test_xxhash_prefix_caching_hash_algo_requires_importable_digest(self) -> None:
+        fake_ok = SimpleNamespace(xxh3_128_digest=lambda b: b)
+        with mock.patch.object(V.importlib, "import_module", return_value=fake_ok):
+            self.assertTrue(V._has_xxhash())
+            _, llm_on = open_engine(self)
+            _, llm_off = open_engine(self, enable_prefix_caching=False)
+        self.assertEqual(llm_on.kwargs.get("prefix_caching_hash_algo"), "xxhash")
+        self.assertNotIn("prefix_caching_hash_algo", llm_off.kwargs)
+
+        with mock.patch.object(V.importlib, "import_module", return_value=SimpleNamespace()):
+            self.assertFalse(V._has_xxhash())
+            _, llm_bad = open_engine(self)
+        self.assertNotIn("prefix_caching_hash_algo", llm_bad.kwargs)
+
+        with mock.patch.object(V.importlib, "import_module", side_effect=ImportError("missing")):
+            self.assertFalse(V._has_xxhash())
 
     def test_replayssm_defaults_to_auto_only_for_supported_architectures(self) -> None:
         replay = {"mamba_backend": "triton", "use_replayssm": True}
@@ -278,10 +315,13 @@ class TestEngine(unittest.TestCase):
         for bad in (0, -5):
             with self.assertRaises(ValueError):
                 V.EngineSettings(model="m", max_model_len=4096, max_num_batched_tokens=bad)
+            with self.assertRaises(ValueError):
+                V.EngineSettings(model="m", max_model_len=4096, max_num_seqs=bad)
         with self.assertRaises(ValueError):
             V.EngineSettings.model_validate({"model": "m", "max_model_len": 4096, "gdn_prefill_backend": "flashinfr"})
-        with self.assertRaises(SystemExit):
-            V.build_arg_parser().parse_args(["--model", "m", "--tasks", "t", "--out-json", "o", "--max-num-batched-tokens", "0"])
+        for flag in ("--max-num-batched-tokens", "--max-num-seqs"):
+            with self.assertRaises(SystemExit):
+                V.build_arg_parser().parse_args(["--model", "m", "--tasks", "t", "--out-json", "o", flag, "0"])
 
     def test_model_properties_separates_hybrid_from_replayssm_support(self) -> None:
         configs = {
@@ -466,11 +506,20 @@ class TestEngine(unittest.TestCase):
 
     def test_score_counts_continuation_tokens_only(self) -> None:
         engine, llm = open_engine(self)
-        self.assertEqual(engine.score_continuations([([9, 9], [4, 5, 6]), ([9], [])]), [(-9.0, 3), (0.0, 0)])
-        # Reading FlatLogprobs column views directly avoids allocating any per-position dicts.
+        expected = sum(token_logprob([9, 9, *[4, 5, 6][:i]], t) for i, t in enumerate([4, 5, 6]))
+        got = engine.score_continuations([([9, 9], [4, 5, 6]), ([9], [])])
+        self.assertAlmostEqual(got[0][0], expected, places=6)
+        self.assertEqual((got[0][1], got[1]), (3, (0.0, 0)))
+        # len(cont)=3 > prompt_logprob_start=1 switches to FlatLogprobs and reads column views directly.
         self.assertEqual(len(llm.returned_logprobs), 1)
         self.assertEqual(llm.returned_logprobs[0].num_entries, 3)
         self.assertEqual(llm.returned_logprobs[0].dict_reads, 0)
+        # NumPy 1-element [0] and multi-element arrays work without truthiness bugs.
+        got_np = engine.score_continuations([(np.array([9, 8]), np.array([0])), (np.array([9]), np.array([5, 6]))])
+        self.assertAlmostEqual(got_np[0][0], token_logprob([9, 8], 0), places=6)
+        self.assertEqual(got_np[0][1], 1)
+        self.assertAlmostEqual(got_np[1][0], token_logprob([9], 5) + token_logprob([9, 5], 6), places=6)
+        self.assertEqual(got_np[1][1], 2)
         with self.assertRaises(ValueError):
             engine.score_continuations([([], [4])])
 
@@ -495,14 +544,53 @@ class TestEngine(unittest.TestCase):
         with self.assertRaises(IndexError):
             V._sum_continuation_logprobs(short_len, [9, 4], 1)
 
-    def test_scoring_reads_the_prefix_cache_up_to_the_continuation(self) -> None:
+    def test_scoring_groups_one_token_continuations_and_caches_params(self) -> None:
         engine, llm = open_engine(self)
-        engine.score_continuations([([9, 9, 9], [4]), ([9, 9, 9], []), ([9], [5, 6])])
+        created = 0
+        orig_sp = engine._sampling_params
+
+        def counting_sp(**kw):
+            nonlocal created
+            created += 1
+            return orig_sp(**kw)
+
+        engine._sampling_params = counting_sp
+        pairs = [
+            ([9, 9, 9], [4]),
+            ([9, 9, 9], [5]),
+            ([9, 9, 9], [4]),
+            ([9, 9, 9], []),
+            ([9], [5, 6]),
+            ([8], [7, 8]),
+            ([9], [5, 6]),
+        ]
+        got = engine.score_continuations(pairs)
+        self.assertAlmostEqual(got[0][0], token_logprob([9, 9, 9], 4), places=6)
+        self.assertAlmostEqual(got[1][0], token_logprob([9, 9, 9], 5), places=6)
+        self.assertEqual(got[0], got[2])
+        self.assertEqual(got[3], (0.0, 0))
+        self.assertAlmostEqual(got[4][0], token_logprob([9], 5) + token_logprob([9, 5], 6), places=6)
+        self.assertEqual(got[4], got[6])
+        # 1 grouped one-token request + 2 unique multi-token requests, sharing only 2 SamplingParams objects.
         prompts, params = llm.requests[0]
-        self.assertEqual(prompts, [[9, 9, 9, 4], [9, 5, 6]])
-        self.assertEqual([p["prompt_logprob_start"] for p in params], [2, 0])
-        self.assertEqual({p["skip_reading_prefix_cache"] for p in params}, {False})
+        self.assertEqual(prompts, [[9, 9, 9], [8, 7, 8], [9, 5, 6]])
+        self.assertEqual(params[0]["logprob_token_ids"], [4, 5])
+        self.assertEqual([p["prompt_logprob_start"] for p in params[1:]], [0, 0])
+        self.assertEqual({p["skip_reading_prefix_cache"] for p in params[1:]}, {False})
+        self.assertEqual(created, 2)
         self.assertEqual(llm.kwargs["block_size"], 16)
+
+    def test_scoring_chunks_257_one_token_continuations(self) -> None:
+        engine, llm = open_engine(self)
+        pairs = [([9, 8], [t]) for t in range(257)]
+        got = engine.score_continuations(pairs)
+        self.assertEqual(len(got), 257)
+        self.assertAlmostEqual(got[256][0], token_logprob([9, 8], 256), places=6)
+        prompts, params = llm.requests[0]
+        self.assertEqual(len(prompts), 2)
+        self.assertEqual([len(p["logprob_token_ids"]) for p in params], [256, 1])
+        self.assertTrue(params[0]["flat_logprobs"])
+        self.assertFalse(params[1]["flat_logprobs"])
 
     def test_option_logprobs_match_adding_up_every_token(self) -> None:
         engine, llm = open_engine(self)
@@ -514,26 +602,76 @@ class TestEngine(unittest.TestCase):
 
         expected = [[np.logaddexp.reduce([chain(p, (*o, e)) for e in ends]) for o in options] for p in prompts]
         np.testing.assert_allclose(engine.option_logprobs(prompts, options, ends), expected, atol=1e-5)
-        # (3,) and (3, 4) share the request of (3, 4, 7), so 7 options need 4 requests a prompt, not 14.
+        # 6 unique options x 2 prompts = 12 requests, all using batched prompt_logprobs=0 + logprob_token_ids.
         sent, params = llm.requests[0]
-        self.assertEqual(len(sent), 8)
-        self.assertTrue(all(p["skip_clone"] and p["skip_reading_prefix_cache"] is False for p in params))
+        self.assertEqual(len(sent), 12)
+        self.assertTrue(
+            all(
+                p["skip_clone"]
+                and p["skip_reading_prefix_cache"] is False
+                and p["prompt_logprobs"] == 0
+                and p["logprob_token_ids"] == ends
+                and p["flat_logprobs"] is False
+                for p in params
+            )
+        )
+        # 1-token prompt and 256 endings both work on the stock path.
+        ends_256 = list(range(1, 257))
+        out_256 = engine.option_logprobs([[5]], [(3,)], ends_256)
+        self.assertAlmostEqual(
+            out_256[0][0], float(np.logaddexp.reduce([chain([5], (3, e)) for e in ends_256])), places=5
+        )
 
-    def test_a_hybrid_model_gets_each_prompt_alone_before_its_options(self) -> None:
-        prompts = [[5, 6, n] for n in range(40)]
+    def test_a_hybrid_model_warms_windows_and_interleaves_options(self) -> None:
+        prompts = [[5, 6, n] for n in range(18)]
         options = [(3,), (4, 9)]
         plain, plain_llm = open_engine(self)
         hybrid, llm = open_engine(self, hybrid=True)
         expected = plain.option_logprobs(prompts, options, [1])
         self.assertEqual(hybrid.option_logprobs(prompts, options, [1]), expected)
         self.assertEqual(len(plain_llm.requests), 1)
-        self.assertEqual([len(sent) for sent, _ in llm.requests], [1, 2] * 40)
-        self.assertEqual([sent[0] for sent, _ in llm.requests[::2]], prompts)
+        # 18 prompts split into windows of 8, 8, 2 -> warmup then option-outer interleaved batch per window.
+        self.assertEqual([len(sent) for sent, _ in llm.requests], [8, 16, 8, 16, 2, 4])
+        self.assertEqual(llm.requests[0][0], prompts[:8])
+        # Option-outer order: first 8 requests carry option (3,), next 8 carry option (4, 9).
+        self.assertEqual(llm.requests[1][0][:8], [[*p, 3] for p in prompts[:8]])
+        self.assertEqual(llm.requests[1][0][8:], [[*p, 4, 9] for p in prompts[:8]])
+        # Empty options short-circuit before hybrid warmup.
+        before = len(llm.requests)
+        self.assertEqual(hybrid.option_logprobs(prompts[:2], [], [1]), [[], []])
+        self.assertEqual(len(llm.requests), before)
 
-    def test_option_logprobs_refuses_bad_lists(self) -> None:
-        engine, _ = open_engine(self)
+    def test_option_logprobs_refuses_bad_lists_and_out_of_vocab_ids(self) -> None:
+        engine, llm = open_engine(self)
+        llm.llm_engine.model_config.get_vocab_size = lambda: 24
         self.assertEqual(engine.option_logprobs([], [(3,)], [1]), [])
-        for prompts, options, ends in (([[5]], [()], [1]), ([[5]], [(3,)], []), ([[5]], [(3,)], [1, 1]), ([[]], [(3,)], [1])):
+        self.assertEqual(engine.option_logprobs([[5], [6]], [], [1]), [[], []])
+        # NumPy arrays including 1-element [0] and np.int64 values work cleanly.
+        got_np_opt = engine.option_logprobs([np.array([5, 6])], [np.array([0])], np.array([1], dtype=np.int64))
+        self.assertAlmostEqual(
+            got_np_opt[0][0], token_logprob([5, 6], 0) + token_logprob([5, 6, 0], 1), places=5
+        )
+        bad_cases: list[tuple[Any, Any, Any]] = [
+            ([[5]], [()], [1]),
+            ([[5]], [(3,)], []),
+            ([[5]], [(3,)], [1, 1]),
+            ([[]], [(3,)], [1]),
+            ([[5]], [(3,)], list(range(V.MAX_LOGPROB_TOKEN_IDS + 1))),
+            ([[5]], [(3,)], [-2]),
+            ([[5]], [(3,)], [-1]),
+            ([[5]], [(3,)], [24]),
+            ([[-1]], [(3,)], [1]),
+            ([[25]], [(3,)], [1]),
+            ([[5]], [(-1,)], [1]),
+            ([[5]], [(24,)], [1]),
+            ([[True]], [(3,)], [1]),
+            ([[np.bool_(True)]], [(3,)], [1]),
+            ([[-0.5]], [(3,)], [1]),
+            ([[1.75]], [(3,)], [1]),
+            ([[5]], [(3,)], ["1"]),
+            ([[5]], [(3,)], [None]),
+        ]
+        for prompts, options, ends in bad_cases:
             with self.assertRaises(ValueError):
                 engine.option_logprobs(prompts, options, ends)
 
@@ -690,6 +828,378 @@ class TestPin(unittest.TestCase):
     def test_modal_image_installs_the_same_vllm(self) -> None:
         source = (CODE / "scripts" / "olmo_sweep_521_modal.py").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"vllm==([\d.]+)", source), [V.VLLM_VERSION])
+
+
+class TestTrieScorer(unittest.TestCase):
+    def test_build_option_trie_handles_duplicates_prefixes_deep_chains_and_caps(self) -> None:
+        options = [(3,), (3, 4), (3, 4, 7), (4,), (3, 5), (3,), (1, 2)]
+        trie = V.build_option_trie(options, [1, 2])
+        assert trie is not None
+        self.assertEqual((trie["n_nodes"], trie["n_root"], trie["d_max"], trie["n_ends"]), (7, 3, 3, 2))
+        self.assertEqual(trie["opt_term"][0], trie["opt_term"][5])
+        # Verify ancestor rows cover exact root-to-node path for every node.
+        anc_idx = np.frombuffer(trie["anc_idx_i32"], dtype=np.int32).reshape(trie["n_nodes"], trie["d_max"])
+        anc_valid = np.frombuffer(trie["anc_valid_u8"], dtype=np.uint8).reshape(trie["n_nodes"], trie["d_max"])
+        for u in range(trie["n_nodes"]):
+            chain = []
+            cur = u
+            while cur >= 0:
+                chain.append(cur)
+                cur = trie["parent"][cur]
+            self.assertEqual(anc_idx[u, : len(chain)].tolist(), chain)
+            self.assertEqual(anc_valid[u, : len(chain)].tolist(), [1] * len(chain))
+            self.assertEqual(anc_valid[u, len(chain) :].tolist(), [0] * (trie["d_max"] - len(chain)))
+        # Deep 1,500-token chain succeeds iteratively without recursion error.
+        deep = tuple(range(10, 1510))
+        deep_trie = V.build_option_trie([deep, deep[:4]], [1])
+        assert deep_trie is not None
+        self.assertEqual((deep_trie["n_nodes"], deep_trie["d_max"]), (1500, 1500))
+        # Exceeding TRIE_MAX_NODES returns None so callers fall back cleanly.
+        with mock.patch.object(V, "TRIE_MAX_NODES", 4):
+            self.assertIsNone(V.build_option_trie(options, [1, 2]))
+        with mock.patch.object(V, "TRIE_MAX_ANCESTOR_ELEMS", 10):
+            self.assertIsNone(V.build_option_trie(options, [1, 2]))
+
+    def test_check_trie_support_rejects_every_unsupported_vllm_feature(self) -> None:
+        class BaseAttn:
+            pass
+
+        class GoodAttn(BaseAttn):
+            def __init__(self, impl: Any, **overrides: Any) -> None:
+                self.impl = impl
+                self.attn_type = "decoder"
+                self.act_dtype = "bf16"
+                self.head_size = 64
+                self.head_size_v = 64
+                self.num_heads = 8
+                self.num_kv_heads = 2
+                self.kv_cache_dtype = "auto"
+                self.query_quant = None
+                self.query_pre_quantized = False
+                self.kv_sharing_target_layer_name = None
+                self.kv_cache_update_bypass = False
+                self.has_sink = False
+                self.use_alibi_sqrt = False
+                self.use_mm_prefix = False
+                for k, v in overrides.items():
+                    setattr(self, k, v)
+
+        class SubclassAttn(GoodAttn):
+            pass
+
+        class GoodFAImpl:
+            def __init__(self, **overrides: Any) -> None:
+                self.vllm_flash_attn_version = 2
+                self.sliding_window: Any = (-1, -1)
+                self.alibi_slopes = None
+                self.sinks = None
+                self.chunk_lookback = -1
+                for k, v in overrides.items():
+                    setattr(self, k, v)
+
+        class CompositeImpl(GoodFAImpl):
+            pass
+
+        runtime = (GoodAttn, BaseAttn, GoodFAImpl, "decoder", True, 8, ("fp16", "bf16"))
+
+        def make_env(
+            layer: Any | None = None,
+            *,
+            extra_mods: list[Any] | None = None,
+            p_over: dict[str, Any] | None = None,
+            m_over: dict[str, Any] | None = None,
+            v_over: dict[str, Any] | None = None,
+            runner_over: dict[str, Any] | None = None,
+        ):
+            lyr = layer if layer is not None else GoodAttn(GoodFAImpl())
+            p_cfg = SimpleNamespace(
+                **{
+                    "tensor_parallel_size": 1,
+                    "pipeline_parallel_size": 1,
+                    "data_parallel_size": 1,
+                    "decode_context_parallel_size": 1,
+                    "prefill_context_parallel_size": 1,
+                    **(p_over or {}),
+                }
+            )
+            m_cfg = SimpleNamespace(
+                **{
+                    "dtype": "bf16",
+                    "is_hybrid": False,
+                    "uses_mrope": False,
+                    "is_mm_prefix_lm": False,
+                    "is_diffusion": False,
+                    "is_encoder_decoder": False,
+                    "rswa_window": None,
+                    "masked_token_ids": None,
+                    **(m_over or {}),
+                }
+            )
+            v_cfg = SimpleNamespace(
+                **{
+                    "parallel_config": p_cfg,
+                    "model_config": m_cfg,
+                    "lora_config": None,
+                    "speculative_config": None,
+                    "compilation_config": SimpleNamespace(static_forward_context={"l0": lyr}),
+                    **(v_over or {}),
+                }
+            )
+            model = SimpleNamespace(compute_logits=lambda x: x, modules=lambda: [lyr, *(extra_mods or [])])
+            runner = SimpleNamespace(**{"use_aux_hidden_state_outputs": False, **(runner_over or {})})
+            return v_cfg, model, runner
+
+        self.assertEqual(V._check_trie_support(*make_env(), runtime=runtime), (True, None))
+        self.assertEqual(
+            V._check_trie_support(*make_env(GoodAttn(GoodFAImpl(sliding_window=(3, 0)))), runtime=runtime), (True, 4)
+        )
+        self.assertEqual(
+            V._check_trie_support(*make_env(GoodAttn(GoodFAImpl(sliding_window=128))), runtime=runtime), (True, 128)
+        )
+        # Runtime / parallel / model gates.
+        self.assertEqual(V._check_trie_support(*make_env(), runtime=(*runtime[:4], False, 8, runtime[6])), (False, None))
+        self.assertEqual(V._check_trie_support(*make_env(), runtime=(*runtime[:5], 7, runtime[6])), (False, None))
+        bad_envs: list[dict[str, Any]] = [
+            {"p_over": {"tensor_parallel_size": 2}},
+            {"p_over": {"pipeline_parallel_size": 2}},
+            {"p_over": {"data_parallel_size": 2}},
+            {"p_over": {"decode_context_parallel_size": 2}},
+            {"p_over": {"prefill_context_parallel_size": 2}},
+            {"v_over": {"lora_config": object()}},
+            {"v_over": {"speculative_config": object()}},
+            {"runner_over": {"use_aux_hidden_state_outputs": True}},
+            {"m_over": {"dtype": "fp32"}},
+            {"m_over": {"is_hybrid": True}},
+            {"m_over": {"uses_mrope": True}},
+            {"m_over": {"is_mm_prefix_lm": True}},
+            {"m_over": {"is_diffusion": True}},
+            {"m_over": {"is_encoder_decoder": True}},
+            {"m_over": {"rswa_window": 256}},
+            {"m_over": {"masked_token_ids": [0]}},
+            {"extra_mods": [BaseAttn()]},
+        ]
+        for kw in bad_envs:
+            self.assertEqual(V._check_trie_support(*make_env(**kw), runtime=runtime), (False, None), msg=str(kw))
+        # Per-layer and per-impl gates.
+        for bad_layer in (
+            SubclassAttn(GoodFAImpl()),
+            GoodAttn(CompositeImpl()),
+            GoodAttn(GoodFAImpl(vllm_flash_attn_version=None)),
+            GoodAttn(GoodFAImpl(), act_dtype="fp32"),
+            GoodAttn(GoodFAImpl(), kv_cache_dtype="fp8"),
+            GoodAttn(GoodFAImpl(), query_quant=object()),
+            GoodAttn(GoodFAImpl(), query_pre_quantized=True),
+            GoodAttn(GoodFAImpl(), kv_sharing_target_layer_name="l0"),
+            GoodAttn(GoodFAImpl(), kv_cache_update_bypass=True),
+            GoodAttn(GoodFAImpl(), has_sink=True),
+            GoodAttn(GoodFAImpl(sinks=object())),
+            GoodAttn(GoodFAImpl(alibi_slopes=object())),
+            GoodAttn(GoodFAImpl(), use_alibi_sqrt=True),
+            GoodAttn(GoodFAImpl(chunk_lookback=0)),
+            GoodAttn(GoodFAImpl(), use_mm_prefix=True),
+            GoodAttn(GoodFAImpl(sliding_window=(-1, 4))),
+            GoodAttn(GoodFAImpl(sliding_window=(3, 2))),
+            GoodAttn(GoodFAImpl(), head_size_v=32),
+            GoodAttn(GoodFAImpl(), attn_type="encoder_decoder"),
+        ):
+            self.assertEqual(V._check_trie_support(*make_env(bad_layer), runtime=runtime), (False, None))
+
+    def test_reduce_trie_logprobs_matches_bruteforce_cpu_with_chunking(self) -> None:
+        import torch
+        import torch.nn.functional as F
+
+        vocab, hidden_dim = 32, 8
+        options = [(3,), (3, 4), (3, 4, 7), (4,), (3, 5), (3,), (1, 2)]
+        end_ids = [1, 2, 6]
+        trie_wire = V.build_option_trie(options, end_ids)
+        assert trie_wire is not None
+        worker = V.VllmScoringExtension()
+        setattr(worker, "device", torch.device("cpu"))
+        gpu_trie = worker._vllm_inf_get_gpu_trie(trie_wire["key"], trie_wire)
+        assert gpu_trie is not None
+
+        rng = torch.Generator().manual_seed(42)
+        p_lens = [3, 5, 2, 4]
+        b_size = len(p_lens)
+        t_prompt = sum(p_lens)
+        n_nodes = gpu_trie["n_nodes"]
+        hidden = torch.randn((t_prompt + b_size * n_nodes, hidden_dim), generator=rng, dtype=torch.float32)
+        lm_w = torch.randn((hidden_dim, vocab), generator=rng, dtype=torch.float32)
+        cu_p = torch.tensor([0, 3, 8, 10, 14], dtype=torch.int32)
+
+        logit_calls = 0
+        live_logits: list[weakref.ref[Any]] = []
+        max_live_logits = 0
+
+        def compute_logits(h):
+            nonlocal logit_calls, max_live_logits
+            logit_calls += 1
+            out = h @ lm_w
+            live_logits.append(weakref.ref(out))
+            max_live_logits = max(max_live_logits, sum(ref() is not None for ref in live_logits))
+            return out
+
+        def cpu_token_logprobs(logits, tids):
+            lsm = F.log_softmax(logits.float(), dim=-1)
+            return lsm.gather(-1, tids.long())
+
+        model = SimpleNamespace(compute_logits=compute_logits)
+        # chunk_size=2 forces multi-chunk execution on BOTH root_logits (4 rows -> 2 calls) and h_trie (28 rows -> 14 calls).
+        res = V._reduce_trie_logprobs(
+            model, hidden, gpu_trie, cu_p, t_prompt, b_size, torch.device("cpu"),
+            chunk_size=2, token_logprobs_fn=cpu_token_logprobs,
+        )
+        assert res is not None
+        self.assertEqual(logit_calls, 2 + 14)
+        self.assertEqual(max_live_logits, 1)
+        got = np.frombuffer(res["scores_f64"], dtype=np.float64).reshape(b_size, len(options))
+
+        # Brute-force reference directly from hidden rows.
+        all_lsm = F.log_softmax((hidden @ lm_w).double(), dim=-1)
+        expected = np.zeros((b_size, len(options)), dtype=np.float64)
+        for bi in range(b_size):
+            root_row = int(cu_p[bi + 1].item()) - 1
+            trie_base = t_prompt + bi * n_nodes
+            for oi, opt in enumerate(options):
+                term_u = int(gpu_trie["opt_term"][oi].item())
+                path_nodes = []
+                cur = term_u
+                while cur >= 0:
+                    path_nodes.append(cur)
+                    cur = int(gpu_trie["parent"][cur].item())
+                path_nodes.reverse()
+                lp = float(all_lsm[root_row, opt[0]].item())
+                for step_i in range(1, len(opt)):
+                    lp += float(all_lsm[trie_base + path_nodes[step_i - 1], opt[step_i]].item())
+                end_lps = [float(all_lsm[trie_base + term_u, e].item()) for e in end_ids]
+                expected[bi, oi] = lp + float(np.logaddexp.reduce(end_lps))
+        np.testing.assert_allclose(got, expected, atol=1e-5)
+
+    def test_worker_cache_eviction_retries_cleanly_after_nine_tries(self) -> None:
+        import torch
+
+        engine, llm = open_engine(self)
+        worker = V.VllmScoringExtension()
+        setattr(worker, "device", torch.device("cpu"))
+        worker._vllm_inf_trie_gpu_cache = V.OrderedDict()
+        engine._scoring_caps = {"supports_trie": True, "max_model_len": 4096, "max_num_batched_tokens": 8192}
+        miss_count = 0
+
+        def fake_rpc(name: str, args: tuple[Any, ...] = ()):
+            nonlocal miss_count
+            assert name == "vllm_inf_score_option_trie"
+            payload = args[0]
+            gpu_trie = worker._vllm_inf_get_gpu_trie(str(payload["trie_key"]), payload.get("trie"))
+            if gpu_trie is None:
+                miss_count += 1
+                return [{"cache_miss": True}]
+            n_p = len(payload["prompts"])
+            n_opts = int(gpu_trie["opt_term"].numel())
+            arr = np.full((n_p, n_opts), -1.5, dtype=np.float64)
+            return [{"shape": [n_p, n_opts], "scores_f64": arr.tobytes()}]
+
+        setattr(llm, "collective_rpc", fake_rpc)
+        prompts = [[5, 6] for _ in range(8)]
+        option_sets = [[(10 + k, j) for j in range(1, 10)] for k in range(10)]
+        for opts in option_sets:
+            got = engine.option_logprobs(prompts, opts, [1])
+            self.assertEqual((len(got), len(got[0])), (8, 9))
+        # Evict key 0 on worker while forcing driver to think it is cached, then reuse set 0 -> clean cache_miss retry.
+        first_key = V._option_trie_key(option_sets[0], [1])
+        worker._vllm_inf_trie_gpu_cache.pop(first_key, None)
+        engine._trie_sent_keys[first_key] = None
+        got_again = engine.option_logprobs(prompts, option_sets[0], [1])
+        self.assertEqual((len(got_again), len(got_again[0])), (8, 9))
+        self.assertEqual(miss_count, 1)
+
+    def test_trie_oom_nan_oversized_and_rpc_error_fall_back_to_stock(self) -> None:
+        engine, llm = open_engine(self)
+        engine._scoring_caps = {"supports_trie": True, "max_model_len": 4096, "max_num_batched_tokens": 50}
+        prompts = [[5, 6, i] for i in range(8)]
+        options = [(3, j) for j in range(1, 12)]  # 8 * 11 = 88 >= TRIE_MIN_OPTION_WORK, 12 trie nodes
+
+        # 1. OOM on multi-prompt batch shrinks budget and succeeds without stock fallback.
+        seen_batch_sizes: list[int] = []
+
+        def oom_then_ok(name: str, args: tuple[Any, ...] = ()):
+            del name
+            b = len(args[0]["prompts"])
+            seen_batch_sizes.append(b)
+            if b > 1:
+                return [{"oom": True}]
+            arr = np.full((b, len(options)), -2.0, dtype=np.float64)
+            return [{"shape": [b, len(options)], "scores_f64": arr.tobytes()}]
+
+        setattr(llm, "collective_rpc", oom_then_ok)
+        got = engine.option_logprobs(prompts, options, [1])
+        self.assertEqual(got[0][0], -2.0)
+        self.assertGreater(seen_batch_sizes[0], 1)
+        self.assertEqual(len(llm.requests), 0)
+
+        # 2. Persistent OOM, NaN, malformed shape, and RuntimeError all fall back cleanly to Stock-API.
+        def make_bad_rpc(builder: Any) -> Any:
+            def _rpc(_n: str, args: tuple[Any, ...] = ()):
+                return builder(len(args[0]["prompts"]))
+
+            return _rpc
+
+        bad_rpcs = [
+            make_bad_rpc(lambda _n_p: [{"oom": True}]),
+            make_bad_rpc(lambda n_p: [{"shape": [n_p, len(options)], "scores_f64": np.full((n_p, len(options)), np.nan).tobytes()}]),
+            make_bad_rpc(lambda n_p: [{"shape": [n_p, 1], "scores_f64": np.zeros((n_p, 1)).tobytes()}]),
+            make_bad_rpc(lambda n_p: [{"shape": [n_p, None], "scores_f64": np.zeros((n_p, len(options))).tobytes()}]),
+            make_bad_rpc(lambda n_p: [{"shape": ["bad", len(options)], "scores_f64": np.zeros((n_p, len(options))).tobytes()}]),
+            make_bad_rpc(lambda n_p: [{"shape": [float(n_p) + 0.9, len(options)], "scores_f64": np.zeros((n_p, len(options))).tobytes()}]),
+            make_bad_rpc(lambda _n_p: (_ for _ in ()).throw(RuntimeError("worker rpc boom"))),
+        ]
+        for bad_rpc in bad_rpcs:
+            llm.requests.clear()
+            setattr(llm, "collective_rpc", bad_rpc)
+            fb = engine.option_logprobs(prompts, options, [1])
+            self.assertEqual((len(fb), len(fb[0])), (8, len(options)))
+            self.assertEqual(len(llm.requests), 1)
+
+    def test_trie_validation_error_propagates_and_oversized_bypasses_rpc(self) -> None:
+        engine, llm = open_engine(self)
+        engine._scoring_caps = {"supports_trie": True, "max_model_len": 4096, "max_num_batched_tokens": 50}
+        prompts = [[5, 6, i] for i in range(8)]
+        options = [(3, j) for j in range(1, 12)]
+
+        # Structured worker validation_error raises ValueError without falling back or marking trie cached.
+        llm.requests.clear()
+        engine._trie_sent_keys.clear()
+        setattr(llm, "collective_rpc", lambda _n, args=(): [{"validation_error": "token out of range"}])
+        with self.assertRaisesRegex(ValueError, "token out of range"):
+            engine.option_logprobs(prompts, options, [1])
+        self.assertEqual(len(llm.requests), 0)
+        self.assertEqual(len(engine._trie_sent_keys), 0)
+
+        # Single prompt + trie exceeding token_budget bypasses RPC directly to Stock-API.
+        llm.requests.clear()
+        rpc_called = False
+
+        def fail_if_called(_n: str, args: tuple[Any, ...] = ()):
+            nonlocal rpc_called
+            rpc_called = True
+            return [None]
+
+        setattr(llm, "collective_rpc", fail_if_called)
+        engine._scoring_caps["max_num_batched_tokens"] = 10
+        fb = engine.option_logprobs(prompts, options, [1])
+        self.assertEqual((len(fb), len(fb[0])), (8, len(options)))
+        self.assertFalse(rpc_called)
+        self.assertEqual(len(llm.requests), 1)
+
+    def test_worker_payload_validator_rejects_bad_ids_and_ensure_importable_sets_pythonpath(self) -> None:
+        trie = V.build_option_trie([(3, 4)], [1])
+        assert trie is not None
+        with self.assertRaises(ValueError):
+            V._validate_worker_trie_payload([[5]], trie, vocab_size=4)
+        with self.assertRaises(ValueError):
+            V._validate_worker_trie_payload([[-1]], trie, vocab_size=10)
+        with mock.patch.dict(V.os.environ, {"PYTHONPATH": ""}, clear=False):
+            V._ensure_module_importable()
+            self.assertIn(str(Path(V.__file__).resolve().parent), V.os.environ["PYTHONPATH"].split(V.os.pathsep))
 
 
 if __name__ == "__main__":
