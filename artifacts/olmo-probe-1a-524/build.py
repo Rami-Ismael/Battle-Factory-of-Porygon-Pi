@@ -44,7 +44,7 @@ MODELS = [
     {"id": "olmo2_7b", "name": "OLMo 2 7B", "short": "2·7B", "cutoff": "Dec 2023", "dark": "#60a5fa", "light": "#1d4ed8"},
     {"id": "olmo2_13b", "name": "OLMo 2 13B", "short": "2·13B", "cutoff": "Dec 2023", "dark": "#c084fc", "light": "#6d28d9"},
     {"id": "olmo2_32b", "name": "OLMo 2 32B", "short": "2·32B", "cutoff": "Dec 2023", "dark": "#f87171", "light": "#b91c1c"},
-    {"id": "olmo3_7b", "name": "OLMo 3 7B", "short": "3·7B", "cutoff": "Mid-2025", "dark": "#2dd4bf", "light": "#0f766e"},
+    {"id": "olmo3_7b", "name": "OLMo 3 7B", "short": "3·7B", "cutoff": "Dec 2024", "dark": "#2dd4bf", "light": "#0f766e"},
 ]
 CORPORA = [
     {"id": "regf_ev", "name": "Regulation F EV pastes", "short": "Reg F EV",

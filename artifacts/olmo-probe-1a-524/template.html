@@ -688,6 +688,14 @@
   .s6-who { display: grid; gap: 2px; min-width: 0; }
   .s6-sp { font-size: 20px; line-height: 1.25; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
   .s6-meta .clash-item { color: var(--warn); font-weight: 650; }
+  .refs { margin: 16px 0 0; padding-left: 28px; font-size: 16px; line-height: 1.5; color: var(--ink-2); }
+  .refs li { margin: 0 0 14px; padding: 2px 8px; max-width: 68ch; border-radius: 6px; scroll-margin-top: 72px; overflow-wrap: anywhere; }
+  .refs li::marker { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .refs li:target { background: var(--surface-2); outline: 1px solid var(--accent); }
+  .refs a, .exp-note a { color: var(--focus); text-decoration: underline; text-underline-offset: 2px; }
+  .ref-use { display: block; color: var(--muted); }
+  a.cite { color: var(--focus); text-decoration: none; font-size: max(12px, 0.8em); font-weight: 600; white-space: nowrap; }
+  a.cite:hover { text-decoration: underline; }
   footer .credit { margin: 14px 0 0; max-width: 56ch; color: var(--ink-2); }
   footer a { color: var(--focus); text-decoration: underline; text-underline-offset: 2px; }
   footer a:hover { color: var(--ink); }
@@ -739,7 +747,7 @@
       <summary id="tldr-toggle"><span class="tldr-k">TL;DR</span><span class="tldr-hint" id="tldr-hint">Show summary</span></summary>
       <ul>
         <li>We scored <strong>35 OLMo 2 and OLMo 3 checkpoints</strong> on 750 Pokémon Showdown team pastes in bits per byte, where lower scores mean better prediction.</li>
-        <li>Because OLMo 3 trained through mid-2025 after the VGC 2024 Regulation F season, <strong>OLMo 3 7B reaches 0.623 bits per byte</strong> at the end of Stage 1 and beats <strong>OLMo 2 32B at 0.748</strong>.</li>
+        <li>Because OLMo 3 trained on data through December 2024, after the VGC 2024 Regulation F season, <strong>OLMo 3 7B reaches 0.623 bits per byte</strong> at the end of Stage 1 and beats <strong>OLMo 2 32B at 0.748</strong>.</li>
         <li><strong>Stage 2 annealing worsens scores</strong> on every multi-snapshot model, lifting OLMo 3 7B by +0.174 to 0.797, though it still beats OLMo 2 7B at 0.850 by 0.053.</li>
       </ul>
     </details>
@@ -848,7 +856,7 @@
         </div>
       </article>
       <article class="vc" id="vocab-bpb" aria-labelledby="h-vocab-bpb">
-        <div class="vc-head"><span class="vc-i">6</span><h3 id="h-vocab-bpb">Bits per byte</h3><span class="vc-unit">BPB</span></div>
+        <div class="vc-head"><span class="vc-i">6</span><h3 id="h-vocab-bpb">Bits per byte <a class="cite" href="#ref-pile" aria-label="Reference 1">[1]</a></h3><span class="vc-unit">BPB</span></div>
         <p>Bits per byte divides the total bits of surprise across a paste by its raw UTF-8 byte count. On team F385, OLMo 3 7B final needs 795.89 bits across 1,104 bytes, or 0.721 bits per byte. Because every raw ASCII byte holds eight stored bits, 0.721 bits per byte compresses the paste to 9.0% of its raw size.</p>
         <div class="vv" role="img" id="vocab-bpb-fig" aria-label="Bits per byte against the 8 stored bits of a raw byte">
           <div class="vbpb" id="vocab-bpb-meter"></div>
@@ -864,7 +872,7 @@
         </div>
       </article>
       <article class="vc" id="vocab-ci" aria-labelledby="h-vocab-ci">
-        <div class="vc-head"><span class="vc-i">8</span><h3 id="h-vocab-ci">Bootstrap 95% interval</h3><span class="vc-unit">CI</span></div>
+        <div class="vc-head"><span class="vc-i">8</span><h3 id="h-vocab-ci">Bootstrap 95% interval <a class="cite" href="#ref-bootstrap" aria-label="Reference 2">[2]</a></h3><span class="vc-unit">CI</span></div>
         <p>A bootstrap interval measures how much the average score wobbles across the 250 pastes in a panel. The scorer resamples 250 pastes with replacement many times and shades the middle 95% of those averages. On OLMo 3 7B final, the Regulation F interval runs from 0.790 to 0.805 bits per byte around 0.797.</p>
         <div class="vv" role="img" id="vocab-ci-fig" aria-label="Bootstrap 95% interval of OLMo 3 7B final on Regulation F EV pastes">
           <div class="vci" id="vocab-ci-band"></div>
@@ -876,11 +884,11 @@
 
   <section class="panel" id="panel-how" aria-labelledby="h-how">
     <h2 id="h-how"><span class="n">2</span>How the scorer calculates bits per byte on a team paste</h2>
-    <p class="sub">No prompt, no question, and no generation happen here. The evaluation script feeds a plain Pokémon Showdown team paste straight into each model snapshot, one subword token at a time. At every token, the model assigns a probability to the real next token in the paste, and the scorer turns those probabilities into bits per byte.</p>
+    <p class="sub">No prompt, no question, and no generation happen here. The evaluation script feeds a plain Pokémon Showdown <a class="cite" href="#ref-showdown" aria-label="Reference 3">[3]</a> team paste straight into each model snapshot, one subword token at a time. At every token, the model assigns a probability to the real next token in the paste, and the scorer turns those probabilities into bits per byte.</p>
 
     <div class="how-block" id="how-read">
       <h3><span class="tag">A</span>What text the model reads</h3>
-      <p>Each benchmark panel holds 250 full six-Pokémon Showdown pastes. The three panels isolate format rules from pretraining cutoff:</p>
+      <p>Each benchmark panel holds 250 full six-Pokémon Showdown pastes drawn from VGC-Bench <a class="cite" href="#ref-vgcbench" aria-label="Reference 4">[4]</a>. The three panels isolate format rules from pretraining cutoff:</p>
       <ul class="corpus-list" id="how-corpus-list">
         <li data-corpus="regf_ev"><span class="cl-name">Regulation F EV</span><span>Regulation F EV pastes hold 250 deduplicated VGC 2024 teams with Effort Value spreads and Tera Type lines. Together they span <span class="num" data-total="regf_ev">–</span> UTF-8 bytes.</span><span class="cl-bar" aria-hidden="true"><i data-bar="regf_ev"></i></span></li>
         <li data-corpus="regf_notera"><span class="cl-name">Tera-stripped Regulation F</span><span>Tera-stripped Regulation F pastes use the exact same 250 teams with every Tera Type line deleted. Removing those lines cuts the panel to <span class="num" data-total="regf_notera">–</span> UTF-8 bytes.</span><span class="cl-bar" aria-hidden="true"><i data-bar="regf_notera"></i></span></li>
@@ -1020,7 +1028,7 @@
 
   <section class="panel" id="panel-trajectory" aria-labelledby="h-traj">
     <h2 id="h-traj"><span class="n">3</span>OLMo 3 7B pulls away from OLMo 2 7B early in pretraining, then gives part of the lead back in Stage 2</h2>
-    <p class="sub">Every model and snapshot over training. Ribbons are 95% bootstrap intervals over the 250 pastes. Press play to step through the seven token stops, or drag the scrubber through all 35 snapshots.</p>
+    <p class="sub">OLMo 2 trained on data through December 2023 <a class="cite" href="#ref-olmo2" aria-label="Reference 5">[5]</a> and OLMo 3 through December 2024 <a class="cite" href="#ref-olmo3" aria-label="Reference 6">[6]</a>. The chart shows every model and snapshot over training. Ribbons are 95% bootstrap intervals over the 250 pastes. Press play to step through the seven token stops, or drag the scrubber through all 35 snapshots.</p>
     <div class="controls" role="group" aria-label="Chart settings">
       <div class="ctl"><span>Measure</span><div class="seg" data-key="metric">
         <button type="button" id="ctl-metric-bpb" data-v="bpb">Bits per byte</button><button type="button" id="ctl-metric-ppl" data-v="ppl">Perplexity (log)</button></div></div>
@@ -1107,6 +1115,21 @@
     </details>
   </section>
 
+  <section class="panel" id="panel-refs" aria-labelledby="h-refs">
+    <h2 id="h-refs"><span class="n">7</span>References</h2>
+    <p class="sub">The second line of each entry says what this page uses it for.</p>
+    <ol class="refs">
+      <li id="ref-pile"><span class="ref-who">Gao, L., Biderman, S., Black, S., et al.</span> <a href="https://arxiv.org/abs/2101.00027">The Pile: An 800GB Dataset of Diverse Text for Language Modeling</a>. arXiv:2101.00027, 2020.<span class="ref-use">Bits per byte as the score that compares models with different tokenizers.</span></li>
+      <li id="ref-bootstrap"><span class="ref-who">Efron, B.</span> <a href="https://doi.org/10.1214/aos/1176344552">Bootstrap Methods: Another Look at the Jackknife</a>. The Annals of Statistics 7(1), 1–26, 1979.<span class="ref-use">The 95% intervals.</span></li>
+      <li id="ref-showdown"><span class="ref-who">Smogon.</span> <a href="https://github.com/smogon/pokemon-showdown">Pokémon Showdown</a>. battle simulator, source code.<span class="ref-use">The team paste format and the validator that decides whether a team is legal.</span></li>
+      <li id="ref-vgcbench"><span class="ref-who">Angliss, C., Cui, J., Hu, J., Rahman, A., and Stone, P.</span> <a href="https://arxiv.org/abs/2506.10326">VGC-Bench: Towards Mastering Diverse Team Strategies in Competitive Pokémon</a>. AAMAS 2026.<span class="ref-use">The Regulation F and Regulation M-B team pastes, from its public repository.</span></li>
+      <li id="ref-olmo2"><span class="ref-who">Team OLMo, Walsh, P., Soldaini, L., Groeneveld, D., et al.</span> <a href="https://arxiv.org/abs/2501.00656">2 OLMo 2 Furious</a>. COLM 2025.<span class="ref-use">The four OLMo 2 models. The December 2023 data cutoff is from the <a href="https://huggingface.co/allenai/OLMo-2-1124-7B">model card</a>.</span></li>
+      <li id="ref-olmo3"><span class="ref-who">Team Olmo, Ettinger, A., Bertsch, A., Kuehl, B., et al.</span> <a href="https://arxiv.org/abs/2512.13961">Olmo 3</a>. arXiv:2512.13961, 2025.<span class="ref-use">OLMo 3 7B. The December 2024 data cutoff is from the <a href="https://huggingface.co/allenai/Olmo-3-1025-7B">model card</a>.</span></li>
+      <li id="ref-infinigram"><span class="ref-who">Liu, J., Min, S., Zettlemoyer, L., Choi, Y., and Hajishirzi, H.</span> <a href="https://arxiv.org/abs/2401.17377">Infini-gram: Scaling Unbounded n-gram Language Models to a Trillion Tokens</a>. COLM 2024.<span class="ref-use">The paste-marker counts in each pretraining corpus.</span></li>
+      <li id="ref-pythia"><span class="ref-who">Biderman, S., Schoelkopf, H., Anthony, Q., et al.</span> <a href="https://proceedings.mlr.press/v202/biderman23a.html">Pythia: A Suite for Analyzing Large Language Models Across Training and Scaling</a>. ICML 2023, PMLR 202, 2397–2430.<span class="ref-use">Comparing one model across its training snapshots, and the compute axis.</span></li>
+    </ol>
+  </section>
+
   <footer>
     <h4>How these numbers are made</h4>
     <ul id="method"></ul>
@@ -1146,9 +1169,9 @@
   const expTerms = [["Tera Type:", "tera", "Gen 9 paste line"], ["EVs:", "evs", "paste line, every generation"], ["Stat Points + EVs:", "sp_evs", "Champions-format marker, co-occurring"]];
   const maxLog = Math.log10(Math.max(ex.o2.evs, ex.o3.evs) + 1);
   $("exp-rows").innerHTML = expTerms.map(([t, key, what]) => `<div class="exp-row"><div><div class="exp-term">${t}</div><div style="font-size:12px;color:var(--muted)">${what}</div></div><div class="exp-bars">` +
-    [["o2", "olmo2_7b", "OLMo 2 Stage 1 mix"], ["o3", "olmo3_7b", "Dolma 3.5 (mid-2025+ reference)"]].map(([side, m, nm]) =>
+    [["o2", "olmo2_7b", "OLMo 2 Stage 1 mix"], ["o3", "olmo3_7b", "Dolma 3.5 (later stand-in corpus)"]].map(([side, m, nm]) =>
       `<div class="exp-bar"><i data-model="${m}" style="width:${Math.max(0.4, 100 * Math.log10(ex[side][key] + 1) / maxLog) * 0.62}%"></i><span><b>${ex[side][key].toLocaleString("en-US")}</b> · ${nm}</span></div>`).join("") + `</div></div>`).join("");
-  $("exp-note").textContent = `Exact Infini-gram counts. Bar length is log-scaled. OLMo 3's own corpus index (${ex.o3_primary_name}) returned "${ex.o3_primary_status}", so ${ex.o3.name} stands in as the mid-2025+ reference. Source: ${D.source.trace}.`;
+  $("exp-note").innerHTML = `Exact Infini-gram <a class="cite" href="#ref-infinigram" aria-label="Reference 7">[7]</a> counts. Bar length is log-scaled. OLMo 3's own corpus index (${ex.o3_primary_name}) returned "${ex.o3_primary_status}", so OLMo 3.5's later Dolma 3.5 corpus stands in. OLMo 3 was not trained on that exact corpus. Source: ${D.source.trace}.`;
   const crossTxt = D.inverted.map(i => `${FIG.fmtTokens(CK[i].tokens)} (${FIG.signed(CK[i].gap_mb)})`).join(", ");
   $("cross-sub").textContent = `In every OLMo 2 snapshot the shorter Regulation M-B control pastes cost fewer bits per byte than Regulation F EV pastes. OLMo 3 7B inverts that at ${crossTxt}, then Stage 2 puts it back above (${FIG.f3(v(o3f.i))} vs ${FIG.f3(v(o3f.i, "regmb_control"))}). The right chart compares all three paste sets at the scrubber's snapshot.`;
   const s2txt = ORDER.filter(m => S2[m].delta).map(m => `${MODEL[m].name} ${FIG.signed(S2[m].delta.regf_ev)}`).join(", ");
@@ -1157,7 +1180,7 @@
     `Bits per byte (BPB) is the summed negative log₂-likelihood of a paste set divided by its UTF-8 bytes, so models with different tokenizers compare directly. Perplexity is per token. Every snapshot reads the paste after an explicit <code>&lt;|endoftext|&gt;</code> prefix.`,
     `Paste sets, ${D.source.n_pastes} each: ${D.corpora.map(c => `<b>${c.name}</b>, ${c.about}`).join("; ")}.`,
     `95% intervals are bootstrap intervals over pastes, as stored in the sweep summary. Gaps between paste sets are differences of point estimates.`,
-    `Compute is 6ND: six times parameters times cumulative training tokens (Biderman et al., Pythia, ICML 2023, §2.4 and §3.3). Step 0 sits at half the smallest nonzero value on the log axes and is labelled 0.`,
+    `Compute is 6ND: six times parameters times cumulative training tokens (Pythia <a class="cite" href="#ref-pythia" aria-label="Reference 8">[8]</a>, §2.4 and §3.3). Step 0 sits at half the smallest nonzero value on the log axes and is labelled 0.`,
     `The worked example in section 2 uses one real paste per set, tokenized with the <code>${D.how.tokenizer}</code> dolma2 tokenizer, vocabulary ${D.how.vocab.toLocaleString("en-US")}, and each snapshot's measured score on that paste alone: <code>${D.how.source}</code>.`,
     `Data: <code>${D.source.sweep}</code> (schema <code>${D.source.schema}</code>) and <code>${D.source.trace}</code>.`,
   ].map(t => `<li>${t}</li>`).join("");

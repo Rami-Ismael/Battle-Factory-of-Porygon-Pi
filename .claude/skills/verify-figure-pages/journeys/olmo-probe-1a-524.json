@@ -140,6 +140,11 @@
 
     {"id": "theme-toggle", "click": "#theme-toggle"},
     {"id": "theme-toggle", "expect": "#theme-text", "text": "Dark", "within": 1500},
-    {"shot": "07-light-theme"}
+    {"shot": "07-light-theme"},
+
+    {"id": "cite-jump", "expect": "#ro-olmo3_7b .r-cut", "text": "data to Dec 2024", "within": 1500},
+    {"id": "cite-jump", "click": "#panel-trajectory a[href='#ref-olmo3']"},
+    {"id": "cite-jump", "expect": "#ref-olmo3:target", "contains": "December 2024", "within": 1500},
+    {"shot": "references"}
   ]
 }
