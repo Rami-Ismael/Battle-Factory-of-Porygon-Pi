@@ -138,3 +138,5 @@ This project depends on other people's work:
 - **[poke-env](https://github.com/hsahovic/poke-env)** connects the Python code to Showdown.
 - **The [VGCPastes sheet](https://docs.google.com/spreadsheets/d/1axlwmzPA49rYkqXh7zHvAtSP-TKbM0ijGYBPRflLSWw)** is the source of the top-placing Regulation M-B teams the search plays against. Thanks to the players who publish their team sheets there.
 - **[MDLM](https://arxiv.org/abs/2406.07524)** (Sahoo et al., NeurIPS 2024) supplies the masked diffusion objective that the team generator trains on.
+- **[Alpha-Rank](https://arxiv.org/abs/1903.01373)** (Omidshafiei et al., Scientific Reports 2019) is the method that ranks the human-made Regulation M-B teams by how they do against each other.
+- **[OpenSpiel](https://github.com/google-deepmind/open_spiel)** ([paper](https://arxiv.org/abs/1908.09453), Lanctot et al., 2019) supplies the Alpha-Rank code.
