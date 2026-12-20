@@ -15,7 +15,7 @@ Every experiment and arm carries two names:
 ## Name one arm
 
 1. Read the arm's definition in its pre-registration doc or script. List every setting that differs from the control.
-2. Write the reader name with the **difference first**: the differing setting, then the shared base, then the remaining settings. "Least-likely 10% remasked, 48 passes." Name the control by what it lacks: "No remasking." Name the idea under test, from `GLOSSARY.md`. A setting you tune, such as a temperature, is the value that tells siblings apart, never the concept: "Temperature 0.3 on sets only", not "Set-field temperature 0.3".
+2. Write the reader name with the **difference first**: the differing setting, then the shared base, then the remaining settings. "Least-likely 10% remasked, 48 passes." Name the control by what it lacks: "No remasking." Name the idea under test, from `notes/GLOSSARY.md`. A setting you tune, such as a temperature, is the value that tells siblings apart, never the concept: "Temperature 0.3 on sets only", not "Set-field temperature 0.3".
 3. Write the code ID as the base plus the changed property, ReMDM style: `remask_conf_10`, `remask_rand_10`. An ID already in code or results stays as it is.
 4. In the pre-registration arm list, write the reader name first and the code ID in code formatting beside it.
 

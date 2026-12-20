@@ -1,0 +1,6 @@
+interface:
+  display_name: "Writing workshop"
+  short_description: "Practice your own revisions with explained examples"
+  default_prompt: "Use $writing-workshop to turn my text into an HTML practice page where I revise first and then compare explained examples."
+policy:
+  allow_implicit_invocation: true

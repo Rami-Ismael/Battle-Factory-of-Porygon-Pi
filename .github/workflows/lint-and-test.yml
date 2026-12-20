@@ -19,6 +19,8 @@ jobs:
       - name: Ruff, at the version pinned in code/requirements.txt
         working-directory: code
         run: uvx --from "$(grep '^ruff==' requirements.txt | cut -d' ' -f1)" ruff check --output-format=github .
+      - name: AGENTS.md stubs, line budgets, and skill symlinks
+        run: uv run --with pyyaml python tools/check_agent_files.py
 
   test:
     runs-on: ubuntu-latest

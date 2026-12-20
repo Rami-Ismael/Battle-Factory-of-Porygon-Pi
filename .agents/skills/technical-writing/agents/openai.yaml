@@ -1,0 +1,5 @@
+interface:
+  display_name: "Technical writing"
+  short_description: "Clear blog posts and project documentation"
+policy:
+  allow_implicit_invocation: true
