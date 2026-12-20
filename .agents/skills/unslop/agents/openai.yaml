@@ -1,0 +1,5 @@
+interface:
+  display_name: "Unslop writing helper"
+  short_description: "Targeted prose cleanup for technical writing"
+policy:
+  allow_implicit_invocation: true
