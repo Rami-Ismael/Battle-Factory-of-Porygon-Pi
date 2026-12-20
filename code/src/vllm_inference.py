@@ -489,7 +489,7 @@ class VllmEngine:
             flat_logprobs=True,
         )
         totals = iter(
-            float(sum(output.prompt_logprobs[i][ids[i]].logprob for i in range(len(prompt), len(ids))))
+            _sum_continuation_logprobs(output.prompt_logprobs, ids, len(prompt))
             for (prompt, ids), output in zip(scored, outputs, strict=True)
         )
         return [(next(totals), len(continuation)) if continuation else (0.0, 0) for _, continuation in pairs]
@@ -548,13 +548,31 @@ class VllmEngine:
         return rows
 
     def next_token_logprobs(
-        self, prompts: Sequence[Sequence[int]], token_ids: Sequence[int]
+        self, prompts: Sequence[Sequence[int]], token_ids: Sequence[int] | np.ndarray
     ) -> list[list[float]]:
-        """log P of each of `token_ids` (256 at most) as the token right after each prompt."""
+        """log P of each of `token_ids` (256 at most) as the token right after each prompt.
+
+        Empty `token_ids` returns `[[] ...]` without calling the GPU (so throughput is unchanged),
+        after checking that every prompt has at least one token.
+        """
+        if any(len(prompt) == 0 for prompt in prompts):
+            raise ValueError("every prompt needs at least one token to condition on")
+        # Coerce to native Python ints so NumPy integer arrays serialize through vLLM's msgspec IPC.
+        asked = [int(t) for t in token_ids]
+        if not asked:
+            return [[] for _ in prompts]
+        # FlatLogprobs allocates 3 NumPy columns per request, so dicts win for tiny lists (e.g. 2 tokens)
+        # while FlatLogprobs column views are 2-5x faster at 32-256 tokens.
         outputs = self._run(
-            "score", prompts, max_tokens=1, temperature=0.0, logprob_token_ids=list(token_ids), detokenize=False
+            "score",
+            prompts,
+            max_tokens=1,
+            temperature=0.0,
+            logprob_token_ids=asked,
+            detokenize=False,
+            flat_logprobs=len(asked) >= 32,
         )
-        return [[float(o.outputs[0].logprobs[0][t].logprob) for t in token_ids] for o in outputs]
+        return [_read_next_token_logprobs(o.outputs[0].logprobs, asked) for o in outputs]
 
     def hardware(self) -> dict[str, Any]:
         """GPU name and memory for a results file. None where nvidia-smi is missing."""
@@ -568,6 +586,38 @@ class VllmEngine:
             "peak_nvml_used_gb": round(used_mb / 1024, 2) if known else None,
             "peak_nvml_used_pct": round(used_mb / total_mb * 100, 1) if known else None,
         }
+
+
+def _sum_continuation_logprobs(prompt_logprobs: Any, ids: Sequence[int], start: int) -> float:
+    """Sum log P over `[start, len(ids))`, reading FlatLogprobs column views without building dicts."""
+    # With prompt_logprobs=0 and prompt_logprob_start=start-1, positions 0..start-1 hold 0 entries and
+    # each continuation position holds 1 entry; checking start_indices[start:] == range(n) verifies that layout.
+    n = len(ids) - start
+    if (
+        getattr(prompt_logprobs, "num_entries", None) == n
+        and len(prompt_logprobs) == len(ids)
+        and prompt_logprobs.start_indices[start:] == list(range(n))
+    ):
+        expected = [int(t) for t in ids[start:]]
+        if prompt_logprobs.token_ids[:] != expected:
+            raise ValueError("vLLM prompt_logprobs token ids do not match the scored continuation")
+        return float(sum(prompt_logprobs.logprobs[:]))
+    return float(sum(prompt_logprobs[i][ids[i]].logprob for i in range(start, len(ids))))
+
+
+def _read_next_token_logprobs(sample_logprobs: Any, token_ids: list[int]) -> list[float]:
+    """Read log P for `token_ids` from step-0 sample logprobs, using FlatLogprobs column views when available."""
+    if not token_ids:
+        return []
+    # Column 0 is the sampled token; columns 1..len(token_ids) follow logprob_token_ids in order.
+    if (
+        getattr(sample_logprobs, "num_entries", None) == len(token_ids) + 1
+        and len(sample_logprobs) == 1
+        and sample_logprobs.token_ids[1:] == token_ids
+    ):
+        return [float(v) for v in sample_logprobs.logprobs[1:]]
+    row = sample_logprobs[0]
+    return [float(row[t].logprob) for t in token_ids]
 
 
 def option_paths(options: Sequence[Sequence[int]]) -> tuple[list[tuple[int, ...]], list[int]]:
