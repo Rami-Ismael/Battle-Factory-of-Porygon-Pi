@@ -298,6 +298,7 @@ fn mon_from_wire(wm: &WireMon, dex: &Dex) -> Mon {
             "focusenergy" => m.volatiles |= V_FOCUS_ENERGY,
             "commanding" if !dex.format.is_champions => m.volatiles |= V_COMMANDING,
             "flashfire" if !dex.format.is_champions => m.volatiles |= V_FLASH_FIRE,
+            "unburden" if !dex.format.is_champions => m.volatiles |= V_UNBURDEN,
             "twoturnmove" if !dex.format.is_champions && m.last_move_idx >= 0 => {
                 m.volatiles |= V_CHARGING;
                 m.locked_move_idx = m.last_move_idx;
@@ -349,6 +350,43 @@ fn from_wire(w: &WireState, dex: &Dex) -> BattleState {
             sd.mons[i] = mon_from_wire(wm, dex);
             if sd.tera_used {
                 sd.mons[i].can_tera = false;
+            }
+        }
+    }
+    if !dex.format.is_champions {
+        // Showdown sets `trapped = true` on a two-turn move's release turn (`getMoveRequestData`),
+        // then resets `trapped` next turn. `V_CHARGING` already locks the release turn, so only
+        // keep `is_trapped` on a charging Pokémon if an actual trapping source is also present.
+        let grav = st.gravity > 0;
+        for s in 0..2 {
+            let foe = 1 - s;
+            for i in 0..st.sides[s].mon_count as usize {
+                let m = st.sides[s].mons[i];
+                if (m.volatiles & V_CHARGING) == 0 || !m.is_trapped {
+                    continue;
+                }
+                let has_vol_trap = w.sides[s].mons[i].volatiles.iter().any(|v| {
+                    matches!(
+                        v.as_str(),
+                        "trapped" | "partiallytrapped" | "commanded" | "commanding" | "ingrain" | "noretreat" | "octolock"
+                    )
+                });
+                let has_foe_ability_trap = !m.has_type(TYPE_GHOST)
+                    && (0..2).any(|fsl| {
+                        let fi = st.sides[foe].active[fsl];
+                        if fi < 0 || !st.sides[foe].mons[fi as usize].alive() {
+                            return false;
+                        }
+                        match to_id(&w.sides[foe].mons[fi as usize].ability).as_str() {
+                            "shadowtag" => m.ability != Ability::ShadowTag,
+                            "arenatrap" => m.is_grounded(grav),
+                            "magnetpull" => m.has_type(TYPE_STEEL),
+                            _ => false,
+                        }
+                    });
+                if !has_vol_trap && !has_foe_ability_trap {
+                    st.sides[s].mons[i].is_trapped = false;
+                }
             }
         }
     }
@@ -1402,11 +1440,12 @@ mod tests {
         step(&mut st, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
         assert_eq!(st.sides[0].mons[0].boosts[2], 2, "one Special Attack stage per knockout");
 
-        let mut cat = make_mon(&rf, "sneasler", &["closecombat"], "Fighting", "unburden", "whiteherb");
-        let st = two_mon_state(cat, dummy, dummy, dummy);
-        let before = effective_speed(&st, 0, &cat);
-        cat.item = Item::Consumed;
-        assert_eq!(effective_speed(&st, 0, &cat), before * 2);
+        let cat = make_mon(&rf, "sneasler", &["closecombat"], "Fighting", "unburden", "whiteherb");
+        let intim = make_mon(&rf, "incineroar", &["protect"], "Fire", "intimidate", "");
+        let mut st = two_mon_state(cat, dummy, intim, dummy);
+        let before = effective_speed(&st, 0, &st.sides[0].mons[0]);
+        run_switch_in(&mut st, &rf, 1, 0);
+        assert_eq!(effective_speed(&st, 0, &st.sides[0].mons[0]), before * 2);
 
         let shell = make_mon(&rf, "terapagosterastal", &["protect"], "Normal", "terashell", "");
         let hands = make_mon(&rf, "ironhands", &["drainpunch"], "Fighting", "other", "");
@@ -2200,5 +2239,833 @@ mod tests {
         assert!(m11.alive());
         assert_eq!(m11.perish_turns, 1);
         assert_eq!(m11.boosts[4], 1, "surviving Speed Boost Pokémon must still gain +1 Speed");
+    }
+
+    #[test]
+    fn failed_sucker_punch_and_upper_hand_do_not_trigger_contact_shields() {
+        let rf = load_regf_dex();
+        // Failing Sucker Punch into any of the six contact shields must not punish the attacker.
+        for shield in ["spikyshield", "burningbulwark", "banefulbunker", "kingsshield", "silktrap", "obstruct"] {
+            let mut st = duel(
+                &rf,
+                make_mon(&rf, "kingambit", &["suckerpunch"], "Dark", "other", ""),
+                make_mon(&rf, "incineroar", &[shield], "Fire", "other", ""),
+            );
+            step(&mut st, &rf, act(["move 1 1", "pass"], ["move 1", "pass"]), &mut Rng::new(1));
+            let m = &st.sides[0].mons[0];
+            assert_eq!(m.hp, 200, "failed Sucker Punch into {shield} must not deal chip");
+            assert_eq!(m.status, STATUS_NONE, "failed Sucker Punch into {shield} must not inflict status");
+            assert_eq!(m.boosts, [0; 6], "failed Sucker Punch into {shield} must not drop stats");
+        }
+        // Failing Upper Hand into contact shields must not punish the attacker either.
+        for shield in ["spikyshield", "burningbulwark", "kingsshield"] {
+            let mut st = duel(
+                &rf,
+                make_mon(&rf, "hitmontop", &["upperhand"], "Fighting", "other", ""),
+                make_mon(&rf, "incineroar", &[shield], "Fire", "other", ""),
+            );
+            step(&mut st, &rf, act(["move 1 1", "pass"], ["move 1", "pass"]), &mut Rng::new(1));
+            let m = &st.sides[0].mons[0];
+            assert_eq!((m.hp, m.status, m.boosts), (200, STATUS_NONE, [0; 6]), "failed Upper Hand into {shield}");
+        }
+        // Opposite case: when Sucker Punch or Upper Hand passes its Try check into an already-active
+        // Spiky Shield (e.g. target has pending attacking/priority move), Spiky Shield still punishes it.
+        let mut st_sp = duel(
+            &rf,
+            make_mon(&rf, "kingambit", &["suckerpunch"], "Dark", "other", ""),
+            make_mon(&rf, "incineroar", &["spikyshield", "tackle"], "Fire", "other", ""),
+        );
+        st_sp.sides[1].mons[0].volatiles |= V_PROTECT;
+        st_sp.sides[1].mons[0].last_move_idx = 0;
+        step(&mut st_sp, &rf, act(["move 1 1", "pass"], ["move 2 2", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_sp.sides[0].mons[0].hp, 175, "succeeding Sucker Punch into Spiky Shield is still punished");
+
+        let mut st_uh = duel(
+            &rf,
+            make_mon(&rf, "hitmontop", &["upperhand"], "Fighting", "other", ""),
+            make_mon(&rf, "incineroar", &["spikyshield", "extremespeed"], "Fire", "other", ""),
+        );
+        st_uh.sides[1].mons[0].volatiles |= V_PROTECT;
+        st_uh.sides[1].mons[0].last_move_idx = 0;
+        step(&mut st_uh, &rf, act(["move 1 1", "pass"], ["move 2 2", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_uh.sides[0].mons[0].hp, 175, "succeeding Upper Hand into Spiky Shield is still punished");
+
+        // Champions counterpart: Spiky Shield has no contact punishment and Sucker Punch has MoveTag::None.
+        let mb = load_regmb_dex();
+        let mut st_mb = duel(
+            &mb,
+            make_mon(&mb, "kingambit", &["suckerpunch"], "Dark", "other", ""),
+            make_mon(&mb, "incineroar", &["spikyshield"], "Fire", "other", ""),
+        );
+        step(&mut st_mb, &mb, act(["move 1 1", "pass"], ["move 1", "pass"]), &mut Rng::new(1));
+        assert_eq!((st_mb.sides[0].mons[0].hp, st_mb.sides[1].mons[0].hp), (200, 200));
+    }
+
+    #[test]
+    fn knock_off_and_ice_spinner_require_attacker_to_survive_contact_damage() {
+        let rf = load_regf_dex();
+        // Knock Off fails to remove the item if the user faints from Rocky Helmet, Rough Skin, or Iron Barbs.
+        for (ab, item) in [("other", "rockyhelmet"), ("roughskin", "choicescarf"), ("ironbarbs", "choicescarf")] {
+            let mut atk = make_mon(&rf, "incineroar", &["knockoff"], "Dark", "other", "");
+            atk.hp = 1;
+            let mut foe = make_mon(&rf, "garchomp", &["protect"], "Dragon", ab, item);
+            foe.volatiles |= V_CHOICELOCK;
+            let want_item = foe.item;
+            let mut st = duel(&rf, atk, foe);
+            step(&mut st, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            assert!(!st.sides[0].mons[0].alive(), "attacker must faint from {ab}/{item}");
+            assert_eq!(st.sides[1].mons[0].item, want_item, "fainted Knock Off must not remove {item}");
+            assert_ne!(st.sides[1].mons[0].volatiles & V_CHOICELOCK, 0, "fainted Knock Off must not clear Choice lock");
+        }
+        // Ice Spinner fails to clear terrain if the user faints from Rocky Helmet, Rough Skin, or Iron Barbs.
+        for (ab, item) in [("other", "rockyhelmet"), ("roughskin", ""), ("ironbarbs", "")] {
+            let mut atk = make_mon(&rf, "garchomp", &["icespinner"], "Ice", "other", "");
+            atk.hp = 1;
+            let foe = make_mon(&rf, "blissey", &["protect"], "Normal", ab, item);
+            let mut st = duel(&rf, atk, foe);
+            st.terrain = TERRAIN_PSYCHIC;
+            st.terrain_turns = 5;
+            step(&mut st, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            assert!(!st.sides[0].mons[0].alive(), "attacker must faint from {ab}/{item}");
+            assert_eq!(st.terrain, TERRAIN_PSYCHIC, "fainted Ice Spinner must not clear terrain");
+        }
+        // Opposite case: surviving contact damage still removes the item and clears terrain.
+        let mut st_ok = duel(
+            &rf,
+            make_mon(&rf, "incineroar", &["knockoff", "icespinner"], "Dark", "other", ""),
+            make_mon(&rf, "garchomp", &["protect"], "Dragon", "roughskin", "rockyhelmet"),
+        );
+        st_ok.terrain = TERRAIN_PSYCHIC;
+        st_ok.terrain_turns = 5;
+        step(&mut st_ok, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert!(st_ok.sides[0].mons[0].alive());
+        assert_eq!(st_ok.sides[1].mons[0].item, Item::Consumed, "surviving Knock Off removes Rocky Helmet");
+        step(&mut st_ok, &rf, act(["move 2 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_ok.terrain, TERRAIN_NONE, "surviving Ice Spinner clears terrain");
+
+        // Champions counterpart: neither Knock Off removal nor Ice Spinner terrain clearing runs in M-B.
+        let mb = load_regmb_dex();
+        let mut st_mb = duel(
+            &mb,
+            make_mon(&mb, "incineroar", &["knockoff", "icespinner"], "Dark", "other", ""),
+            make_mon(&mb, "garchomp", &["protect"], "Dragon", "other", "choicescarf"),
+        );
+        st_mb.terrain = TERRAIN_PSYCHIC;
+        st_mb.terrain_turns = 5;
+        step(&mut st_mb, &mb, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_mb.sides[1].mons[0].item, Item::ChoiceScarf);
+        step(&mut st_mb, &mb, act(["move 2 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_mb.terrain, TERRAIN_PSYCHIC);
+    }
+
+    #[test]
+    fn good_as_gold_blocks_ally_and_field_status_moves_unless_self_or_mold_breaker() {
+        let rf = load_regf_dex();
+        let dummy = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+        let gold = |hp: u16, status: u8| {
+            let mut g = make_mon(&rf, "gholdengo", &["howl", "perishsong", "lifedew"], "Steel", "goodasgold", "");
+            g.hp = hp;
+            g.status = status;
+            g
+        };
+
+        // Howl from ally is blocked by Good as Gold, but Mold Breaker bypasses it, and self Howl works.
+        for (ab, want_atk) in [("other", 0), ("moldbreaker", 1), ("teravolt", 1), ("turboblaze", 1)] {
+            let mut st = two_mon_state(
+                make_mon(&rf, "incineroar", &["howl"], "Fire", ab, ""),
+                gold(200, STATUS_NONE),
+                dummy,
+                dummy,
+            );
+            step(&mut st, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            assert_eq!(st.sides[0].mons[0].boosts[0], 1, "Howl user boosts itself ({ab})");
+            assert_eq!(st.sides[0].mons[1].boosts[0], want_atk, "Howl into Good as Gold ({ab})");
+        }
+        let mut st_self_howl = two_mon_state(gold(200, STATUS_NONE), dummy, dummy, dummy);
+        step(&mut st_self_howl, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_self_howl.sides[0].mons[0].boosts[0], 1, "Good as Gold does not block its own Howl");
+
+        // Perish Song from another Pokémon (ally or foe) is blocked by Good as Gold unless Mold Breaker.
+        for (ab, want_perish) in [("other", false), ("moldbreaker", true)] {
+            let mut st = two_mon_state(
+                make_mon(&rf, "whimsicott", &["perishsong"], "Fairy", ab, ""),
+                gold(200, STATUS_NONE),
+                gold(200, STATUS_NONE),
+                dummy,
+            );
+            step(&mut st, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            assert_ne!(st.sides[0].mons[0].volatiles & V_PERISH, 0, "user gets Perish Song");
+            assert_ne!(st.sides[1].mons[1].volatiles & V_PERISH, 0, "non-Good-as-Gold foe gets Perish Song");
+            assert_eq!(st.sides[0].mons[1].volatiles & V_PERISH != 0, want_perish, "ally Good as Gold ({ab})");
+            assert_eq!(st.sides[1].mons[0].volatiles & V_PERISH != 0, want_perish, "foe Good as Gold ({ab})");
+        }
+        let mut st_self_ps = two_mon_state(gold(200, STATUS_NONE), dummy, dummy, dummy);
+        step(&mut st_self_ps, &rf, act(["move 2", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_ne!(st_self_ps.sides[0].mons[0].volatiles & V_PERISH, 0, "Good as Gold gets its own Perish Song");
+
+        // Helping Hand from an ally is blocked the same way, so the holder's attack stays unboosted.
+        let helped = |helper_ab: &str, attacker_ab: &str| {
+            let mut st = two_mon_state(
+                make_mon(&rf, "incineroar", &["helpinghand"], "Fire", helper_ab, ""),
+                make_mon(&rf, "gholdengo", &["flashcannon"], "Steel", attacker_ab, ""),
+                dummy,
+                dummy,
+            );
+            step(&mut st, &rf, act(["move 1 -2", "move 1 1"], ["pass", "pass"]), &mut Rng::new(1));
+            200 - st.sides[1].mons[0].hp
+        };
+        assert!(helped("other", "goodasgold") < helped("other", "other"), "Good as Gold blocks Helping Hand");
+        assert_eq!(helped("moldbreaker", "goodasgold"), helped("other", "other"), "Mold Breaker gets Helping Hand through");
+
+        // Life Dew, Lunar Blessing, and Jungle Healing from ally are blocked by Good as Gold unless Mold Breaker.
+        for mv in ["lifedew", "lunarblessing", "junglehealing"] {
+            for (ab, affects) in [("other", false), ("moldbreaker", true)] {
+                let mut user = make_mon(&rf, "cresselia", &[mv], "Psychic", ab, "");
+                user.hp = 100;
+                user.status = STATUS_BRN;
+                let mut st = two_mon_state(user, gold(100, STATUS_PAR), dummy, dummy);
+                step(&mut st, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+                let want_user_hp = if mv == "lifedew" { 138 } else { 150 }; // burn ticks -12 at EOT if uncured
+                assert_eq!(st.sides[0].mons[0].hp, want_user_hp, "{mv} heals user ({ab})");
+                assert_eq!(st.sides[0].mons[1].hp, if affects { 150 } else { 100 }, "{mv} into Good as Gold HP ({ab})");
+                let want_status = if affects && mv != "lifedew" { STATUS_NONE } else { STATUS_PAR };
+                assert_eq!(st.sides[0].mons[1].status, want_status, "{mv} into Good as Gold status ({ab})");
+            }
+        }
+        let mut st_self_ld = two_mon_state(gold(100, STATUS_NONE), dummy, dummy, dummy);
+        step(&mut st_self_ld, &rf, act(["move 3", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_self_ld.sides[0].mons[0].hp, 150, "Good as Gold heals itself with Life Dew");
+
+        // Haze is unaffected by Good as Gold.
+        let mut st_haze = two_mon_state(
+            make_mon(&rf, "blissey", &["haze"], "Normal", "other", ""),
+            dummy,
+            gold(200, STATUS_NONE),
+            dummy,
+        );
+        st_haze.sides[1].mons[0].boosts[2] = 2;
+        step(&mut st_haze, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_haze.sides[1].mons[0].boosts[2], 0, "Haze still clears Good as Gold boosts");
+
+        // Champions counterpart: Mold Breaker Taunt against foe Good as Gold keeps the old Champions block.
+        let mb = load_regmb_dex();
+        let mut st_mb = duel(
+            &mb,
+            make_mon(&mb, "excadrill", &["taunt"], "Ground", "moldbreaker", ""),
+            make_mon(&mb, "gholdengo", &["protect"], "Steel", "goodasgold", ""),
+        );
+        step(&mut st_mb, &mb, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_mb.sides[1].mons[0].volatiles & V_TAUNT, 0, "Champions keeps old Good as Gold behavior");
+    }
+
+    #[test]
+    fn releasing_charged_move_does_not_stay_trapped_after_release() {
+        let rf = load_regf_dex();
+        let make_wire = |user_species: &str, user_moves: &[&str], user_vols: &[&str], trapped: bool, foe_species: &str, foe_ab: &str| {
+            let wm = |sp: &str, moves: &[&str], ab: &str, vols: &[&str], last_move_idx: i8, is_trapped: bool| WireMon {
+                species: sp.into(),
+                max_hp: 200,
+                hp: 200,
+                stats: [200, 150, 120, 150, 120, 130],
+                nature: [0, 0],
+                boosts: [0; 6],
+                ability: ab.into(),
+                item: String::new(),
+                status: String::new(),
+                moves: moves.iter().map(|s| (*s).into()).collect(),
+                pp: vec![16; moves.len()],
+                disabled: vec![false; moves.len()],
+                volatiles: vols.iter().map(|s| (*s).into()).collect(),
+                stall_counter: 0,
+                active_move_actions: 1,
+                last_move_idx,
+                perish_turns: 0,
+                charge_target: 1,
+                can_mega: false,
+                tera_type: String::new(),
+                terastallized: false,
+                can_tera: false,
+                base_types: Vec::new(),
+                stellar_boosted_types: Vec::new(),
+                fainted: false,
+                trapped: is_trapped,
+            };
+            WireState {
+                sides: [
+                    WireSide {
+                        mons: vec![
+                            wm(user_species, user_moves, "other", user_vols, 0, trapped),
+                            wm("blissey", &["protect"], "other", &[], -1, false),
+                            wm("incineroar", &["protect"], "other", &[], -1, false),
+                        ],
+                        active: [0, 1],
+                        mega_used: false,
+                        tera_used: false,
+                        force_switch: [false, false],
+                        reflect: 0,
+                        light_screen: 0,
+                        aurora_veil: 0,
+                        tailwind: 0,
+                        safeguard: 0,
+                        mist: 0,
+                        stealth_rock: false,
+                        spikes: 0,
+                        toxic_spikes: 0,
+                        sticky_web: false,
+                    },
+                    WireSide {
+                        mons: vec![
+                            wm(foe_species, &["protect"], foe_ab, &[], -1, false),
+                            wm("blissey", &["protect"], "other", &[], -1, false),
+                        ],
+                        active: [0, 1],
+                        mega_used: false,
+                        tera_used: false,
+                        force_switch: [false, false],
+                        reflect: 0,
+                        light_screen: 0,
+                        aurora_veil: 0,
+                        tailwind: 0,
+                        safeguard: 0,
+                        mist: 0,
+                        stealth_rock: false,
+                        spikes: 0,
+                        toxic_spikes: 0,
+                        sticky_web: false,
+                    },
+                ],
+                weather: String::new(),
+                weather_turns: 0,
+                terrain: String::new(),
+                terrain_turns: 0,
+                trick_room: 0,
+                gravity: 0,
+                turn: 2,
+            }
+        };
+        let can_switch = |st: &BattleState, dex: &Dex| {
+            slot_options(st, dex, 0)[0].iter().any(|a| matches!(a, SlotAction::Switch(_)))
+        };
+
+        // Releasing Electro Shot: locked on the release turn, free to switch on the next turn.
+        let ws = make_wire("archaludon", &["electroshot", "protect"], &["twoturnmove"], true, "blissey", "other");
+        let mut st = from_wire(&ws, &rf);
+        assert_eq!(slot_options(&st, &rf, 0)[0], vec![parse_slot_action("move 1 1")], "release turn stays locked");
+        assert!(!can_switch(&st, &rf), "cannot switch on the release turn");
+        step(&mut st, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert!(can_switch(&st, &rf), "must be able to switch after releasing charged move");
+
+        // Real traps still hold after releasing a charged move: Shadow Tag, Arena Trap, Magnet Pull,
+        // partial trapping, and Mean Look-type trapping volatile.
+        for (label, sp, vols, foe_sp, foe_ab) in [
+            ("shadowtag", "archaludon", vec!["twoturnmove"], "gothitelle", "shadowtag"),
+            ("arenatrap", "archaludon", vec!["twoturnmove"], "dugtrio", "arenatrap"),
+            ("magnetpull", "archaludon", vec!["twoturnmove"], "magnezone", "magnetpull"),
+            ("partiallytrapped", "archaludon", vec!["twoturnmove", "partiallytrapped"], "blissey", "other"),
+            ("meanlook", "archaludon", vec!["twoturnmove", "trapped"], "blissey", "other"),
+        ] {
+            let ws_t = make_wire(sp, &["electroshot", "protect"], &vols, true, foe_sp, foe_ab);
+            let mut st_t = from_wire(&ws_t, &rf);
+            assert!(!can_switch(&st_t, &rf), "{label}: locked on release turn");
+            step(&mut st_t, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            assert!(!can_switch(&st_t, &rf), "{label}: real trap must remain on later turns");
+        }
+        // Non-charging Pokémon trapped by a real trap stays trapped across turns.
+        let ws_plain = make_wire("archaludon", &["electroshot", "protect"], &[], true, "gothitelle", "shadowtag");
+        let mut st_plain = from_wire(&ws_plain, &rf);
+        assert!(!can_switch(&st_plain, &rf));
+        step(&mut st_plain, &rf, act(["pass", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert!(!can_switch(&st_plain, &rf), "non-charging trapped mon stays trapped");
+
+        // Champions counterpart: wire trapped flag is copied unchanged.
+        let mb = load_regmb_dex();
+        let st_mb = from_wire(&ws, &mb);
+        assert!(st_mb.sides[0].mons[0].is_trapped, "Champions keeps raw wire trapped flag");
+    }
+
+    #[test]
+    fn spread_moves_keep_spread_modifier_against_commander_dondozo() {
+        let rf = load_regf_dex();
+        let make_dozo_state = |tatsu_alive: bool| {
+            let mut dondozo = make_mon(&rf, "dondozo", &["earthquake", "protect"], "Water", "unaware", "");
+            dondozo.max_hp = 1000;
+            dondozo.hp = 1000;
+            let mut tatsu = make_mon(&rf, "tatsugiri", &["protect"], "Dragon", "commander", "");
+            if tatsu_alive {
+                tatsu.volatiles |= V_COMMANDING;
+            } else {
+                tatsu.hp = 0;
+                tatsu.fainted = true;
+            }
+            let atk = make_mon(&rf, "fluttermane", &["dazzlinggleam", "moonblast"], "Fairy", "other", "");
+            let partner = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+            two_mon_state(atk, partner, dondozo, tatsu)
+        };
+        // AllAdjacentFoes spread move into Dondozo + commanding Tatsugiri gets 0.75x damage; Tatsugiri takes 0.
+        let mut st_cmd = make_dozo_state(true);
+        let mut st_solo = make_dozo_state(false);
+        step(&mut st_cmd, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(7));
+        step(&mut st_solo, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(7));
+        let d_cmd = (1000 - st_cmd.sides[1].mons[0].hp) as f32;
+        let d_solo = (1000 - st_solo.sides[1].mons[0].hp) as f32;
+        let ratio = d_cmd / d_solo;
+        assert!((ratio - 0.75).abs() < 0.03, "expected 0.75x spread damage vs Commander Dondozo, got {ratio} ({d_cmd}/{d_solo})");
+        assert_eq!(st_cmd.sides[1].mons[1].hp, 200, "commanding Tatsugiri must take no damage");
+
+        // AllAdjacent (Earthquake) from Dondozo with commanding Tatsugiri against 1 living foe also gets 0.75x.
+        let mut st_eq_cmd = make_dozo_state(true);
+        st_eq_cmd.sides[0].mons[0].max_hp = 1000;
+        st_eq_cmd.sides[0].mons[0].hp = 1000;
+        st_eq_cmd.sides[0].mons[1].hp = 0;
+        st_eq_cmd.sides[0].mons[1].fainted = true;
+        let mut st_eq_solo = make_dozo_state(false);
+        st_eq_solo.sides[0].mons[0].max_hp = 1000;
+        st_eq_solo.sides[0].mons[0].hp = 1000;
+        st_eq_solo.sides[0].mons[1].hp = 0;
+        st_eq_solo.sides[0].mons[1].fainted = true;
+        step(&mut st_eq_cmd, &rf, act(["pass", "pass"], ["move 1", "pass"]), &mut Rng::new(7));
+        step(&mut st_eq_solo, &rf, act(["pass", "pass"], ["move 1", "pass"]), &mut Rng::new(7));
+        let eq_ratio = (1000 - st_eq_cmd.sides[0].mons[0].hp) as f32 / (1000 - st_eq_solo.sides[0].mons[0].hp) as f32;
+        assert!((eq_ratio - 0.75).abs() < 0.03, "expected 0.75x Earthquake spread with commanding ally, got {eq_ratio}");
+        assert_eq!(st_eq_cmd.sides[1].mons[1].hp, 200, "commanding ally Tatsugiri must take no Earthquake damage");
+
+        // Opposite case: single-target move against Commander Dondozo deals full 1.0x damage.
+        let mut st_st_cmd = make_dozo_state(true);
+        let mut st_st_solo = make_dozo_state(false);
+        step(&mut st_st_cmd, &rf, act(["move 2 1", "pass"], ["pass", "pass"]), &mut Rng::new(7));
+        step(&mut st_st_solo, &rf, act(["move 2 1", "pass"], ["pass", "pass"]), &mut Rng::new(7));
+        assert_eq!(st_st_cmd.sides[1].mons[0].hp, st_st_solo.sides[1].mons[0].hp, "single-target move is not spread");
+
+        // Champions counterpart: Commander is off in M-B so behavior is unchanged.
+        let mb = load_regmb_dex();
+        assert_eq!(Ability::from_id_for_format("commander", mb.format.is_champions), Ability::Other);
+    }
+
+    #[test]
+    fn clear_smog_does_not_clear_boosts_on_substitute_hit_or_break() {
+        let rf = load_regf_dex();
+        // Breaking a 1 HP Substitute must NOT clear boosts.
+        let mut foe_break = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+        foe_break.volatiles |= V_SUBSTITUTE;
+        foe_break.sub_hp = 1;
+        foe_break.boosts = [2, 0, 2, 0, 0, 0];
+        let mut st_break = duel(&rf, make_mon(&rf, "amoonguss", &["clearsmog"], "Poison", "other", ""), foe_break);
+        step(&mut st_break, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_break.sides[1].mons[0].volatiles & V_SUBSTITUTE, 0, "Substitute must break");
+        assert_eq!(st_break.sides[1].mons[0].boosts, [2, 0, 2, 0, 0, 0], "breaking Substitute must not clear boosts");
+
+        // Hitting a Substitute without breaking it must NOT clear boosts.
+        let mut foe_hold = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+        foe_hold.volatiles |= V_SUBSTITUTE;
+        foe_hold.sub_hp = 200;
+        foe_hold.boosts = [2, 0, 2, 0, 0, 0];
+        let mut st_hold = duel(&rf, make_mon(&rf, "amoonguss", &["clearsmog"], "Poison", "other", ""), foe_hold);
+        step(&mut st_hold, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_ne!(st_hold.sides[1].mons[0].volatiles & V_SUBSTITUTE, 0);
+        assert_eq!(st_hold.sides[1].mons[0].boosts, [2, 0, 2, 0, 0, 0], "hitting Substitute must not clear boosts");
+
+        // Opposite case: direct hit without Substitute DOES clear boosts.
+        let mut foe_direct = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+        foe_direct.boosts = [2, 0, 2, 0, 0, 0];
+        let mut st_direct = duel(&rf, make_mon(&rf, "amoonguss", &["clearsmog"], "Poison", "other", ""), foe_direct);
+        step(&mut st_direct, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_direct.sides[1].mons[0].boosts, [0; 6], "direct Clear Smog hit clears boosts");
+
+        // Champions counterpart: Clear Smog has MoveTag::None in M-B (never clears boosts).
+        let mb = load_regmb_dex();
+        let mut foe_mb = make_mon(&mb, "blissey", &["protect"], "Normal", "other", "");
+        foe_mb.boosts = [2, 0, 2, 0, 0, 0];
+        let mut st_mb = duel(&mb, make_mon(&mb, "amoonguss", &["clearsmog"], "Poison", "other", ""), foe_mb);
+        step(&mut st_mb, &mb, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_mb.sides[1].mons[0].boosts, [2, 0, 2, 0, 0, 0]);
+    }
+
+    #[test]
+    fn magic_bounce_blocks_only_reflectable_moves_and_is_ignored_by_mold_breaker() {
+        let rf = load_regf_dex();
+        let hatt = || make_mon(&rf, "hatterene", &["protect"], "Psychic", "magicbounce", "");
+
+        // Non-reflectable foe-targeting status moves (Memento, Decorate) are NOT blocked by Magic Bounce.
+        let mut st_mem = duel(&rf, make_mon(&rf, "whimsicott", &["memento"], "Fairy", "other", ""), hatt());
+        step(&mut st_mem, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_mem.sides[1].mons[0].boosts[0], -2, "Memento is not reflectable and must lower Atk");
+        assert_eq!(st_mem.sides[1].mons[0].boosts[2], -2, "Memento is not reflectable and must lower SpA");
+
+        let mut st_dec = duel(&rf, make_mon(&rf, "whimsicott", &["decorate"], "Fairy", "other", ""), hatt());
+        step(&mut st_dec, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_dec.sides[1].mons[0].boosts[0], 2, "Decorate is not reflectable and must boost Atk");
+
+        // Opposite case: reflectable moves (Taunt, Spore, Stealth Rock) ARE blocked (block-only, not reflected).
+        let mut st_taunt = duel(&rf, make_mon(&rf, "incineroar", &["taunt"], "Dark", "other", ""), hatt());
+        step(&mut st_taunt, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_taunt.sides[1].mons[0].volatiles & V_TAUNT, 0, "Taunt is reflectable and blocked");
+        assert_eq!(st_taunt.sides[0].mons[0].volatiles & V_TAUNT, 0, "block-only: Taunt is not reflected back");
+
+        let mut st_sr = duel(&rf, make_mon(&rf, "garchomp", &["stealthrock"], "Ground", "other", ""), hatt());
+        step(&mut st_sr, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert!(!st_sr.sides[1].stealth_rock, "Stealth Rock is reflectable and blocked by foe Magic Bounce");
+        assert!(!st_sr.sides[0].stealth_rock, "block-only: Stealth Rock is not reflected back");
+
+        // Mold Breaker / Teravolt / Turboblaze bypass Magic Bounce on both targeted and foeSide reflectable moves.
+        for ab in ["moldbreaker", "teravolt", "turboblaze"] {
+            let mut st_mb = duel(&rf, make_mon(&rf, "excadrill", &["taunt", "stealthrock"], "Ground", ab, ""), hatt());
+            step(&mut st_mb, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            assert_ne!(st_mb.sides[1].mons[0].volatiles & V_TAUNT, 0, "{ab} must bypass Magic Bounce on Taunt");
+            step(&mut st_mb, &rf, act(["move 2", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            assert!(st_mb.sides[1].stealth_rock, "{ab} must bypass Magic Bounce on Stealth Rock");
+        }
+
+        // Champions counterpart: Magic Bounce is off in M-B, so Taunt hits Hatterene.
+        let mb = load_regmb_dex();
+        let mut st_ch = duel(
+            &mb,
+            make_mon(&mb, "incineroar", &["taunt"], "Dark", "other", ""),
+            make_mon(&mb, "hatterene", &["protect"], "Psychic", "magicbounce", ""),
+        );
+        step(&mut st_ch, &mb, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_ne!(st_ch.sides[1].mons[0].volatiles & V_TAUNT, 0);
+    }
+
+    #[test]
+    fn absorbing_abilities_trigger_before_prankster_dark_immunity() {
+        let rf = load_regf_dex();
+        // Prankster Thunder Wave into Dark-type Lightning Rod must grant +1 SpA (TryHit runs before TryImmunity).
+        let mut dark_lr = make_mon(&rf, "raichu", &["protect"], "Dark", "lightningrod", "");
+        dark_lr.types = [TYPE_DARK, TYPE_NONE];
+        let mut st_lr = duel(&rf, make_mon(&rf, "whimsicott", &["thunderwave"], "Fairy", "prankster", ""), dark_lr);
+        step(&mut st_lr, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_lr.sides[1].mons[0].boosts[2], 1, "Lightning Rod must boost SpA before Prankster-vs-Dark");
+        assert_eq!(st_lr.sides[1].mons[0].status, STATUS_NONE);
+
+        // Prankster Soak into Dark-type Storm Drain must grant +1 SpA.
+        let mut dark_sd = make_mon(&rf, "gastrodon", &["protect"], "Dark", "stormdrain", "");
+        dark_sd.types = [TYPE_DARK, TYPE_NONE];
+        let mut st_sd = duel(&rf, make_mon(&rf, "whimsicott", &["soak"], "Fairy", "prankster", ""), dark_sd);
+        step(&mut st_sd, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_sd.sides[1].mons[0].boosts[2], 1, "Storm Drain must boost SpA before Prankster-vs-Dark");
+
+        // Prankster Will-O-Wisp into Dark-type Flash Fire (Houndoom) must activate Flash Fire.
+        let mut st_ff = duel(
+            &rf,
+            make_mon(&rf, "whimsicott", &["willowisp"], "Fairy", "prankster", ""),
+            make_mon(&rf, "houndoom", &["protect"], "Dark", "flashfire", ""),
+        );
+        step(&mut st_ff, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_ne!(st_ff.sides[1].mons[0].volatiles & V_FLASH_FIRE, 0, "Flash Fire must trigger before Prankster-vs-Dark");
+
+        // Prankster Spore into Grass/Dark Sap Sipper must grant +1 Atk before Powder and Prankster-vs-Dark.
+        let mut dark_ss = make_mon(&rf, "sawsbuck", &["protect"], "Dark", "sapsipper", "");
+        dark_ss.types = [TYPE_GRASS, TYPE_DARK];
+        let mut st_ss = duel(&rf, make_mon(&rf, "whimsicott", &["spore"], "Fairy", "prankster", ""), dark_ss);
+        step(&mut st_ss, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_ss.sides[1].mons[0].boosts[0], 1, "Sap Sipper must boost Atk before Powder/Prankster-vs-Dark");
+
+        // Opposite case: Dark-type without an absorbing ability is still immune to Prankster status moves.
+        let mut st_plain = duel(
+            &rf,
+            make_mon(&rf, "whimsicott", &["thunderwave"], "Fairy", "prankster", ""),
+            make_mon(&rf, "incineroar", &["protect"], "Dark", "other", ""),
+        );
+        step(&mut st_plain, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_plain.sides[1].mons[0].status, STATUS_NONE, "Dark-type stays immune to Prankster");
+
+        // Champions counterpart: absorbing gains are off in M-B, so Lightning Rod still gets no boost.
+        let mb = load_regmb_dex();
+        let mut dark_lr_mb = make_mon(&mb, "raichu", &["protect"], "Dark", "lightningrod", "");
+        dark_lr_mb.types = [TYPE_DARK, TYPE_NONE];
+        let mut st_mb = duel(&mb, make_mon(&mb, "whimsicott", &["thunderwave"], "Fairy", "prankster", ""), dark_lr_mb);
+        step(&mut st_mb, &mb, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_mb.sides[1].mons[0].boosts[2], 0);
+    }
+
+    #[test]
+    fn soul_heart_does_not_trigger_for_magearna_pivoting_in_on_the_ko() {
+        let rf = load_regf_dex();
+        // Incineroar KOs a 1 HP foe with U-turn and pivots in bench Magearna -> Magearna must NOT get +1 SpA.
+        let mut frail = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+        frail.hp = 1;
+        let mut st = duel(&rf, make_mon(&rf, "incineroar", &["uturn"], "Fire", "other", ""), frail);
+        st.sides[0].mon_count = 3;
+        st.sides[0].mons[2] = make_mon(&rf, "magearna", &["protect"], "Fairy", "soulheart", "");
+        step(&mut st, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert!(!st.sides[1].mons[0].alive(), "foe must faint to U-turn");
+        assert_eq!(rf.species[st.sides[0].mons[0].species_id as usize].id, "magearna", "Magearna pivoted in");
+        assert_eq!(st.sides[0].mons[0].boosts[2], 0, "pivoting-in Magearna must not get Soul-Heart from the KO");
+
+        // Opposite case: a Magearna ALREADY active on the field when U-turn KOs the foe DOES get +1 SpA,
+        // while a second Magearna pivoting in does not.
+        let mut frail2 = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+        frail2.hp = 1;
+        let mut st2 = two_mon_state(
+            make_mon(&rf, "incineroar", &["uturn"], "Fire", "other", ""),
+            make_mon(&rf, "magearna", &["protect"], "Fairy", "soulheart", ""),
+            frail2,
+            make_mon(&rf, "blissey", &["protect"], "Normal", "other", ""),
+        );
+        st2.sides[0].mon_count = 3;
+        st2.sides[0].mons[2] = make_mon(&rf, "magearna", &["protect"], "Fairy", "soulheart", "");
+        step(&mut st2, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st2.sides[0].mons[1].boosts[2], 1, "already-active Magearna gets +1 SpA");
+        assert_eq!(st2.sides[0].mons[0].boosts[2], 0, "pivoting-in Magearna gets 0 SpA");
+
+        // Champions counterpart: Soul-Heart is disabled in M-B.
+        let mb = load_regmb_dex();
+        assert_eq!(Ability::from_id_for_format("soulheart", mb.format.is_champions), Ability::Other);
+    }
+
+    #[test]
+    fn unburden_requires_in_stay_item_loss_and_clears_on_switch_out() {
+        let rf = load_regf_dex();
+        let dummy = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+
+        // Starting with no item gives NO Unburden boost.
+        let no_item = make_mon(&rf, "sneasler", &["closecombat"], "Fighting", "unburden", "");
+        let st_none = two_mon_state(no_item, dummy, dummy, dummy);
+        assert_eq!(effective_speed(&st_none, 0, &st_none.sides[0].mons[0]), 130, "starting empty-handed gets no Unburden");
+
+        // Consuming White Herb via Intimidate activates Unburden (2x Speed); switching out and back in clears it,
+        // while Item::Consumed remains neutral in item_is_functional.
+        let mut st = two_mon_state(
+            make_mon(&rf, "sneasler", &["closecombat"], "Fighting", "unburden", "whiteherb"),
+            dummy,
+            make_mon(&rf, "incineroar", &["protect"], "Fire", "intimidate", ""),
+            dummy,
+        );
+        st.sides[0].mon_count = 3;
+        st.sides[0].mons[2] = dummy;
+        let base_spe = effective_speed(&st, 0, &st.sides[0].mons[0]);
+        run_switch_in(&mut st, &rf, 1, 0);
+        assert_eq!(st.sides[0].mons[0].item, Item::Consumed);
+        assert_eq!(effective_speed(&st, 0, &st.sides[0].mons[0]), base_spe * 2, "White Herb consumption doubles Speed");
+
+        // Switch out then switch back in: Unburden boost must NOT return, and Item::Consumed stays leaf-eval neutral.
+        step(&mut st, &rf, act(["switch 3", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        step(&mut st, &rf, act(["switch 3", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(rf.species[st.sides[0].mons[0].species_id as usize].id, "sneasler");
+        assert_eq!(effective_speed(&st, 0, &st.sides[0].mons[0]), base_spe, "Unburden must not return after switch-out");
+        assert!(item_is_functional(&st.sides[0].mons[0], &rf, false), "Item::Consumed stays neutral in leaf eval");
+
+        // Losing an item to Knock Off activates Unburden; Knock Off on an already empty-handed holder does not.
+        let mut st_ko = duel(
+            &rf,
+            make_mon(&rf, "incineroar", &["knockoff"], "Dark", "other", ""),
+            make_mon(&rf, "sneasler", &["protect"], "Fighting", "unburden", "focussash"),
+        );
+        let foe_base = effective_speed(&st_ko, 1, &st_ko.sides[1].mons[0]);
+        step(&mut st_ko, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(effective_speed(&st_ko, 1, &st_ko.sides[1].mons[0]), foe_base * 2, "Knock Off activates Unburden");
+
+        // Search root from_wire: "unburden" volatile doubles Speed; empty-handed without it does not.
+        let make_wire_mon = |vols: Vec<String>| WireMon {
+            species: "sneasler".into(),
+            max_hp: 200,
+            hp: 200,
+            stats: [200, 150, 120, 150, 120, 130],
+            nature: [0, 0],
+            boosts: [0; 6],
+            ability: "unburden".into(),
+            item: String::new(),
+            status: String::new(),
+            moves: vec!["closecombat".into()],
+            pp: vec![8],
+            disabled: vec![false],
+            volatiles: vols,
+            stall_counter: 0,
+            active_move_actions: 1,
+            last_move_idx: -1,
+            perish_turns: 0,
+            charge_target: 0,
+            can_mega: false,
+            tera_type: String::new(),
+            terastallized: false,
+            can_tera: false,
+            base_types: Vec::new(),
+            stellar_boosted_types: Vec::new(),
+            fainted: false,
+            trapped: false,
+        };
+        let active_u = mon_from_wire(&make_wire_mon(vec!["unburden".into()]), &rf);
+        let inactive_u = mon_from_wire(&make_wire_mon(vec![]), &rf);
+        let st_root = two_mon_state(active_u, inactive_u, dummy, dummy);
+        assert_eq!(effective_speed(&st_root, 0, &st_root.sides[0].mons[0]), 260, "wire unburden volatile doubles Speed");
+        assert_eq!(effective_speed(&st_root, 0, &st_root.sides[0].mons[1]), 130, "wire without unburden volatile stays 1x");
+
+        // Champions counterpart: Unburden is off in M-B even with wire volatile.
+        let mb = load_regmb_dex();
+        let mb_u = mon_from_wire(&make_wire_mon(vec!["unburden".into()]), &mb);
+        let st_mb = two_mon_state(mb_u, dummy, dummy, dummy);
+        assert_eq!(effective_speed(&st_mb, 0, &st_mb.sides[0].mons[0]), 130);
+    }
+
+    #[test]
+    fn secondary_effects_do_not_apply_to_target_when_substitute_breaks() {
+        let rf = load_regf_dex();
+
+        // Single-hit move breaking a 1 HP Substitute must NOT drop Speed or flinch the target.
+        let mut foe_sub = make_mon(&rf, "blissey", &["protect"], "Normal", "other", "");
+        foe_sub.volatiles |= V_SUBSTITUTE;
+        foe_sub.sub_hp = 1;
+        let mut st_break = duel(&rf, make_mon(&rf, "garchomp", &["bulldoze"], "Ground", "other", ""), foe_sub);
+        step(&mut st_break, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_break.sides[1].mons[0].volatiles & V_SUBSTITUTE, 0, "Substitute breaks");
+        assert_eq!(st_break.sides[1].mons[0].boosts[4], 0, "breaking Substitute must not apply Bulldoze Speed drop");
+
+        // Attacker's own secondary self-boost (Flame Charge) STILL applies when hitting or breaking a Substitute.
+        let mut st_fc = duel(&rf, make_mon(&rf, "incineroar", &["flamecharge"], "Fire", "other", ""), foe_sub);
+        step(&mut st_fc, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_fc.sides[1].mons[0].volatiles & V_SUBSTITUTE, 0);
+        assert_eq!(st_fc.sides[0].mons[0].boosts[4], 1, "Flame Charge self-boost still applies on Sub break");
+
+        // Multi-hit move (Parental Bond + Mystical Fire): hit 1 breaks 1 HP Sub, hit 2 hits the Pokémon -> secondary applies.
+        let mut st_mh = duel(
+            &rf,
+            make_mon(&rf, "incineroar", &["mysticalfire"], "Fire", "parentalbond", ""),
+            foe_sub,
+        );
+        step(&mut st_mh, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_mh.sides[1].mons[0].boosts[2], -1, "later hit landing on Pokémon applies secondary");
+
+        // Multi-hit move where ALL hits are absorbed by a thick Substitute -> NO target secondary.
+        let mut thick_sub = foe_sub;
+        thick_sub.sub_hp = 500;
+        let mut st_mh_hold = duel(
+            &rf,
+            make_mon(&rf, "incineroar", &["mysticalfire"], "Fire", "parentalbond", ""),
+            thick_sub,
+        );
+        step(&mut st_mh_hold, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_mh_hold.sides[1].mons[0].boosts[2], 0, "all hits absorbed by Sub must not apply secondary");
+
+        // Sound move (Snarl) bypasses an intact Substitute and DOES apply its secondary.
+        let mut st_snarl = duel(&rf, make_mon(&rf, "incineroar", &["snarl"], "Dark", "other", ""), thick_sub);
+        for seed in 1..=20 {
+            let mut s = st_snarl;
+            step(&mut s, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(seed));
+            if s.sides[1].mons[0].hp < 200 {
+                st_snarl = s;
+                break;
+            }
+        }
+        assert_eq!(st_snarl.sides[1].mons[0].boosts[2], -1, "Snarl bypasses Sub and drops SpA");
+
+        // Opposite case: direct hit without Substitute applies secondary.
+        let mut st_direct = duel(
+            &rf,
+            make_mon(&rf, "garchomp", &["bulldoze"], "Ground", "other", ""),
+            make_mon(&rf, "blissey", &["protect"], "Normal", "other", ""),
+        );
+        step(&mut st_direct, &rf, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_direct.sides[1].mons[0].boosts[4], -1, "direct Bulldoze drops Speed");
+
+        // Champions counterpart: breaking a 1 HP Substitute keeps the original Champions behavior.
+        let mb = load_regmb_dex();
+        let mut foe_mb = make_mon(&mb, "blissey", &["protect"], "Normal", "other", "");
+        foe_mb.volatiles |= V_SUBSTITUTE;
+        foe_mb.sub_hp = 1;
+        let mut st_mb = duel(&mb, make_mon(&mb, "garchomp", &["bulldoze"], "Ground", "other", ""), foe_mb);
+        step(&mut st_mb, &mb, act(["move 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_mb.sides[1].mons[0].boosts[4], -1, "Champions keeps prior Sub-break behavior");
+    }
+
+    #[test]
+    fn good_as_gold_does_not_block_non_status_move_statuses() {
+        let rf = load_regf_dex();
+
+        // 1. Damaging move secondary (Nuzzle 100% par) inflicts status on Good as Gold.
+        let mut st_nuz = duel(
+            &rf,
+            make_mon(&rf, "raichu", &["nuzzle"], "Electric", "other", ""),
+            make_mon(&rf, "gholdengo", &["protect"], "Steel", "goodasgold", ""),
+        );
+        step(&mut st_nuz, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_nuz.sides[1].mons[0].status, STATUS_PAR, "Nuzzle secondary must paralyze Good as Gold");
+
+        // 2. Contact shield (Burning Bulwark burn, Baneful Bunker poison on non-Steel Tera Gholdengo).
+        let mut st_bb = duel(
+            &rf,
+            make_mon(&rf, "gholdengo", &["tackle"], "Water", "goodasgold", ""),
+            make_mon(&rf, "incineroar", &["burningbulwark"], "Fire", "other", ""),
+        );
+        step(&mut st_bb, &rf, act(["move 1 1", "pass"], ["move 1", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_bb.sides[0].mons[0].status, STATUS_BRN, "Burning Bulwark must burn Good as Gold");
+
+        let mut g_water = make_mon(&rf, "gholdengo", &["tackle"], "Water", "goodasgold", "");
+        g_water.types = [TYPE_WATER, TYPE_NONE];
+        let mut st_bunk = duel(&rf, g_water, make_mon(&rf, "incineroar", &["banefulbunker"], "Fire", "other", ""));
+        step(&mut st_bunk, &rf, act(["move 1 1", "pass"], ["move 1", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_bunk.sides[0].mons[0].status, STATUS_PSN, "Baneful Bunker must poison non-Steel Good as Gold");
+
+        // 3. Contact ability (Flame Body) burns Good as Gold.
+        let mut got_fb = false;
+        for seed in 1..=40 {
+            let mut st_fb = duel(
+                &rf,
+                make_mon(&rf, "gholdengo", &["tackle"], "Steel", "goodasgold", ""),
+                make_mon(&rf, "incineroar", &["protect"], "Fire", "flamebody", ""),
+            );
+            step(&mut st_fb, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(seed));
+            if st_fb.sides[0].mons[0].status == STATUS_BRN {
+                got_fb = true;
+                break;
+            }
+        }
+        assert!(got_fb, "Flame Body must be able to burn Good as Gold");
+
+        // 4. Flame Orb at end of turn burns Good as Gold.
+        let mut st_orb = duel(
+            &rf,
+            make_mon(&rf, "gholdengo", &["protect"], "Steel", "goodasgold", "flameorb"),
+            make_mon(&rf, "blissey", &["protect"], "Normal", "other", ""),
+        );
+        step(&mut st_orb, &rf, act(["pass", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_orb.sides[0].mons[0].status, STATUS_BRN, "Flame Orb must burn Good as Gold");
+
+        // 5. Mold Breaker status moves (Will-O-Wisp, and Yawn + delayed sleep) land on Good as Gold.
+        let mut st_mb_wisp = duel(
+            &rf,
+            make_mon(&rf, "excadrill", &["willowisp"], "Ground", "moldbreaker", ""),
+            make_mon(&rf, "gholdengo", &["protect"], "Steel", "goodasgold", ""),
+        );
+        for seed in 1..=20 {
+            let mut s = st_mb_wisp;
+            step(&mut s, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(seed));
+            if s.sides[1].mons[0].status == STATUS_BRN {
+                st_mb_wisp = s;
+                break;
+            }
+        }
+        assert_eq!(st_mb_wisp.sides[1].mons[0].status, STATUS_BRN, "Mold Breaker Will-O-Wisp must burn Good as Gold");
+
+        let mut st_mb_yawn = duel(
+            &rf,
+            make_mon(&rf, "excadrill", &["yawn"], "Ground", "moldbreaker", ""),
+            make_mon(&rf, "gholdengo", &["protect"], "Steel", "goodasgold", ""),
+        );
+        step(&mut st_mb_yawn, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_ne!(st_mb_yawn.sides[1].mons[0].volatiles & V_YAWN, 0, "Mold Breaker Yawn must apply V_YAWN");
+        step(&mut st_mb_yawn, &rf, act(["pass", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_mb_yawn.sides[1].mons[0].status, STATUS_SLP, "Yawn delayed sleep must sleep Good as Gold");
+
+        // 6. Opposite case: normal status moves (Will-O-Wisp, Thunder Wave, Spore, Yawn) are STILL blocked.
+        for mv in ["willowisp", "thunderwave", "spore", "yawn"] {
+            let mut st_blk = duel(
+                &rf,
+                make_mon(&rf, "blissey", &[mv], "Normal", "other", ""),
+                make_mon(&rf, "gholdengo", &["protect"], "Steel", "goodasgold", ""),
+            );
+            step(&mut st_blk, &rf, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+            assert_eq!(st_blk.sides[1].mons[0].status, STATUS_NONE, "{mv} must stay blocked by Good as Gold");
+            assert_eq!(st_blk.sides[1].mons[0].volatiles & V_YAWN, 0, "{mv} must not apply Yawn to Good as Gold");
+        }
+
+        // 7. Champions counterpart: try_inflict_status still blocks Nuzzle paralysis on Good as Gold in M-B.
+        let mb = load_regmb_dex();
+        let mut st_ch = duel(
+            &mb,
+            make_mon(&mb, "raichu", &["nuzzle"], "Electric", "other", ""),
+            make_mon(&mb, "gholdengo", &["protect"], "Steel", "goodasgold", ""),
+        );
+        step(&mut st_ch, &mb, act(["move 1 1", "pass"], ["pass", "pass"]), &mut Rng::new(1));
+        assert_eq!(st_ch.sides[1].mons[0].status, STATUS_NONE, "Champions keeps Good as Gold status block");
     }
 }

@@ -31,6 +31,8 @@ pub const V_WILL_ATTACK: u32 = 1 << 24;
 pub const V_CHARGING: u32 = 1 << 25;
 /// Set during a turn on a Pokémon whose damaging priority move has not resolved yet (Upper Hand).
 pub const V_WILL_PRIORITY: u32 = 1 << 26;
+/// Active Unburden volatile: added when the holder loses/consumes its item and cleared on switch-out.
+pub const V_UNBURDEN: u32 = 1 << 27;
 pub const V_PROTO_MASK: u32 =
     V_PROTO_ATK | V_PROTO_DEF | V_PROTO_SPA | V_PROTO_SPD | V_PROTO_SPE | V_PROTO_BOOSTER;
 
@@ -185,6 +187,14 @@ impl Mon {
             return true;
         }
         !self.has_type(TYPE_FLYING) && self.ability != Ability::Levitate
+    }
+
+    #[inline]
+    pub fn consume_item(&mut self) {
+        self.item = Item::Consumed;
+        if self.ability == Ability::Unburden {
+            self.volatiles |= V_UNBURDEN;
+        }
     }
 
     #[inline]

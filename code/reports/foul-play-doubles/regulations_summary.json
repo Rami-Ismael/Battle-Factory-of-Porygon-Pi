@@ -12,10 +12,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.21284905980000005,
-    "early-stop": 0.64637448562,
+    "early_stop": 0.64637448562,
     "original": 0.6189442629349999
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.036773976015467,
     "lo": 2.720295837993509,
     "hi": 3.372887714145893
@@ -38,10 +38,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.20127757329499998,
-    "early-stop": 0.6496903570650001,
+    "early_stop": 0.6496903570650001,
     "original": 0.6740171166750001
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.2278328202655215,
     "lo": 3.0518188026505624,
     "hi": 3.4182934819770434
@@ -64,10 +64,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.18022233336500001,
-    "early-stop": 0.6285290668800001,
+    "early_stop": 0.6285290668800001,
     "original": 0.5946117547849998
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.4875204151699393,
     "lo": 3.2813386810713236,
     "hi": 3.727779762033107
@@ -90,10 +90,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.14509461267,
-    "early-stop": 0.49991496353500003,
+    "early_stop": 0.49991496353500003,
     "original": 0.49952460643499985
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.445441249235046,
     "lo": 3.3057492202545715,
     "hi": 3.587683049572685
@@ -116,10 +116,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.15451225163500001,
-    "early-stop": 0.5536001672399999,
+    "early_stop": 0.5536001672399999,
     "original": 0.53574796833
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.582888485424148,
     "lo": 3.4079778712233524,
     "hi": 3.7611442099773282
@@ -142,10 +142,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.16842799878,
-    "early-stop": 0.5696858010349998,
+    "early_stop": 0.5696858010349998,
     "original": 0.57553752103
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.3823699453861065,
     "lo": 3.210281935814005,
     "hi": 3.5674404308819887
@@ -168,10 +168,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.17158020298500007,
-    "early-stop": 0.6077052435149999,
+    "early_stop": 0.6077052435149999,
     "original": 0.5938697041500001
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.5418144572781918,
     "lo": 3.3568829330226206,
     "hi": 3.7511021164247587
@@ -194,10 +194,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.16710150690000006,
-    "early-stop": 0.575193811065,
+    "early_stop": 0.575193811065,
     "original": 0.579305024605
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.442182070860785,
     "lo": 3.2993343629807175,
     "hi": 3.590258154165873
@@ -220,10 +220,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.15976276249000004,
-    "early-stop": 0.58270424683,
+    "early_stop": 0.58270424683,
     "original": 0.556512546925
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.6473095341379875,
     "lo": 3.3433279853005633,
     "hi": 3.9896184744348786
@@ -246,10 +246,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.16082845222000003,
-    "early-stop": 0.564149329785,
+    "early_stop": 0.564149329785,
     "original": 0.556907062285
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.507770683593288,
     "lo": 3.323408675306659,
     "hi": 3.690162146923251
@@ -272,10 +272,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.156232498575,
-    "early-stop": 0.516134619185,
+    "early_stop": 0.516134619185,
     "original": 0.51221818836
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.3036315996522814,
     "lo": 3.103156822280487,
     "hi": 3.5134987920261995
@@ -298,10 +298,10 @@
    "timed_battles": 200,
    "seconds": {
     "fast": 0.14848070684,
-    "early-stop": 0.48414682459999997,
+    "early_stop": 0.48414682459999997,
     "original": 0.4847095743500001
    },
-   "faster_than_early-stop": {
+   "faster_than_early_stop": {
     "ratio": 3.260671604437521,
     "lo": 3.0933028170445755,
     "hi": 3.4320343970427807

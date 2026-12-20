@@ -478,9 +478,11 @@ class View {
       delete m.volatiles[id];
     } else if (kind === '-enditem') {
       const m = this.mon(a[1]);
-      if (!/\[from\] (ability: Frisk|ability: Harvest)/.test(line)) { m.item = ''; m.itemGone = true; }
+      if (!/\[from\] (ability: Frisk|ability: Harvest)/.test(line)) {
+        m.item = ''; m.itemGone = true; m.volatiles.unburden = {turn: this.turn};
+      }
     } else if (kind === '-item') {
-      const m = this.mon(a[1]); m.item = toID(a[2]); m.itemGone = false;
+      const m = this.mon(a[1]); m.item = toID(a[2]); m.itemGone = false; delete m.volatiles.unburden;
     } else if (kind === 'cant') {
       // A turn it could not move still counts as an action; '[of]' marks a blocker (Armor Tail), not the mover.
       if (!a.some(x => x.startsWith('[of]'))) this.mon(a[1]).movesSinceSwitch++;
@@ -890,6 +892,9 @@ function restoreMainlineState(b, side, view, sideKey) {
       if (left && p.volatiles.perishsong) p.volatiles.perishsong.duration = left;
       if (seen.volatiles.abilityflashfire) {
         p.volatiles.flashfire = b.initEffectState({id: 'flashfire', name: 'Flash Fire', target: p});
+      }
+      if (seen.volatiles.unburden && p.ability === 'unburden' && !p.item) {
+        p.volatiles.unburden = b.initEffectState({id: 'unburden', name: 'Unburden', target: p});
       }
       // A move charged last turn (or earlier this turn, before a mid-turn switch) is still to be fired:
       // the Pokémon can neither choose another move nor switch.

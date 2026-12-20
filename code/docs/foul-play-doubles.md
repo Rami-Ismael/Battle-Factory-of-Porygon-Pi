@@ -140,6 +140,8 @@ Rust Foul Play runs on Regulations A to J and Champions Regulations M-A and M-B.
 - **One sample.** Each decision draws one guess of the opponent's hidden Stat Points (EVs before Pokémon Champions) and searches it fully, instead of splitting the search over several guesses.
 - **Profile-guided engine build.** The compiler optimizes the engine using recorded M-B searches (see Build above).
 
+**Which setting to use.** Score teams with the fast setting. When you want the strongest play, use 30,000 iterations with early stop: it beats the fast setting on every regulation except E, where the result is too close to call, and takes about 3 times as long.
+
 ### Regulations since 2020
 
 | Ruleset | Dates | Foul Play |
@@ -174,8 +176,8 @@ Dates: [Victory Road, Sword and Shield](https://victoryroad.pro/2020-season/), [
 
 ### Game mechanics
 
-- **Added to the engine.** Both As One abilities and Unnerve, Intrepid Sword, Dauntless Shield, Unburden, Hospitality, Commander, Zero to Hero, Terapagos's three abilities, Prism Armor, Soul-Heart, Liquid Voice, the blocking half of Magic Bounce, Wide Lens, moves whose power or damage depends on HP or weight, Sucker Punch and Thunderclap failing, Tera Starstorm, Freeze-Dry, weather accuracy, Haze, Clear Smog, Ice Spinner, Order Up, the accuracy roll on each hit of Triple Axel, Triple Kick and Population Bomb, Pollen Puff on an ally, ally healing moves and Expanding Force hitting both foes.
-- **Added after the second review.** Counts are of the 455 public Regulation F teams that carry each one.
+- **First group of mechanics.** Both As One abilities and Unnerve, Intrepid Sword, Dauntless Shield, Unburden, Hospitality, Commander, Zero to Hero, Terapagos's three abilities, Prism Armor, Soul-Heart, Liquid Voice, the blocking half of Magic Bounce, Wide Lens, moves whose power or damage depends on HP or weight, Sucker Punch and Thunderclap failing, Tera Starstorm, Freeze-Dry, weather accuracy, Haze, Clear Smog, Ice Spinner, Order Up, the accuracy roll on each hit of Triple Axel, Triple Kick and Population Bomb, Pollen Puff on an ally, ally healing moves and Expanding Force hitting both foes.
+- **Second group of mechanics.** A code review of the Regulation F battles found these missing. Counts are of the 455 public Regulation F teams that carry each one.
   - Spiky Shield, Baneful Bunker, Burning Bulwark, King's Shield, Silk Trap and Obstruct punish contact (242 teams).
   - U-turn, Volt Switch, Parting Shot and Chilly Reception bring in the bench Pokémon that gives the best position, or a random one when they tie. They used to bring in whichever stood first (U-turn 193 teams, Parting Shot 133).
   - Knock Off removes the item (160).
@@ -185,9 +187,20 @@ Dates: [Victory Road, Sword and Shield](https://victoryroad.pro/2020-season/), [
   - Electro Shot (23), Meteor Beam, Solar Beam and Solar Blade charge for a turn, then fire. They used to charge and never fire.
   - Scale Shot and Clanging Scales change the user's stats. The Pokédex export had dropped those changes.
   - A move aimed at a Tatsugiri that has just entered Dondozo's mouth misses instead of hitting Dondozo.
+- **Fixes to both groups.** A code review of those mechanics found mistakes, fixed the same day. Counts are of the 603 teams in the Regulation F database.
+  - Sucker Punch, Thunderclap and Upper Hand fail before a contact shield can punish them (262 teams carry Sucker Punch).
+  - Knock Off and Ice Spinner do nothing more once Rocky Helmet or Rough Skin has knocked out the user (196 and 109).
+  - A move that breaks a Substitute no longer applies its secondary effects to the Pokémon behind it, and Clear Smog no longer resets that Pokémon's stat stages (104 teams carry Substitute).
+  - Good as Gold blocks Howl, Perish Song, Life Dew and Helping Hand from other Pokémon, and no longer blocks a burn, paralysis or poison from a damaging move (78 teams carry Gholdengo).
+  - A Pokémon that fires a charged move can switch again on later turns (59).
+  - Spread moves keep their damage reduction against Dondozo with Tatsugiri inside (24).
+  - Magic Bounce blocks only the moves it would reflect, entry hazards included, and Mold Breaker ignores it (10).
+  - Unburden's Speed boost ends when the Pokémon switches out (2).
+  - Lightning Rod, Storm Drain and similar abilities react to a Prankster move before a Dark type's immunity stops it.
+  - Soul-Heart ignores a knockout that happened before Magearna pivoted in.
 - **Champions formats are unchanged.** These mechanics are off there, and the 117 recorded M-B searches still replay byte for byte. The engine file itself changed, and the database stores battles separately for each engine file, so new M-B battles are not pooled with older ones.
 - **Known M-B inaccuracy, left as is.** Mega Evolution moves each stat by the difference in base stats and ignores the nature, so a stat the nature raises or lowers ends up off by about a tenth of that difference. Fixing it would change M-B results.
-- **Main gaps.** Encore changing a move already chosen that turn, the binding damage of Sand Tomb and Whirlpool, Ally Switch, Eject Button, Shed Tail's Substitute, Disguise, Belly Drum, Rage Fist's hit counter, Stomping Tantrum's doubled power after a failed move, Throat Chop, Imprison, Trick, Salt Cure, Final Gambit, Dragon Darts, Magic Bounce's reflected move, Moody, Neutralizing Gas, Imposter and Transform, Air Lock, the box legendaries' signature items, Ability Shield and Mirror Herb. This list covers what was found in the team pools and may miss rarer ones. Regulation I's sample has one Ditto team, which causes most of that regulation's rebuilt-state mismatches.
+- **Main gaps.** Phantom Force charging for a turn (the engine makes it hit on the turn it is chosen), Soundproof, Outrage and Uproar locking the user in, a foe's Shadow Tag, Arena Trap or Magnet Pull starting or ending partway through a search, Encore changing a move already chosen that turn, the binding damage of Sand Tomb and Whirlpool, Ally Switch, Eject Button, Shed Tail's Substitute, Disguise, Belly Drum, Rage Fist's hit counter, Stomping Tantrum's doubled power after a failed move, Throat Chop, Imprison, Trick, Salt Cure, Final Gambit, Dragon Darts, Magic Bounce's reflected move, Moody, Neutralizing Gas, Imposter and Transform, Air Lock, the box legendaries' signature items, Ability Shield and Mirror Herb. This list covers what was found in the team pools and may miss rarer ones. Regulation I's sample has one Ditto team, which causes most of that regulation's rebuilt-state mismatches.
 
 ### One-turn agreement with Showdown
 
@@ -199,15 +212,17 @@ Both simulators play the same turn many times from the same position. The table 
 | After the first group | 1.00% | 0.83% | 0.94% | 0.65% | 0.48% | 0.65% | 0.64% | 1.15% | 0.71% | 0.84% | 1.17% | not rerun |
 | After both groups | 0.94% | 0.81% | 0.82% | 0.64% | 0.46% | 0.50% | 0.59% | 0.79% | 0.71% | 0.80% | 1.17% | not rerun |
 
+The fixes to both groups were measured separately, on 200 Regulation F teams picked mostly because they carry the affected moves or abilities. Over the same 1,196 turns the mean gap fell from 0.362% to 0.349%, a change of -0.013 points (-0.033 to -0.001), and no turn got worse by more than 3 points.
+
 On 149 Regulation F teams that carry the second group's moves, the mean gap fell from 0.79% to 0.45%. Gaps too large to be chance fell from 1.7% to 0.6% of Pokémon-turns. M-A was measured again and did not move, because the mechanics are off in Champions formats. M-B was not measured again; its recorded searches replay byte for byte.
 
 ### Fast setting against 30,000 iterations
 
 Chart: [reports/foul-play-doubles/regulations.html](../reports/foul-play-doubles/regulations.html). Numbers: [regulations_summary.json](../reports/foul-play-doubles/regulations_summary.json). Raw runs: `~/vgc-data/foulplay_regulations_rerun_2026_12_19/`. Rebuild both from `code/` with `python3 src/foul_play_doubles_regulations_report.py <raw runs folder>`.
 
-The **older setting** uses 30,000 iterations, searches all 90 Team Preview choices at once, and has no lazy node expansion and no early stop. The **older setting with early stop** adds only early stop. The win shares are the fast setting against the older setting with early stop. These battles used the engine after the first group of mechanics, before the second. The times come from one run in which the three settings took turns on the same 100 team pairs, 200 battles each.
+The **30,000-iteration setting** searches all 90 Team Preview choices at once, and has no lazy node expansion and no early stop. **30,000 iterations with early stop** adds only early stop. The win shares are the fast setting against 30,000 iterations with early stop. These battles used the engine after the first group of mechanics, before the second. The times come from one run in which the three settings took turns on the same 100 team pairs, 200 battles each.
 
-| Regulation | Fast setting wins (95% range) | Seconds a battle: fast setting | Seconds a battle: older setting with early stop | Seconds a battle: older setting | Older with early stop ÷ fast, in time (95% range) | Older ÷ fast, in time (95% range) |
+| Regulation | Fast setting wins (95% range) | Seconds a battle: fast setting | Seconds a battle: 30,000 iterations with early stop | Seconds a battle: 30,000 iterations | 30,000 with early stop ÷ fast, in time (95% range) | 30,000 ÷ fast, in time (95% range) |
 |---|---:|---:|---:|---:|---:|---:|
 | A | 0.446 (0.407–0.485) | 0.21 | 0.65 | 0.62 | 3.0 (2.7–3.4) | 2.9 (2.6–3.2) |
 | B | 0.416 (0.379–0.453) | 0.20 | 0.65 | 0.67 | 3.2 (3.1–3.4) | 3.3 (3.2–3.5) |
@@ -223,27 +238,29 @@ The **older setting** uses 30,000 iterations, searches all 90 Team Preview choic
 | M-B | 0.419 (0.390–0.448) | 0.15 | 0.48 | 0.48 | 3.3 (3.1–3.4) | 3.3 (3.1–3.4) |
 
 - **The fast setting plays worse.** It wins 0.434 (0.422–0.446) of 5,500 battles on the eleven regulations other than M-B, and 0.419 (0.390–0.448) of 1,000 on M-B. Regulation E is the only one whose range includes 0.5. An earlier M-B test, 0.450 (0.382–0.518), was too small to show this.
-- **It is about 3 times faster.** Early stop saves the older setting no measurable time. All three settings ran on the same profile-guided engine build, so the speedup leaves out what that build saves. The times move with whatever else the laptop is doing; the ranges cover only the choice of teams.
+- **It is about 3 times faster.** Early stop saves the 30,000-iteration setting no measurable time. All three settings ran on the same profile-guided engine build, so the speedup leaves out what that build saves. The times move with whatever else the laptop is doing; the ranges cover only the choice of teams.
 - **No loss found in team scores.** 532 teams each played 10 opponents twice under each setting. Team win rates from one game per opponent correlate 0.43 across the two settings and 0.42 within one setting, a difference of +0.013 (-0.036 to 0.063). Ten battles a team is a noisy score, so this shows that the settings agree, not that either ranking is precise.
 - **Reliability.** No battle failed. Showdown refused 232 of about 150,000 choices in the head-to-head battles. 219 were switches by a Pokémon whose trapping Showdown reveals only when it tries to switch, and the policy chose again. 13 were invalid and took Showdown's default choice. 11 of those came from one Regulation J team pair, where Annihilape is locked into Coaching after its ally fainted; the default is the same move.
 - **Replaced run.** An earlier run the same day, `~/vgc-data/foulplay_regulations_2026_12_19/`, used the engine before the fixes to forme-change stats, Tera Shell, per-hit accuracy, Unnerve and Soul-Heart. Its result was the same: 0.432 (0.420–0.444) on the same eleven regulations.
 
 ### The Regulation F standard since 2026-12-19
 
-Score Regulation F teams with the fast setting on the engine that has both groups of mechanics. Its battles are policy 7 in `~/vgc-data/matchup_regf.sqlite`: 142 teams, each playing the same 50 opponents four times, 28,400 battles.
+Score Regulation F teams with the fast setting on the engine that has both groups of mechanics and the code review's fixes to them. Its battles are policy 8 in `~/vgc-data/matchup_regf.sqlite`: 142 teams, each playing the same 50 opponents four times, 28,400 battles.
 
-| Battles in the database | Setting | Engine | Use |
+| Setting and engine | Battles in the database | Engine hash | Use |
 |---|---|---|---|
-| Policy 7, 28,400 battles | Fast | `93b82d5fc06d2946`, both groups of mechanics | The standard |
-| Policy 2, 28,400 battles | Fast | `d7ec59ba4bc7b5eb`, neither group | Replaced on 2026-12-19 |
-| Policy 1, 7,400 battles | 30,000 iterations | `7c11532aaaa06d12`, neither group | Replaced on 2026-12-19 |
-| Policies 3 to 6, 890 battles each | Fast and 30,000 iterations | Two engines from the middle of this work | Test runs only |
+| Fast, both groups of mechanics with the fixes | Policy 8, 28,400 battles | `812d2ed1ff63807b` | The standard |
+| Fast, both groups of mechanics before the fixes | Policy 7, 28,400 battles | `93b82d5fc06d2946` | Replaced on 2026-12-19 |
+| Fast, neither group of mechanics | Policy 2, 28,400 battles | `d7ec59ba4bc7b5eb` | Replaced on 2026-12-19 |
+| 30,000 iterations, neither group of mechanics | Policy 1, 7,400 battles | `7c11532aaaa06d12` | Replaced on 2026-12-19 |
+| Fast and 30,000 iterations, two engines from the middle of this work | Policies 3 to 6, 890 battles each | Two engines | Test runs only |
 
-- **The new mechanics did not measurably change team win rates.** Over the same 142 teams, the mean win rate moved from 0.514 to 0.515, a change of +0.1 points (-0.7 to 0.9). Win rates before and after correlate 0.79. Chance alone, at 200 battles a team, would give about 0.78.
-- **Single teams still move.** The typical change was 5.0 points, against 4.9 expected from chance. Only 8 of the 20 highest-scoring teams were in both top 20s, so 200 battles do not settle a top 20.
-- **The fast setting still plays worse than 30,000 iterations.** With both groups of mechanics it wins 0.418 (0.378–0.458) of 500 battles against the older setting with early stop.
-- **Reliability.** No battle failed. Showdown refused 255 of 650,070 choices, against 1,270 under policy 2.
-- **Reproducing it.** A rebuilt engine can have a different hash, and then its battles get a new policy number. To add battles to policy 7, set `RUST_ENGINE_BIN` to the kept copy, `~/vgc-data/regf_gap_fixes_replay_2026_12_19/engine`. The comparison is `compare.json` in the same folder.
+- **Neither change to the engine measurably moved the mean win rate.** Over the same 142 teams, the mechanics moved it from 0.514 to 0.515, a change of +0.1 points (-0.7 to 0.9). The fixes then moved it from 0.515 to 0.511, a change of -0.3 points (-0.8 to 0.1).
+- **The fixes left most scores alone.** Policies 7 and 8 use the same battle seeds, and 63% of the 7,100 pairings of a team and an opponent ended with the same score. Team win rates correlate 0.91, and 14 of the 20 highest-scoring teams are in both top 20s. The two largest drops were 10 points each, for teams 529 and 566.
+- **200 battles do not settle a top 20.** Only 8 of the 20 highest-scoring teams stayed there when the mechanics were added, with a typical change of 5.0 points a team, against 4.9 expected from chance.
+- **The fast setting still plays worse than 30,000 iterations.** On the standard engine it wins 0.412 (0.373–0.451) of 500 battles against 30,000 iterations with early stop.
+- **Reliability.** No battle failed. Showdown refused 304 of 645,212 choices, against 255 of 650,070 under policy 7 and 1,270 under policy 2. All 304 came from 19 battles, and replaying them showed four causes: Helping Hand chosen with no partner left (115), Dazzling Gleam chosen while disabled on Farigiraf (125) and Indeedee (32), and Tatsugiri told to pass when it had to move (32).
+- **Reproducing it.** A rebuilt engine can have a different hash, and then its battles get a new policy number. To add battles to policy 8, set `RUST_ENGINE_BIN` to the kept copy, `~/vgc-data/regf_review_fixes_replay_2026_12_19/engine`. The comparison is `compare.json` in the same folder, and the turns checked against Showdown are in `audit/`.
 - **Do not mix policies.** Compare two teams only when both were battled under the same policy.
 
 ## Multi-regulation generalization and Gen 9 VGC 2024 Regulation F (2026-12-06, #523)

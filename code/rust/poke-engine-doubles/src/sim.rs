@@ -147,7 +147,7 @@ pub fn effective_speed(state: &BattleState, side_idx: usize, mon: &Mon) -> u32 {
         && (mon.volatiles & V_PROTO_SPE) == 0
         && state.weather == WEATHER_NONE
         && state.terrain != TERRAIN_ELECTRIC
-        && mon.ability != Ability::Unburden
+        && (mon.volatiles & V_UNBURDEN) == 0
     {
         return (mon.stats[5] as u32).max(1);
     }
@@ -169,8 +169,10 @@ pub fn effective_speed(state: &BattleState, side_idx: usize, mon: &Mon) -> u32 {
     if (mon.volatiles & V_PROTO_SPE) != 0 {
         spe *= 1.5;
     }
-    // Every Unburden Pokémon in team play starts with an item, so an empty hand means it was used or lost.
-    if mon.ability == Ability::Unburden && matches!(mon.item, Item::None | Item::Consumed) {
+    if (mon.volatiles & V_UNBURDEN) != 0
+        && mon.ability == Ability::Unburden
+        && matches!(mon.item, Item::None | Item::Consumed)
+    {
         spe *= 2.0;
     }
     if state.weather != WEATHER_NONE || state.terrain == TERRAIN_ELECTRIC || mon.status != STATUS_NONE {
@@ -473,7 +475,7 @@ fn apply_boost(mon: &mut Mon, stat: usize, mut delta: i8, is_self: bool) {
                     mon.boosts[s] = 0;
                 }
             }
-            mon.item = Item::Consumed;
+            mon.consume_item();
         }
     }
 }
@@ -502,7 +504,7 @@ fn check_proto_quark(state: &mut BattleState, side_idx: usize, mon_idx: usize) {
         || (mon.ability == Ability::QuarkDrive && state.terrain == TERRAIN_ELECTRIC);
     let mut from_booster = false;
     if !weather_or_terrain && mon.item == Item::BoosterEnergy {
-        mon.item = Item::Consumed;
+        mon.consume_item();
         from_booster = true;
     }
     // Highest stat among atk(1), def(2), spa(3), spd(4), spe(5)
@@ -557,7 +559,7 @@ pub fn check_field_triggers(state: &mut BattleState) {
                 _ => None,
             };
             if let Some(stat) = seed_boost {
-                state.sides[s].mons[idx].item = Item::Consumed;
+                state.sides[s].mons[idx].consume_item();
                 apply_boost(&mut state.sides[s].mons[idx], stat, 1, true);
             }
             check_proto_quark(state, s, idx);
@@ -1076,16 +1078,16 @@ fn check_berries(mon: &mut Mon, unnerved: bool) {
     match mon.item {
         Item::SitrusBerry if mon.hp * 2 <= mon.max_hp => {
             mon.hp = (mon.hp + (mon.max_hp / 4).max(1)).min(mon.max_hp);
-            mon.item = Item::Consumed;
+            mon.consume_item();
         }
         Item::PinchBerry if mon.hp * 4 <= mon.max_hp => {
             mon.hp = (mon.hp + (mon.max_hp / 3).max(1)).min(mon.max_hp);
-            mon.item = Item::Consumed;
+            mon.consume_item();
         }
         Item::LumBerry if mon.status != STATUS_NONE || (mon.volatiles & V_CONFUSION) != 0 => {
             mon.status = STATUS_NONE;
             mon.volatiles &= !V_CONFUSION;
-            mon.item = Item::Consumed;
+            mon.consume_item();
         }
         _ => {}
     }
@@ -1106,7 +1108,9 @@ fn try_inflict_status(
     if terrain == TERRAIN_MISTY && target.is_grounded(gravity) {
         return false;
     }
-    if target.ability == Ability::PurifyingSalt || target.ability == Ability::GoodAsGold {
+    if target.ability == Ability::PurifyingSalt
+        || (format.is_champions && target.ability == Ability::GoodAsGold)
+    {
         return false;
     }
     match status {
@@ -1625,22 +1629,26 @@ fn resolve_targets(
     let foe = 1 - atk_side;
     let mut out = [(0usize, 0usize); 4];
     let mut n = 0usize;
-    let push_alive = |s: usize, sl: usize, out: &mut [(usize, usize); 4], n: &mut usize| {
+    let push_alive = |s: usize, sl: usize, include_commanding: bool, out: &mut [(usize, usize); 4], n: &mut usize| {
         let idx = state.sides[s].active[sl];
-        if idx >= 0 && state.sides[s].mons[idx as usize].alive() && !state.is_commanding(s, sl) {
+        if idx >= 0
+            && state.sides[s].mons[idx as usize].alive()
+            && (include_commanding || !state.is_commanding(s, sl))
+        {
             out[*n] = (s, sl);
             *n += 1;
         }
     };
+    let spread_counts_commanding = !dex.format.is_champions;
     match move_target(state, dex, &state.sides[atk_side].mons[state.sides[atk_side].active[atk_slot] as usize], mv) {
         TargetKind::AllAdjacentFoes => {
-            push_alive(foe, 0, &mut out, &mut n);
-            push_alive(foe, 1, &mut out, &mut n);
+            push_alive(foe, 0, spread_counts_commanding, &mut out, &mut n);
+            push_alive(foe, 1, spread_counts_commanding, &mut out, &mut n);
         }
         TargetKind::AllAdjacent => {
-            push_alive(atk_side, 1 - atk_slot, &mut out, &mut n);
-            push_alive(foe, 0, &mut out, &mut n);
-            push_alive(foe, 1, &mut out, &mut n);
+            push_alive(atk_side, 1 - atk_slot, spread_counts_commanding, &mut out, &mut n);
+            push_alive(foe, 0, spread_counts_commanding, &mut out, &mut n);
+            push_alive(foe, 1, spread_counts_commanding, &mut out, &mut n);
         }
         TargetKind::SelfTarget | TargetKind::AllySide | TargetKind::All => {
             out[0] = (atk_side, atk_slot);
@@ -1651,7 +1659,7 @@ fn resolve_targets(
             n = 1;
         }
         TargetKind::AdjacentAlly => {
-            push_alive(atk_side, 1 - atk_slot, &mut out, &mut n);
+            push_alive(atk_side, 1 - atk_slot, false, &mut out, &mut n);
         }
         TargetKind::AdjacentAllyOrSelf => {
             let sl = if raw_target < 0 {
@@ -1659,7 +1667,7 @@ fn resolve_targets(
             } else {
                 atk_slot
             };
-            push_alive(atk_side, sl, &mut out, &mut n);
+            push_alive(atk_side, sl, false, &mut out, &mut n);
         }
         TargetKind::RandomNormal => {
             let mut cands = [(0usize, 0usize); 2];
@@ -1680,7 +1688,7 @@ fn resolve_targets(
             // Single target (foe or ally)
             if raw_target < 0 {
                 let sl = ((-raw_target) as usize).saturating_sub(1).min(1);
-                push_alive(atk_side, sl, &mut out, &mut n);
+                push_alive(atk_side, sl, false, &mut out, &mut n);
             } else {
                 // Check Follow Me / Rage Powder / Lightning Rod / Storm Drain redirection on foe side
                 let mut redirected = None;
@@ -1714,10 +1722,10 @@ fn resolve_targets(
                 if state.is_commanding(foe, want_slot) {
                     return (out, 0); // aimed at Tatsugiri inside Dondozo: the move misses
                 }
-                push_alive(foe, want_slot, &mut out, &mut n);
+                push_alive(foe, want_slot, false, &mut out, &mut n);
                 if n == 0 {
                     // Retarget to the other living foe if chosen target fainted earlier this turn
-                    push_alive(foe, 1 - want_slot, &mut out, &mut n);
+                    push_alive(foe, 1 - want_slot, false, &mut out, &mut n);
                 }
             }
         }
@@ -1725,6 +1733,7 @@ fn resolve_targets(
     (out, n)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_move(
     state: &mut BattleState,
     dex: &Dex,
@@ -1732,6 +1741,7 @@ fn execute_move(
     slot: usize,
     move_idx: u8,
     raw_target: i8,
+    fallen: &mut u8,
     rng: &mut Rng,
 ) {
     let ai = state.sides[side_idx].active[slot];
@@ -1851,6 +1861,8 @@ fn execute_move(
 
     // Everything from here to target resolution needs a move with a pre-target effect; a plain
     // move skips the lot (see `MoveData::has_pre_effect`).
+    let atk_ab = state.sides[side_idx].mons[a_idx].ability;
+    let ignore_ab = matches!(atk_ab, Ability::MoldBreaker | Ability::Teravolt | Ability::Turboblaze);
     if mv.has_pre_effect {
         // Special tactical doubles status moves
         if mv.is_follow_me {
@@ -1864,7 +1876,10 @@ fn execute_move(
         if mv.is_helping_hand {
             let ally = state.sides[side_idx].active[1 - slot];
             if ally >= 0 && state.sides[side_idx].mons[ally as usize].alive() {
-                state.sides[side_idx].mons[ally as usize].volatiles |= V_HELPING_HAND;
+                let m = &mut state.sides[side_idx].mons[ally as usize];
+                if dex.format.is_champions || ignore_ab || m.ability != Ability::GoodAsGold {
+                    m.volatiles |= V_HELPING_HAND;
+                }
             }
             return;
         }
@@ -1884,9 +1899,14 @@ fn execute_move(
         if mv.tag == MoveTag::Howl {
             for sl in 0..2 {
                 let i = state.sides[side_idx].active[sl];
-                if i >= 0 && !state.is_commanding(side_idx, sl) {
-                    apply_boost(&mut state.sides[side_idx].mons[i as usize], 0, 1, true);
+                if i < 0 || state.is_commanding(side_idx, sl) {
+                    continue;
                 }
+                let m = &mut state.sides[side_idx].mons[i as usize];
+                if !dex.format.is_champions && sl != slot && !ignore_ab && m.ability == Ability::GoodAsGold {
+                    continue;
+                }
+                apply_boost(m, 0, 1, true);
             }
             return;
         }
@@ -1898,6 +1918,13 @@ fn execute_move(
                         continue;
                     }
                     let m = &mut state.sides[s].mons[i as usize];
+                    if !dex.format.is_champions
+                        && (s != side_idx || sl != slot)
+                        && !ignore_ab
+                        && m.ability == Ability::GoodAsGold
+                    {
+                        continue;
+                    }
                     if m.alive() && (m.volatiles & V_PERISH) == 0 {
                         m.volatiles |= V_PERISH;
                         m.perish_turns = 4; // this turn's end counts down to 3
@@ -1913,6 +1940,9 @@ fn execute_move(
                 let i = state.sides[side_idx].active[sl];
                 if i >= 0 && state.sides[side_idx].mons[i as usize].alive() && !state.is_commanding(side_idx, sl) {
                     let m = &mut state.sides[side_idx].mons[i as usize];
+                    if !dex.format.is_champions && sl != slot && !ignore_ab && m.ability == Ability::GoodAsGold {
+                        continue;
+                    }
                     m.hp = (m.hp + (m.max_hp / 4).max(1)).min(m.max_hp);
                     if mv.id != "lifedew" {
                         m.status = STATUS_NONE;
@@ -1944,6 +1974,7 @@ fn execute_move(
             if !dex.format.is_champions {
                 check_field_triggers(state);
                 if mv.self_switch {
+                    award_soul_heart(state, dex, fallen);
                     pivot(state, dex, side_idx, slot, rng); // Chilly Reception
                 }
             }
@@ -1961,6 +1992,20 @@ fn execute_move(
         if mv.side_condition != SC_NONE {
             let item = state.sides[side_idx].mons[a_idx].item;
             let foe = 1 - side_idx;
+            if !dex.format.is_champions
+                && mv.target == TargetKind::FoeSide
+                && (mv.flags & FLAG_REFLECTABLE) != 0
+                && !ignore_ab
+                && (0..2).any(|fsl| {
+                    let fi = state.sides[foe].active[fsl];
+                    fi >= 0
+                        && state.sides[foe].mons[fi as usize].alive()
+                        && !state.is_commanding(foe, fsl)
+                        && state.sides[foe].mons[fi as usize].ability == Ability::MagicBounce
+                })
+            {
+                return; // blocked; the bounced copy is not modelled
+            }
             let clay = if item == Item::LightClay { 8 } else { 5 };
             match mv.side_condition {
                 SC_REFLECT => state.sides[side_idx].reflect = clay,
@@ -2003,7 +2048,7 @@ fn execute_move(
         let consume_power_herb = |m: &mut Mon| -> bool {
             let has = m.item == Item::PowerHerb;
             if has {
-                m.item = Item::Consumed;
+                m.consume_item();
             }
             has
         };
@@ -2043,7 +2088,6 @@ fn execute_move(
     }
     let tkind = move_target(state, dex, &state.sides[side_idx].mons[a_idx], mv);
     let spread = matches!(tkind, TargetKind::AllAdjacentFoes | TargetKind::AllAdjacent) && t_count > 1;
-    let atk_ab = state.sides[side_idx].mons[a_idx].ability;
     let eff_priority = if mv.priority > 0
         || matches!(atk_ab, Ability::Prankster | Ability::Triage)
         || (!dex.format.is_champions && mv.is_grassy_glide)
@@ -2077,6 +2121,19 @@ fn execute_move(
         let t_idx = t_idx_i8 as usize;
         if !state.sides[ts].mons[t_idx].alive() {
             continue;
+        }
+        if !dex.format.is_champions {
+            // Hidden Tatsugiri still counted toward `spread`, then dodges in the invulnerability step.
+            if state.is_commanding(ts, tsl) {
+                continue;
+            }
+            // Showdown runs Try (Sucker Punch / Thunderclap / Upper Hand) before hit steps (Protect/contact shields).
+            if mv.tag == MoveTag::SuckerPunch && (state.sides[ts].mons[t_idx].volatiles & V_WILL_ATTACK) == 0 {
+                continue;
+            }
+            if mv.tag == MoveTag::UpperHand && (state.sides[ts].mons[t_idx].volatiles & V_WILL_PRIORITY) == 0 {
+                continue;
+            }
         }
         let targeting_foe = ts != side_idx;
 
@@ -2126,46 +2183,61 @@ fn execute_move(
         if mv.breaks_protect {
             state.sides[ts].mons[t_idx].volatiles &= !V_PROTECT;
         }
-        // Prankster vs Dark-type immunity
-        if targeting_foe
-            && atk_ab == Ability::Prankster
-            && mv.category == Category::Status
-            && state.sides[ts].mons[t_idx].has_type(TYPE_DARK)
-        {
-            continue;
-        }
-        // Powder immunity (Grass / Safety Goggles)
-        if (mv.flags & FLAG_POWDER) != 0 {
-            let tm = &state.sides[ts].mons[t_idx];
-            if tm.has_type(TYPE_GRASS) || tm.item == Item::SafetyGoggles {
+        if !dex.format.is_champions {
+            // Showdown hit-step order: TryHit (Magic Bounce, Good as Gold, absorbing abilities)
+            // runs before TryImmunity (Powder, Prankster vs Dark).
+            let other_target = !(ts == side_idx && t_idx == a_idx);
+            if other_target && !ignore_ab {
+                let t_ab = state.sides[ts].mons[t_idx].ability;
+                if t_ab == Ability::MagicBounce && (mv.flags & FLAG_REFLECTABLE) != 0 {
+                    continue; // blocked; the bounced copy is not modelled
+                }
+                if t_ab == Ability::GoodAsGold && mv.category == Category::Status {
+                    continue;
+                }
+                let mtype = effective_move_type(dex, state, &state.sides[side_idx].mons[a_idx], mv);
+                if absorb_move(&mut state.sides[ts].mons[t_idx], mtype) {
+                    continue;
+                }
+            }
+            if (mv.flags & FLAG_POWDER) != 0 {
+                let tm = &state.sides[ts].mons[t_idx];
+                if tm.has_type(TYPE_GRASS) || tm.item == Item::SafetyGoggles {
+                    continue;
+                }
+            }
+            if targeting_foe
+                && atk_ab == Ability::Prankster
+                && mv.category == Category::Status
+                && state.sides[ts].mons[t_idx].has_type(TYPE_DARK)
+            {
                 continue;
             }
-        }
-        // Good as Gold immunity to status moves
-        if targeting_foe && mv.category == Category::Status && state.sides[ts].mons[t_idx].ability == Ability::GoodAsGold {
-            continue;
-        }
-        if targeting_foe
-            && mv.category == Category::Status
-            && state.sides[ts].mons[t_idx].ability == Ability::MagicBounce
-        {
-            continue; // blocked; the bounced copy is not modelled
-        }
-        // Sucker Punch and Thunderclap fail unless the target still has an attack to make this turn
-        if mv.tag == MoveTag::SuckerPunch && (state.sides[ts].mons[t_idx].volatiles & V_WILL_ATTACK) == 0 {
-            continue;
-        }
-        if mv.tag == MoveTag::UpperHand && (state.sides[ts].mons[t_idx].volatiles & V_WILL_PRIORITY) == 0 {
-            continue;
-        }
-        // Water Absorb, Storm Drain, Flash Fire and the like take the move and gain from it
-        if !dex.format.is_champions
-            && !(ts == side_idx && t_idx == a_idx)
-            && !matches!(atk_ab, Ability::MoldBreaker | Ability::Teravolt | Ability::Turboblaze)
-        {
-            let mtype = effective_move_type(dex, state, &state.sides[side_idx].mons[a_idx], mv);
-            if absorb_move(&mut state.sides[ts].mons[t_idx], mtype) {
+        } else {
+            // Prankster vs Dark-type immunity
+            if targeting_foe
+                && atk_ab == Ability::Prankster
+                && mv.category == Category::Status
+                && state.sides[ts].mons[t_idx].has_type(TYPE_DARK)
+            {
                 continue;
+            }
+            // Powder immunity (Grass / Safety Goggles)
+            if (mv.flags & FLAG_POWDER) != 0 {
+                let tm = &state.sides[ts].mons[t_idx];
+                if tm.has_type(TYPE_GRASS) || tm.item == Item::SafetyGoggles {
+                    continue;
+                }
+            }
+            // Good as Gold immunity to status moves
+            if targeting_foe && mv.category == Category::Status && state.sides[ts].mons[t_idx].ability == Ability::GoodAsGold {
+                continue;
+            }
+            if targeting_foe
+                && mv.category == Category::Status
+                && state.sides[ts].mons[t_idx].ability == Ability::MagicBounce
+            {
+                continue; // blocked; the bounced copy is not modelled
             }
         }
         // Accuracy check
@@ -2280,6 +2352,7 @@ fn execute_move(
 
             let mut eff_last = 1.0f32;
             let dealt_before = total_dealt;
+            let mut hit_mon = false;
             let target_was_full = state.sides[ts].mons[t_idx].hp == state.sides[ts].mons[t_idx].max_hp;
             let no_berries = unnerved(state, ts);
             for h in 0..hits {
@@ -2308,13 +2381,14 @@ fn execute_move(
                         tm.sub_hp -= dmg;
                     }
                 } else {
+                    hit_mon = true;
                     let resist_proc = match tm.item {
                         Item::ResistBerry(t) => t == mtype_used && eff > 1.0 && !no_berries,
                         Item::ChilanBerry => mtype_used == TYPE_NORMAL && !no_berries,
                         _ => false,
                     };
                     if resist_proc {
-                        tm.item = Item::Consumed;
+                        tm.consume_item();
                     }
                     let was_full = tm.hp == tm.max_hp;
                     if dmg >= tm.hp {
@@ -2323,7 +2397,7 @@ fn execute_move(
                         } else if was_full && (tm.item == Item::FocusSash || tm.ability == Ability::Sturdy) {
                             dmg = tm.hp - 1;
                             if tm.item == Item::FocusSash {
-                                tm.item = Item::Consumed;
+                                tm.consume_item();
                             }
                         } else {
                             dmg = tm.hp;
@@ -2343,7 +2417,7 @@ fn execute_move(
                         }
                         check_berries(tm, no_berries);
                         if eff > 1.0 && tm.item == Item::WeaknessPolicy {
-                            tm.item = Item::Consumed;
+                            tm.consume_item();
                             apply_boost(tm, 0, 2, true);
                             apply_boost(tm, 2, 2, true);
                         }
@@ -2391,18 +2465,19 @@ fn execute_move(
                     }
                 }
                 if eff_last > 0.0 {
+                    let attacker_alive = state.sides[side_idx].mons[a_idx].alive();
                     match mv.tag {
-                        MoveTag::KnockOff if total_dealt > dealt_before => {
+                        MoveTag::KnockOff if attacker_alive && total_dealt > dealt_before => {
                             let tm = &mut state.sides[ts].mons[t_idx];
                             if item_removable(&dex.format, tm) {
-                                tm.item = Item::Consumed;
+                                tm.consume_item();
                                 tm.volatiles &= !V_CHOICELOCK;
                             }
                         }
-                        MoveTag::ClearSmog if (state.sides[ts].mons[t_idx].volatiles & V_SUBSTITUTE) == 0 => {
+                        MoveTag::ClearSmog if total_dealt > dealt_before => {
                             state.sides[ts].mons[t_idx].boosts = [0; 6];
                         }
-                        MoveTag::IceSpinner if state.terrain != TERRAIN_NONE => {
+                        MoveTag::IceSpinner if attacker_alive && state.terrain != TERRAIN_NONE => {
                             state.terrain = TERRAIN_NONE;
                             state.terrain_turns = 0;
                             check_field_triggers(state);
@@ -2432,8 +2507,13 @@ fn execute_move(
                     if rng.roll_100(chance) {
                         let blocked = {
                             let tm = &state.sides[ts].mons[t_idx];
+                            let sub_blocked = if dex.format.is_champions {
+                                (tm.volatiles & V_SUBSTITUTE) != 0
+                            } else {
+                                !hit_mon
+                            };
                             !tm.alive()
-                                || (tm.volatiles & V_SUBSTITUTE) != 0
+                                || sub_blocked
                                 || tm.item == Item::CovertCloak
                                 || tm.ability == Ability::ShieldDust
                         };
@@ -2488,7 +2568,7 @@ fn execute_move(
             am.stellar_boosted_mask |= 1u32 << used_mtype;
         }
         if am.item == Item::ThroatSpray && (mv.flags & FLAG_SOUND) != 0 {
-            am.item = Item::Consumed;
+            am.consume_item();
             apply_boost(am, 2, 1, true);
         }
         if mv.has_post_effect {
@@ -2525,8 +2605,10 @@ fn execute_move(
                     }
                 }
             }
-            // Self-switch (U-turn, Volt Switch, Flip Turn, Parting Shot): pivot to first healthy bench mon
+            // Self-switch (U-turn, Volt Switch, Flip Turn, Parting Shot): award Soul-Heart for any KO
+            // from this move before the pivot replacement enters.
             if mv.self_switch {
+                award_soul_heart(state, dex, fallen);
                 pivot(state, dex, side_idx, slot, rng);
             }
         }
@@ -2868,7 +2950,7 @@ pub fn step(state: &mut BattleState, dex: &Dex, actions: [[SlotAction; 2]; 2], r
                 let idx = state.sides[s].active[slot] as usize;
                 if idx < 4 && state.sides[s].mons[idx].alive() {
                     let _ = rng.next_u64();
-                    execute_move(state, dex, s, slot, m_idx, target, rng);
+                    execute_move(state, dex, s, slot, m_idx, target, &mut fallen, rng);
                     award_soul_heart(state, dex, &mut fallen);
                     if state.terminal().is_some() {
                         return;
@@ -2918,7 +3000,7 @@ pub fn step(state: &mut BattleState, dex: &Dex, actions: [[SlotAction; 2]; 2], r
         used[k] = true;
         remaining -= 1;
         let (s, slot, m_idx, target, _, _) = pending[k];
-        execute_move(state, dex, s, slot, m_idx, target, rng);
+        execute_move(state, dex, s, slot, m_idx, target, &mut fallen, rng);
         award_soul_heart(state, dex, &mut fallen);
         if state.terminal().is_some() {
             return;

@@ -631,6 +631,7 @@ pub const FLAG_SLICING: u16 = 1 << 6;
 pub const FLAG_POWDER: u16 = 1 << 7;
 pub const FLAG_HEAL: u16 = 1 << 8;
 pub const FLAG_BYPASS_SUB: u16 = 1 << 9;
+pub const FLAG_REFLECTABLE: u16 = 1 << 10;
 
 #[derive(Clone, Debug)]
 pub struct SpeciesData {
@@ -1293,6 +1294,7 @@ impl Dex {
                     "powder" => flags |= FLAG_POWDER,
                     "heal" => flags |= FLAG_HEAL,
                     "bypasssub" => flags |= FLAG_BYPASS_SUB,
+                    "reflectable" => flags |= FLAG_REFLECTABLE,
                     _ => {}
                 }
             }

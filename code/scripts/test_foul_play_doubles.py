@@ -137,6 +137,115 @@ console.log(JSON.stringify({species: z.species, frac: z.frac, atk: z.boosts.atk,
     "needs Showdown runtime, Reg F matchup DB, and regf-dex.json",
 )
 class FoulPlayDoublesRegF(unittest.TestCase):
+    def test_regf_rebuilt_battle_tracks_unburden_volatile(self):
+        """Rebuilt gen9vgc2024regf battle restores the unburden volatile on White Herb consumption and Knock Off,
+        clears it on switch-out, and forwards it through serializeBattle."""
+        script = r"""
+const path = require('path');
+const {Agent, Spreads, determinize, mulberry, RT} = require(process.argv[1]);
+const {serializeBattle} = require(process.argv[2]);
+const {BattleStream, getPlayerStreams, Teams} = require(path.join(RT, 'dist/sim'));
+
+const pasteA = [
+  'Sneasler @ White Herb\nAbility: Unburden\nLevel: 50\nTera Type: Fighting\n- Protect\n- Close Combat',
+  'Incineroar @ Sitrus Berry\nAbility: Intimidate\nLevel: 50\nTera Type: Fire\n- Knock Off\n- Protect',
+  'Blissey @ Leftovers\nAbility: Natural Cure\nLevel: 50\nTera Type: Normal\n- Protect',
+  'Amoonguss @ Rocky Helmet\nAbility: Regenerator\nLevel: 50\nTera Type: Water\n- Protect',
+].join('\n\n');
+const pasteB = [
+  'Sneasler @ Focus Sash\nAbility: Unburden\nLevel: 50\nTera Type: Fighting\n- Protect\n- Tackle',
+  'Incineroar @ Sitrus Berry\nAbility: Intimidate\nLevel: 50\nTera Type: Fire\n- Protect',
+  'Blissey @ Leftovers\nAbility: Natural Cure\nLevel: 50\nTera Type: Normal\n- Protect',
+  'Amoonguss @ Rocky Helmet\nAbility: Regenerator\nLevel: 50\nTera Type: Water\n- Protect',
+].join('\n\n');
+
+(async () => {
+  const format = 'gen9vgc2024regf';
+  const stream = new BattleStream(), streams = getPlayerStreams(stream);
+  const p1 = new Agent({side: 'p1', paste: pasteA, policy: 'random', seed: 1, spreads: {}, format});
+  const p2 = new Agent({side: 'p2', paste: pasteB, policy: 'random', seed: 2, spreads: {}, format});
+  const sp = new Spreads({}, format), rng = mulberry(7);
+  // Turn 0 (preview): lead Sneasler + Incineroar (p1 Sneasler eats White Herb from p2 Intimidate; p2 Sneasler keeps Focus Sash)
+  // Turn 1: p1 switches Sneasler out & Incineroar Knocks Off p2 Sneasler's Focus Sash; p2 Sneasler uses Tackle on Incineroar
+  // Turn 2: p1 switches Sneasler back in (no Unburden); p2 switches Sneasler out
+  // Turn 3: p2 switches Sneasler back in (no Unburden)
+  const plan = [
+    ['team 1234', 'team 1234'],
+    ['switch 3, move 1 1', 'move 2 2, move 1'],
+    ['switch 3, move 2', 'switch 3, move 1'],
+    ['move 1, move 2', 'switch 3, move 1'],
+  ];
+  const snaps = [];
+  const nextReq = async (side, agent) => {
+    for await (const chunk of streams[side]) {
+      agent.receive(chunk);
+      if (chunk.includes('|request|') && agent.view.request && !agent.view.request.wait) return agent.view.request;
+    }
+    return null;
+  };
+  const pack = p => Teams.pack(Teams.import(p));
+  await streams.omniscient.write(
+    `>start ${JSON.stringify({formatid: format, seed: [1, 2, 3, 4]})}\n` +
+    `>player p1 ${JSON.stringify({name: 'A', team: pack(pasteA)})}\n` +
+    `>player p2 ${JSON.stringify({name: 'B', team: pack(pasteB)})}\n` +
+    '>show-openteamsheets'
+  );
+  for (let step = 0; step <= plan.length; step++) {
+    const [r1, r2] = await Promise.all([nextReq('p1', p1), nextReq('p2', p2)]);
+    if (!r1 || !r2) break;
+    if (!r1.teamPreview && stream.battle) {
+      const built = determinize(p1.view, sp, null, rng, format);
+      const wire = serializeBattle(built);
+      const check = (b, sIdx) => {
+        const mon = b.sides[sIdx].pokemon.find(p => p.species.id === 'sneasler');
+        return {active: !!(mon && mon.isActive), unburden: !!(mon && mon.volatiles.unburden), item: mon ? mon.item : ''};
+      };
+      const wireHas = (sIdx) => {
+        const m = wire.sides[sIdx].mons.find(x => x.species === 'sneasler');
+        return !!(m && m.volatiles.includes('unburden'));
+      };
+      snaps.push({
+        turn: p1.view.turn,
+        real: [check(stream.battle, 0), check(stream.battle, 1)],
+        built: [check(built, 0), check(built, 1)],
+        wire: [wireHas(0), wireHas(1)],
+      });
+    }
+    if (step < plan.length) {
+      await streams.p1.write(plan[step][0]);
+      await streams.p2.write(plan[step][1]);
+    } else {
+      await streams.omniscient.write('>forcetie');
+    }
+  }
+  await stream.writeEnd();
+  console.log(JSON.stringify(snaps));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        out = subprocess.run(
+            ["node", "-e", script, str(SRC / "foul_play_doubles.cjs"), str(SRC / "rust_engine_client.cjs")],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(out.returncode, 0, out.stderr[-1200:])
+        snaps = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertGreaterEqual(len(snaps), 4, snaps)
+        # Turn 1: p1 Sneasler consumed White Herb -> unburden active; p2 Sneasler still holds Focus Sash -> inactive.
+        self.assertEqual((snaps[0]["real"][0]["unburden"], snaps[0]["real"][1]["unburden"]), (True, False))
+        self.assertEqual((snaps[0]["built"][0]["unburden"], snaps[0]["built"][1]["unburden"]), (True, False))
+        self.assertEqual(snaps[0]["wire"], [True, False])
+        # Turn 2: p1 Sneasler switched out; p2 Sneasler lost Focus Sash to Knock Off -> unburden active.
+        self.assertEqual((snaps[1]["real"][0]["unburden"], snaps[1]["real"][1]["unburden"]), (False, True))
+        self.assertEqual((snaps[1]["built"][0]["unburden"], snaps[1]["built"][1]["unburden"]), (False, True))
+        self.assertEqual(snaps[1]["wire"], [False, True])
+        # Turn 3: p1 Sneasler back in with no item -> unburden MUST be false; p2 Sneasler switched out.
+        self.assertTrue(snaps[2]["real"][0]["active"] and snaps[2]["real"][0]["item"] == "")
+        self.assertEqual((snaps[2]["real"][0]["unburden"], snaps[2]["built"][0]["unburden"]), (False, False))
+        self.assertEqual(snaps[2]["wire"][0], False)
+        # Turn 4: p2 Sneasler back in with no item -> unburden MUST be false.
+        self.assertTrue(snaps[3]["real"][1]["active"] and snaps[3]["real"][1]["item"] == "")
+        self.assertEqual((snaps[3]["real"][1]["unburden"], snaps[3]["built"][1]["unburden"]), (False, False))
+        self.assertEqual(snaps[3]["wire"][1], False)
+
     def test_regf_rebuilt_battle_matches_real_battle_with_terastallization(self):
         """Showdown replay parity audit on gen9vgc2024regf matches every visible field including Terastallization."""
         with tempfile.TemporaryDirectory() as tmp:

@@ -19,6 +19,7 @@ from rust_matchup_runner import EVIDENCE
 
 OUT = Path(__file__).resolve().parents[1] / "reports/foul-play-doubles"
 OTHER = {"p1": "p2", "p2": "p1"}
+TIMED = {"fast": "fast", "early_stop": "early-stop", "original": "original"}  # setting -> its name in the raw run folders
 BLUE, INK, INK2, GREY = "#257de0", "#0b0b0b", "#52514e", "#8a8984"
 
 
@@ -61,9 +62,9 @@ def refused(rows):
 def timing(root, tag, rng):
     """Mean seconds a battle per setting, and the slowdown against the fast setting with a range over team pairs."""
     secs = {}
-    for arm in ("fast", "early-stop", "original"):
+    for arm, stem in TIMED.items():
         per = {}
-        for folder in sorted(root.glob(f"timing/{tag}-{arm}-*")):
+        for folder in sorted(root.glob(f"timing/{tag}-{stem}-*")):
             for r in read(folder / "battles.jsonl"):
                 per.setdefault((folder.name.rsplit("-", 1)[1], r["pair"]), []).append(r["seconds"])
         secs[arm] = per
@@ -73,7 +74,7 @@ def timing(root, tag, rng):
     m = {arm: np.array([np.mean(v[k]) for k in keys]) for arm, v in secs.items()}
     draws = rng.integers(0, len(keys), (2000, len(keys)))
     out = {"timed_battles": sum(len(v) for v in secs["fast"].values()), "seconds": {a: v.mean() for a, v in m.items()}}
-    for arm in ("early-stop", "original"):
+    for arm in ("early_stop", "original"):
         lo, hi = np.percentile(m[arm][draws].sum(1) / m["fast"][draws].sum(1), [2.5, 97.5])
         out[f"faster_than_{arm}"] = {"ratio": m[arm].sum() / m["fast"].sum(), "lo": lo, "hi": hi}
     return out
@@ -137,7 +138,7 @@ def chart(summary):
     text = {"color": INK2, "fontSize": 12}
     speed = [r["faster_than_original"] for r in regs]
     tips = [f"<b>{r['name']}</b><br>Fast setting wins {r['share']:.1%} ({r['lo']:.1%} to {r['hi']:.1%}) of {r['battles']:,} battles<br>"
-            f"{r['seconds']['fast']:.2f} s a battle; older setting {r['seconds']['original']:.2f} s: "
+            f"{r['seconds']['fast']:.2f} s a battle; 30,000-iteration setting {r['seconds']['original']:.2f} s: "
             f"{s['ratio']:.1f}× faster ({s['lo']:.1f} to {s['hi']:.1f})" for r, s in zip(regs, speed)]
     line = ("js:(p,a)=>{const s=a.coord([a.value(0),a.value(2)]),e=a.coord([a.value(1),a.value(2)]);return {type:'line',"
             "shape:{x1:s[0],y1:s[1],x2:e[0],y2:e[1]},style:{stroke:'" + BLUE + "',lineWidth:3,opacity:.55,lineCap:'round'}}}")
@@ -159,7 +160,7 @@ def chart(summary):
         "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}, "confine": True,
                     "formatter": f"js:p => ({json.dumps(tips, ensure_ascii=False)})[p[0].dataIndex]"},
         "axisPointer": {"link": [{"yAxisIndex": "all"}]},
-        "title": [{**title, "text": "Battles won by the fast setting", "left": "9%"}, {**title, "text": "Older setting's time ÷ fast setting's", "left": "65%"}],
+        "title": [{**title, "text": "Battles won by the fast setting", "left": "9%"}, {**title, "text": "Times slower at 30,000 iterations", "left": "65%"}],
         "grid": [{"left": "9%", "width": "50%", "top": 30, "bottom": 28}, {"left": "65%", "width": "30%", "top": 30, "bottom": 28}],
         "xAxis": [{**value, "gridIndex": 0, "min": 30, "max": 60, "interval": 10, "axisLabel": {**text, "formatter": "{value}%"}},
                   {**value, "gridIndex": 1, "min": 1, "max": top, "interval": 1, "axisLabel": {**text, "formatter": "{value}×"}}],
@@ -173,19 +174,19 @@ def main(root):
     (OUT / "regulations_summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     regs = summary["regulations"].values()
     write_chart(chart(summary), OUT / "regulations.html", height=440, dark={BLUE: "#338ced"},
-                title="Foul Play's fast setting against its older 30,000-iteration setting, by regulation",
+                title="Foul Play's fast setting (10,000 iterations) against its 30,000-iteration setting, by regulation",
                 subtitle="Left of the dashed 50% line, the fast setting loses more than it wins.",
                 note=f"Dots are averages and lines are 95% ranges.\nFast setting: 10,000 search iterations a turn, Team Preview picks the two leads first, "
                      f"new positions store their moves only when revisited, and a search stops once no other move can overtake the leader.\n"
-                     f"Older setting: 30,000 iterations, all 90 Team Preview choices searched at once, and neither of the other two shortcuts.\n"
-                     f"Left: battles between the two, with the older setting also allowed to stop early. "
+                     f"30,000-iteration setting: all 90 Team Preview choices searched at once, and neither of the other two shortcuts.\n"
+                     f"Left: battles between the two, with the 30,000-iteration setting also allowed to stop early. "
                      f"{summary['regulations']['regmb']['battles']:,} battles on M-B, {summary['regulations']['rega']['battles']:,} on each other regulation, "
-                     f"each team pair played from both sides.\nRight: average seconds a battle under the older setting divided by the fast setting's, over {next(iter(regs))['timed_battles']} battles each. Both ran on the same optimized engine.")
-    print("| Regulation | Fast setting wins (95% range) | Seconds a battle: fast setting | Seconds a battle: older setting with early stop | Seconds a battle: older setting "
-          "| Older with early stop ÷ fast, in time (95% range) | Older ÷ fast, in time (95% range) |\n|---|---:|---:|---:|---:|---:|---:|")
+                     f"each team pair played from both sides.\nRight: average seconds a battle under the 30,000-iteration setting divided by the fast setting's, over {next(iter(regs))['timed_battles']} battles each. Both ran on the same optimized engine.")
+    print("| Regulation | Fast setting wins (95% range) | Seconds a battle: fast setting | Seconds a battle: 30,000 iterations with early stop | Seconds a battle: 30,000 iterations "
+          "| 30,000 with early stop ÷ fast, in time (95% range) | 30,000 ÷ fast, in time (95% range) |\n|---|---:|---:|---:|---:|---:|---:|")
     for r in regs:
-        sec, e, o = r["seconds"], r["faster_than_early-stop"], r["faster_than_original"]
-        print(f"| {r['name'].replace('Regulation ', '')} | {r['share']:.3f} ({r['lo']:.3f}–{r['hi']:.3f}) | {sec['fast']:.2f} | {sec['early-stop']:.2f} "
+        sec, e, o = r["seconds"], r["faster_than_early_stop"], r["faster_than_original"]
+        print(f"| {r['name'].replace('Regulation ', '')} | {r['share']:.3f} ({r['lo']:.3f}–{r['hi']:.3f}) | {sec['fast']:.2f} | {sec['early_stop']:.2f} "
               f"| {sec['original']:.2f} | {e['ratio']:.1f} ({e['lo']:.1f}–{e['hi']:.1f}) | {o['ratio']:.1f} ({o['lo']:.1f}–{o['hi']:.1f}) |")
     print(json.dumps({k: summary[k] for k in ("without_regmb", "team_win_rates")}), {k: sum(r[k] for r in regs) for k in ("refused", "invalid", "decisions")})
 
