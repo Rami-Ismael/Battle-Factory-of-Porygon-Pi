@@ -415,8 +415,6 @@
     .samp-preview { padding: 10px; }
     .sp-body .paste { max-height: none; overflow-y: visible; column-width: auto; columns: 1; }
   }
-  .hslot { font-family: var(--mono); font-size: inherit; color: var(--accent-ink); background: var(--res-bg); border: 1px dashed var(--accent); border-radius: 6px; padding: 1px 6px; display: inline; font-weight: 500; letter-spacing: 0; }
-  .hslot::before { content: attr(data-human-slot); display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; background: var(--accent); color: var(--paper); font-size: 12px; line-height: 1.4; font-weight: 700; vertical-align: 1px; }
   @media (prefers-reduced-motion: reduce) {
     .chip, .corpus-list li, .eq-tile, .ctx-meter i, .how-steps li, .corpus-list li .cl-bar i { transition: none; }
     .eq-tile.flash { animation: none; }
@@ -548,8 +546,6 @@
     .vsnap .lb { top: 72px; font-size: 12px; } .vsnap .lb small { font-size: 12px; }
     .vsnap .lb.up { top: auto; bottom: 72px; }
   }
-  .hslot { font-family: var(--mono); font-size: inherit; color: var(--accent-ink); background: var(--res-bg); border: 1px dashed var(--accent); border-radius: 6px; padding: 1px 6px; display: inline; font-weight: 500; letter-spacing: 0; }
-  .hslot::before { content: attr(data-human-slot); display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; background: var(--accent); color: var(--paper); font-size: 12px; line-height: 1.4; font-weight: 700; vertical-align: 1px; }
   @media (prefers-reduced-motion: reduce) { .vppl-fan.fade { animation: none; } }
 
   /* ---------- hero walkthrough: why lower bits per byte matters, team F385 ---------- */
@@ -732,8 +728,6 @@
     .s6-text { font-size: 12px; min-height: 16em; }
     .dm-ctl .transport { width: 100%; }
   }
-  .hslot { font-family: var(--mono); font-size: inherit; color: var(--accent-ink); background: var(--res-bg); border: 1px dashed var(--accent); border-radius: 6px; padding: 1px 6px; display: inline; font-weight: 500; letter-spacing: 0; }
-  .hslot::before { content: attr(data-human-slot); display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; background: var(--accent); color: var(--paper); font-size: 12px; line-height: 1.4; font-weight: 700; vertical-align: 1px; }
   @media (prefers-reduced-motion: reduce) {
     .dm-mark, .dm-cells i, .vis, .s6, .vis .v-item { transition: none; }
     .s6-text.enter .ln, .s6-text.corrupt.enter, .dm-cap.fade .dm-live p { animation: none; }
@@ -1497,9 +1491,9 @@ const FIG = (() => {
   $("exp-rows").innerHTML = expTerms.map(([t, key, what]) => `<div class="exp-row"><div><div class="exp-term">${t}</div><div style="font-size:12px;color:var(--muted)">${what}</div></div><div class="exp-bars">` +
     [["o2", "olmo2_7b", "OLMo 2 Stage 1 mix"], ["o3", "olmo3_7b", "Dolma 3.5 (later stand-in corpus)"]].map(([side, m, nm]) =>
       `<div class="exp-bar"><i data-model="${m}" style="width:${Math.max(0.4, 100 * Math.log10(ex[side][key] + 1) / maxLog) * 0.62}%"></i><span><b>${ex[side][key].toLocaleString("en-US")}</b> · ${nm}</span></div>`).join("") + `</div></div>`).join("");
-  $("exp-note").innerHTML = HUMAN_DRAFT ? hslot("H36") : `Exact Infini-gram <a class="cite" href="#ref-infinigram" aria-label="Reference 7">[7]</a> counts. Bar length is log-scaled. OLMo 3's own corpus index (${ex.o3_primary_name}) returned "${ex.o3_primary_status}", so OLMo 3.5's later Dolma 3.5 corpus stands in. OLMo 3 was not trained on that exact corpus. Source: ${D.source.trace}.`;
-  $("cross-sub").innerHTML = HUMAN_DRAFT ? hslot("H33") : `Every OLMo 2 snapshot finds Regulation M-B easier. OLMo 3 7B flips that from ${FIG.fmtTokens(CK[D.inverted[0]].tokens)} tokens until Stage 2.`;
-  $("method").innerHTML = HUMAN_DRAFT ? `<li>${hslot("H42")}</li>` : [
+  $("exp-note").innerHTML = HUMAN_DRAFT ? hslot("H34") : `Exact Infini-gram <a class="cite" href="#ref-infinigram" aria-label="Reference 7">[7]</a> counts. Bar length is log-scaled. OLMo 3's own corpus index (${ex.o3_primary_name}) returned "${ex.o3_primary_status}", so OLMo 3.5's later Dolma 3.5 corpus stands in. OLMo 3 was not trained on that exact corpus. Source: ${D.source.trace}.`;
+  $("cross-sub").innerHTML = HUMAN_DRAFT ? hslot("H31") : `Every OLMo 2 snapshot finds Regulation M-B easier. OLMo 3 7B flips that from ${FIG.fmtTokens(CK[D.inverted[0]].tokens)} tokens until Stage 2.`;
+  $("method").innerHTML = HUMAN_DRAFT ? `<li>${hslot("H39")}</li>` : [
     `Bits per byte (BPB) is the summed negative log₂-likelihood of a paste set divided by its UTF-8 bytes, so models with different tokenizers compare directly. Perplexity is per token. Every snapshot reads the paste after an explicit <code>&lt;|endoftext|&gt;</code> prefix.`,
     `Paste sets, ${D.source.n_pastes} each: ${D.corpora.map(c => `<b>${c.name}</b>, ${c.about}`).join("; ")}.`,
     `95% intervals are bootstrap intervals over pastes, as stored in the sweep summary. Gaps between paste sets are differences of point estimates.`,
@@ -1507,7 +1501,7 @@ const FIG = (() => {
     `The worked example in section 2 uses one real paste per set, tokenized with the <code>${D.how.tokenizer}</code> dolma2 tokenizer, vocabulary ${D.how.vocab.toLocaleString("en-US")}, and each snapshot's measured score on that paste alone: <code>${D.how.source}</code>.`,
     `Data: <code>${D.source.sweep}</code> (schema <code>${D.source.schema}</code>) and <code>${D.source.trace}</code>.`,
   ].map(t => `<li>${t}</li>`).join("");
-  $("table-src").innerHTML = HUMAN_DRAFT ? hslot("H40") : `Source: <code>${D.source.sweep}</code>. Shaded rows: Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.`;
+  $("table-src").innerHTML = HUMAN_DRAFT ? hslot("H37") : `Source: <code>${D.source.sweep}</code>. Shaded rows: Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.`;
 
   function buildTable(k) {
     const cell = r => `${FIG.f4(r.bpb)} <span class="ci">[${FIG.f4(r.lo)}, ${FIG.f4(r.hi)}]</span>`;
@@ -1557,12 +1551,12 @@ const FIG = (() => {
   }
   {
     const f = heroNums("regf_ev"), b = heroNums("regmb_control");
-    $("cross-edge").innerHTML = HUMAN_DRAFT ? hslot("H34") : `<b>On post-cutoff Regulation M-B pastes, OLMo 3 7B's edge over OLMo 2 32B nearly vanishes.</b> At Stage 1 end it leads the 32B's final checkpoint by ${FIG.f3(f.o32 - f.o3_s1)} bits per byte on Regulation F EV pastes, but by only ${FIG.f3(b.o32 - b.o3_s1)} on Regulation M-B.`;
+    $("cross-edge").innerHTML = HUMAN_DRAFT ? hslot("H32") : `<b>On post-cutoff Regulation M-B pastes, OLMo 3 7B's edge over OLMo 2 32B nearly vanishes.</b> At Stage 1 end it leads the 32B's final checkpoint by ${FIG.f3(f.o32 - f.o3_s1)} bits per byte on Regulation F EV pastes, but by only ${FIG.f3(b.o32 - b.o3_s1)} on Regulation M-B.`;
   }
   function heroText() {
     const n = heroNums(hero.corpus), t = HERO_TEXT[hero.corpus];
-    $("hero-fig-title").innerHTML = HUMAN_DRAFT ? hslot("H38") : t.title;
-    $("hero-fig-note").innerHTML = HUMAN_DRAFT ? hslot("H38") : t.note(n);
+    $("hero-fig-title").textContent = t.title;
+    $("hero-fig-note").innerHTML = HUMAN_DRAFT ? hslot("H35") : t.note(n);
     document.querySelectorAll("#hero-corp button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.hc === hero.corpus)));
   }
   function heroOption(k, anim) {
@@ -1780,12 +1774,12 @@ const FIG = (() => {
     MS.forEach((m, i) => $(`ms-${i}`).setAttribute("aria-pressed", String(atStop && i === mi)));
     const stopKey = `${mi}|${atStop}`;
     $("callout-stop").textContent = atStop ? `${MS[mi].label} · Regulation F EV pastes` : `Between ${MS[mi].label} and ${MS[Math.min(mi + 1, MS.length - 1)].label}`;
-    $("callout-text").innerHTML = HUMAN_DRAFT ? hslot("H32") : esc(MS[mi].text);
+    $("callout-text").innerHTML = HUMAN_DRAFT ? hslot("H30") : esc(MS[mi].text);
     if (stopKey !== lastStop && !reduced) { const c = $("callout"); c.classList.remove("fade"); void c.offsetWidth; c.classList.add("fade"); }
     lastStop = stopKey;
-    $("dots-sub").innerHTML = HUMAN_DRAFT ? hslot("H35") : `Each model's latest snapshot up to ${FIG.fmtTokens(last.tokens)} tokens, with 95% intervals. ● Reg F EV ○ Tera-stripped ◆ Reg M-B.`;
-    $("slope-sub").innerHTML = HUMAN_DRAFT ? hslot("H39") : `${CORPUS[state.corpus].name}, ${state.metric === "ppl" ? "perplexity" : "bits per byte"}, with 95% intervals. OLMo 2 32B: final only.`;
-    $("gap-sub").innerHTML = HUMAN_DRAFT ? hslot("H35") : (state.gap === "tera" ? "Below zero, keeping the Tera Type: lines makes the pastes cheaper per byte." : "Below zero, Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.");
+    $("dots-sub").innerHTML = HUMAN_DRAFT ? hslot("H33") : `Each model's latest snapshot up to ${FIG.fmtTokens(last.tokens)} tokens, with 95% intervals. ● Reg F EV ○ Tera-stripped ◆ Reg M-B.`;
+    $("slope-sub").innerHTML = HUMAN_DRAFT ? hslot("H36") : `${CORPUS[state.corpus].name}, ${state.metric === "ppl" ? "perplexity" : "bits per byte"}, with 95% intervals. OLMo 2 32B: final only.`;
+    $("gap-sub").innerHTML = HUMAN_DRAFT ? hslot("H33") : (state.gap === "tera" ? "Below zero, keeping the Tera Type: lines makes the pastes cheaper per byte." : "Below zero, Regulation F EV pastes cost fewer bits per byte than the Regulation M-B control.");
   }
 
   /* ---------- state, URL ---------- */
@@ -1972,7 +1966,7 @@ const FIG = (() => {
         `<span class="hxg" title="${hs.map(bin8).join(" ")}"><span class="hxc${ch.trim() ? "" : " ws"}">${esc(glyph)}</span><span class="hxb">${hs.map(h => `<i>${h}</i>`).join("")}</span></span>`);
       $("how-tok-hex-note").innerHTML = `${p.bytes} ${p.bytes === 1 ? "byte" : "bytes"} = ${8 * p.bytes} stored bits. <code>${p.hex[0]}</code> is <code>${bin8(p.hex[0])}</code>.`;
     }
-    $("how-tok-ask").innerHTML = HUMAN_DRAFT ? hslot("H25") : `The model outputs <var>p</var><sub>${how.t}</sub>, its probability that the next token is “${showWs(p.text)}”, given everything to its left.`;
+    $("how-tok-ask").innerHTML = HUMAN_DRAFT ? hslot("H23") : `The model outputs <var>p</var><sub>${how.t}</sub>, its probability that the next token is “${showWs(p.text)}”, given everything to its left.`;
   }
   let howTimer = null;
   function howPlay(on) {
@@ -2023,7 +2017,7 @@ const FIG = (() => {
     tween($("how-txt-bpb"), r.bpb, x => x.toFixed(3));
     $("how-txt-ppl").textContent = pplFmt(r.ppl);
     renderSamples();
-    $("how-bits-sub").innerHTML = HUMAN_DRAFT ? hslot("H28") : `−log₂ p for one token whose true next token gets probability p. Each dot is a snapshot's geometric-mean probability per token on paste ${P2.id}, so its height is that snapshot's bits per token.`;
+    $("how-bits-sub").innerHTML = HUMAN_DRAFT ? hslot("H26") : `−log₂ p for one token whose true next token gets probability p. Each dot is a snapshot's geometric-mean probability per token on paste ${P2.id}, so its height is that snapshot's bits per token.`;
   }
   function syncHow() {
     document.querySelectorAll(".seg[data-how]").forEach(seg => seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(how[seg.dataset.how] === b.dataset.v))));
@@ -2050,7 +2044,7 @@ const FIG = (() => {
       </span>
       <span class="sc-bar" aria-hidden="true"><i id="how-sample-${i}-bar"></i></span>
       <span class="sc-barl"><span>Bits per byte</span><span id="how-sample-${i}-barl">–</span></span>
-      <span class="sc-note">${HUMAN_DRAFT ? hslot("H29") : esc(x.note)}</span>
+      <span class="sc-note">${HUMAN_DRAFT ? hslot("H27") : esc(x.note)}</span>
       <span class="sc-open" id="how-sample-${i}-open">Show text and bytes</span>
     </button>`).join("");
   function renderSamples() {
@@ -2095,7 +2089,7 @@ const FIG = (() => {
     });
     const cell = (cls, k, v, u) => `<div class="tm ${cls}"><span class="tm-k">${k}</span><b class="tm-v">${v}</b><span class="tm-u">${u}</span></div>`;
     box.hidden = false;
-    box.innerHTML = `<div class="sp-head"><h4>Paste ${x.id} · ${esc(x.label)}</h4><span class="sp-note">${HUMAN_DRAFT ? hslot("H29") : esc(x.note)} · scored by ${sn.pill}</span>
+    box.innerHTML = `<div class="sp-head"><h4>Paste ${x.id} · ${esc(x.label)}</h4><span class="sp-note">${HUMAN_DRAFT ? hslot("H27") : esc(x.note)} · scored by ${sn.pill}</span>
         <button type="button" class="tbtn" id="how-sample-close">Close</button></div>
       <div class="sp-body">
         <div><p class="sp-cap">Full text · ${x.species.length} Pokémon · ${int(x.utf8_bytes)} bytes</p>
@@ -2274,7 +2268,7 @@ const FIG = (() => {
     const avg = VP.bytes_per_token, frac = (avg - 0.5) / nb;
     $("vocab-tok-avg").style.left = `calc(${(100 * frac).toFixed(3)}% + ${(4 * (2 * avg - 1 - nb) / (2 * nb)).toFixed(2)}px)`;
     $("vocab-tok-avg-label").textContent = `avg ${avg.toFixed(2)} B/tok`;
-    $("vocab-tok-cap").innerHTML = HUMAN_DRAFT ? hslot("H16") : `Bars count all <b>${int(VP.n_tokens)}</b> tokens of team ${VP.id} by UTF-8 width. <b>${int(VP.utf8_bytes)} bytes ÷ ${int(VP.n_tokens)} tokens = ${avg.toFixed(2)}</b> bytes per token.`;
+    $("vocab-tok-cap").innerHTML = HUMAN_DRAFT ? hslot("H14") : `Bars count all <b>${int(VP.n_tokens)}</b> tokens of team ${VP.id} by UTF-8 width. <b>${int(VP.utf8_bytes)} bytes ÷ ${int(VP.n_tokens)} tokens = ${avg.toFixed(2)}</b> bytes per token.`;
     $("vocab-tok-hist").setAttribute("aria-label", `Histogram of token byte widths across team ${VP.id}: ${counts.map((n, j) => `${n} tokens of ${j + 1} byte${j ? "s" : ""}`).join(", ")}. Average ${avg.toFixed(2)} bytes per token.`);
 
     // 3. bit: halving ladder
@@ -2331,7 +2325,7 @@ const FIG = (() => {
       $("vocab-ppl-val").textContent = pplFmt(r.ppl);
       $("vocab-ppl-each").textContent = `${pct(r.geo_mean_prob)}% each`;
       const head = `${MODEL[sn.model].name} at ${sn.phrase} spends ${r.bpt.toFixed(2)} bits per token on team ${VP.id}, so 2 to that power gives ${pplFmt(r.ppl)} choices`;
-      $("vocab-ppl-desc").innerHTML = HUMAN_DRAFT ? hslot("H19") : (r.ppl <= 16 ? `${head}, about as uncertain as a ${Math.round(r.ppl)}-sided die.`
+      $("vocab-ppl-desc").innerHTML = HUMAN_DRAFT ? hslot("H17") : (r.ppl <= 16 ? `${head}, about as uncertain as a ${Math.round(r.ppl)}-sided die.`
         : r.ppl > H.vocab ? `${head}. That beats the ${int(H.vocab)} tokens in the whole vocabulary, so random weights do worse than a uniform guess. The cloud draws 260 of those choices.`
         : `${head}. The cloud draws 260 of those choices.`);
     }
@@ -2342,7 +2336,7 @@ const FIG = (() => {
     const rows = [{name: "Raw ASCII", bpb: 8, cls: "raw"}, {name: "Step 0", bpb: VS[iStep0].bpb, cls: ""}, {name: "Final", bpb: VS[iFinal].bpb, cls: "on"}, {name: "Stage 1 peak", bpb: VS[iPeak].bpb, cls: ""}];
     $("vocab-bpb-meter").innerHTML = rows.map(r => `<span class="l${r.cls === "on" ? " on" : ""}">${r.name}</span><span class="tr ${r.cls}"><i style="width:${(100 * r.bpb / 8).toFixed(2)}%"></i></span><span class="v">${r.bpb.toFixed(r.cls === "raw" ? 2 : 3)} BPB<small>${(100 * r.bpb / 8).toFixed(1)}% of raw</small></span>`).join("") +
       `<div class="sc">${[0, 2, 4, 6, 8].map(b => `<span style="left:${12.5 * b}%">${b}</span>`).join("")}</div>`;
-    $("vocab-bpb-cap").innerHTML = HUMAN_DRAFT ? hslot("H20") : `OLMo 3 7B on team ${VP.id}. Each track holds the <b>8 stored bits</b> of one raw byte, and the fill shows the bits the model still needs.`;
+    $("vocab-bpb-cap").innerHTML = HUMAN_DRAFT ? hslot("H18") : `OLMo 3 7B on team ${VP.id}. Each track holds the <b>8 stored bits</b> of one raw byte, and the fill shows the bits the model still needs.`;
     $("vocab-bpb-fig").setAttribute("aria-label", "Bits per byte against 8 stored bits per raw byte: " + rows.map(r => `${r.name} ${r.bpb.toFixed(3)}, ${(100 * r.bpb / 8).toFixed(1)}% of raw`).join("; "));
 
     // 7. snapshot: OLMo 3 7B's scored checkpoints, evenly spaced
@@ -2356,7 +2350,7 @@ const FIG = (() => {
     });
     $("vocab-snap-track").innerHTML = tk;
     const allMax = Math.max(...CK.map(c => c.tokens));
-    $("vocab-snap-cap").innerHTML = HUMAN_DRAFT ? hslot("H21") : `OLMo 3 7B, <b>${n3} of the ${N}</b> scored snapshots, spaced evenly rather than to token scale. The dashed segment marks Stage 2 annealing. Across all five models the snapshots run from 0B to ${FIG.fmtTokens(allMax)} tokens.`;
+    $("vocab-snap-cap").innerHTML = HUMAN_DRAFT ? hslot("H19") : `OLMo 3 7B, <b>${n3} of the ${N}</b> scored snapshots, spaced evenly rather than to token scale. The dashed segment marks Stage 2 annealing. Across all five models the snapshots run from 0B to ${FIG.fmtTokens(allMax)} tokens.`;
     $("vocab-snap-fig").setAttribute("aria-label", `OLMo 3 7B snapshots at ${o3.map(c => FIG.fmtTokens(c.tokens)).join(", ")} cumulative tokens; Stage 2 annealing runs from the Stage 1 end to the final checkpoint.`);
 
     // 8. bootstrap interval of OLMo 3 7B final on Regulation F EV pastes
@@ -2364,7 +2358,7 @@ const FIG = (() => {
     $("vocab-ci-band").innerHTML = `<span class="ax"></span><span class="band" style="left:${cx(ci.lo)};width:calc(${cx(ci.hi)} - ${cx(ci.lo)})"></span><span class="pt" style="left:${cx(ci.bpb)}"></span>` +
       `<span class="pv" style="left:${cx(ci.bpb)}">${ci.bpb.toFixed(3)}</span>` +
       `<span class="ev" style="left:${cx(ci.lo)}">${ci.lo.toFixed(3)}<small>2.5th pct</small></span><span class="ev" style="left:${cx(ci.hi)}">${ci.hi.toFixed(3)}<small>97.5th pct</small></span>`;
-    $("vocab-ci-cap").innerHTML = HUMAN_DRAFT ? hslot("H22") : `OLMo 3 7B final, Regulation F EV, <b>${ci.n}</b> pastes. The shaded band is the 95% bootstrap interval in bits per byte, and the line marks the point estimate.`;
+    $("vocab-ci-cap").innerHTML = HUMAN_DRAFT ? hslot("H20") : `OLMo 3 7B final, Regulation F EV, <b>${ci.n}</b> pastes. The shaded band is the 95% bootstrap interval in bits per byte, and the line marks the point estimate.`;
     $("vocab-ci-fig").setAttribute("aria-label", `OLMo 3 7B final on ${ci.n} Regulation F EV pastes: ${ci.bpb.toFixed(3)} bits per byte, 95% bootstrap interval ${ci.lo.toFixed(3)} to ${ci.hi.toFixed(3)}`);
   })();
 
@@ -2372,13 +2366,13 @@ const FIG = (() => {
   /* ---------- hero walkthrough: why lower bits per byte matters, team F385 ---------- */
   const DM = D.demo, DS = DM.steps, DN = DS.length;
   const DEMO = [
-    {st: "err", slot: "H06", badge: "Corrupted text", cap: "At 6.919 bits per byte, random weights emit code fragments and garbled tokens instead of a Pokémon."},
-    {st: "err", slot: "H07", badge: "Format break · 4 flaws", cap: "At 0.922 bits per byte, Showdown syntax appears, yet the output starts a new Team 4 header, gives Rhydon impossible Levitate, spends 516 EVs over the 510 limit, and repeats Protect."},
-    {st: "err", slot: "H08", badge: "Format break · 4 flaws", cap: "At 0.741 bits per byte, it still opens a new Team 4 header and builds an impossible Glaceon with Super Luck, 764 total EVs, and illegal moves Thunderbolt and Thunder."},
-    {st: "warn", slot: "H09", badge: "Format break · wrong boundary", cap: "At 0.724 bits per byte, Gyarados has a valid ability, 508 EVs, and legal moves, yet the model still inserts a new Team 4 header instead of finishing slot 6."},
-    {st: "warn", slot: "H10", badge: "Illegal · Item Clause", cap: "At 0.692 bits per byte, Rillaboom parses cleanly as slot 6 with valid EVs and moves, yet it duplicates Assault Vest, which slot 1 Metagross already holds."},
-    {st: "ok", slot: "H11", badge: "Legal 6th Pokémon · 0 errors", cap: "At its lowest score of 0.623 bits per byte, OLMo 3 7B completes team F385 with a legal Landorus holding Leftovers, 508 valid EVs, four legal moves, and no duplicate species or item."},
-    {st: "warn", slot: "H12", badge: "Regressed · Item Clause", cap: "After Stage 2 annealing pushes bits per byte back up to 0.797, slot 6 slips back to Rillaboom with Assault Vest, triggering the Item Clause clash with Metagross again as legal teams drop from 50% to 30%."},
+    {st: "err", slot: "H05", badge: "Corrupted text", cap: "At 6.919 bits per byte, random weights emit code fragments and garbled tokens instead of a Pokémon."},
+    {st: "err", slot: "H06", badge: "Format break · 4 flaws", cap: "At 0.922 bits per byte, Showdown syntax appears, yet the output starts a new Team 4 header, gives Rhydon impossible Levitate, spends 516 EVs over the 510 limit, and repeats Protect."},
+    {st: "err", slot: "H07", badge: "Format break · 4 flaws", cap: "At 0.741 bits per byte, it still opens a new Team 4 header and builds an impossible Glaceon with Super Luck, 764 total EVs, and illegal moves Thunderbolt and Thunder."},
+    {st: "warn", slot: "H08", badge: "Format break · wrong boundary", cap: "At 0.724 bits per byte, Gyarados has a valid ability, 508 EVs, and legal moves, yet the model still inserts a new Team 4 header instead of finishing slot 6."},
+    {st: "warn", slot: "H09", badge: "Illegal · Item Clause", cap: "At 0.692 bits per byte, Rillaboom parses cleanly as slot 6 with valid EVs and moves, yet it duplicates Assault Vest, which slot 1 Metagross already holds."},
+    {st: "ok", slot: "H10", badge: "Legal 6th Pokémon · 0 errors", cap: "At its lowest score of 0.623 bits per byte, OLMo 3 7B completes team F385 with a legal Landorus holding Leftovers, 508 valid EVs, four legal moves, and no duplicate species or item."},
+    {st: "warn", slot: "H11", badge: "Regressed · Item Clause", cap: "After Stage 2 annealing pushes bits per byte back up to 0.797, slot 6 slips back to Rillaboom with Assault Vest, triggering the Item Clause clash with Metagross again as legal teams drop from 50% to 30%."},
   ];
   // Flagged lines of each generated slot 6: an exact line (nth occurrence), or a segment of one, with its short error tag.
   const evSum = line => line.replace(/^EVs:/, "").split("/").reduce((a, x) => a + (parseInt(x, 10) || 0), 0);
@@ -2424,7 +2418,7 @@ const FIG = (() => {
   const dmTone = k => DS[k].sprite === null ? "glitch" : (!DS[k].reads_as_team ? "break" : (DS[k].legal ? "legal" : "clash"));
   $("demo-team").innerHTML = `<span class="dt-k" id="demo-team-k">Team F385</span><div class="dt-row">` +
     DM.visible_pokemon.map((m, k) => `<span class="dt-c" id="demo-team-${k}"><img class="dt-spr" src="${SPR[m.sprite]}" alt="" width="46" height="46" decoding="async"><img class="dt-itm" src="${ITM[m.item_sprite]}" alt="" title="${esc(m.item)}" width="18" height="18" decoding="async"><b aria-hidden="true">${k + 1}</b></span>`).join("") +
-    `<span class="dt-c s6c" id="demo-team-5"></span></div><span class="dt-note" id="demo-team-note">${HUMAN_DRAFT ? hslot("H05") : "Slots 1–5 are given in the prompt. Slot 6 is what OLMo 3 7B writes."}</span>`;
+    `<span class="dt-c s6c" id="demo-team-5"></span></div><span class="dt-note" id="demo-team-note">${HUMAN_DRAFT ? hslot("H04") : "Slots 1–5 are given in the prompt. Slot 6 is what OLMo 3 7B writes."}</span>`;
   $("demo-steps").innerHTML = DS.map((s, k) => `<button type="button" class="dm-pill${k === 5 ? " peak" : ""}" id="demo-step-${k}" data-i="${k}" data-state="${DEMO[k].st}" aria-pressed="false" aria-label="Team F385 ${DM_NAME[k]}"><i aria-hidden="true"></i>${DM_PILL[k]}</button>`).join("");
   $("demo-cells").innerHTML = Array.from({length: DS[0].total_n}, () => "<i></i>").join("");
   $("demo-track").insertAdjacentHTML("afterbegin", DS.map(s => `<span class="dm-tk" style="left:${dmPos(s.bpb).toFixed(2)}%"></span>`).join(""));

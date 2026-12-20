@@ -92,18 +92,25 @@ class TestOlmoProbe1A524(unittest.TestCase):
         self.assertIn("const HUMAN_DRAFT = /*HUMAN_DRAFT*/false;", self.ai_draft_html)
         self.assertIn(placeholder, self.human_draft_html)
         self.assertNotIn(placeholder, self.ai_draft_html.split("const HPH", 1)[0])
-        for idx in range(1, 43):
+        for idx in range(1, 40):
             slot_id = f"H{idx:02d}"
             self.assertIn(slot_id, self.human_draft_html, f"missing human placeholder slot {slot_id}")
-        # Verify removed AI prose does not leak into the static HTML body of human_rough_draft.html
+        # Titles stay intact while AI body prose is replaced by the human placeholder.
         body_only = self.human_draft_html.split("<body>", 1)[1].split("<script>", 1)[0]
-        for leaked in (
-            "OLMo 3 7B learned to write Pokémon teams, then partly forgot",
-            "Why this matters: what 0.623 bits per byte looks like on a real Pokémon team",
-            "How the scorer turns a team paste into a number",
-            "Same model family, different training cutoffs",
-            "Why divide by bytes instead of tokens?",
+        for kept_title in (
+            "<h1>OLMo 3 7B learned to write Pokémon teams, then partly forgot</h1>",
+            "Eight terms you need to read the charts",
+            "How the scorer calculates bits per byte on a team paste",
+            "Why divide by bytes instead of tokens",
             "OLMo 3 7B beats OLMo 2 32B at Stage 1 end, then loses that lead in Stage 2",
+            "Every measured snapshot",
+        ):
+            self.assertIn(kept_title, body_only)
+        for leaked in (
+            "We scored <strong>35 OLMo 2 and OLMo 3 checkpoints</strong>",
+            "One byte is eight stored binary digits of raw UTF-8 text.",
+            "Two models with different tokenizers split the same Showdown paste",
+            "Every slot 6 output is real OLMo 3 7B text",
         ):
             self.assertNotIn(leaked, body_only)
 
