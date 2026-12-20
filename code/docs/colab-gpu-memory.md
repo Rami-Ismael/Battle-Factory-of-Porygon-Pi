@@ -1,6 +1,6 @@
 # Google Colab GPU memory utilization
 
-Detail behind the Colab rule in `AGENTS.md`. Owner decisions 2026-12-02 and 2026-12-03.
+Detail behind the Colab rule in `code/AGENTS.md`. Owner decisions 2026-12-02 and 2026-12-03.
 
 Every future Google Colab GPU training or evaluation run for Ettin masked diffusion (and any other gradient-accumulated or large-batch Colab run) must tune its non-semantic batch sizes to target **~80% GPU Memory Allocated (%)** (ceiling `85%` of total VRAM). Exception: the small 5.5M 84-field model (`code/src/train84.py`), whose `batch = 256` is the locked global batch size with no gradient accumulation. vLLM runs are also exempt: vLLM sizes its own batch, so leave its memory share unset.
 
