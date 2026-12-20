@@ -31,6 +31,7 @@ class FakeTokenizer:
 
     chat_template: str | None = "{{ enable_thinking }}"
     eos_token_id = EOS
+    all_special_tokens: tuple[str, ...] = ()
 
     def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
         return ([1] if add_special_tokens else []) + [ord(c) for c in text]
@@ -282,7 +283,6 @@ class TestEngine(unittest.TestCase):
                     "is_multimodal": False,
                 }
                 tok = FakeTokenizer()
-                tok.all_special_tokens = []
                 with (
                     mock.patch.dict(sys.modules, {"vllm": fake}),
                     mock.patch.object(V.sys, "platform", "linux"),

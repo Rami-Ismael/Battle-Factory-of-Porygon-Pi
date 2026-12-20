@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 import numpy as np
@@ -475,7 +476,7 @@ class TestColabDownloads(unittest.TestCase):
             eval521._load_engine("allenai/OLMo-3-7B", "main", Path("/tmp/o.jsonl"), max_num_batched_tokens=8192)
         settings = engine_cls.call_args.args[0]
         self.assertEqual(settings.max_num_batched_tokens, 8192)
-        fake_engine = SimpleNamespace(
+        fake_engine: Any = SimpleNamespace(
             settings=settings,
             version="0.35.0",
             config=SimpleNamespace(
