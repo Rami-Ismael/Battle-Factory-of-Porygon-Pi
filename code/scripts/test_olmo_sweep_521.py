@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import math
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -17,6 +20,7 @@ DATA_DIR = CODE_DIR / "data"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+import run_olmo_sweep_521_colab
 from olmo_sweep_521_benchmark import (
     HE_EXEMPLARS,
     KANDPAL_EXEMPLARS,
@@ -434,6 +438,35 @@ Modest Nature
         self.assertEqual(s2a[REGMB_FORMAT]["legal_rate"], 1.0)
         self.assertAlmostEqual(s2a[REGMB_FORMAT]["predictor_team_only"]["mean_pred_wr"], 0.48)
         self.assertEqual(checkpoint_key("olmo2_1b", "stage1-step0-tokens0B"), "olmo2_1b__stage1-step0-tokens0B")
+
+
+
+class TestColabDownloads(unittest.TestCase):
+    """raw_eval.json on the laptop marks a checkpoint as done, so it must never arrive without the full text."""
+
+    def _run(self, folder: Path, *, stdout: str, missing: str = "") -> set[str]:
+        vm = mock.Mock()
+        vm.exec_python.return_value = SimpleNamespace(stdout=stdout, stderr="")
+
+        def download(remote: str, local: Path, **_: object) -> bool:
+            if missing and remote.endswith(missing):
+                return False
+            local.write_text("{}")
+            return True
+
+        vm.download.side_effect = download
+        ckpt = {"key": "k", "hf_repo": "r", "revision": "main", "model_id": "m"}
+        with self.assertRaises(RuntimeError):
+            run_olmo_sweep_521_colab.run_one_remote_checkpoint(vm, ckpt, local_out_json=folder / "raw_eval.json")
+        return {path.name for path in folder.iterdir()}
+
+    def test_a_lost_outputs_file_leaves_the_checkpoint_unfinished(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self._run(Path(folder), stdout="CKPT_DONE", missing=".outputs.jsonl"), set())
+
+    def test_a_failed_checkpoint_still_hands_over_its_text(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self._run(Path(folder), stdout="out of memory"), {"raw_eval.outputs.jsonl"})
 
 
 if __name__ == "__main__":

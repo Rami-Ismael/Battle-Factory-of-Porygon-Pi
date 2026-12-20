@@ -38,6 +38,8 @@ Verified directly against Hugging Face `config.json`, `tokenizer_config.json`, a
 2. **Chat template & thinking mode:** Every evaluated checkpoint is a **base pretrained model** with `chat_template = None` and no `<think>` reasoning blocks. All prompts use native base-LM few-shot completion formatting (no chat wrapper).
 3. **BOS / EOS / Pad token parity:** `dolma2` BPE uses `add_prefix_space = False`, `eos_token = "<|endoftext|>"` (`100257`), and `pad_token = "<|pad|>"` (`100277`). Notably, `allenai/Olmo-3-1025-7B@main` sets `bos_token = None` whereas `stage1-step0` and all OLMo 2 revisions set `bos_token = "<|endoftext|>"`. To guarantee identical document-boundary conditioning across all 35 checkpoints, `eval_olmo_checkpoint_521.py` explicitly prepends `eos_token_id` (`100257`) to every tokenized sequence and pads left with `pad_token_id` (`100277`) during generation.
 
+The finished runs below used `transformers`, as items 1 and 3 describe. Since 2026-12-19 `eval_olmo_checkpoint_521.py` runs on vLLM, which needs no padding; it still prepends `eos_token_id` to every sequence.
+
 ## CPU Preflight & Eye-Read Smoke Receipts (`~/vgc-data/olmo_sweep_521/preflight_521.json`)
 
 - **Separation:** `0` overlap with all 99 excluded `top50 + ranks51_100` hashes; `0` hits on `heldout.is_heldout_text()`.
