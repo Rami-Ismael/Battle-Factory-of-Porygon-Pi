@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Seen and picked</title>
+<script src="https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.min.js"></script>
+<style>h2{font-size:17px;margin:0 0 4px;font-weight:600}p{margin:0 0 8px;font-size:14px;color:var(--muted-foreground)}#a{height:400px}.row{display:flex;align-items:center;gap:12px;margin:8px 0;font-size:14px}.row span:first-child{flex:0 0 210px}.track{flex:1;height:22px;position:relative}.bar{height:100%;min-width:2px;background:var(--chart-1);border-radius:4px}.row b{flex:0 0 104px;text-align:right;font-variant-numeric:tabular-nums}section+section{margin-top:26px}@media(max-width:520px){.row span:first-child{flex-basis:118px}.row b{flex-basis:84px}}</style></head><body>
+<section><h2>The more often a Pokémon is named, the likelier OLMo 2 1B picks it</h2><p>One dot per Pokémon allowed in Regulation M-B. Up is picked more, right is named more.</p><div id="a"></div></section>
+<section><h2>But it almost never writes a valid one</h2><p>3,840 answers OLMo 2 1B wrote for 20 human Regulation M-B teams</p>
+<div class="row"><span>All answers</span><div class="track"><div class="bar" style="width:100%"></div></div><b>3,840</b></div>
+<div class="row"><span>Names an allowed Pokémon</span><div class="track"><div class="bar" style="width:19.4%"></div></div><b>745</b></div>
+<div class="row"><span>And it is new to the team</span><div class="track"><div class="bar" style="width:13.3%"></div></div><b>512</b></div>
+<div class="row"><span>And the whole set is legal</span><div class="track"><div class="bar" style="width:.03%;background:var(--destructive)"></div></div><b>1</b></div></section>
+<script>
+const css=n=>{const e=document.createElement('i');e.style.color=`var(${n})`;document.body.append(e);const c=document.createElement('canvas').getContext('2d',{willReadFrequently:true});c.fillStyle=getComputedStyle(e).color;c.fillRect(0,0,1,1);const d=c.getImageData(0,0,1,1).data;e.remove();return `rgb(${d[0]},${d[1]},${d[2]})`};
+const points=/*POINTS*/[];const el=document.getElementById('a');let chart;
+function draw(){const fg=css('--foreground'),mu=css('--muted-foreground'),li=css('--border'),c1=css('--chart-1'),ac=css('--warning');chart?.dispose();chart=echarts.init(el);
+const ax={nameLocation:'middle',nameTextStyle:{color:mu,fontSize:13},axisLabel:{color:mu,fontSize:12},axisLine:{lineStyle:{color:li}},splitLine:{lineStyle:{color:li,opacity:.5}}};
+chart.setOption({animation:false,textStyle:{fontFamily:getComputedStyle(document.body).fontFamily},grid:{left:58,right:24,top:14,bottom:52},tooltip:{backgroundColor:css('--popover'),borderColor:li,textStyle:{color:fg},formatter:p=>`<b>${p.name}</b><br>Named ${p.value[0].toLocaleString()} times<br>${Number(p.value[1].toPrecision(2))}% of the odds`},
+xAxis:{...ax,type:'log',min:1,name:'Times named in the training text',nameGap:32,axisLabel:{...ax.axisLabel,hideOverlap:true,formatter:v=>v>=1e6?v/1e6+'M':v>=1e3?v/1e3+'k':v}},
+yAxis:{...ax,type:'log',name:'Share of the odds',nameGap:42,axisLabel:{...ax.axisLabel,formatter:v=>v+'%'}},
+series:[{type:'scatter',symbolSize:9,itemStyle:{color:c1,opacity:.6},label:{formatter:'{b}',color:fg,fontSize:12},data:points.map(p=>p.itemStyle?{...p,itemStyle:{...p.itemStyle,color:ac},label:{...p.label,fontWeight:700,fontSize:14}}:p)}]})}
+draw();addEventListener('resize',()=>chart.resize());matchMedia('(prefers-color-scheme: dark)').addEventListener('change',draw);
+</script></body></html>
