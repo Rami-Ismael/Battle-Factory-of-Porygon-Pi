@@ -218,7 +218,7 @@ def largest_batch(torch, run, fraction, most):
 
 
 def score(a):
-    import torch  # ty: ignore[import-not-found]
+    import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer  # ty: ignore[import-not-found]
     d = json.loads(Path(a.stimuli).read_text())
     tok = AutoTokenizer.from_pretrained(a.model, cache_dir=a.cache)

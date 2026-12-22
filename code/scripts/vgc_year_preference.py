@@ -222,7 +222,8 @@ def all_rows(d, z):
     if not (np.all(np.isfinite(no_year)) and np.all(np.isfinite(titled))):
         raise SystemExit("non-finite values in lean score arrays")
     out[np.flatnonzero(bare)] = no_year
-    out[np.ix_(np.flatnonzero(~bare), [i for i, (n, _) in enumerate(d["names"]) if n in need])] = titled
+    cols = np.array([i for i, (n, _) in enumerate(d["names"]) if n in need], dtype=np.intp)
+    out[np.ix_(np.flatnonzero(~bare), cols)] = titled
     return out
 
 
