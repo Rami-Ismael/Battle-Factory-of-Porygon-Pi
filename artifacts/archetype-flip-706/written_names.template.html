@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>The sixth Pokémon OLMo 2 7B wrote for each archetype</title>
+<style>
+:root{--legal:#2b8a3e;--broken:#4a90c9;--not_allowed:#d9902f;--repeat:#8d8d8d;--invented:#c0504d}
+body{margin:0;font-size:14px;line-height:1.4}
+h1{font-size:19px;line-height:1.3;margin:0 0 4px}p{margin:0 0 12px}.quiet{opacity:.72}
+.bar{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+button{font:inherit;color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 28%,transparent);border-radius:8px;padding:5px 11px;cursor:pointer}
+button[aria-pressed=true]{background:color-mix(in srgb,currentColor 14%,transparent);border-color:currentColor;font-weight:600}
+button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.kind::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;background:var(--c)}
+.kind[aria-pressed=false]{opacity:.5}
+#plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:22px 26px}
+h2{font-size:16px;margin:0}.sum{font-size:12.5px;margin:0 0 8px}
+ol{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:30px 128px 1fr 34px;align-items:center;gap:6px;min-height:30px}
+li img{width:30px;height:30px;object-fit:contain}li .n{overflow-wrap:anywhere;line-height:1.2}
+.track{display:flex;height:14px}.track i{display:block;height:100%}.track i:first-child{border-radius:3px 0 0 3px}.track i:last-child{border-radius:0 3px 3px 0}
+.num{text-align:right;font-variant-numeric:tabular-nums}.more{margin-top:6px;font-size:13px;padding:3px 9px}
+</style></head><body>
+<h1>The sixth Pokémon OLMo 2 7B wrote for each archetype</h1>
+<p class="quiet">Every name it wrote, legal or not. 64 answers per human team, temperature 1.0, no example teams. The number is how many answers used the name.</p>
+<div class="bar" id="formats" role="group" aria-label="Format"></div>
+<div class="bar" id="kinds" role="group" aria-label="Kinds of answer shown"></div>
+<div id="plans"></div>
+<script>
+const DATA=/*DATA*/,PICTURES=/*PICTURES*/,PLANS=/*PLANS*/,FORMATS=/*FORMATS*/;
+const KINDS=[["legal","Fully legal"],["broken","Allowed Pokémon, illegal set"],["not_allowed","Real, not allowed in this format"],["repeat","Already on the team"],["invented","Invented or misspelled"]];
+let format="regulation_f";const on=new Set(KINDS.map(k=>k[0])),open=new Set();
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+const percent=(a,b)=>{const v=100*a/b;return (v>0&&v<1?v.toFixed(1):Math.round(v))+"%"};
+function draw(){
+  document.querySelector("#formats").replaceChildren(...Object.entries(FORMATS).map(([k,v])=>{const b=el("button",{textContent:v,onclick(){format=k;draw()}});b.setAttribute("aria-pressed",k===format);return b}));
+  document.querySelector("#kinds").replaceChildren(...KINDS.map(([k,v])=>{const b=el("button",{textContent:v,className:"kind",onclick(){on.has(k)?on.delete(k):on.add(k);draw()}});b.style.setProperty("--c",`var(--${k})`);b.setAttribute("aria-pressed",on.has(k));return b}));
+  document.querySelector("#plans").replaceChildren(...Object.entries(DATA[format]).map(([g,x])=>{
+    const rows=x.rows.map(r=>({name:r[0],parts:KINDS.map(([k],i)=>[k,on.has(k)?r[i+1]:0])})).map(r=>({...r,n:r.parts.reduce((a,p)=>a+p[1],0)})).filter(r=>r.n).sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name));
+    const key=format+g,top=rows.length?rows[0].n:1,shown=open.has(key)?rows:rows.slice(0,10),legal=x.rows.reduce((a,r)=>a+r[1],0);
+    const list=el("ol",{},...shown.map(r=>{const pic=PICTURES[r.name]?el("img",{src:PICTURES[r.name],alt:""}):el("span");
+      const track=el("span",{className:"track",title:r.parts.filter(p=>p[1]).map(p=>KINDS.find(k=>k[0]===p[0])[1]+": "+p[1]).join(", ")},...r.parts.filter(p=>p[1]).map(p=>{const i=el("i");i.style.cssText=`width:${100*p[1]/top}%;min-width:2px;background:var(--${p[0]})`;return i}));
+      return el("li",{},pic,el("span",{className:"n",textContent:r.name}),track,el("span",{className:"num",textContent:r.n}))}));
+    const box=el("section",{},el("h2",{textContent:PLANS[g]}),el("p",{className:"sum quiet",textContent:`${x.teams} teams, ${x.answers.toLocaleString()} answers. Fully legal: ${legal} (${percent(legal,x.answers)}), on ${x.some} of ${x.teams} teams. No Pokémon written: ${percent(x.blank+x.text,x.answers)}.`}),list);
+    if(rows.length>10)box.append(el("button",{className:"more",textContent:open.has(key)?"Show the top 10":`Show all ${rows.length} names`,onclick(){open.has(key)?open.delete(key):open.add(key);draw()}}));
+    return box}));
+}
+draw();
+</script></body></html>
