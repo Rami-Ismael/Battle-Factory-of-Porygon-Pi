@@ -12,13 +12,17 @@ A finished job leaves <name>.done in the output folder. Rerun the same command t
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import math
+import os
 import re
 import shlex
 import sys
 import time
+from collections.abc import Generator
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +32,7 @@ from colab_transport import ColabCommandError, ColabSession, SubprocessColabCli,
 
 WORK = "/content/work"
 LOG_TAIL_BYTES = 8192
+DEFAULT_LOCK_DIR = Path.home() / ".cache" / "run_on_colab"
 ANY_JOB_PATTERN = r"^\s*(\d+)\s+bash\s+-c\s+(?::\s+run_on_colab:[^;]+;|rm\s+-f\s+\S+\.exit)"
 PERMANENT_ERROR_MARKERS = (
     "backend rejected accelerator",
@@ -116,16 +121,17 @@ def _reuse_existing_machine(vm: ColabSession, need_gb: float) -> bool:
         if not session_exists(vm):
             return False
         name, gb = machine(vm)
-        if gb >= need_gb:
-            return True
-        log(f"{name} has {gb:.0f} GB, the next job needs {need_gb:.0f} GB")
-        if not stop_session(vm):
-            raise RuntimeError(f"failed to stop undersized session {vm.name}")
     except Exception as e:
         if is_permanent_error(e):
             raise
         log(f"existing session check failed: {str(e)[-200:]}")
         stop_session(vm, tries=2)
+        return False
+    if gb >= need_gb:
+        return True
+    log(f"{name} has {gb:.0f} GB, the next job needs {need_gb:.0f} GB")
+    if not stop_session(vm):
+        log(f"failed to stop undersized session {vm.name}")
     return False
 
 
@@ -163,23 +169,67 @@ def _try_provision_gpu(vm: ColabSession, gpu: str, need_gb: float, max_active: i
     return False
 
 
+def default_lock_path(session: str, *, lock_dir: Path = DEFAULT_LOCK_DIR) -> Path:
+    """Return a sanitized lock file path strictly inside `lock_dir` for `session`."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", session).strip("._") or "session"
+    if safe != session:
+        safe = f"{safe}-{hashlib.sha256(session.encode('utf-8')).hexdigest()[:8]}"
+    return lock_dir / f"{safe}.lock"
+
+
+@contextlib.contextmanager
+def acquire_session_lock(lock_path: Path | None) -> Generator[None, None, None]:
+    """Hold a non-blocking exclusive local lock so two queues cannot race on one Colab session."""
+    if lock_path is None:
+        yield
+        return
+    lock_path = Path(lock_path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = lock_path.open("a+")
+    try:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(
+                f"Another run_on_colab process already holds {lock_path}; wait for it to finish before starting another."
+            ) from exc
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{os.getpid()}\n")
+        fh.flush()
+        yield
+    finally:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            fh.close()
+
+
 def get_machine(
     vm: ColabSession,
     gpus: list[str],
     need_gb: float,
     wait: float,
     max_wait: float = 3600,
-    max_active: int = 2,
+    max_active: int = 1,
 ) -> None:
-    """Keep the session if its GPU is large enough, else ask for each GPU type in turn until one is."""
+    """Keep the session if its GPU is large enough, else probe one GPU tier per exponential-backoff step."""
+    if not gpus:
+        raise ValueError("gpus must be non-empty")
     delay, cap = wait, max(wait, max_wait)
+    attempt = 0
     while True:
         if _reuse_existing_machine(vm, need_gb):
             return
-        for gpu in gpus:
-            if _try_provision_gpu(vm, gpu, need_gb, max_active):
-                return
-        log(f"no GPU with {need_gb:.0f} GB now, asking again in {delay / 60:g} min (backoff cap {cap / 60:g} min)")
+        gpu = gpus[attempt % len(gpus)]
+        attempt += 1
+        if _try_provision_gpu(vm, gpu, need_gb, max_active):
+            return
+        next_gpu = gpus[attempt % len(gpus)]
+        log(
+            f"no GPU with {need_gb:.0f} GB from {gpu} now, trying {next_gpu} in {delay / 60:g} min "
+            f"(backoff cap {cap / 60:g} min)"
+        )
         time.sleep(delay)
         delay = min(delay * 2, cap)
 
@@ -512,48 +562,56 @@ def validate_args(a: argparse.Namespace) -> None:
             raise SystemExit(f"{flag} must be >= 1, got {val!r}")
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--queue", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--session", default="run_on_colab")
-    p.add_argument("--gpus", nargs="+", default=["A100", "A100-80GB", "H100"], help="GPU types to ask for, in order; A100-80GB asks for the high-RAM machine")
+    p.add_argument("--gpus", nargs="+", default=["A100", "A100-80GB", "H100"], help="GPU types to probe one at a time in rotation; A100-80GB asks for the high-RAM machine")
     p.add_argument("--tries", type=int, default=4, help="attempts per job")
     p.add_argument("--poll", type=float, default=60, help="seconds between two checks")
     p.add_argument("--copy-every", type=int, default=5, help="checks between two copies to the laptop")
     p.add_argument("--wait", type=float, default=600, help="initial seconds before asking again for a GPU (doubles each retry)")
     p.add_argument("--max-wait", type=float, default=3600, help="maximum seconds between GPU retries")
-    p.add_argument("--max-active", type=int, default=2, help="max concurrent Colab sessions to assume before requesting another")
-    a = p.parse_args()
+    p.add_argument("--max-active", type=int, default=1, help="max concurrent Colab sessions to assume before requesting another")
+    p.add_argument("--lock-file", type=Path, default=None, help="local lock file path (defaults to ~/.cache/run_on_colab/<session>.lock)")
+    p.add_argument("--no-lock", action="store_true", help="disable the local single-session lock file")
+    return p
+
+
+def main() -> int:
+    a = build_parser().parse_args()
     validate_args(a)
     queue = json.loads(a.queue.read_text())
     a.out.mkdir(parents=True, exist_ok=True)
+    lock_path = None if a.no_lock else (a.lock_file or default_lock_path(a.session))
     vm = ColabSession(a.session, SubprocessColabCli())
     failed: list[str] = []
     stop_ok = True
-    try:
-        for job in queue["jobs"]:
-            done = a.out / f"{job['name']}.done"
-            for attempt in range(a.tries):
-                if done.exists():
-                    break
-                try:
-                    if run_job(vm, job, queue, a):
-                        done.touch()
-                        log(f"{job['name']}: JOB_DONE")
-                    else:
-                        log(f"{job['name']}: attempt {attempt + 1} failed, log in {a.out}")
-                except Exception as e:
-                    if is_permanent_error(e):
-                        log(f"{job['name']}: permanent error, stopping retries: {str(e)[-300:]}")
+    with acquire_session_lock(lock_path):
+        try:
+            for job in queue["jobs"]:
+                done = a.out / f"{job['name']}.done"
+                for attempt in range(a.tries):
+                    if done.exists():
                         break
-                    log(f"{job['name']}: attempt {attempt + 1} lost: {str(e)[-300:]}")
-                    time.sleep(60)
-            if not done.exists():
-                failed.append(job["name"])
-    finally:
-        stop_ok = stop_session(vm)
-        log(f"stopping Colab: {'OK' if stop_ok else 'FAILED'}")
+                    try:
+                        if run_job(vm, job, queue, a):
+                            done.touch()
+                            log(f"{job['name']}: JOB_DONE")
+                        else:
+                            log(f"{job['name']}: attempt {attempt + 1} failed, log in {a.out}")
+                    except Exception as e:
+                        if is_permanent_error(e):
+                            log(f"{job['name']}: permanent error, stopping retries: {str(e)[-300:]}")
+                            break
+                        log(f"{job['name']}: attempt {attempt + 1} lost: {str(e)[-300:]}")
+                        time.sleep(60)
+                if not done.exists():
+                    failed.append(job["name"])
+        finally:
+            stop_ok = stop_session(vm)
+            log(f"stopping Colab: {'OK' if stop_ok else 'FAILED'}")
     log(f"QUEUE_DONE failed={failed} stop_ok={stop_ok}")
     return int(bool(failed) or not stop_ok)
 

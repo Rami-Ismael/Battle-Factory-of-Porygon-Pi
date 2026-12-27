@@ -15,7 +15,7 @@ import team_masks
 import reasoning_experiment as E
 
 
-def fresh_starters(parent, count, seed):  # noqa: C901
+def fresh_starters(parent, count, seed):
     """Sample legal starters without generating unused random-fill controls."""
     import numpy as np
     import hps_generate as h, matchup_db as db
@@ -63,7 +63,7 @@ def fresh_starters(parent, count, seed):  # noqa: C901
     return m
 
 
-def main():  # noqa: C901
+def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('command', choices=['prepare', 'run'])
     p.add_argument('--parent', type=Path)

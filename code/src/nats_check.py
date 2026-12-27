@@ -654,7 +654,7 @@ def interval(b, digits=2):
     return "n/a" if b["mean"] is None else f"{b['mean']:+.{digits}f} [{b['lo']:+.{digits}f}, {b['hi']:+.{digits}f}]"
 
 
-def markdown(report, results):  # noqa: C901
+def markdown(report, results):
     """The report as Markdown: one table per question, each named by what it answers."""
     name = lambda c: results[c]["reader"]
     share = lambda v: "n/a" if v is None else f"{v:.1%}"

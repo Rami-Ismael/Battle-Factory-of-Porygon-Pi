@@ -671,7 +671,7 @@ ABL_ARMS = {"noask": "no ask (unconditional decode, label-hidden fine-tune)", "f
             "noanch": "no top-50 anchors among the elites"}
 
 
-def ablate():  # noqa: C901
+def ablate():
     """Each ablation minus the base arm (fixed ask 0.5, elite re-steer, all 512 battled), paired by seed.
     Pooled difference = mean of the per-seed differences; its 95% interval resamples finalist teams within each
     seed and arm (team noise only), so the per-seed differences are printed beside it for the seed-to-seed spread."""

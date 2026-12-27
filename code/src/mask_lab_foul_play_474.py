@@ -202,7 +202,7 @@ def apply_fill(start_team, task, fill):
     return team
 
 
-def load_mask_lab_dataset(data_json=DEFAULT_DATA_JSON, inkling_jsonl=None, *, require_panels=True):  # noqa: C901
+def load_mask_lab_dataset(data_json=DEFAULT_DATA_JSON, inkling_jsonl=None, *, require_panels=True):
     """Load the 5 unmasked starts, 270 tasks, and all 4 arm outputs with canonical pastes and hashes."""
     data_path = Path(data_json)
     ink_path = resolve_inkling_jsonl(inkling_jsonl)

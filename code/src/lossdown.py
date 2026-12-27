@@ -416,7 +416,7 @@ def apply_moveorder(d, V, tables):
     return d, tables
 
 
-def train_run(name, cfg):  # noqa: C901
+def train_run(name, cfg):
     torch.manual_seed(cfg["seed"])
     corpus, V, *_ = X.setup()
     d = load_data(include_heldout=True)       # the original row space: val and matrix holdout stay what they were

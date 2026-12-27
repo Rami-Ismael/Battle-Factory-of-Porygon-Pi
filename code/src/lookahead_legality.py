@@ -100,7 +100,7 @@ def battle():
         save(out); print(f"  {tag:26s} battled {len(y)}: win {y.mean():.3f}", flush=True)
 
 
-def report():  # noqa: C901
+def report():
     out = json.load(open(OUT)); ref = json.load(open(DO.OUT))["cells"]
     keep = {"species"} | {a[3] for a in ARMS}
     cells = list(out["cells"].values()) + [c for c in ref.values() if c["arm"] in keep and c["seed"] in SEEDS and c["ask"] in ASKS]

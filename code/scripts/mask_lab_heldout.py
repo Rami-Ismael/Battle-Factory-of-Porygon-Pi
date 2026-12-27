@@ -36,7 +36,7 @@ PREFIX = {"original": "orig:", "text": "textdiff:", "diffusion": "diffusion:", "
 
 
 # ---------------------------------------------------------------- battle (/tmp/vgc-pilot/.venv)
-def battle(a):  # noqa: C901
+def battle(a):
     sys.path.insert(0, str(REPO / "src"))
     import heldout as H, matchup_db as MDB
     from showdown_validator import Validator
@@ -134,7 +134,7 @@ def compare(groups):
         out[family] = o
     return out
 
-def report(a):  # noqa: C901
+def report(a):
     tasks = json.loads((a.run_dir / "eval2.tasks.json").read_text())["tasks"]
     target = json.loads((a.run_dir / a.panels).read_text())
     groups = compare(mask_rows(target["panels"], tasks))

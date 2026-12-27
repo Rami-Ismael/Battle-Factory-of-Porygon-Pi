@@ -255,7 +255,7 @@ def held_items_from_paste(text):
             for block in re.split(r'\n\s*\n', text.strip()) if block.strip()]
 
 
-def snapshot(con, run_id=None):  # noqa: C901
+def snapshot(con, run_id=None):
     query = "SELECT * FROM smoothness_visual WHERE name='smoothness-explorer'"
     rows = con.execute(query + (" AND run_id=?" if run_id else "") + " ORDER BY rowid", (run_id,) if run_id else ()).fetchall()
     if not rows or len({row['run_id'] for row in rows}) != 1:

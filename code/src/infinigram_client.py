@@ -179,10 +179,20 @@ def build_request(spec: IndexSpec, query_kind: str, query_text: str) -> tuple[st
 class SQLiteQueryCache:
     """Thread-safe resumable cache for Infini-gram query responses."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, read_only: bool = False) -> None:
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.read_only = bool(read_only)
         self._lock = threading.Lock()
+        if self.read_only:
+            if not self.path.exists():
+                raise FileNotFoundError(f"Infini-gram cache does not exist: {self.path}")
+            self._con = sqlite3.connect(
+                f"{self.path.resolve().as_uri()}?mode=ro",
+                uri=True,
+                check_same_thread=False,
+            )
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._con = sqlite3.connect(str(self.path), check_same_thread=False)
         self._con.execute(
             """
@@ -199,6 +209,12 @@ class SQLiteQueryCache:
         )
         self._con.commit()
 
+    def __enter__(self) -> SQLiteQueryCache:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
     def get(self, index_id: str, query_kind: str, query_text: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._con.execute(
@@ -206,6 +222,84 @@ class SQLiteQueryCache:
                 (index_id, query_kind, query_text),
             ).fetchone()
         return json.loads(row[0]) if row else None
+
+    @staticmethod
+    def _spec_for(index_id: str) -> IndexSpec:
+        spec = INDEX_SPECS.get(index_id)
+        if spec is None:
+            raise ValueError(f"Unknown Infini-gram index_id {index_id!r}; known: {sorted(INDEX_SPECS)}")
+        return spec
+
+    def count_term_offline(
+        self,
+        index_id: str,
+        term: str,
+        *,
+        require_all_variants: bool = True,
+    ) -> dict[str, Any] | None:
+        """Read a cached single-term count offline, summing all tokenizer variants.
+
+        For `dolma2` indices, normalizes leading ASCII spaces on non-empty terms and
+        sums both `" " + term` and `term` so callers never silently drop bare or
+        leading-space BPE tokens by querying `query_cache` directly.
+        Returns `None` if no variant is cached, or if `require_all_variants=True`
+        and any required variant is missing.
+        """
+        spec = self._spec_for(index_id)
+        norm_term = "" if term == "" else term.lstrip(" ")
+        variants = format_single_variants(norm_term, spec.tokenizer_family)
+        breakdown: dict[str, dict[str, Any]] = {}
+        total = 0
+        any_approx = False
+        missing: list[str] = []
+        for label, q in variants:
+            res = self.get(spec.index_id, "count", q)
+            if res is None:
+                missing.append(label)
+                continue
+            if "count" not in res:
+                raise ValueError(f"Cached Infini-gram response for {index_id}/{q!r} is missing 'count'")
+            cnt = int(res["count"])
+            approx = bool(res.get("approx", False))
+            total += cnt
+            any_approx = any_approx or approx
+            breakdown[label] = {
+                "query": q,
+                "count": cnt,
+                "approx": approx,
+                "tokens": res.get("tokens", []),
+            }
+        if not breakdown or (require_all_variants and missing):
+            return None
+        return {
+            "term": norm_term,
+            "count": total,
+            "approx": any_approx,
+            "tokenizer_family": spec.tokenizer_family,
+            "variants": breakdown,
+            "missing_variants": missing,
+        }
+
+    def count_cooccurrence_offline(
+        self,
+        index_id: str,
+        left_terms: list[str],
+        right_terms: list[str],
+    ) -> dict[str, Any] | None:
+        """Read a cached 2-clause CNF co-occurrence count offline."""
+        spec = self._spec_for(index_id)
+        query_text = format_cnf_query(left_terms, right_terms, spec.tokenizer_family)
+        res = self.get(spec.index_id, "count_cnf", query_text)
+        if res is None:
+            return None
+        if "count" not in res:
+            raise ValueError(f"Cached Infini-gram response for {index_id}/{query_text!r} is missing 'count'")
+        return {
+            "query": query_text,
+            "count": int(res["count"]),
+            "approx": bool(res.get("approx", False)),
+            "tokens": res.get("tokens", []),
+        }
 
     def put(
         self,
@@ -215,6 +309,8 @@ class SQLiteQueryCache:
         status_code: int,
         payload: dict[str, Any],
     ) -> None:
+        if self.read_only:
+            raise RuntimeError(f"Cannot write to read-only Infini-gram cache: {self.path}")
         ts = datetime.now(timezone.utc).isoformat()
         with self._lock:
             self._con.execute(

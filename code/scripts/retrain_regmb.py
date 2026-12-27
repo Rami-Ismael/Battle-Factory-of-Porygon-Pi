@@ -164,7 +164,7 @@ def prepare(args):  # noqa: C901
     print('Prepared',len(synthetic),'validated teams; vocabulary',V.sizes,'test retained',int(tok.sum()),flush=True)
 
 
-def train(args):  # noqa: C901
+def train(args):
     V=encode.Vocab.from_regulation(OUT/'training-regulation.json');corpus,old,*_=X.setup()
     audit=json.loads((OUT/'data-audit.json').read_text())
     assert audit['manifest_sha256']==sha(MANIFEST) and audit['legacy_vocabulary']==old.itos

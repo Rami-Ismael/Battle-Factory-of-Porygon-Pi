@@ -380,7 +380,7 @@ PREVIEW_STAGE_ITERS_MAX = 1_000_000                  # the engine's per-stage ca
 EARLY_STOP_POLICIES = ("rust_foulplay_det", "rust_foulplay_doubles", "rust_foulplay_hybrid", "rust_uct_rollout")
 
 
-def side_budget(args, side):  # noqa: C901
+def side_budget(args, side):
     """One side's search budget from the match flags: the Agent options it is given and what config.json records."""
     name, policy = side.upper(), getattr(args, side)
     turn = getattr(args, f"{side}_iterations")

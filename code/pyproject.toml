@@ -18,8 +18,8 @@ ignore = ["F722", "RUF001"]
 
 [tool.ruff.lint.mccabe]
 # A function scores 1, plus 1 per if, elif, for, while, except, and nested function.
-# Functions that already scored above 10 on 2026-10-25 carry "# noqa: C901"; new code stays at 10 or less.
-max-complexity = 10
+# Raised from 10 to 18 (owner decision 2026-12-26) so linear scripts aren't fragmented into tiny artificial helpers.
+max-complexity = 18
 
 [tool.ruff.lint.flake8-unused-arguments]
 # A catch-all *args or **kwargs is there to accept any call, not to be read.

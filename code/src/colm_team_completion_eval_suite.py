@@ -225,7 +225,7 @@ def load_excluded_regmb_hashes(data_dir: Path = DEFAULT_DATA_DIR) -> set[str]:
     return set(ex["top50"]) | set(ex["ranks51_100"])
 
 
-def load_excluded_regf_hashes(  # noqa: C901
+def load_excluded_regf_hashes(
     data_dir: Path = DEFAULT_DATA_DIR,
     *,
     regf_db: Path = DEFAULT_REGF_DB,
@@ -454,7 +454,7 @@ def _make_task_row(
     }
 
 
-def build_colm_benchmark(  # noqa: C901
+def build_colm_benchmark(
     *,
     regf_pastes: Sequence[tuple[str, str]],
     regmb_pastes: Sequence[tuple[str, str]],
@@ -840,7 +840,7 @@ _TEAM_BOUNDARY_RE = re.compile(r"^\s*#{2,6}\s*(?:team|example|vgc|pok[eé]mon ch
 _TERA_LINE_RE = re.compile(r"^\s*[-*•]?\s*tera\s+type\s*:", re.IGNORECASE | re.MULTILINE)
 
 
-def normalize_paste_syntax(raw_text: str) -> str:  # noqa: C901
+def normalize_paste_syntax(raw_text: str) -> str:
     """Syntax-normalize a single-Pokémon Showdown paste without repairing game-legal semantics.
 
     Respects `###` team-boundary stop markers (never promotes Pokémon from a newly started team)
@@ -1100,7 +1100,7 @@ def paired_permutation_test(
 
 
 # ---------------------------------------------------------------- scoring a raw vllm_inference output
-def score_raw_eval_payload(  # noqa: C901
+def score_raw_eval_payload(
     tasks_payload: dict[str, Any],
     raw_eval: dict[str, Any],
     validate_fn: Callable[[str, str], str | None],

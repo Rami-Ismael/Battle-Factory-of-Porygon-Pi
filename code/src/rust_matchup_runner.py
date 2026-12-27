@@ -528,7 +528,7 @@ class RustMatchupRunner:
             out[key] = d / Path(src).name; shutil.copy2(src, out[key])
         return out
 
-    def __call__(self, con, jobs, seed=None, policy_id=None, sink=None):  # noqa: C901
+    def __call__(self, con, jobs, seed=None, policy_id=None, sink=None):
         import matchup_db as M
         db_fmt = M.db_format(con)
         if db_fmt != self.format_id:

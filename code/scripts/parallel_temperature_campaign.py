@@ -45,7 +45,7 @@ def read_source(path):
         return data, os.fstat(stream.fileno()).st_mtime_ns
 
 
-def merge(base_manifest, sources):  # noqa: C901
+def merge(base_manifest, sources):
     """Reject treatment/input drift; copy observed records with exact provenance."""
     control = {k: v for k, v in base_manifest["config"].items() if k not in ("seeds", "ports")}
     out = dict(status="running", manifest=copy.deepcopy(base_manifest), runs={})
