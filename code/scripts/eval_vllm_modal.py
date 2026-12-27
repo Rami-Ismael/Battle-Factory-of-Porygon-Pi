@@ -27,7 +27,7 @@ HF_CACHE_VOLUME = "vgc-hf-cache"
 
 
 def _modal_app():
-    import modal
+    import modal  # ty: ignore[import-not-found]
 
     image = modal.Image.debian_slim(python_version="3.11").pip_install(*IMAGE_PACKAGES)
     if not os.environ.get("MODAL_IS_REMOTE"):

@@ -169,7 +169,9 @@ class ColmEval719Tests(unittest.TestCase):
         self.assertGreater(lo, 0.39)
         self.assertLess(hi, 0.61)
 
-        blo, bhi = bootstrap_ci([0.2, 0.4, 0.6, 0.8])
+        bci = bootstrap_ci([0.2, 0.4, 0.6, 0.8])
+        assert bci is not None
+        blo, bhi = bci
         self.assertLessEqual(blo, 0.5)
         self.assertGreaterEqual(bhi, 0.5)
 

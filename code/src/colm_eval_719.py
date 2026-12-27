@@ -19,7 +19,7 @@ import random
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -655,7 +655,7 @@ def load_clean_teams_from_matchup_db(
 
 def build_temporal_ladder_benchmark(
     *,
-    pools_by_tag: dict[str, Sequence[tuple[str, str]]],
+    pools_by_tag: Mapping[str, Sequence[tuple[str, str]]],
     excluded_hashes_by_tag: dict[str, set[str]] | None = None,
     primary_tasks_payload: dict[str, Any],
     validate_fn: Callable[[str, str], str | None] | None = None,
@@ -924,12 +924,13 @@ def judge_sample(
     fmt = str(task["format"])
     forbids_tera = fmt in NO_TERA_FORMATS
 
-    strict = judge_paste_completion(task, answer_text, validate_fn, dex_tables)
+    strict: dict[str, Any] = judge_paste_completion(task, answer_text, validate_fn, dex_tables)
     strict_has_forbidden_tera = forbids_tera and bool(_TERA_LINE_RE.search(strict["trimmed_completion"]))
     strict_legal = bool(strict["legal"]) and not strict_has_forbidden_tera
     if strict_has_forbidden_tera and "Tera Type forbidden in format" not in strict["showdown_errors"]:
         strict = {**strict, "legal": False, "showdown_errors": [*strict["showdown_errors"], "Tera Type forbidden in format"]}
 
+    normalized: dict[str, Any]
     if strict_legal:
         normalized = strict
         norm_legal = True
@@ -948,12 +949,13 @@ def judge_sample(
                 }
         norm_legal = strict_legal or bool(normalized["legal"])
 
-    best = strict if strict_legal else normalized
+    best: dict[str, Any] = strict if strict_legal else normalized
     ex_species_ids = {to_id(sp) for sp in (task.get("exemplar_species") or [])}
     gen_species = ""
     copied_species = False
-    if best["team_slots"] and len(best["team_slots"]) == 6:
-        gen_species = str(best["team_slots"][5]["species"])
+    team_slots = best.get("team_slots")
+    if isinstance(team_slots, list) and len(team_slots) == 6:
+        gen_species = str(team_slots[5]["species"])
         copied_species = to_id(gen_species) in ex_species_ids
 
     copied_block = bool(best["copied_exemplar_block"])
@@ -1271,11 +1273,11 @@ def battle_scored_payload(  # noqa: C901
             raise RuntimeError(f"Expected all {len(hids)} held-out IDs in DB, missing {sorted(set(hids) - found_ids)[:5]}")
         keys = frozenset(H.grid_key_text(p) for _, p in rows_h)
         orig_identities = H.identities
-        H.identities = lambda _keys=keys: _keys  # type: ignore[assignment]
+        setattr(H, "identities", lambda _keys=keys: _keys)
         try:
             yield
         finally:
-            H.identities = orig_identities
+            setattr(H, "identities", orig_identities)
 
     rows = scored["rows"]
     data_home = Path(regf_db).parent
