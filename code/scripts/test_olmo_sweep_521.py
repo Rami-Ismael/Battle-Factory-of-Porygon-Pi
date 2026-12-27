@@ -44,6 +44,8 @@ from olmo_sweep_521_benchmark import (
     summarize_probe_1b,
     summarize_probe_1c,
     summarize_probe_2a,
+    audit_probe_1b_historical_facts,
+    audit_probe_1b_think_stripped,
     wilson_ci,
 )
 
@@ -497,6 +499,78 @@ class TestColabDownloads(unittest.TestCase):
             )
         launched_src = vm.exec_python.call_args.args[0]
         self.assertIn("'--max-num-batched-tokens', '16384'", launched_src)
+
+    def test_probe_1b_historical_fact_audit_flags_removed_gen18_answers(self) -> None:
+        rows = [
+            {"item_id": "a", "species": "Gengar", "relation": "species_to_ability", "greedy_pred": "Levitate", "em_valid": False},
+            {"item_id": "b", "species": "Clefable", "relation": "species_to_type", "greedy_pred": "Normal", "em_valid": False},
+            {"item_id": "c", "species": "Gengar", "relation": "species_to_ability", "greedy_pred": "Cursed Body", "em_valid": True},
+            {"item_id": "d", "species": "Abomasnow", "relation": "species_to_ability", "greedy_pred": "Snow Warning", "em_valid": True},
+        ]
+        audit = audit_probe_1b_historical_facts(rows)
+        self.assertEqual(audit["n_eligible_items"], 3)
+        self.assertEqual(audit["n_historical_em_hits"], 2)
+        self.assertAlmostEqual(audit["em_valid_including_historical"], 1.0)
+        self.assertAlmostEqual(audit["delta_em_valid"], 0.5)
+        self.assertEqual([h["species"] for h in audit["hits"]], ["Gengar", "Clefable"])
+
+    def test_probe_1b_think_stripped_audit_strips_closed_think_only(self) -> None:
+        rows = [
+            {"item_id": "a", "generation": 9, "em_valid": False},
+            {"item_id": "b", "generation": 9, "em_valid": False},
+            {"item_id": "c", "generation": 4, "em_valid": True},
+        ]
+        raw_texts = [
+            "\n\n<think>\n\n</think>\n\nVital Spirit",
+            "\n\n<think>\nThinking Process: ...",
+            "Snow Warning",
+        ]
+        valid = {"a": ["Vital Spirit"], "b": ["Fighting"], "c": ["Snow Warning"]}
+        audit = audit_probe_1b_think_stripped(rows, raw_texts, valid)
+        self.assertEqual(audit["n_any_think"], 2)
+        self.assertEqual(audit["n_closed_think"], 1)
+        self.assertEqual(audit["n_unclosed_think"], 1)
+        self.assertAlmostEqual(audit["em_valid_think_stripped"], 2 / 3)
+        self.assertAlmostEqual(audit["gen9_em_think_stripped"], 0.5)
+
+    def test_eval_cli_rejects_no_eos_prefix_without_probe_1b_only_and_records_meta(self) -> None:
+        import eval_olmo_checkpoint_521 as eval521
+
+        with self.assertRaises(SystemExit):
+            eval521.main(
+                [
+                    "--benchmark", "b.json", "--hf-repo", "Qwen/Qwen3.5-9B",
+                    "--revision", "main", "--model-id", "qwen35_9b",
+                    "--out-json", "out.json", "--no-eos-prefix",
+                ]
+            )
+        fake_engine: Any = SimpleNamespace(
+            settings=SimpleNamespace(
+                model="Qwen/Qwen3.5-9B", revision="main", max_model_len=4096,
+                max_num_batched_tokens=4096, text_only=True, quantization="auto", dtype="bfloat16",
+            ),
+            version="0.35.0",
+            config=SimpleNamespace(
+                hf_config=SimpleNamespace(
+                    architectures=["Qwen3_5ForConditionalGeneration"],
+                    text_config=SimpleNamespace(vocab_size=248320, max_position_embeddings=262144),
+                )
+            ),
+            tokenizer=SimpleNamespace(eos_token_id=248044, pad_token_id=248044),
+            memory=SimpleNamespace(gpu_name="A100"),
+        )
+        meta = eval521._model_meta(fake_engine, prepend_eos=False, eval_mode="probe_1b_only")
+        self.assertEqual(meta["vocab_size"], 248320)
+        self.assertTrue(meta["text_only"])
+        self.assertFalse(meta["prepend_eos"])
+        self.assertEqual(meta["eval_mode"], "probe_1b_only")
+
+    def test_modal_output_subdir_and_key_sanitization(self) -> None:
+        import olmo_sweep_521_modal as mod521
+
+        self.assertEqual(mod521._output_subdir(smoke=False, probe_1b_only=True), "probe1b")
+        self.assertEqual(mod521._output_subdir(smoke=False, probe_1b_only=False), "checkpoints")
+        self.assertEqual(mod521._safe_checkpoint_key("qwen35_9b", "refs/pr/42"), "qwen35_9b__refs_pr_42")
 
 
 if __name__ == "__main__":
