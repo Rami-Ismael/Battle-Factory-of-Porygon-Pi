@@ -34,6 +34,7 @@ from olmo_sweep_521_benchmark import (
     REGF_FORMAT,
     REGMB_FORMAT,
     SWEEP_SEED,
+    audit_probe_1b_think_stripped,
     build_benchmark_payload,
     judge_paste_completion,
     load_dex_tables,
@@ -176,17 +177,21 @@ def _evaluate_predictions_p1_to_p4(scored_ckpts: list[dict[str, Any]]) -> dict[s
     p2: dict[str, Any] = {}
     if "olmo2_7b" in finals and "olmo3_7b" in finals:
         o2, o3 = finals["olmo2_7b"], finals["olmo3_7b"]
-        p2 = {
-            "olmo2_7b_regf_bpb": o2["probe_1a"]["regf_ev"]["bpb"],
-            "olmo3_7b_regf_bpb": o3["probe_1a"]["regf_ev"]["bpb"],
-            "bpb_delta_o3_minus_o2": o3["probe_1a"]["regf_ev"]["bpb"] - o2["probe_1a"]["regf_ev"]["bpb"],
-            "olmo2_7b_gen9_mc": o2["probe_1b"]["gen9"]["mc_acc"],
-            "olmo3_7b_gen9_mc": o3["probe_1b"]["gen9"]["mc_acc"],
-            "olmo2_7b_gen18_mc": o2["probe_1b"]["gen1_to_8"]["mc_acc"],
-            "olmo3_7b_gen18_mc": o3["probe_1b"]["gen1_to_8"]["mc_acc"],
-            "olmo2_7b_regf_legal": o2["probe_2a"][REGF_FORMAT]["legal_rate"],
-            "olmo3_7b_regf_legal": o3["probe_2a"][REGF_FORMAT]["legal_rate"],
-        }
+        has_1a = "regf_ev" in (o2.get("probe_1a") or {}) and "regf_ev" in (o3.get("probe_1a") or {})
+        has_1b = bool(o2.get("probe_1b")) and bool(o3.get("probe_1b"))
+        has_2a = REGF_FORMAT in (o2.get("probe_2a") or {}) and REGF_FORMAT in (o3.get("probe_2a") or {})
+        if has_1a:
+            p2["olmo2_7b_regf_bpb"] = o2["probe_1a"]["regf_ev"]["bpb"]
+            p2["olmo3_7b_regf_bpb"] = o3["probe_1a"]["regf_ev"]["bpb"]
+            p2["bpb_delta_o3_minus_o2"] = o3["probe_1a"]["regf_ev"]["bpb"] - o2["probe_1a"]["regf_ev"]["bpb"]
+        if has_1b:
+            p2["olmo2_7b_gen9_mc"] = o2["probe_1b"]["gen9"]["mc_acc"]
+            p2["olmo3_7b_gen9_mc"] = o3["probe_1b"]["gen9"]["mc_acc"]
+            p2["olmo2_7b_gen18_mc"] = o2["probe_1b"]["gen1_to_8"]["mc_acc"]
+            p2["olmo3_7b_gen18_mc"] = o3["probe_1b"]["gen1_to_8"]["mc_acc"]
+        if has_2a:
+            p2["olmo2_7b_regf_legal"] = o2["probe_2a"][REGF_FORMAT]["legal_rate"]
+            p2["olmo3_7b_regf_legal"] = o3["probe_2a"][REGF_FORMAT]["legal_rate"]
 
     # P3: Post-cutoff control (high Stat Points >66 / >32 violations on Reg M-B)
     p3 = {
@@ -329,6 +334,61 @@ def score_all_checkpoints(
     return full_results
 
 
+def score_probe_1b_standalone(
+    *,
+    bench_path: Path,
+    raw_files: Sequence[Path],
+    out_json: Path,
+) -> dict[str, Any]:
+    """Score standalone Probe 1B `raw_eval.json` files (including external non-OLMo checkpoints)."""
+    bench = json.loads(bench_path.read_text())
+    expected_sha = bench.get("sha256")
+    k1b_meta = {it["item_id"]: it for it in bench["probe_1b_kandpal"]}
+    valid_by_id = {it["item_id"]: it["valid_answers"] for it in bench["probe_1b_kandpal"]}
+    results: dict[str, Any] = {}
+    for rf in sorted(raw_files):
+        raw = json.loads(rf.read_text())
+        if raw.get("smoke"):
+            continue
+        if expected_sha and raw.get("benchmark_sha256") and raw["benchmark_sha256"] != expected_sha:
+            raise ValueError(
+                f"Benchmark SHA mismatch in {rf}: {raw['benchmark_sha256']} != {expected_sha}"
+            )
+        ckey = str(raw["checkpoint_key"])
+        enriched = [
+            {
+                **row,
+                "kandpal_bin": k1b_meta[row["item_id"]]["kandpal_bin"],
+                "olmo2_cooccurrence": k1b_meta[row["item_id"]]["olmo2_cooccurrence"],
+                "olmo2_species_count": k1b_meta[row["item_id"]]["olmo2_species_count"],
+                "olmo3p5_cooccurrence": k1b_meta[row["item_id"]]["olmo3p5_cooccurrence"],
+            }
+            if row["item_id"] in k1b_meta
+            else row
+            for row in raw["probe_1b"]
+        ]
+        summary = summarize_probe_1b(enriched)
+        outputs_jsonl = rf.with_suffix(".outputs.jsonl")
+        if outputs_jsonl.exists():
+            raw_texts = [
+                json.loads(ln)["samples"][0]["text"]
+                for ln in outputs_jsonl.read_text(encoding="utf-8").splitlines()
+                if ln.strip()
+            ]
+            think_audit = audit_probe_1b_think_stripped(enriched, raw_texts, valid_by_id)
+            if think_audit:
+                summary["think_stripped_audit"] = think_audit
+        results[ckey] = {
+            "hf_repo": raw.get("hf_repo"),
+            "revision": raw.get("revision"),
+            "model_meta": raw.get("model_meta", {}),
+            **summary,
+        }
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    out_json.write_text(json.dumps(results, indent=2))
+    return results
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Build #521 benchmark or score completed raw checkpoint results.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -347,7 +407,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     s.add_argument("--benchmark", type=Path, default=None)
     s.add_argument("--artifact-summary", type=Path, default=DEFAULT_ARTIFACT_SUMMARY)
 
+    p1b = sub.add_parser("score-probe1b", help="Score standalone Probe 1B raw_eval.json files (e.g., Qwen3.5).")
+    p1b.add_argument("--benchmark", type=Path, required=True)
+    p1b.add_argument("--checkpoints-dir", type=Path, required=True)
+    p1b.add_argument("--out-json", type=Path, required=True)
+
     args = ap.parse_args(argv)
+    if args.cmd == "score-probe1b":
+        raw_files = sorted(args.checkpoints_dir.glob("*/raw_eval.json"))
+        res = score_probe_1b_standalone(
+            bench_path=args.benchmark, raw_files=raw_files, out_json=args.out_json
+        )
+        print(f"Scored {len(res)} standalone Probe 1B checkpoints -> {args.out_json}", flush=True)
+        return 0
     if args.cmd == "build-benchmark":
         args.out_dir.mkdir(parents=True, exist_ok=True)
         bench = build_benchmark_payload(

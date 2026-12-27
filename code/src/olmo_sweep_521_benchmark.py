@@ -16,7 +16,7 @@ import json
 import math
 import random
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -171,6 +171,25 @@ HE_TF_TEMPLATES: dict[str, tuple[str, str]] = {
 }
 
 SPOTLIGHT_GEN9: tuple[str, ...] = ("Flutter Mane", "Gholdengo", "Ogerpon", "Archaludon", "Iron Hands")
+
+# Removed or replaced Gen 1-8 abilities and types across the 300 Probe 1B species,
+# extracted from Showdown `Dex.forGen(1..8)` vs `Dex.forGen(9)`. Used only for the
+# secondary historical-fact audit; frozen primary Probe 1B scores stay unchanged.
+HISTORICAL_PROBE_1B_REMOVED_FACTS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("Basculegion", "species_to_ability"): ("Rattled",),
+    ("Chandelure", "species_to_ability"): ("Shadow Tag",),
+    ("Empoleon", "species_to_ability"): ("Defiant",),
+    ("Enamorus", "species_to_ability"): ("Healer",),
+    ("Entei", "species_to_ability"): ("Flash Fire",),
+    ("Gengar", "species_to_ability"): ("Levitate",),
+    ("Kleavor", "species_to_ability"): ("Steadfast",),
+    ("Scolipede", "species_to_ability"): ("Quick Feet",),
+    ("Shiftry", "species_to_ability"): ("Early Bird",),
+    ("Suicune", "species_to_ability"): ("Water Absorb",),
+    ("Zapdos", "species_to_ability"): ("Lightning Rod",),
+    ("Clefable", "species_to_type"): ("Normal",),
+    ("Clefairy", "species_to_type"): ("Normal",),
+}
 
 
 to_id = team_codec.to_id
@@ -1021,6 +1040,102 @@ def _clustered_logistic_ci(
     return [float(v) for v in np.percentile(slopes, [2.5, 97.5])]
 
 
+def strip_think_first_line(text: str) -> str:
+    """Strip a closed `<think>...</think>` block and return the first non-empty answer line."""
+    if "</think>" in text:
+        text = text.split("</think>", 1)[1]
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s:
+            return s
+    return ""
+
+
+def audit_probe_1b_think_stripped(
+    item_rows: Sequence[dict[str, Any]],
+    raw_outputs: Sequence[str],
+    valid_answers_by_id: Mapping[str, Sequence[str]],
+) -> dict[str, Any]:
+    """Compute pure `<think>...</think>`-stripped exact match without extra format relaxations."""
+    n = len(item_rows)
+    if n == 0 or len(raw_outputs) != n:
+        return {}
+    n_any_think = 0
+    n_closed_think = 0
+    n_unclosed_think = 0
+    n_em = 0
+    n_g18 = 0
+    n_g18_em = 0
+    n_g9 = 0
+    n_g9_em = 0
+    for r, txt in zip(item_rows, raw_outputs, strict=True):
+        has_think = "<think>" in txt
+        has_close = "</think>" in txt
+        if has_think:
+            n_any_think += 1
+            if has_close:
+                n_closed_think += 1
+            else:
+                n_unclosed_think += 1
+        pred = strip_think_first_line(txt)
+        valid_ids = {to_id(v) for v in valid_answers_by_id.get(str(r["item_id"]), ())}
+        ok = bool(r.get("em_valid")) or (bool(pred) and to_id(pred) in valid_ids)
+        if ok:
+            n_em += 1
+        gen = int(r.get("generation", 0))
+        if 1 <= gen <= 8:
+            n_g18 += 1
+            if ok:
+                n_g18_em += 1
+        elif gen == 9:
+            n_g9 += 1
+            if ok:
+                n_g9_em += 1
+    return {
+        "n_any_think": n_any_think,
+        "n_closed_think": n_closed_think,
+        "n_unclosed_think": n_unclosed_think,
+        "em_valid_think_stripped": n_em / n,
+        "gen1_to_8_em_think_stripped": n_g18_em / n_g18 if n_g18 else 0.0,
+        "gen9_em_think_stripped": n_g9_em / n_g9 if n_g9 else 0.0,
+    }
+
+
+def audit_probe_1b_historical_facts(item_rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Secondary audit counting free-recall hits on removed Gen 1-8 abilities/types."""
+    n = len(item_rows)
+    n_eligible = 0
+    n_frozen_em = 0
+    hits: list[dict[str, Any]] = []
+    for r in item_rows:
+        em_ok = bool(r.get("em_valid"))
+        if em_ok:
+            n_frozen_em += 1
+        hist = HISTORICAL_PROBE_1B_REMOVED_FACTS.get((str(r.get("species", "")), str(r.get("relation", ""))))
+        if not hist:
+            continue
+        n_eligible += 1
+        pred_id = to_id(r.get("greedy_pred"))
+        if not em_ok and pred_id and pred_id in {to_id(h) for h in hist}:
+            hits.append(
+                {
+                    "item_id": r.get("item_id"),
+                    "species": r.get("species"),
+                    "relation": r.get("relation"),
+                    "greedy_pred": r.get("greedy_pred"),
+                    "historical_answers": list(hist),
+                }
+            )
+    n_hits = len(hits)
+    return {
+        "n_eligible_items": n_eligible,
+        "n_historical_em_hits": n_hits,
+        "em_valid_including_historical": (n_frozen_em + n_hits) / n if n else 0.0,
+        "delta_em_valid": n_hits / n if n else 0.0,
+        "hits": hits,
+    }
+
+
 def summarize_probe_1b(
     item_rows: Sequence[dict[str, Any]],
     *,
@@ -1122,6 +1237,7 @@ def summarize_probe_1b(
             "pmi_mc_acc": float(np.mean([r["pmi_mc_correct"] for r in gen9])) if gen9 else 0.0,
         },
         "spotlight_gen9": spotlight,
+        "historical_fact_audit": audit_probe_1b_historical_facts(item_rows),
     }
 
 

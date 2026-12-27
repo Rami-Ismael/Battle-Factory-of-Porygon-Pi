@@ -178,6 +178,15 @@ MODEL_READER_NAMES: dict[str, str] = {
     "olmo3_7b_instruct_temporal_2shot": "OLMo 3 7B Instruct (temporal 2-shot chat, T=0.6)",
     "olmo3_7b_base_temporal_0shot_hdr": "OLMo 3 7B Base (temporal 0-shot format header, T=0.6)",
     "olmo3_7b_instruct_temporal_0shot_hdr": "OLMo 3 7B Instruct (temporal 0-shot format header, T=0.6)",
+    "qwen35_9b_base": "Qwen3.5 9B Base (2-shot raw, T=0.6)",
+    "qwen35_9b_nonthink_general": "Qwen3.5 9B non-thinking general (T=0.7, top_p=0.8)",
+    "qwen35_9b_nonthink_pass16": "Qwen3.5 9B non-thinking pass@16 (T=0.8, top_p=0.95)",
+    "qwen35_9b_think_precise": "Qwen3.5 9B thinking precise (32k budget, T=0.6)",
+    "qwen35_9b_think_general": "Qwen3.5 9B thinking general (32k budget, T=1.0, pp=1.5)",
+    "qwen35_27b_nonthink_general": "Qwen3.5 27B FP8 non-thinking general (T=0.7, top_p=0.8)",
+    "qwen35_27b_nonthink_pass16": "Qwen3.5 27B FP8 non-thinking pass@16 (T=0.8, top_p=0.95)",
+    "qwen35_27b_think_precise": "Qwen3.5 27B FP8 thinking precise (32k budget, T=0.6)",
+    "qwen35_27b_think_general": "Qwen3.5 27B FP8 thinking general (32k budget, T=1.0, pp=1.5)",
 }
 
 NO_TERA_FORMATS: frozenset[str] = frozenset({REGMB_FORMAT, "gen8vgc2022"})

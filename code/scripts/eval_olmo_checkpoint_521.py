@@ -39,7 +39,13 @@ CONTEXT_TOKENS = 4096
 
 
 def _load_engine(
-    hf_repo: str, revision: str, save_to: Path, *, max_num_batched_tokens: int = 4096
+    hf_repo: str,
+    revision: str,
+    save_to: Path,
+    *,
+    max_num_batched_tokens: int = 4096,
+    text_only: bool = False,
+    quantization: str = "auto",
 ) -> VllmEngine:
     return VllmEngine(
         EngineSettings(
@@ -47,23 +53,34 @@ def _load_engine(
             revision=revision,
             max_model_len=CONTEXT_TOKENS,
             max_num_batched_tokens=max_num_batched_tokens,
+            text_only=text_only,
+            quantization=quantization,
         ),
         save_to=save_to,
     )
 
 
-def _model_meta(engine: VllmEngine) -> dict[str, Any]:
+def _model_meta(
+    engine: VllmEngine, *, prepend_eos: bool = True, eval_mode: str = "full"
+) -> dict[str, Any]:
     config, tokenizer = engine.config.hf_config, engine.tokenizer
+    text_cfg = getattr(config, "text_config", config)
     return {
         "hf_repo": engine.settings.model,
         "revision": engine.settings.revision,
         "engine": "vllm",
         "vllm_version": engine.version,
         "architecture": config.architectures[0],
-        "vocab_size": int(config.vocab_size),
-        "max_position_embeddings": int(config.max_position_embeddings),
+        "vocab_size": int(getattr(text_cfg, "vocab_size", getattr(config, "vocab_size", 0))),
+        "max_position_embeddings": int(
+            getattr(text_cfg, "max_position_embeddings", getattr(config, "max_position_embeddings", 0))
+        ),
         "max_model_len": engine.settings.max_model_len,
         "max_num_batched_tokens": engine.settings.max_num_batched_tokens,
+        "text_only": bool(engine.settings.text_only),
+        "quantization": engine.settings.quantization,
+        "prepend_eos": bool(prepend_eos),
+        "eval_mode": eval_mode,
         "eos_token_id": tokenizer.eos_token_id,
         "pad_token_id": tokenizer.pad_token_id,
         "dtype": engine.settings.dtype,
@@ -71,9 +88,12 @@ def _model_meta(engine: VllmEngine) -> dict[str, Any]:
     }
 
 
-def _document(engine: VllmEngine, text: str) -> list[int]:
+def _document(engine: VllmEngine, text: str, *, prepend_eos: bool = True) -> list[int]:
     """Token ids of a new document: OLMo separates documents with its end-of-text token."""
-    return [engine.tokenizer.eos_token_id, *engine.encode(text)]
+    ids = engine.encode(text)
+    if prepend_eos and engine.tokenizer.eos_token_id is not None:
+        return [engine.tokenizer.eos_token_id, *ids]
+    return ids
 
 
 def run_probe_1a(
@@ -93,15 +113,21 @@ def run_probe_1a(
     return out
 
 
-def _score_continuations(engine: VllmEngine, pairs: Sequence[tuple[str, str]]) -> list[tuple[float, int]]:
+def _score_continuations(
+    engine: VllmEngine, pairs: Sequence[tuple[str, str]], *, prepend_eos: bool = True
+) -> list[tuple[float, int]]:
     """Return `(sum_logprob, n_cont_tokens)` for each `(prompt, continuation)` pair."""
-    return engine.score_continuations([(_document(engine, p), engine.encode(c)) for p, c in pairs])
+    return engine.score_continuations(
+        [(_document(engine, p, prepend_eos=prepend_eos), engine.encode(c)) for p, c in pairs]
+    )
 
 
-def _greedy_generate(engine: VllmEngine, prompts: Sequence[str], max_new_tokens: int) -> list[tuple[str, bool]]:
+def _greedy_generate(
+    engine: VllmEngine, prompts: Sequence[str], max_new_tokens: int, *, prepend_eos: bool = True
+) -> list[tuple[str, bool]]:
     """Greedy generation returning `(decoded_text, hit_eos)`."""
     sampling = Sampling(max_new_tokens=max_new_tokens, skip_special_tokens=True)
-    rows = engine.generate([_document(engine, p) for p in prompts], sampling)
+    rows = engine.generate([_document(engine, p, prepend_eos=prepend_eos) for p in prompts], sampling)
     return [(row[0].text, row[0].hit_eos) for row in rows]
 
 
@@ -110,11 +136,15 @@ def _first_line(text: str) -> str:
 
 
 def run_probe_1b(
-    engine: VllmEngine, items: Sequence[dict[str, Any]], limit: int | None = None
+    engine: VllmEngine,
+    items: Sequence[dict[str, Any]],
+    limit: int | None = None,
+    *,
+    prepend_eos: bool = True,
 ) -> list[dict[str, Any]]:
     """Run Probe 1B Kandpal 4-shot greedy EM + length-normalized MC & PMI candidate scoring."""
     subset = list(items[:limit])
-    gens = _greedy_generate(engine, [it["prompt"] for it in subset], max_new_tokens=12)
+    gens = _greedy_generate(engine, [it["prompt"] for it in subset], max_new_tokens=12, prepend_eos=prepend_eos)
 
     # Deduplicate (null_prompt, choice) scoring across all items
     null_pairs_set: list[tuple[str, str]] = []
@@ -131,8 +161,8 @@ def run_probe_1b(
                 null_pairs_set.append(nk)
         spans.append((s0, len(cand_pairs)))
 
-    cand_lps = _score_continuations(engine, cand_pairs)
-    null_lps = _score_continuations(engine, null_pairs_set)
+    cand_lps = _score_continuations(engine, cand_pairs, prepend_eos=prepend_eos)
+    null_lps = _score_continuations(engine, null_pairs_set, prepend_eos=prepend_eos)
 
     rows: list[dict[str, Any]] = []
     for it, (raw_gen, hit_eos), (s0, s1) in zip(subset, gens, spans, strict=True):
@@ -305,31 +335,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=4096,
         help="Max tokens per vLLM scheduler step.",
     )
+    ap.add_argument("--probe-1b-only", action="store_true", help="Run only Probe 1B (skip 1A, 1C, and 2A).")
+    ap.add_argument("--text-only", action="store_true", help="Enable text-only mode (skip vision tower on VLMs).")
+    ap.add_argument("--quantization", default="auto", help="vLLM quantization mode (default: auto).")
+    ap.add_argument("--no-eos-prefix", action="store_true", help="Do not prepend eos_token_id to prompts.")
     ap.add_argument("--smoke", action="store_true", help="Run 3 items per probe and print eye-read decodes.")
     ap.add_argument("--cleanup-cache", action="store_true", help="Delete HF_HOME after evaluation.")
     args = ap.parse_args(argv)
+    if args.no_eos_prefix and not args.probe_1b_only:
+        ap.error("--no-eos-prefix is only supported with --probe-1b-only (Probe 1A requires a nonempty prefix).")
 
     t0 = time.perf_counter()
     bench = json.loads(args.benchmark.read_text())
     print(f"[eval] Loading {args.hf_repo}@{args.revision}...", flush=True)
     limit = 3 if args.smoke else None
+    prepend_eos = not args.no_eos_prefix
+    eval_mode = "probe_1b_only" if args.probe_1b_only else "full"
     with _load_engine(
         args.hf_repo,
         args.revision,
         outputs_path(args.out_json),
         max_num_batched_tokens=args.max_num_batched_tokens,
+        text_only=args.text_only,
+        quantization=args.quantization,
     ) as engine:
-        meta = _model_meta(engine)
+        meta = _model_meta(engine, prepend_eos=prepend_eos, eval_mode=eval_mode)
         t_load = time.perf_counter() - t0
         print(f"[eval] Loaded {meta['architecture']} in {t_load:.1f}s (device={meta['device']})", flush=True)
         t1 = time.perf_counter()
-        res_1a = run_probe_1a(engine, bench["probe_1a_ppl"], limit)
+        res_1a = {} if args.probe_1b_only else run_probe_1a(engine, bench["probe_1a_ppl"], limit)
         t2 = time.perf_counter()
-        res_1b = run_probe_1b(engine, bench["probe_1b_kandpal"], limit)
+        res_1b = run_probe_1b(engine, bench["probe_1b_kandpal"], limit, prepend_eos=prepend_eos)
         t3 = time.perf_counter()
-        res_1c = run_probe_1c(engine, bench["probe_1c_he"], limit)
+        res_1c = [] if args.probe_1b_only else run_probe_1c(engine, bench["probe_1c_he"], limit)
         t4 = time.perf_counter()
-        res_2a = run_probe_2a(engine, bench["probe_2a_completion"], limit)
+        res_2a = [] if args.probe_1b_only else run_probe_2a(engine, bench["probe_2a_completion"], limit)
         t5 = time.perf_counter()
         hardware, throughput = engine.hardware(), engine.throughput()
         prefix_cache = engine.prefix_cache()
