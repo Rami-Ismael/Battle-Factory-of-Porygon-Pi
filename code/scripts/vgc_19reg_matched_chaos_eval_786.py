@@ -681,8 +681,36 @@ def _compute_held_out_stats(
     return top1, top5, ranks, logps
 
 
+def disagreement_pair_accuracy(
+    model_logp: np.ndarray,
+    u0: np.ndarray,
+    u1760: np.ndarray,
+    min_usage: float = 0.0,
+) -> tuple[float, int]:
+    """Fraction of discordant (0 vs. 1760) species pairs where the model agrees with 1760.
+
+    A pair (A, B) is discordant when top ladder ranks A > B while casual ladder ranks B > A.
+    Returns (accuracy_in_0_1, n_discordant_pairs); <0.5 sides with casual 0, >0.5 sides with 1760.
+    """
+    mask = np.isfinite(model_logp) & (u0 > 0.0) & (u1760 > 0.0)
+    if min_usage > 0.0:
+        mask = mask & ((u0 >= min_usage) | (u1760 >= min_usage))
+    if int(mask.sum()) < 2:
+        return float("nan"), 0
+    mv = model_logp[mask]
+    a0 = u0[mask]
+    a1 = u1760[mask]
+    disc = (a1[:, None] > a1[None, :]) & (a0[:, None] < a0[None, :])
+    n_pairs = int(disc.sum())
+    if n_pairs == 0:
+        return float("nan"), 0
+    dm = mv[:, None] - mv[None, :]
+    return float(np.mean(dm[disc] > 0.0)), n_pairs
+
+
 def _compute_regulation_correlations(mean_lp: np.ndarray, u0: np.ndarray, u1760: np.ndarray) -> dict[str, Any]:
-    """Compute Spearman rho across all candidates (primary), positive usage (>0), and shared species.
+    """Compute Spearman rho across all candidates (primary), positive usage (>0), shared species,
+    partial Spearman rho(0|1760) vs rho(1760|0), and disagreement-pair accuracy.
 
     Gap sign is standardized as `0 - 1760` (positive = closer to casual ladder than top ladder).
     """
@@ -697,6 +725,10 @@ def _compute_regulation_correlations(mean_lp: np.ndarray, u0: np.ndarray, u1760:
     pos_1760 = spearman_rho(mean_lp[m1760], u1760[m1760])
     sh_0 = spearman_rho(mean_lp[msh], u0[msh])
     sh_1760 = spearman_rho(mean_lp[msh], u1760[msh])
+    partial_0_given_1760 = partial_spearman_rho(mean_lp[msh], u0[msh], [u1760[msh]])
+    partial_1760_given_0 = partial_spearman_rho(mean_lp[msh], u1760[msh], [u0[msh]])
+    disc_1pct, n_disc_1pct = disagreement_pair_accuracy(mean_lp, u0, u1760, min_usage=0.01)
+    disc_all, n_disc_all = disagreement_pair_accuracy(mean_lp, u0, u1760, min_usage=0.0)
 
     return {
         "n_candidates": int(fin.sum()),
@@ -712,6 +744,12 @@ def _compute_regulation_correlations(mean_lp: np.ndarray, u0: np.ndarray, u1760:
         "shared_spearman_0": sh_0,
         "shared_spearman_1760": sh_1760,
         "shared_gap_0_minus_1760": sh_0 - sh_1760,
+        "partial_spearman_0_given_1760": partial_0_given_1760,
+        "partial_spearman_1760_given_0": partial_1760_given_0,
+        "disagreement_pair_acc_1760_ge_1pct": disc_1pct,
+        "n_disagreement_pairs_ge_1pct": n_disc_1pct,
+        "disagreement_pair_acc_1760_all_shared": disc_all,
+        "n_disagreement_pairs_all_shared": n_disc_all,
     }
 
 
@@ -819,6 +857,10 @@ def _evaluate_one_model_report(
         "shared_mean_spearman_1760": _finite_mean(sh_1760),
         "shared_mean_gap_0_minus_1760": _finite_mean([a - b for a, b in zip(sh_0, sh_1760, strict=True)]),
         "shared_n_regs_0_gt_1760": sum(math.isfinite(a) and math.isfinite(b) and a > b for a, b in zip(sh_0, sh_1760, strict=True)),
+        "mean_partial_spearman_0_given_1760": _finite_mean([by_regulation[s]["partial_spearman_0_given_1760"] for s in active_slugs]),
+        "mean_partial_spearman_1760_given_0": _finite_mean([by_regulation[s]["partial_spearman_1760_given_0"] for s in active_slugs]),
+        "mean_disagreement_pair_acc_1760_ge_1pct": _finite_mean([by_regulation[s]["disagreement_pair_acc_1760_ge_1pct"] for s in active_slugs]),
+        "mean_disagreement_pair_acc_1760_all_shared": _finite_mean([by_regulation[s]["disagreement_pair_acc_1760_all_shared"] for s in active_slugs]),
         "mean_in_regulation_prob_mass": _finite_mean([by_regulation[s]["in_regulation_prob_mass"] for s in active_slugs]),
         "held_out_top1": total_top1 / len(all_ranks) if all_ranks else None,
         "held_out_top5": total_top5 / len(all_ranks) if all_ranks else None,
@@ -1194,6 +1236,10 @@ def metrics(args: argparse.Namespace) -> None:
                 "shared_species_rho_0": _finite_mean([c["shared_spearman_0"] for c in per_reg_corrs]),
                 "shared_species_rho_1760": _finite_mean([c["shared_spearman_1760"] for c in per_reg_corrs]),
                 "shared_species_gap_0_minus_1760": _finite_mean([c["shared_gap_0_minus_1760"] for c in per_reg_corrs]),
+                "partial_spearman_0_given_1760": _finite_mean([c["partial_spearman_0_given_1760"] for c in per_reg_corrs]),
+                "partial_spearman_1760_given_0": _finite_mean([c["partial_spearman_1760_given_0"] for c in per_reg_corrs]),
+                "disagreement_pair_acc_1760_ge_1pct": _finite_mean([c["disagreement_pair_acc_1760_ge_1pct"] for c in per_reg_corrs]),
+                "disagreement_pair_acc_1760_all_shared": _finite_mean([c["disagreement_pair_acc_1760_all_shared"] for c in per_reg_corrs]),
             },
             "diversity": div,
         }
