@@ -1,0 +1,1593 @@
+{
+  "schema_version": "colm_eval_719_summary_v2",
+  "generated_at": "2026-12-27T02:56:52.252729+00:00",
+  "benchmark_sha256": "c938607e74f43f1f6128b856f455bca784a0e7f470017ce0ef829e06f640cfdc",
+  "runs": {
+    "olmo3_7b_base_0shot": {
+      "run_id": "olmo3_7b_base_0shot",
+      "reader_name": "OLMo 3 7B Base (0-shot raw, T=0.6)",
+      "benchmark_sha256": "63563b453ed7b749c1d37d49653c2c91135e4314ec525644e6182f12d94cf962",
+      "hf_repo": "allenai/Olmo-3-1025-7B",
+      "sampling": {
+        "n_samples": 1,
+        "max_new_tokens": 256,
+        "think_budget": 32768,
+        "answer_tokens": 512,
+        "loop_repeats": 8,
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "top_k": -1,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repetition_penalty": 1.0,
+        "seed": 521,
+        "skip_special_tokens": false,
+        "eos_token_ids": [
+          100257
+        ]
+      },
+      "thinking": null,
+      "battle_meta": {
+        "gen9championsvgc2026regmb": {
+          "n_unique_teams": 4,
+          "policy_id": 16,
+          "opponent_set": "top50",
+          "per_cell": 1,
+          "engine_bin": "/Users/ramiismael/vgc-data/olmo3_chat_eval_716/evidence_think32k_p15/gen9championsvgc2026regmb/20261214-231455-15347-3d0d43/inputs/poke-engine-doubles",
+          "seconds": 0.1
+        },
+        "gen9vgc2024regf": {
+          "n_unique_teams": 3,
+          "policy_id": 8,
+          "opponent_set": "meta50_sample",
+          "per_cell": 1,
+          "engine_bin": "/Users/ramiismael/vgc-data/regf_review_fixes_replay_2026_12_19/engine",
+          "seconds": 0.09
+        },
+        "gen9vgc2023regd": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2024regh": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2025regi": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        }
+      },
+      "arms": {
+        "regf_5v1_0shot": {
+          "arm": "regf_5v1_0shot",
+          "reader_name": "Regulation F (2024), 0-shot (generic header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 3,
+              "mean_wr": 0.5133,
+              "median_wr": 0.54,
+              "ci95_bootstrap": [
+                0.42,
+                0.58
+              ],
+              "ge50_count": 2
+            },
+            "sample0_novel_legal": {
+              "n_battled": 3,
+              "mean_wr": 0.5133,
+              "median_wr": 0.54,
+              "ci95_bootstrap": [
+                0.42,
+                0.58
+              ],
+              "ge50_count": 2
+            },
+            "best_of_k_legal": {
+              "n_battled": 3,
+              "mean_wr": 0.5133,
+              "median_wr": 0.54,
+              "ci95_bootstrap": [
+                0.42,
+                0.58
+              ],
+              "ge50_count": 2
+            }
+          }
+        },
+        "regmb_5v1_0shot": {
+          "arm": "regmb_5v1_0shot",
+          "reader_name": "Regulation M-B (2026), 0-shot (generic header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 4,
+            "total": 100,
+            "rate": 0.04,
+            "ci95_wilson": [
+              0.0157,
+              0.0984
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 4,
+            "total": 100,
+            "rate": 0.04,
+            "ci95_wilson": [
+              0.0157,
+              0.0984
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 4,
+            "total": 100,
+            "rate": 0.04,
+            "ci95_wilson": [
+              0.0157,
+              0.0984
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 4,
+            "total": 100,
+            "rate": 0.04,
+            "ci95_wilson": [
+              0.0157,
+              0.0984
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 4,
+            "total": 100,
+            "rate": 0.04,
+            "ci95_wilson": [
+              0.0157,
+              0.0984
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 4,
+            "total": 100,
+            "rate": 0.04,
+            "ci95_wilson": [
+              0.0157,
+              0.0984
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.04,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.08
+                ]
+              },
+              "avg@1": {
+                "mean": 0.04,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.08
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.04,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.08
+                ]
+              },
+              "avg@1": {
+                "mean": 0.04,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.08
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.04,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.08
+                ]
+              },
+              "avg@1": {
+                "mean": 0.04,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.08
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.04,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.08
+                ]
+              },
+              "avg@1": {
+                "mean": 0.04,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.08
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 4,
+              "mean_wr": 0.31,
+              "median_wr": 0.31,
+              "ci95_bootstrap": [
+                0.23,
+                0.39
+              ],
+              "ge50_count": 0
+            },
+            "sample0_novel_legal": {
+              "n_battled": 4,
+              "mean_wr": 0.31,
+              "median_wr": 0.31,
+              "ci95_bootstrap": [
+                0.23,
+                0.39
+              ],
+              "ge50_count": 0
+            },
+            "best_of_k_legal": {
+              "n_battled": 4,
+              "mean_wr": 0.31,
+              "median_wr": 0.31,
+              "ci95_bootstrap": [
+                0.23,
+                0.39
+              ],
+              "ge50_count": 0
+            }
+          }
+        }
+      }
+    },
+    "olmo3_7b_instruct_0shot": {
+      "run_id": "olmo3_7b_instruct_0shot",
+      "reader_name": "OLMo 3 7B Instruct (0-shot chat, T=0.6)",
+      "benchmark_sha256": "c938607e74f43f1f6128b856f455bca784a0e7f470017ce0ef829e06f640cfdc",
+      "hf_repo": "allenai/Olmo-3-7B-Instruct",
+      "sampling": {
+        "n_samples": 1,
+        "max_new_tokens": 512,
+        "think_budget": 32768,
+        "answer_tokens": 512,
+        "loop_repeats": 8,
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "top_k": -1,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repetition_penalty": 1.0,
+        "seed": 521,
+        "skip_special_tokens": false,
+        "eos_token_ids": [
+          100257,
+          100265
+        ]
+      },
+      "thinking": null,
+      "battle_meta": {
+        "gen9championsvgc2026regmb": {
+          "n_unique_teams": 2,
+          "policy_id": 16,
+          "opponent_set": "top50",
+          "per_cell": 1,
+          "engine_bin": "/Users/ramiismael/vgc-data/olmo3_chat_eval_716/evidence_think32k_p15/gen9championsvgc2026regmb/20261214-231455-15347-3d0d43/inputs/poke-engine-doubles",
+          "seconds": 0.1
+        },
+        "gen9vgc2024regf": {
+          "n_unique_teams": 2,
+          "policy_id": 8,
+          "opponent_set": "meta50_sample",
+          "per_cell": 1,
+          "engine_bin": "/Users/ramiismael/vgc-data/regf_review_fixes_replay_2026_12_19/engine",
+          "seconds": 0.1
+        },
+        "gen9vgc2023regd": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2024regh": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2025regi": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        }
+      },
+      "arms": {
+        "regf_5v1_0shot": {
+          "arm": "regf_5v1_0shot",
+          "reader_name": "Regulation F (2024), 0-shot (generic header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              },
+              "avg@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 2,
+              "mean_wr": 0.42,
+              "median_wr": 0.42,
+              "ci95_bootstrap": [
+                0.4,
+                0.44
+              ],
+              "ge50_count": 0
+            },
+            "sample0_novel_legal": {
+              "n_battled": 2,
+              "mean_wr": 0.42,
+              "median_wr": 0.42,
+              "ci95_bootstrap": [
+                0.4,
+                0.44
+              ],
+              "ge50_count": 0
+            },
+            "best_of_k_legal": {
+              "n_battled": 2,
+              "mean_wr": 0.42,
+              "median_wr": 0.42,
+              "ci95_bootstrap": [
+                0.4,
+                0.44
+              ],
+              "ge50_count": 0
+            }
+          }
+        },
+        "regmb_5v1_0shot": {
+          "arm": "regmb_5v1_0shot",
+          "reader_name": "Regulation M-B (2026), 0-shot (generic header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              },
+              "avg@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 2,
+              "mean_wr": 0.36,
+              "median_wr": 0.36,
+              "ci95_bootstrap": [
+                0.28,
+                0.44
+              ],
+              "ge50_count": 0
+            },
+            "sample0_novel_legal": {
+              "n_battled": 2,
+              "mean_wr": 0.36,
+              "median_wr": 0.36,
+              "ci95_bootstrap": [
+                0.28,
+                0.44
+              ],
+              "ge50_count": 0
+            },
+            "best_of_k_legal": {
+              "n_battled": 2,
+              "mean_wr": 0.36,
+              "median_wr": 0.36,
+              "ci95_bootstrap": [
+                0.28,
+                0.44
+              ],
+              "ge50_count": 0
+            }
+          }
+        }
+      }
+    },
+    "olmo3_7b_think_0shot": {
+      "run_id": "olmo3_7b_think_0shot",
+      "reader_name": "OLMo 3 7B Think (0-shot, 32k budget, T=0.6)",
+      "benchmark_sha256": "c938607e74f43f1f6128b856f455bca784a0e7f470017ce0ef829e06f640cfdc",
+      "hf_repo": "allenai/Olmo-3-7B-Think",
+      "sampling": {
+        "n_samples": 1,
+        "max_new_tokens": 512,
+        "think_budget": 32768,
+        "answer_tokens": 512,
+        "loop_repeats": 8,
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "top_k": -1,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repetition_penalty": 1.0,
+        "seed": 521,
+        "skip_special_tokens": false,
+        "eos_token_ids": [
+          100257,
+          100265
+        ]
+      },
+      "thinking": {
+        "samples": 200,
+        "closed_on_their_own": 196,
+        "stopped_in_a_loop": 3,
+        "cut_off_by_budget": 1,
+        "ended_without_closing": 0,
+        "answers_stopped_in_a_loop": 0,
+        "empty_answers": 0,
+        "median_new_tokens": 12132,
+        "max_new_tokens": 33111
+      },
+      "battle_meta": {
+        "gen9championsvgc2026regmb": {
+          "n_unique_teams": 18,
+          "policy_id": 16,
+          "opponent_set": "top50",
+          "per_cell": 1,
+          "engine_bin": "/Users/ramiismael/vgc-data/olmo3_chat_eval_716/evidence_think32k_p15/gen9championsvgc2026regmb/20261214-231455-15347-3d0d43/inputs/poke-engine-doubles",
+          "seconds": 0.11
+        },
+        "gen9vgc2024regf": {
+          "n_unique_teams": 19,
+          "policy_id": 8,
+          "opponent_set": "meta50_sample",
+          "per_cell": 1,
+          "engine_bin": "/Users/ramiismael/vgc-data/regf_review_fixes_replay_2026_12_19/engine",
+          "seconds": 0.1
+        },
+        "gen9vgc2023regd": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2024regh": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2025regi": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        }
+      },
+      "arms": {
+        "regf_5v1_0shot": {
+          "arm": "regf_5v1_0shot",
+          "reader_name": "Regulation F (2024), 0-shot (generic header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 8,
+            "total": 100,
+            "rate": 0.08,
+            "ci95_wilson": [
+              0.0411,
+              0.15
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 19,
+            "total": 100,
+            "rate": 0.19,
+            "ci95_wilson": [
+              0.1251,
+              0.2778
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 19,
+            "total": 100,
+            "rate": 0.19,
+            "ci95_wilson": [
+              0.1251,
+              0.2778
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 19,
+            "total": 100,
+            "rate": 0.19,
+            "ci95_wilson": [
+              0.1251,
+              0.2778
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 8,
+            "total": 100,
+            "rate": 0.08,
+            "ci95_wilson": [
+              0.0411,
+              0.15
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 19,
+            "total": 100,
+            "rate": 0.19,
+            "ci95_wilson": [
+              0.1251,
+              0.2778
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.13
+                ]
+              },
+              "avg@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.13
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.19,
+                "ci95_bootstrap": [
+                  0.12,
+                  0.27
+                ]
+              },
+              "avg@1": {
+                "mean": 0.19,
+                "ci95_bootstrap": [
+                  0.12,
+                  0.27
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.19,
+                "ci95_bootstrap": [
+                  0.12,
+                  0.27
+                ]
+              },
+              "avg@1": {
+                "mean": 0.19,
+                "ci95_bootstrap": [
+                  0.12,
+                  0.27
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.19,
+                "ci95_bootstrap": [
+                  0.12,
+                  0.27
+                ]
+              },
+              "avg@1": {
+                "mean": 0.19,
+                "ci95_bootstrap": [
+                  0.12,
+                  0.27
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 19,
+              "mean_wr": 0.4684,
+              "median_wr": 0.48,
+              "ci95_bootstrap": [
+                0.4316,
+                0.5063
+              ],
+              "ge50_count": 8
+            },
+            "sample0_novel_legal": {
+              "n_battled": 19,
+              "mean_wr": 0.4684,
+              "median_wr": 0.48,
+              "ci95_bootstrap": [
+                0.4316,
+                0.5063
+              ],
+              "ge50_count": 8
+            },
+            "best_of_k_legal": {
+              "n_battled": 19,
+              "mean_wr": 0.4684,
+              "median_wr": 0.48,
+              "ci95_bootstrap": [
+                0.4316,
+                0.5063
+              ],
+              "ge50_count": 8
+            }
+          }
+        },
+        "regmb_5v1_0shot": {
+          "arm": "regmb_5v1_0shot",
+          "reader_name": "Regulation M-B (2026), 0-shot (generic header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 8,
+            "total": 100,
+            "rate": 0.08,
+            "ci95_wilson": [
+              0.0411,
+              0.15
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 18,
+            "total": 100,
+            "rate": 0.18,
+            "ci95_wilson": [
+              0.117,
+              0.2667
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 18,
+            "total": 100,
+            "rate": 0.18,
+            "ci95_wilson": [
+              0.117,
+              0.2667
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 18,
+            "total": 100,
+            "rate": 0.18,
+            "ci95_wilson": [
+              0.117,
+              0.2667
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 8,
+            "total": 100,
+            "rate": 0.08,
+            "ci95_wilson": [
+              0.0411,
+              0.15
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 18,
+            "total": 100,
+            "rate": 0.18,
+            "ci95_wilson": [
+              0.117,
+              0.2667
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.14
+                ]
+              },
+              "avg@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.14
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.18,
+                "ci95_bootstrap": [
+                  0.11,
+                  0.26
+                ]
+              },
+              "avg@1": {
+                "mean": 0.18,
+                "ci95_bootstrap": [
+                  0.11,
+                  0.26
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.18,
+                "ci95_bootstrap": [
+                  0.11,
+                  0.26
+                ]
+              },
+              "avg@1": {
+                "mean": 0.18,
+                "ci95_bootstrap": [
+                  0.11,
+                  0.26
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.18,
+                "ci95_bootstrap": [
+                  0.11,
+                  0.26
+                ]
+              },
+              "avg@1": {
+                "mean": 0.18,
+                "ci95_bootstrap": [
+                  0.11,
+                  0.26
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 18,
+              "mean_wr": 0.3989,
+              "median_wr": 0.41,
+              "ci95_bootstrap": [
+                0.3444,
+                0.4433
+              ],
+              "ge50_count": 3
+            },
+            "sample0_novel_legal": {
+              "n_battled": 18,
+              "mean_wr": 0.3989,
+              "median_wr": 0.41,
+              "ci95_bootstrap": [
+                0.3444,
+                0.4433
+              ],
+              "ge50_count": 3
+            },
+            "best_of_k_legal": {
+              "n_battled": 18,
+              "mean_wr": 0.3989,
+              "median_wr": 0.41,
+              "ci95_bootstrap": [
+                0.3444,
+                0.4433
+              ],
+              "ge50_count": 3
+            }
+          }
+        }
+      }
+    }
+  },
+  "pairwise_comparisons": [
+    {
+      "arm": "regf_5v1_0shot",
+      "arm_reader_name": "Regulation F (2024), 0-shot (generic header)",
+      "run_a": "olmo3_7b_base_0shot",
+      "run_b": "olmo3_7b_instruct_0shot",
+      "run_a_reader_name": "OLMo 3 7B Base (0-shot raw, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (0-shot chat, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.01,
+        "diff_b_minus_a": -0.019999999999999997,
+        "a_only": 3,
+        "b_only": 1,
+        "discordant": 4,
+        "p_value": 0.625
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.02,
+        "diff_b_minus_a": -0.009999999999999998,
+        "a_only": 3,
+        "b_only": 2,
+        "discordant": 5,
+        "p_value": 1.0
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.02,
+        "diff_b_minus_a": -0.009999999999999998,
+        "a_only": 3,
+        "b_only": 2,
+        "discordant": 5,
+        "p_value": 1.0
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.02,
+        "diff_b_minus_a": -0.009999999999999998,
+        "a_only": 3,
+        "b_only": 2,
+        "discordant": 5,
+        "p_value": 1.0
+      },
+      "perm_win_rate_zero_for_illegal": {
+        "n": 100,
+        "mean_a": 0.0154,
+        "mean_b": 0.008400000000000001,
+        "diff_b_minus_a": -0.006999999999999998,
+        "p_value": 0.5053494650534947
+      }
+    },
+    {
+      "arm": "regmb_5v1_0shot",
+      "arm_reader_name": "Regulation M-B (2026), 0-shot (generic header)",
+      "run_a": "olmo3_7b_base_0shot",
+      "run_b": "olmo3_7b_instruct_0shot",
+      "run_a_reader_name": "OLMo 3 7B Base (0-shot raw, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (0-shot chat, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.04,
+        "rate_b": 0.01,
+        "diff_b_minus_a": -0.03,
+        "a_only": 4,
+        "b_only": 1,
+        "discordant": 5,
+        "p_value": 0.375
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.04,
+        "rate_b": 0.02,
+        "diff_b_minus_a": -0.02,
+        "a_only": 4,
+        "b_only": 2,
+        "discordant": 6,
+        "p_value": 0.6875
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.04,
+        "rate_b": 0.02,
+        "diff_b_minus_a": -0.02,
+        "a_only": 4,
+        "b_only": 2,
+        "discordant": 6,
+        "p_value": 0.6875
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.04,
+        "rate_b": 0.02,
+        "diff_b_minus_a": -0.02,
+        "a_only": 4,
+        "b_only": 2,
+        "discordant": 6,
+        "p_value": 0.6875
+      },
+      "perm_win_rate_zero_for_illegal": {
+        "n": 100,
+        "mean_a": 0.0124,
+        "mean_b": 0.0072,
+        "diff_b_minus_a": -0.0052,
+        "p_value": 0.5989401059894011
+      }
+    },
+    {
+      "arm": "regf_5v1_0shot",
+      "arm_reader_name": "Regulation F (2024), 0-shot (generic header)",
+      "run_a": "olmo3_7b_base_0shot",
+      "run_b": "olmo3_7b_think_0shot",
+      "run_a_reader_name": "OLMo 3 7B Base (0-shot raw, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Think (0-shot, 32k budget, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.08,
+        "diff_b_minus_a": 0.05,
+        "a_only": 3,
+        "b_only": 8,
+        "discordant": 11,
+        "p_value": 0.2265625
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.19,
+        "diff_b_minus_a": 0.16,
+        "a_only": 3,
+        "b_only": 19,
+        "discordant": 22,
+        "p_value": 0.0008554458618164062
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.19,
+        "diff_b_minus_a": 0.16,
+        "a_only": 3,
+        "b_only": 19,
+        "discordant": 22,
+        "p_value": 0.0008554458618164062
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.19,
+        "diff_b_minus_a": 0.16,
+        "a_only": 3,
+        "b_only": 19,
+        "discordant": 22,
+        "p_value": 0.0008554458618164062
+      },
+      "perm_win_rate_zero_for_illegal": {
+        "n": 100,
+        "mean_a": 0.0154,
+        "mean_b": 0.08900000000000001,
+        "diff_b_minus_a": 0.0736,
+        "p_value": 0.0011998800119988001
+      }
+    },
+    {
+      "arm": "regmb_5v1_0shot",
+      "arm_reader_name": "Regulation M-B (2026), 0-shot (generic header)",
+      "run_a": "olmo3_7b_base_0shot",
+      "run_b": "olmo3_7b_think_0shot",
+      "run_a_reader_name": "OLMo 3 7B Base (0-shot raw, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Think (0-shot, 32k budget, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.04,
+        "rate_b": 0.08,
+        "diff_b_minus_a": 0.04,
+        "a_only": 4,
+        "b_only": 8,
+        "discordant": 12,
+        "p_value": 0.3876953125
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.04,
+        "rate_b": 0.18,
+        "diff_b_minus_a": 0.13999999999999999,
+        "a_only": 4,
+        "b_only": 18,
+        "discordant": 22,
+        "p_value": 0.004343509674072266
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.04,
+        "rate_b": 0.18,
+        "diff_b_minus_a": 0.13999999999999999,
+        "a_only": 4,
+        "b_only": 18,
+        "discordant": 22,
+        "p_value": 0.004343509674072266
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.04,
+        "rate_b": 0.18,
+        "diff_b_minus_a": 0.13999999999999999,
+        "a_only": 4,
+        "b_only": 18,
+        "discordant": 22,
+        "p_value": 0.004343509674072266
+      },
+      "perm_win_rate_zero_for_illegal": {
+        "n": 100,
+        "mean_a": 0.0124,
+        "mean_b": 0.0718,
+        "diff_b_minus_a": 0.0594,
+        "p_value": 0.0008999100089991
+      }
+    },
+    {
+      "arm": "regf_5v1_0shot",
+      "arm_reader_name": "Regulation F (2024), 0-shot (generic header)",
+      "run_a": "olmo3_7b_instruct_0shot",
+      "run_b": "olmo3_7b_think_0shot",
+      "run_a_reader_name": "OLMo 3 7B Instruct (0-shot chat, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Think (0-shot, 32k budget, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.01,
+        "rate_b": 0.08,
+        "diff_b_minus_a": 0.07,
+        "a_only": 0,
+        "b_only": 7,
+        "discordant": 7,
+        "p_value": 0.015625
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.02,
+        "rate_b": 0.19,
+        "diff_b_minus_a": 0.17,
+        "a_only": 1,
+        "b_only": 18,
+        "discordant": 19,
+        "p_value": 7.62939453125e-05
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.02,
+        "rate_b": 0.19,
+        "diff_b_minus_a": 0.17,
+        "a_only": 1,
+        "b_only": 18,
+        "discordant": 19,
+        "p_value": 7.62939453125e-05
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.02,
+        "rate_b": 0.19,
+        "diff_b_minus_a": 0.17,
+        "a_only": 1,
+        "b_only": 18,
+        "discordant": 19,
+        "p_value": 7.62939453125e-05
+      },
+      "perm_win_rate_zero_for_illegal": {
+        "n": 100,
+        "mean_a": 0.008400000000000001,
+        "mean_b": 0.08900000000000001,
+        "diff_b_minus_a": 0.0806,
+        "p_value": 9.999000099990002e-05
+      }
+    },
+    {
+      "arm": "regmb_5v1_0shot",
+      "arm_reader_name": "Regulation M-B (2026), 0-shot (generic header)",
+      "run_a": "olmo3_7b_instruct_0shot",
+      "run_b": "olmo3_7b_think_0shot",
+      "run_a_reader_name": "OLMo 3 7B Instruct (0-shot chat, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Think (0-shot, 32k budget, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.01,
+        "rate_b": 0.08,
+        "diff_b_minus_a": 0.07,
+        "a_only": 1,
+        "b_only": 8,
+        "discordant": 9,
+        "p_value": 0.0390625
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.02,
+        "rate_b": 0.18,
+        "diff_b_minus_a": 0.16,
+        "a_only": 1,
+        "b_only": 17,
+        "discordant": 18,
+        "p_value": 0.00014495849609375
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.02,
+        "rate_b": 0.18,
+        "diff_b_minus_a": 0.16,
+        "a_only": 1,
+        "b_only": 17,
+        "discordant": 18,
+        "p_value": 0.00014495849609375
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.02,
+        "rate_b": 0.18,
+        "diff_b_minus_a": 0.16,
+        "a_only": 1,
+        "b_only": 17,
+        "discordant": 18,
+        "p_value": 0.00014495849609375
+      },
+      "perm_win_rate_zero_for_illegal": {
+        "n": 100,
+        "mean_a": 0.0072,
+        "mean_b": 0.0718,
+        "diff_b_minus_a": 0.0646,
+        "p_value": 0.00019998000199980003
+      }
+    }
+  ]
+}

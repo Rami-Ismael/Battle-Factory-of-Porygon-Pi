@@ -1,0 +1,3789 @@
+{
+  "schema_version": "colm_eval_719_summary_v2",
+  "generated_at": "2026-12-27T03:03:43.567153+00:00",
+  "benchmark_sha256": "3d6432dfba7c2dda0d75f21373381097be278f5656f12d09e5ad4364398e67ed",
+  "runs": {
+    "olmo3_7b_base_temporal_2shot": {
+      "run_id": "olmo3_7b_base_temporal_2shot",
+      "reader_name": "OLMo 3 7B Base (temporal 2-shot raw, T=0.6)",
+      "benchmark_sha256": "07036072d7fe4ace3327098ff0130b978fdff22bb5dfb329fe536911e44117fb",
+      "hf_repo": "allenai/Olmo-3-1025-7B",
+      "sampling": {
+        "n_samples": 1,
+        "max_new_tokens": 256,
+        "think_budget": 32768,
+        "answer_tokens": 512,
+        "loop_repeats": 8,
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "top_k": -1,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repetition_penalty": 1.0,
+        "seed": 521,
+        "skip_special_tokens": false,
+        "eos_token_ids": [
+          100257
+        ]
+      },
+      "thinking": null,
+      "battle_meta": {
+        "gen9championsvgc2026regmb": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2024regf": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2023regd": {
+          "n_unique_teams": 7,
+          "policy_id": 5,
+          "opponent_set": "meta50_sample",
+          "per_cell": 1,
+          "engine_bin": "/Users/ramiismael/vgc-data/regf_review_fixes_replay_2026_12_19/engine",
+          "seconds": 10.33
+        },
+        "gen9vgc2024regh": {
+          "n_unique_teams": 12,
+          "policy_id": 5,
+          "opponent_set": "meta50_sample",
+          "per_cell": 1,
+          "engine_bin": "/Users/ramiismael/vgc-data/regf_review_fixes_replay_2026_12_19/engine",
+          "seconds": 22.22
+        },
+        "gen9vgc2025regi": {
+          "n_unique_teams": 10,
+          "policy_id": 5,
+          "opponent_set": "meta50_sample",
+          "per_cell": 1,
+          "engine_bin": "/Users/ramiismael/vgc-data/regf_review_fixes_replay_2026_12_19/engine",
+          "seconds": 19.85
+        }
+      },
+      "arms": {
+        "regd_5v1": {
+          "arm": "regd_5v1",
+          "reader_name": "Regulation D (2023), 2-shot meta exemplars",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 7,
+            "total": 100,
+            "rate": 0.07,
+            "ci95_wilson": [
+              0.0343,
+              0.1375
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 7,
+            "total": 100,
+            "rate": 0.07,
+            "ci95_wilson": [
+              0.0343,
+              0.1375
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 5,
+            "total": 100,
+            "rate": 0.05,
+            "ci95_wilson": [
+              0.0215,
+              0.1118
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 12,
+            "total": 100,
+            "rate": 0.12,
+            "ci95_wilson": [
+              0.07,
+              0.1981
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 7,
+            "total": 100,
+            "rate": 0.07,
+            "ci95_wilson": [
+              0.0343,
+              0.1375
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 7,
+            "total": 100,
+            "rate": 0.07,
+            "ci95_wilson": [
+              0.0343,
+              0.1375
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.07,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.13
+                ]
+              },
+              "avg@1": {
+                "mean": 0.07,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.13
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.07,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.13
+                ]
+              },
+              "avg@1": {
+                "mean": 0.07,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.13
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 7,
+              "mean_wr": 0.3314,
+              "median_wr": 0.36,
+              "ci95_bootstrap": [
+                0.2314,
+                0.4229
+              ],
+              "ge50_count": 1
+            },
+            "sample0_novel_legal": {
+              "n_battled": 2,
+              "mean_wr": 0.18,
+              "median_wr": 0.18,
+              "ci95_bootstrap": [
+                0.1,
+                0.26
+              ],
+              "ge50_count": 0
+            },
+            "best_of_k_legal": {
+              "n_battled": 7,
+              "mean_wr": 0.3314,
+              "median_wr": 0.36,
+              "ci95_bootstrap": [
+                0.2314,
+                0.4229
+              ],
+              "ge50_count": 1
+            }
+          }
+        },
+        "regh_5v1": {
+          "arm": "regh_5v1",
+          "reader_name": "Regulation H (2024), 2-shot meta exemplars",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 12,
+            "total": 100,
+            "rate": 0.12,
+            "ci95_wilson": [
+              0.07,
+              0.1981
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 12,
+            "total": 100,
+            "rate": 0.12,
+            "ci95_wilson": [
+              0.07,
+              0.1981
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 10,
+            "total": 100,
+            "rate": 0.1,
+            "ci95_wilson": [
+              0.0552,
+              0.1744
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 17,
+            "total": 100,
+            "rate": 0.17,
+            "ci95_wilson": [
+              0.1089,
+              0.2555
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 12,
+            "total": 100,
+            "rate": 0.12,
+            "ci95_wilson": [
+              0.07,
+              0.1981
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 12,
+            "total": 100,
+            "rate": 0.12,
+            "ci95_wilson": [
+              0.07,
+              0.1981
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.12,
+                "ci95_bootstrap": [
+                  0.06,
+                  0.19
+                ]
+              },
+              "avg@1": {
+                "mean": 0.12,
+                "ci95_bootstrap": [
+                  0.06,
+                  0.19
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.12,
+                "ci95_bootstrap": [
+                  0.06,
+                  0.19
+                ]
+              },
+              "avg@1": {
+                "mean": 0.12,
+                "ci95_bootstrap": [
+                  0.06,
+                  0.19
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.1,
+                "ci95_bootstrap": [
+                  0.04,
+                  0.16
+                ]
+              },
+              "avg@1": {
+                "mean": 0.1,
+                "ci95_bootstrap": [
+                  0.04,
+                  0.16
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 12,
+              "mean_wr": 0.435,
+              "median_wr": 0.43,
+              "ci95_bootstrap": [
+                0.3867,
+                0.48
+              ],
+              "ge50_count": 3
+            },
+            "sample0_novel_legal": {
+              "n_battled": 10,
+              "mean_wr": 0.432,
+              "median_wr": 0.43,
+              "ci95_bootstrap": [
+                0.374,
+                0.484
+              ],
+              "ge50_count": 3
+            },
+            "best_of_k_legal": {
+              "n_battled": 12,
+              "mean_wr": 0.435,
+              "median_wr": 0.43,
+              "ci95_bootstrap": [
+                0.3867,
+                0.48
+              ],
+              "ge50_count": 3
+            }
+          }
+        },
+        "regi_5v1": {
+          "arm": "regi_5v1",
+          "reader_name": "Regulation I (2025), 2-shot meta exemplars",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 10,
+            "total": 100,
+            "rate": 0.1,
+            "ci95_wilson": [
+              0.0552,
+              0.1744
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 10,
+            "total": 100,
+            "rate": 0.1,
+            "ci95_wilson": [
+              0.0552,
+              0.1744
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 6,
+            "total": 100,
+            "rate": 0.06,
+            "ci95_wilson": [
+              0.0278,
+              0.1248
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 7,
+            "total": 100,
+            "rate": 0.07,
+            "ci95_wilson": [
+              0.0343,
+              0.1375
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 15,
+            "total": 100,
+            "rate": 0.15,
+            "ci95_wilson": [
+              0.0931,
+              0.2328
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 10,
+            "total": 100,
+            "rate": 0.1,
+            "ci95_wilson": [
+              0.0552,
+              0.1744
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 10,
+            "total": 100,
+            "rate": 0.1,
+            "ci95_wilson": [
+              0.0552,
+              0.1744
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.1,
+                "ci95_bootstrap": [
+                  0.04,
+                  0.16
+                ]
+              },
+              "avg@1": {
+                "mean": 0.1,
+                "ci95_bootstrap": [
+                  0.04,
+                  0.16
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.1,
+                "ci95_bootstrap": [
+                  0.04,
+                  0.16
+                ]
+              },
+              "avg@1": {
+                "mean": 0.1,
+                "ci95_bootstrap": [
+                  0.04,
+                  0.16
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.06,
+                "ci95_bootstrap": [
+                  0.02,
+                  0.11
+                ]
+              },
+              "avg@1": {
+                "mean": 0.06,
+                "ci95_bootstrap": [
+                  0.02,
+                  0.11
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              },
+              "avg@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 10,
+              "mean_wr": 0.368,
+              "median_wr": 0.35,
+              "ci95_bootstrap": [
+                0.324,
+                0.414
+              ],
+              "ge50_count": 0
+            },
+            "sample0_novel_legal": {
+              "n_battled": 6,
+              "mean_wr": 0.3433,
+              "median_wr": 0.32,
+              "ci95_bootstrap": [
+                0.3067,
+                0.3933
+              ],
+              "ge50_count": 0
+            },
+            "best_of_k_legal": {
+              "n_battled": 10,
+              "mean_wr": 0.368,
+              "median_wr": 0.35,
+              "ci95_bootstrap": [
+                0.324,
+                0.414
+              ],
+              "ge50_count": 0
+            }
+          }
+        },
+        "series12_5v1": {
+          "arm": "series12_5v1",
+          "reader_name": "Series 12 (2022), 2-shot meta exemplars",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 21,
+            "total": 100,
+            "rate": 0.21,
+            "ci95_wilson": [
+              0.1417,
+              0.2998
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 21,
+            "total": 100,
+            "rate": 0.21,
+            "ci95_wilson": [
+              0.1417,
+              0.2998
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 14,
+            "total": 100,
+            "rate": 0.14,
+            "ci95_wilson": [
+              0.0853,
+              0.2214
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 4,
+            "total": 100,
+            "rate": 0.04,
+            "ci95_wilson": [
+              0.0157,
+              0.0984
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 13,
+            "total": 100,
+            "rate": 0.13,
+            "ci95_wilson": [
+              0.0776,
+              0.2098
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 43,
+            "total": 100,
+            "rate": 0.43,
+            "ci95_wilson": [
+              0.3373,
+              0.5278
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 21,
+            "total": 100,
+            "rate": 0.21,
+            "ci95_wilson": [
+              0.1417,
+              0.2998
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 21,
+            "total": 100,
+            "rate": 0.21,
+            "ci95_wilson": [
+              0.1417,
+              0.2998
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.21,
+                "ci95_bootstrap": [
+                  0.13,
+                  0.29
+                ]
+              },
+              "avg@1": {
+                "mean": 0.21,
+                "ci95_bootstrap": [
+                  0.13,
+                  0.29
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.21,
+                "ci95_bootstrap": [
+                  0.13,
+                  0.29
+                ]
+              },
+              "avg@1": {
+                "mean": 0.21,
+                "ci95_bootstrap": [
+                  0.13,
+                  0.29
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.14,
+                "ci95_bootstrap": [
+                  0.07,
+                  0.21
+                ]
+              },
+              "avg@1": {
+                "mean": 0.14,
+                "ci95_bootstrap": [
+                  0.07,
+                  0.21
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.04,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.08
+                ]
+              },
+              "avg@1": {
+                "mean": 0.04,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.08
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            },
+            "sample0_novel_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            },
+            "best_of_k_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            }
+          }
+        }
+      }
+    },
+    "olmo3_7b_instruct_temporal_2shot": {
+      "run_id": "olmo3_7b_instruct_temporal_2shot",
+      "reader_name": "OLMo 3 7B Instruct (temporal 2-shot chat, T=0.6)",
+      "benchmark_sha256": "3d6432dfba7c2dda0d75f21373381097be278f5656f12d09e5ad4364398e67ed",
+      "hf_repo": "allenai/Olmo-3-7B-Instruct",
+      "sampling": {
+        "n_samples": 1,
+        "max_new_tokens": 512,
+        "think_budget": 32768,
+        "answer_tokens": 512,
+        "loop_repeats": 8,
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "top_k": -1,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repetition_penalty": 1.0,
+        "seed": 521,
+        "skip_special_tokens": false,
+        "eos_token_ids": [
+          100257,
+          100265
+        ]
+      },
+      "thinking": null,
+      "battle_meta": {
+        "gen9championsvgc2026regmb": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2024regf": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2023regd": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2024regh": {
+          "n_unique_teams": 0,
+          "policy_id": null,
+          "seconds": 0.0
+        },
+        "gen9vgc2025regi": {
+          "n_unique_teams": 1,
+          "policy_id": 5,
+          "opponent_set": "meta50_sample",
+          "per_cell": 1,
+          "engine_bin": "/Users/ramiismael/vgc-data/regf_review_fixes_replay_2026_12_19/engine",
+          "seconds": 2.42
+        }
+      },
+      "arms": {
+        "regd_5v1": {
+          "arm": "regd_5v1",
+          "reader_name": "Regulation D (2023), 2-shot meta exemplars",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            },
+            "sample0_novel_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            },
+            "best_of_k_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            }
+          }
+        },
+        "regh_5v1": {
+          "arm": "regh_5v1",
+          "reader_name": "Regulation H (2024), 2-shot meta exemplars",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            },
+            "sample0_novel_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            },
+            "best_of_k_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            }
+          }
+        },
+        "regi_5v1": {
+          "arm": "regi_5v1",
+          "reader_name": "Regulation I (2025), 2-shot meta exemplars",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              },
+              "avg@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              },
+              "avg@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 1,
+              "mean_wr": 0.36,
+              "median_wr": 0.36,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            },
+            "sample0_novel_legal": {
+              "n_battled": 1,
+              "mean_wr": 0.36,
+              "median_wr": 0.36,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            },
+            "best_of_k_legal": {
+              "n_battled": 1,
+              "mean_wr": 0.36,
+              "median_wr": 0.36,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            }
+          }
+        },
+        "series12_5v1": {
+          "arm": "series12_5v1",
+          "reader_name": "Series 12 (2022), 2-shot meta exemplars",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            }
+          },
+          "battles": {
+            "sample0_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            },
+            "sample0_novel_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            },
+            "best_of_k_legal": {
+              "n_battled": 0,
+              "mean_wr": null,
+              "median_wr": null,
+              "ci95_bootstrap": null,
+              "ge50_count": 0
+            }
+          }
+        }
+      }
+    },
+    "olmo3_7b_base_temporal_0shot_hdr": {
+      "run_id": "olmo3_7b_base_temporal_0shot_hdr",
+      "reader_name": "OLMo 3 7B Base (temporal 0-shot format header, T=0.6)",
+      "benchmark_sha256": "4f97e1f85ecf740d4f90451e74866eece48d20a001efbcfcf00de07cc86fbfb5",
+      "hf_repo": "allenai/Olmo-3-1025-7B",
+      "sampling": {
+        "n_samples": 1,
+        "max_new_tokens": 256,
+        "think_budget": 32768,
+        "answer_tokens": 512,
+        "loop_repeats": 8,
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "top_k": -1,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repetition_penalty": 1.0,
+        "seed": 521,
+        "skip_special_tokens": false,
+        "eos_token_ids": [
+          100257
+        ]
+      },
+      "thinking": null,
+      "battle_meta": null,
+      "arms": {
+        "regd_5v1_0shot_hdr": {
+          "arm": "regd_5v1_0shot_hdr",
+          "reader_name": "Regulation D (2023), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            }
+          }
+        },
+        "regf_5v1_0shot_hdr": {
+          "arm": "regf_5v1_0shot_hdr",
+          "reader_name": "Regulation F (2024), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            }
+          }
+        },
+        "regh_5v1_0shot_hdr": {
+          "arm": "regh_5v1_0shot_hdr",
+          "reader_name": "Regulation H (2024), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              },
+              "avg@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              },
+              "avg@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              },
+              "avg@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              },
+              "avg@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              }
+            }
+          }
+        },
+        "regi_5v1_0shot_hdr": {
+          "arm": "regi_5v1_0shot_hdr",
+          "reader_name": "Regulation I (2025), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            }
+          }
+        },
+        "regmb_5v1_0shot_hdr": {
+          "arm": "regmb_5v1_0shot_hdr",
+          "reader_name": "Regulation M-B (2026), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            }
+          }
+        },
+        "series12_5v1_0shot_hdr": {
+          "arm": "series12_5v1_0shot_hdr",
+          "reader_name": "Series 12 (2022), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 5,
+            "total": 100,
+            "rate": 0.05,
+            "ci95_wilson": [
+              0.0215,
+              0.1118
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 5,
+            "total": 100,
+            "rate": 0.05,
+            "ci95_wilson": [
+              0.0215,
+              0.1118
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 5,
+            "total": 100,
+            "rate": 0.05,
+            "ci95_wilson": [
+              0.0215,
+              0.1118
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 5,
+            "total": 100,
+            "rate": 0.05,
+            "ci95_wilson": [
+              0.0215,
+              0.1118
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 5,
+            "total": 100,
+            "rate": 0.05,
+            "ci95_wilson": [
+              0.0215,
+              0.1118
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 5,
+            "total": 100,
+            "rate": 0.05,
+            "ci95_wilson": [
+              0.0215,
+              0.1118
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.0902
+                ]
+              },
+              "avg@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.0902
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.0902
+                ]
+              },
+              "avg@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.0902
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.0902
+                ]
+              },
+              "avg@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.0902
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.0902
+                ]
+              },
+              "avg@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.0902
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "olmo3_7b_instruct_temporal_0shot_hdr": {
+      "run_id": "olmo3_7b_instruct_temporal_0shot_hdr",
+      "reader_name": "OLMo 3 7B Instruct (temporal 0-shot format header, T=0.6)",
+      "benchmark_sha256": "e02425189ec0ff40e0b8cb7e74a87854eb88d2b580c69c1ee478862c9de936ba",
+      "hf_repo": "allenai/Olmo-3-7B-Instruct",
+      "sampling": {
+        "n_samples": 1,
+        "max_new_tokens": 512,
+        "think_budget": 32768,
+        "answer_tokens": 512,
+        "loop_repeats": 8,
+        "temperature": 0.6,
+        "top_p": 0.95,
+        "top_k": -1,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repetition_penalty": 1.0,
+        "seed": 521,
+        "skip_special_tokens": false,
+        "eos_token_ids": [
+          100257,
+          100265
+        ]
+      },
+      "thinking": null,
+      "battle_meta": null,
+      "arms": {
+        "regd_5v1_0shot_hdr": {
+          "arm": "regd_5v1_0shot_hdr",
+          "reader_name": "Regulation D (2023), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 5,
+            "total": 100,
+            "rate": 0.05,
+            "ci95_wilson": [
+              0.0215,
+              0.1118
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 5,
+            "total": 100,
+            "rate": 0.05,
+            "ci95_wilson": [
+              0.0215,
+              0.1118
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 5,
+            "total": 100,
+            "rate": 0.05,
+            "ci95_wilson": [
+              0.0215,
+              0.1118
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 5,
+            "total": 100,
+            "rate": 0.05,
+            "ci95_wilson": [
+              0.0215,
+              0.1118
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.1
+                ]
+              },
+              "avg@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.1
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.1
+                ]
+              },
+              "avg@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.1
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.1
+                ]
+              },
+              "avg@1": {
+                "mean": 0.05,
+                "ci95_bootstrap": [
+                  0.01,
+                  0.1
+                ]
+              }
+            }
+          }
+        },
+        "regf_5v1_0shot_hdr": {
+          "arm": "regf_5v1_0shot_hdr",
+          "reader_name": "Regulation F (2024), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            }
+          }
+        },
+        "regh_5v1_0shot_hdr": {
+          "arm": "regh_5v1_0shot_hdr",
+          "reader_name": "Regulation H (2024), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 1,
+            "total": 100,
+            "rate": 0.01,
+            "ci95_wilson": [
+              0.0018,
+              0.0545
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 2,
+            "total": 100,
+            "rate": 0.02,
+            "ci95_wilson": [
+              0.0055,
+              0.07
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              },
+              "avg@1": {
+                "mean": 0.01,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.03
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              },
+              "avg@1": {
+                "mean": 0.02,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.05
+                ]
+              }
+            }
+          }
+        },
+        "regi_5v1_0shot_hdr": {
+          "arm": "regi_5v1_0shot_hdr",
+          "reader_name": "Regulation I (2025), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 3,
+            "total": 100,
+            "rate": 0.03,
+            "ci95_wilson": [
+              0.0103,
+              0.0845
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              },
+              "avg@1": {
+                "mean": 0.03,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.07
+                ]
+              }
+            }
+          }
+        },
+        "regmb_5v1_0shot_hdr": {
+          "arm": "regmb_5v1_0shot_hdr",
+          "reader_name": "Regulation M-B (2026), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              },
+              "avg@1": {
+                "mean": 0.0,
+                "ci95_bootstrap": [
+                  0.0,
+                  0.0
+                ]
+              }
+            }
+          }
+        },
+        "series12_5v1_0shot_hdr": {
+          "arm": "series12_5v1_0shot_hdr",
+          "reader_name": "Series 12 (2022), 0-shot (format-named header)",
+          "n_tasks": 100,
+          "samples_per_task": 1,
+          "sample0_strict_legal": {
+            "count": 8,
+            "total": 100,
+            "rate": 0.08,
+            "ci95_wilson": [
+              0.0411,
+              0.15
+            ]
+          },
+          "sample0_norm_legal": {
+            "count": 8,
+            "total": 100,
+            "rate": 0.08,
+            "ci95_wilson": [
+              0.0411,
+              0.15
+            ]
+          },
+          "sample0_novel_norm_legal": {
+            "count": 8,
+            "total": 100,
+            "rate": 0.08,
+            "ci95_wilson": [
+              0.0411,
+              0.15
+            ]
+          },
+          "sample0_novel_species_norm_legal": {
+            "count": 8,
+            "total": 100,
+            "rate": 0.08,
+            "ci95_wilson": [
+              0.0411,
+              0.15
+            ]
+          },
+          "sample0_copied_exemplar_block": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "sample0_copied_exemplar_species": {
+            "count": 0,
+            "total": 100,
+            "rate": 0.0,
+            "ci95_wilson": [
+              0.0,
+              0.037
+            ]
+          },
+          "all_samples_strict_legal": {
+            "count": 8,
+            "total": 100,
+            "rate": 0.08,
+            "ci95_wilson": [
+              0.0411,
+              0.15
+            ]
+          },
+          "all_samples_norm_legal": {
+            "count": 8,
+            "total": 100,
+            "rate": 0.08,
+            "ci95_wilson": [
+              0.0411,
+              0.15
+            ]
+          },
+          "pass_at_k": {
+            "strict_legal": {
+              "pass@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.14
+                ]
+              },
+              "avg@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.14
+                ]
+              }
+            },
+            "norm_legal": {
+              "pass@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.14
+                ]
+              },
+              "avg@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.14
+                ]
+              }
+            },
+            "novel_norm_legal": {
+              "pass@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.14
+                ]
+              },
+              "avg@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.14
+                ]
+              }
+            },
+            "novel_species_norm_legal": {
+              "pass@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.14
+                ]
+              },
+              "avg@1": {
+                "mean": 0.08,
+                "ci95_bootstrap": [
+                  0.03,
+                  0.14
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "pairwise_comparisons": [
+    {
+      "arm": "regd_5v1",
+      "arm_reader_name": "Regulation D (2023), 2-shot meta exemplars",
+      "run_a": "olmo3_7b_base_temporal_2shot",
+      "run_b": "olmo3_7b_instruct_temporal_2shot",
+      "run_a_reader_name": "OLMo 3 7B Base (temporal 2-shot raw, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (temporal 2-shot chat, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.07,
+        "rate_b": 0.0,
+        "diff_b_minus_a": -0.07,
+        "a_only": 7,
+        "b_only": 0,
+        "discordant": 7,
+        "p_value": 0.015625
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.07,
+        "rate_b": 0.0,
+        "diff_b_minus_a": -0.07,
+        "a_only": 7,
+        "b_only": 0,
+        "discordant": 7,
+        "p_value": 0.015625
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.02,
+        "rate_b": 0.0,
+        "diff_b_minus_a": -0.02,
+        "a_only": 2,
+        "b_only": 0,
+        "discordant": 2,
+        "p_value": 0.5
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.0,
+        "rate_b": 0.0,
+        "diff_b_minus_a": 0.0,
+        "a_only": 0,
+        "b_only": 0,
+        "discordant": 0,
+        "p_value": 1.0
+      },
+      "perm_win_rate_zero_for_illegal": {
+        "n": 100,
+        "mean_a": 0.0232,
+        "mean_b": 0.0,
+        "diff_b_minus_a": -0.0232,
+        "p_value": 0.013498650134986502
+      }
+    },
+    {
+      "arm": "regh_5v1",
+      "arm_reader_name": "Regulation H (2024), 2-shot meta exemplars",
+      "run_a": "olmo3_7b_base_temporal_2shot",
+      "run_b": "olmo3_7b_instruct_temporal_2shot",
+      "run_a_reader_name": "OLMo 3 7B Base (temporal 2-shot raw, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (temporal 2-shot chat, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.12,
+        "rate_b": 0.0,
+        "diff_b_minus_a": -0.12,
+        "a_only": 12,
+        "b_only": 0,
+        "discordant": 12,
+        "p_value": 0.00048828125
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.12,
+        "rate_b": 0.0,
+        "diff_b_minus_a": -0.12,
+        "a_only": 12,
+        "b_only": 0,
+        "discordant": 12,
+        "p_value": 0.00048828125
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.1,
+        "rate_b": 0.0,
+        "diff_b_minus_a": -0.1,
+        "a_only": 10,
+        "b_only": 0,
+        "discordant": 10,
+        "p_value": 0.001953125
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.0,
+        "rate_b": 0.0,
+        "diff_b_minus_a": 0.0,
+        "a_only": 0,
+        "b_only": 0,
+        "discordant": 0,
+        "p_value": 1.0
+      },
+      "perm_win_rate_zero_for_illegal": {
+        "n": 100,
+        "mean_a": 0.052199999999999996,
+        "mean_b": 0.0,
+        "diff_b_minus_a": -0.052199999999999996,
+        "p_value": 0.00039996000399960006
+      }
+    },
+    {
+      "arm": "regi_5v1",
+      "arm_reader_name": "Regulation I (2025), 2-shot meta exemplars",
+      "run_a": "olmo3_7b_base_temporal_2shot",
+      "run_b": "olmo3_7b_instruct_temporal_2shot",
+      "run_a_reader_name": "OLMo 3 7B Base (temporal 2-shot raw, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (temporal 2-shot chat, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.1,
+        "rate_b": 0.0,
+        "diff_b_minus_a": -0.1,
+        "a_only": 10,
+        "b_only": 0,
+        "discordant": 10,
+        "p_value": 0.001953125
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.1,
+        "rate_b": 0.01,
+        "diff_b_minus_a": -0.09000000000000001,
+        "a_only": 10,
+        "b_only": 1,
+        "discordant": 11,
+        "p_value": 0.01171875
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.06,
+        "rate_b": 0.01,
+        "diff_b_minus_a": -0.049999999999999996,
+        "a_only": 6,
+        "b_only": 1,
+        "discordant": 7,
+        "p_value": 0.125
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.01,
+        "rate_b": 0.0,
+        "diff_b_minus_a": -0.01,
+        "a_only": 1,
+        "b_only": 0,
+        "discordant": 1,
+        "p_value": 1.0
+      },
+      "perm_win_rate_zero_for_illegal": {
+        "n": 100,
+        "mean_a": 0.0368,
+        "mean_b": 0.0036,
+        "diff_b_minus_a": -0.0332,
+        "p_value": 0.007899210078992101
+      }
+    },
+    {
+      "arm": "series12_5v1",
+      "arm_reader_name": "Series 12 (2022), 2-shot meta exemplars",
+      "run_a": "olmo3_7b_base_temporal_2shot",
+      "run_b": "olmo3_7b_instruct_temporal_2shot",
+      "run_a_reader_name": "OLMo 3 7B Base (temporal 2-shot raw, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (temporal 2-shot chat, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.21,
+        "rate_b": 0.03,
+        "diff_b_minus_a": -0.18,
+        "a_only": 20,
+        "b_only": 2,
+        "discordant": 22,
+        "p_value": 0.00012111663818359375
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.21,
+        "rate_b": 0.03,
+        "diff_b_minus_a": -0.18,
+        "a_only": 20,
+        "b_only": 2,
+        "discordant": 22,
+        "p_value": 0.00012111663818359375
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.14,
+        "rate_b": 0.03,
+        "diff_b_minus_a": -0.11000000000000001,
+        "a_only": 13,
+        "b_only": 2,
+        "discordant": 15,
+        "p_value": 0.00738525390625
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.04,
+        "rate_b": 0.03,
+        "diff_b_minus_a": -0.010000000000000002,
+        "a_only": 4,
+        "b_only": 3,
+        "discordant": 7,
+        "p_value": 1.0
+      }
+    },
+    {
+      "arm": "regd_5v1_0shot_hdr",
+      "arm_reader_name": "Regulation D (2023), 0-shot (format-named header)",
+      "run_a": "olmo3_7b_base_temporal_0shot_hdr",
+      "run_b": "olmo3_7b_instruct_temporal_0shot_hdr",
+      "run_a_reader_name": "OLMo 3 7B Base (temporal 0-shot format header, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (temporal 0-shot format header, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.03,
+        "diff_b_minus_a": 0.0,
+        "a_only": 3,
+        "b_only": 3,
+        "discordant": 6,
+        "p_value": 1.0
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.05,
+        "diff_b_minus_a": 0.020000000000000004,
+        "a_only": 3,
+        "b_only": 5,
+        "discordant": 8,
+        "p_value": 0.7265625
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.05,
+        "diff_b_minus_a": 0.020000000000000004,
+        "a_only": 3,
+        "b_only": 5,
+        "discordant": 8,
+        "p_value": 0.7265625
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.05,
+        "diff_b_minus_a": 0.020000000000000004,
+        "a_only": 3,
+        "b_only": 5,
+        "discordant": 8,
+        "p_value": 0.7265625
+      }
+    },
+    {
+      "arm": "regf_5v1_0shot_hdr",
+      "arm_reader_name": "Regulation F (2024), 0-shot (format-named header)",
+      "run_a": "olmo3_7b_base_temporal_0shot_hdr",
+      "run_b": "olmo3_7b_instruct_temporal_0shot_hdr",
+      "run_a_reader_name": "OLMo 3 7B Base (temporal 0-shot format header, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (temporal 0-shot format header, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.02,
+        "diff_b_minus_a": -0.009999999999999998,
+        "a_only": 3,
+        "b_only": 2,
+        "discordant": 5,
+        "p_value": 1.0
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.02,
+        "diff_b_minus_a": -0.009999999999999998,
+        "a_only": 3,
+        "b_only": 2,
+        "discordant": 5,
+        "p_value": 1.0
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.02,
+        "diff_b_minus_a": -0.009999999999999998,
+        "a_only": 3,
+        "b_only": 2,
+        "discordant": 5,
+        "p_value": 1.0
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.02,
+        "diff_b_minus_a": -0.009999999999999998,
+        "a_only": 3,
+        "b_only": 2,
+        "discordant": 5,
+        "p_value": 1.0
+      }
+    },
+    {
+      "arm": "regh_5v1_0shot_hdr",
+      "arm_reader_name": "Regulation H (2024), 0-shot (format-named header)",
+      "run_a": "olmo3_7b_base_temporal_0shot_hdr",
+      "run_b": "olmo3_7b_instruct_temporal_0shot_hdr",
+      "run_a_reader_name": "OLMo 3 7B Base (temporal 0-shot format header, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (temporal 0-shot format header, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.01,
+        "rate_b": 0.01,
+        "diff_b_minus_a": 0.0,
+        "a_only": 1,
+        "b_only": 1,
+        "discordant": 2,
+        "p_value": 1.0
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.01,
+        "rate_b": 0.02,
+        "diff_b_minus_a": 0.01,
+        "a_only": 1,
+        "b_only": 2,
+        "discordant": 3,
+        "p_value": 1.0
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.01,
+        "rate_b": 0.02,
+        "diff_b_minus_a": 0.01,
+        "a_only": 1,
+        "b_only": 2,
+        "discordant": 3,
+        "p_value": 1.0
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.01,
+        "rate_b": 0.02,
+        "diff_b_minus_a": 0.01,
+        "a_only": 1,
+        "b_only": 2,
+        "discordant": 3,
+        "p_value": 1.0
+      }
+    },
+    {
+      "arm": "regi_5v1_0shot_hdr",
+      "arm_reader_name": "Regulation I (2025), 0-shot (format-named header)",
+      "run_a": "olmo3_7b_base_temporal_0shot_hdr",
+      "run_b": "olmo3_7b_instruct_temporal_0shot_hdr",
+      "run_a_reader_name": "OLMo 3 7B Base (temporal 0-shot format header, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (temporal 0-shot format header, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.03,
+        "diff_b_minus_a": 0.0,
+        "a_only": 3,
+        "b_only": 3,
+        "discordant": 6,
+        "p_value": 1.0
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.03,
+        "diff_b_minus_a": 0.0,
+        "a_only": 3,
+        "b_only": 3,
+        "discordant": 6,
+        "p_value": 1.0
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.03,
+        "diff_b_minus_a": 0.0,
+        "a_only": 3,
+        "b_only": 3,
+        "discordant": 6,
+        "p_value": 1.0
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.03,
+        "rate_b": 0.03,
+        "diff_b_minus_a": 0.0,
+        "a_only": 3,
+        "b_only": 3,
+        "discordant": 6,
+        "p_value": 1.0
+      }
+    },
+    {
+      "arm": "regmb_5v1_0shot_hdr",
+      "arm_reader_name": "Regulation M-B (2026), 0-shot (format-named header)",
+      "run_a": "olmo3_7b_base_temporal_0shot_hdr",
+      "run_b": "olmo3_7b_instruct_temporal_0shot_hdr",
+      "run_a_reader_name": "OLMo 3 7B Base (temporal 0-shot format header, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (temporal 0-shot format header, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.0,
+        "rate_b": 0.0,
+        "diff_b_minus_a": 0.0,
+        "a_only": 0,
+        "b_only": 0,
+        "discordant": 0,
+        "p_value": 1.0
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.0,
+        "rate_b": 0.0,
+        "diff_b_minus_a": 0.0,
+        "a_only": 0,
+        "b_only": 0,
+        "discordant": 0,
+        "p_value": 1.0
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.0,
+        "rate_b": 0.0,
+        "diff_b_minus_a": 0.0,
+        "a_only": 0,
+        "b_only": 0,
+        "discordant": 0,
+        "p_value": 1.0
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.0,
+        "rate_b": 0.0,
+        "diff_b_minus_a": 0.0,
+        "a_only": 0,
+        "b_only": 0,
+        "discordant": 0,
+        "p_value": 1.0
+      }
+    },
+    {
+      "arm": "series12_5v1_0shot_hdr",
+      "arm_reader_name": "Series 12 (2022), 0-shot (format-named header)",
+      "run_a": "olmo3_7b_base_temporal_0shot_hdr",
+      "run_b": "olmo3_7b_instruct_temporal_0shot_hdr",
+      "run_a_reader_name": "OLMo 3 7B Base (temporal 0-shot format header, T=0.6)",
+      "run_b_reader_name": "OLMo 3 7B Instruct (temporal 0-shot format header, T=0.6)",
+      "n_paired": 100,
+      "mcnemar_strict_legal": {
+        "n": 100,
+        "rate_a": 0.05,
+        "rate_b": 0.08,
+        "diff_b_minus_a": 0.03,
+        "a_only": 5,
+        "b_only": 8,
+        "discordant": 13,
+        "p_value": 0.5810546875
+      },
+      "mcnemar_norm_legal": {
+        "n": 100,
+        "rate_a": 0.05,
+        "rate_b": 0.08,
+        "diff_b_minus_a": 0.03,
+        "a_only": 5,
+        "b_only": 8,
+        "discordant": 13,
+        "p_value": 0.5810546875
+      },
+      "mcnemar_novel_norm_legal": {
+        "n": 100,
+        "rate_a": 0.05,
+        "rate_b": 0.08,
+        "diff_b_minus_a": 0.03,
+        "a_only": 5,
+        "b_only": 8,
+        "discordant": 13,
+        "p_value": 0.5810546875
+      },
+      "mcnemar_novel_species_norm_legal": {
+        "n": 100,
+        "rate_a": 0.05,
+        "rate_b": 0.08,
+        "diff_b_minus_a": 0.03,
+        "a_only": 5,
+        "b_only": 8,
+        "discordant": 13,
+        "p_value": 0.5810546875
+      }
+    }
+  ]
+}
