@@ -27,6 +27,27 @@ class TestInfiniGramClient(unittest.TestCase):
         )
         self.assertEqual(ig.format_single_variants("", "dolma2"), [("canonical", "")])
 
+    def test_count_term_dolma2_sums_bare_and_leading_space_variants(self) -> None:
+        counts_by_query = {" Dragonite": 858031, "Dragonite": 71344}
+
+        def fake_transport(url: str, payload: dict, timeout: float) -> ig.TransportResponse:
+            q = payload["query"]
+            return ig.TransportResponse(
+                status=200,
+                body=json.dumps({"count": counts_by_query[q], "approx": False}),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = ig.SQLiteQueryCache(Path(tmp) / "cache.sqlite")
+            try:
+                client = ig.InfiniGramClient(cache=cache, transport=fake_transport, sleep_fn=lambda _: None)
+                res = client.count_term("olmo-3-0625-32b-instruct", "Dragonite")
+                self.assertEqual(res["count"], 929375)
+                self.assertEqual(res["variants"]["bare"]["count"], 71344)
+                self.assertEqual(res["variants"]["leading_space"]["count"], 858031)
+            finally:
+                cache.close()
+
     def test_cnf_formatting_preserves_dolma2_leading_space_and_disjunct_cap(self) -> None:
         self.assertEqual(
             ig.format_cnf_query(["Incineroar"], ["Intimidate"], "llama2"),
