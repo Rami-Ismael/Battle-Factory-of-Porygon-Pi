@@ -77,7 +77,7 @@ def comparable(paste):
     return [line.lower() for line in lines if not line.lower().startswith("shiny")]
 
 
-def prep():  # noqa: C901
+def prep():
     sys.path.insert(0, "/tmp/vgc-pilot/src")
     import heldout
     import top50

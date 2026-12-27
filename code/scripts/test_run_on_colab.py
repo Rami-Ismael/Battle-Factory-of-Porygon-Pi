@@ -399,6 +399,74 @@ class RunOnColabTests(unittest.TestCase):
         self.assertIsNotNone(pat.search("  41218 bash -c rm -f qwen3.5+9b.exit; python3 foo.py"))
         self.assertIsNone(pat.search("  41218 bash -c : run_on_colab:qwen3X59b; python3 foo.py"))
 
+    def test_get_machine_probes_one_gpu_per_backoff_step(self) -> None:
+        events: list[str] = []
+
+        def fake_sleep(s: float) -> None:
+            events.append(f"sleep:{int(s)}")
+            if len([e for e in events if e.startswith("sleep:")]) >= 4:
+                raise StopIteration
+
+        def handler(argv: list[str], **_kw) -> CliResult:
+            if argv[0] == "status":
+                return _fail(argv, stderr="Session not found")
+            if argv[0] == "sessions":
+                return _ok(argv, stdout="")
+            if argv[0] == "new":
+                gpu_idx = argv.index("--gpu") + 1
+                tag = f"{argv[gpu_idx]}-highmem" if "--high-mem" in argv else argv[gpu_idx]
+                events.append(f"new:{tag}")
+                return _fail(argv, stderr="Allocation refused")
+            return _ok(argv)
+
+        vm = ColabSession("s32", FakeColabCli(handler))
+        with patch.object(R.time, "sleep", side_effect=fake_sleep):
+            with self.assertRaises(StopIteration):
+                R.get_machine(vm, ["A100-80GB", "H100"], 75, 120, 960, max_active=1)
+        self.assertEqual(
+            events,
+            [
+                "new:A100-highmem",
+                "sleep:120",
+                "new:H100",
+                "sleep:240",
+                "new:A100-highmem",
+                "sleep:480",
+                "new:H100",
+                "sleep:960",
+            ],
+        )
+
+    def test_cli_defaults_to_single_active_session(self) -> None:
+        args = R.build_parser().parse_args(["--queue", "q.json", "--out", "out"])
+        self.assertEqual(args.max_active, 1)
+
+    def test_acquire_session_lock_blocks_second_holder(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock_path = Path(td) / "s1.lock"
+            with R.acquire_session_lock(lock_path):
+                with self.assertRaises(RuntimeError):
+                    with R.acquire_session_lock(lock_path):
+                        pass
+            with R.acquire_session_lock(lock_path):
+                pass
+            with R.acquire_session_lock(None):
+                pass
+
+    def test_default_lock_path_sanitizes_traversal_and_slashes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock_dir = Path(td)
+            for raw in ("a/b", "../out", "/tmp/evil", ".."):
+                p = R.default_lock_path(raw, lock_dir=lock_dir)
+                self.assertEqual(p.parent, lock_dir, msg=raw)
+                self.assertTrue(p.name.endswith(".lock"), msg=raw)
+                self.assertNotIn("/", p.name, msg=raw)
+                self.assertNotIn("..", p.name, msg=raw)
+            self.assertNotEqual(
+                R.default_lock_path("a/b", lock_dir=lock_dir),
+                R.default_lock_path("a_b", lock_dir=lock_dir),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

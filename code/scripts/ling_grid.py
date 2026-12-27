@@ -68,7 +68,7 @@ def api_key():
     os.environ["OPENROUTER_API_KEY"] = r.stdout.strip()
 
 
-def run(a):  # noqa: C901
+def run(a):
     P, A, _M = modules()
     config = A.load_config(str(PIPELINE / "benchmark.ling.json"))
     versions = a.versions.split(",")

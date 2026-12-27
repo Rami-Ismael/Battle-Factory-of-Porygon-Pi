@@ -25,6 +25,7 @@ import functools
 import hashlib
 import json
 import re
+import unicodedata
 from collections.abc import Iterator, Mapping, Sequence
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 from pathlib import Path
@@ -332,6 +333,11 @@ def coerce_slot(slot: SlotInput) -> PokemonSlot:
 # Repository-backed Pokédex lookup (CI-safe, zero /tmp/vgc-pilot reads)
 # ---------------------------------------------------------------------------
 
+def _dex_id(text: str) -> str:
+    """Normalize a species name to a Pokédex lookup ID, stripping diacritics via NFKD."""
+    return to_id(unicodedata.normalize("NFKD", text))
+
+
 @functools.lru_cache(maxsize=4)
 def _load_pokedex_cached(path_str: str) -> tuple[Mapping[str, dict[str, Any]], frozenset[str]]:
     raw = json.loads(Path(path_str).read_text())
@@ -340,12 +346,12 @@ def _load_pokedex_cached(path_str: str) -> tuple[Mapping[str, dict[str, Any]], f
     for key, entry in raw.items():
         if not isinstance(entry, dict):
             continue
-        k_id = to_id(key)
+        k_id = _dex_id(key)
         by_id[k_id] = entry
         names.add(k_id)
         name = entry.get('name')
         if isinstance(name, str) and name:
-            n_id = to_id(name)
+            n_id = _dex_id(name)
             by_id.setdefault(n_id, entry)
             names.add(n_id)
     return MappingProxyType(by_id), frozenset(names)
@@ -354,13 +360,64 @@ def _load_pokedex_cached(path_str: str) -> tuple[Mapping[str, dict[str, Any]], f
 def dex_entry(species: str, *, pokedex_path: Path = POKEDEX_FILE) -> dict[str, Any] | None:
     """Look up a species entry in repo-tracked `code/data/pokedex.json` by normalized ID."""
     by_id, _ = _load_pokedex_cached(str(pokedex_path))
-    return by_id.get(to_id(species))
+    return by_id.get(_dex_id(species))
 
 
 def dex_species_ids(*, pokedex_path: Path = POKEDEX_FILE) -> frozenset[str]:
     """Return all normalized species IDs known in `code/data/pokedex.json`."""
     _, names = _load_pokedex_cached(str(pokedex_path))
     return names
+
+
+_SPECIES_TEXT_TRANS = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u02bc": "'",
+    "`": "'",
+})
+
+
+def _clean_display_name(text: str) -> str:
+    return unicodedata.normalize("NFC", str(text)).translate(_SPECIES_TEXT_TRANS).strip()
+
+
+def canonical_species_name(
+    name: str,
+    *,
+    collapse_mega_primal: bool = True,
+    collapse_totem: bool = True,
+    pokedex_path: Path = POKEDEX_FILE,
+) -> str:
+    """Return the canonical Pokédex display name for a Pokémon species string.
+
+    Normalizes Unicode NFC (`Flabébé`), curly/typographic apostrophes (`Farfetch'd`,
+    `Sirfetch'd`), Unicode gender symbols (`Nidoran♀`/`Nidoran♂`), and resolves
+    normalized IDs (`charizardmegax`), Mega/Mega-Z/Primal, and Totem forms
+    (preserving regional forms like `Raticate-Alola-Totem` -> `Raticate-Alola`)
+    via `code/data/pokedex.json` without stripping suffixes from unknown names.
+    """
+    cleaned = _clean_display_name(name).replace("\u2640", "-F").replace("\u2642", "-M")
+    if not cleaned:
+        return ""
+    entry = dex_entry(cleaned, pokedex_path=pokedex_path)
+    if entry is None:
+        return cleaned
+    forme = str(entry.get("forme") or "")
+    if collapse_totem and "Totem" in forme:
+        entry_name = str(entry.get("name") or "")
+        stripped = re.sub(r"-Totem$", "", entry_name, flags=re.IGNORECASE)
+        target = dex_entry(stripped, pokedex_path=pokedex_path)
+        if target is not None:
+            entry = target
+            forme = str(entry.get("forme") or "")
+    if collapse_mega_primal and (forme.startswith("Mega") or forme == "Primal"):
+        base_species = entry.get("baseSpecies")
+        if isinstance(base_species, str) and base_species:
+            target = dex_entry(base_species, pokedex_path=pokedex_path)
+            if target is not None:
+                entry = target
+    canon = entry.get("name")
+    return _clean_display_name(canon) if isinstance(canon, str) and canon else cleaned
 
 
 # ---------------------------------------------------------------------------

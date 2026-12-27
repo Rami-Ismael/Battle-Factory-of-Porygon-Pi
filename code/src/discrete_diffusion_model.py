@@ -317,7 +317,7 @@ class DiscreteDiffusionModel:
         return "\n\n".join(slot_to_text(s) for s in slots) + "\n", slots
 
     # ---------------------------------------------------------------- fine-tuning
-    def fine_tuned(self, rows, labels, *, epochs=None, steps=None, batch=64, lr=1e-4, mix_original=False, seed=0,  # noqa: C901
+    def fine_tuned(self, rows, labels, *, epochs=None, steps=None, batch=64, lr=1e-4, mix_original=False, seed=0,
                    cache_dir=CACHE):
         """A new model: every member trained further from this model's weights on (rows, labels).
         Training starts from this model's weights: fine-tune DiscreteDiffusionModel.load() for the original members,

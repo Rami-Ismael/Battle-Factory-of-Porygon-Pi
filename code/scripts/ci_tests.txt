@@ -99,3 +99,4 @@ test_vllm_inference.py
 test_gpu_telemetry_guards.py
 test_run_on_colab.py
 test_vgc_19reg_matched_chaos_eval_786.py
+test_shared_eval_invariants.py

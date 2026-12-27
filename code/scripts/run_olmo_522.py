@@ -350,7 +350,7 @@ def select_legal_rows_for_battles(
     return out
 
 
-def run_olmotrace_command(args: argparse.Namespace) -> None:  # noqa: C901
+def run_olmotrace_command(args: argparse.Namespace) -> None:
     sweep_dir = Path(args.sweep_dir).expanduser()
     out_dir = Path(args.out_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -680,7 +680,7 @@ def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) ->
             writer.writerow({k: r.get(k, "") for k in fieldnames})
 
 
-def summarize_olmotrace_results(out_dir: Path) -> dict[str, Any]:  # noqa: C901
+def summarize_olmotrace_results(out_dir: Path) -> dict[str, Any]:
     path = out_dir / "olmotrace_completions.jsonl"
     if not path.exists():
         return {"available": False}
@@ -805,7 +805,7 @@ def summarize_olmotrace_results(out_dir: Path) -> dict[str, Any]:  # noqa: C901
     }
 
 
-def summarize_battle_results(  # noqa: C901
+def summarize_battle_results(
     sweep_dir: Path,
     out_dir: Path,
     regmb_db: Path,

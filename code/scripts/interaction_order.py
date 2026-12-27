@@ -56,7 +56,7 @@ def make_benchmarks(rng):
             "max3sat": (lambda x, _seed: maxsat(x), 2, True), "nk_k4": (lambda x, _seed: nk(x), 2, True),
             "pest_control": (lambda x, seed: pest(x, np.random.default_rng(seed)), 5, False)}
 
-def bench_cubes(rng):  # noqa: C901
+def bench_cubes(rng):
     out = {}
     sim = iter(range(10**7))
     for name, (f, lv, maxi) in make_benchmarks(rng).items():
@@ -137,7 +137,7 @@ def slot_key(g, s):
     if sp == "charizard" and n(s["item"]) == "charizarditey": return "charizardmegay"
     return sp
 
-def prep_vgc():  # noqa: C901
+def prep_vgc():
     g = mutation_module()
     from corpus import parse_team
     PROP.mkdir(parents=True, exist_ok=True)

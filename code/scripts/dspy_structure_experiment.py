@@ -474,7 +474,7 @@ def label(model, reasoning=None):
     return name if reasoning is None else f'{name}, reasoning {reasoning}'
 
 
-def render(status):  # noqa: C901
+def render(status):
     title = 'DSPy-optimized structure versus the JSON-prompt baseline' if status['program'] else \
         'DSPy request structure versus the JSON-prompt baseline'
     lines = [f'# {title}', '',

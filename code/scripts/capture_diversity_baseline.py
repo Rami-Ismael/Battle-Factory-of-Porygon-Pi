@@ -73,7 +73,7 @@ def run_baseline(config, output, engine, inputs, source_sha256):
     return out
 
 
-def verify_baseline(out, parse):  # noqa: C901
+def verify_baseline(out, parse):
     config = out["manifest"]["config"]
     frozen = out["manifest"]["reference"]
     teams = [[dict(species=s[0], ability=s[1], item=s[2], nature=s[3],
@@ -123,7 +123,7 @@ def verify_baseline(out, parse):  # noqa: C901
 
 
 @contextmanager
-def private_servers(ports):  # noqa: C901
+def private_servers(ports):
     processes = []
     try:
         for port in ports:
