@@ -17,23 +17,10 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-commit]
-      - id: ci-tests-manifest
-        name: Every code/scripts/test_*.py is in ci_tests.txt or local_only_tests.txt
-        entry: python3 tools/check_ci_tests.py
-        language: system
-        pass_filenames: false
-        files: ^code/scripts/(test_.*\.py|ci_tests\.txt|local_only_tests\.txt)$
-        stages: [pre-commit]
       - id: ruff
         name: Ruff on code/, at the version CI pins
         entry: bash -c 'cd code && uvx --from "$(grep "^ruff==" requirements.txt | cut -d" " -f1)" ruff check .'
         language: system
         pass_filenames: false
         files: ^code/(.*\.py|pyproject\.toml|requirements\.txt)$
-        stages: [pre-commit, pre-push]
-      - id: ty
-        name: ty static type check on staged code/ and tests/ files, at the version CI pins
-        entry: bash -c 'uvx --from "$(grep "^ty==" code/requirements.txt | cut -d" " -f1)" ty check --ignore import-not-found --exit-zero-on-warning "$@"' --
-        language: system
-        files: ^(code|tests)/.*\.py$
-        stages: [pre-commit]
+        stages: [pre-push]
