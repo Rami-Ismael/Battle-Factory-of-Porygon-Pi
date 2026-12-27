@@ -16,7 +16,7 @@ import json
 import math
 import random
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -1054,7 +1054,7 @@ def strip_think_first_line(text: str) -> str:
 def audit_probe_1b_think_stripped(
     item_rows: Sequence[dict[str, Any]],
     raw_outputs: Sequence[str],
-    valid_answers_by_id: dict[str, Sequence[str]],
+    valid_answers_by_id: Mapping[str, Sequence[str]],
 ) -> dict[str, Any]:
     """Compute pure `<think>...</think>`-stripped exact match without extra format relaxations."""
     n = len(item_rows)
