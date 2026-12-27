@@ -4,7 +4,7 @@ Uses the pinned `vllm==0.35.0` image and a persistent `vgc-hf-cache` volume for 
 checkpoint reuse across smoke, avg@1, pass@16, and 0-shot runs.
 
 Usage:
-    modal run code/scripts/eval_vllm_modal.py \
+    modal run code/scripts/run_vllm_team_completion_modal.py \
         --hf-repo allenai/Olmo-3-7B-Instruct \
         --tasks ~/vgc-data/colm_eval_719/colm_tasks_n100.json \
         --out-dir ~/vgc-data/colm_eval_719/olmo3_7b_instruct_t06 \

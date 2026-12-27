@@ -7,12 +7,12 @@ Subcommands:
     summarize        Reconcile multiple scored/battled runs into a COLM JSON + Markdown table with 95% CIs.
 
 Example:
-    python code/scripts/run_colm_eval_719.py build-benchmark
-    python code/scripts/run_colm_eval_719.py score --tasks ~/vgc-data/colm_eval_719/colm_tasks_n100.json \
+    python code/scripts/run_colm_team_completion_eval_suite.py build-benchmark
+    python code/scripts/run_colm_team_completion_eval_suite.py score --tasks ~/vgc-data/colm_eval_719/colm_tasks_n100.json \
         --raw ~/vgc-data/colm_eval_719/olmo3_7b_instruct_t06/raw_eval.json \
         --out ~/vgc-data/colm_eval_719/olmo3_7b_instruct_t06/scored.json
-    python code/scripts/run_colm_eval_719.py battle --scored .../scored.json --out .../battled.json
-    python code/scripts/run_colm_eval_719.py summarize --run olmo3_7b_base=.../battled.json ...
+    python code/scripts/run_colm_team_completion_eval_suite.py battle --scored .../scored.json --out .../battled.json
+    python code/scripts/run_colm_team_completion_eval_suite.py summarize --run olmo3_7b_base=.../battled.json ...
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ if str(SRC_DIR) not in sys.path:
 
 import heldout
 import showdown_validator as sv
-from colm_eval_719 import (
+from colm_team_completion_eval_suite import (
     COLM_SEED,
     DEFAULT_N_PER_ARM,
     DEFAULT_OUT_DIR,

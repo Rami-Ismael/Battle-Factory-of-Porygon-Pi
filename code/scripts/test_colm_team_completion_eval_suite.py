@@ -10,7 +10,7 @@ SRC_DIR = CODE_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from colm_eval_719 import (
+from colm_team_completion_eval_suite import (
     bootstrap_ci,
     build_colm_benchmark,
     build_reconciled_summary,
