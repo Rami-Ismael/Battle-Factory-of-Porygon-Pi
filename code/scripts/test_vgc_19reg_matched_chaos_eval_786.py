@@ -89,6 +89,20 @@ class VgcRegulationRescore786Tests(unittest.TestCase):
         x_collinear = 3.0 * confounder + 10.0
         self.assertTrue(math.isnan(mod.partial_spearman_rho(x_collinear, y_null, [confounder])))
 
+    def test_disagreement_pair_accuracy_isolates_discordant_pairs(self) -> None:
+        # Species 0 vs 1 is discordant: 1760 prefers 0 (0.40 > 0.10), 0 prefers 1 (0.10 < 0.40).
+        # Species 2 is concordant with both (0.02).
+        u0 = np.array([0.10, 0.40, 0.02])
+        u1760 = np.array([0.40, 0.10, 0.02])
+        pro_model = np.array([-1.0, -2.0, -5.0])
+        casual_model = np.array([-2.0, -1.0, -5.0])
+        acc_pro, n_pro = mod.disagreement_pair_accuracy(pro_model, u0, u1760, min_usage=0.01)
+        acc_cas, n_cas = mod.disagreement_pair_accuracy(casual_model, u0, u1760, min_usage=0.01)
+        self.assertEqual(n_pro, 1)
+        self.assertEqual(n_cas, 1)
+        self.assertAlmostEqual(acc_pro, 1.0, places=6)
+        self.assertAlmostEqual(acc_cas, 0.0, places=6)
+
     def test_underflow_after_masking_and_diversity_metrics(self) -> None:
         payload = {
             "names": [["ShownMon", "ShownMon"], ["CandA", "CandA"], ["CandB", "CandB"]],
